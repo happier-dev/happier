@@ -1754,6 +1754,7 @@ describe('managed workflow Run presentation', () => {
 
     it.each([
         ['workflow_machine_hours_used', 'The hours for Cloud box were used up before this finished'],
+        ['spend_limit_reached', 'This Home has reached its limit for cloud computers. Try again later or ask its admin.'],
         ['workflow_machine_time_limit', 'Cloud box reached its 24-hour limit before this finished'],
     ])('names %s as the reason a Run ended', (errorCode, sentence) => {
         const run = createWorkflowRunSummaryFixture({ state: 'outcome_uncertain', errorCode });

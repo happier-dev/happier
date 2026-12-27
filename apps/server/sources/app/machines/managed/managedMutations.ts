@@ -45,7 +45,7 @@ import {
     readManagedLaunchSnapshot,
     requireManagedControllerInTx,
     readManagedMachineInTx,
-    type StoredManagedMachine, type ManagedDeclarationBodies,
+    type StoredManagedMachine, type ManagedDeclarationBodies, type PrivateProvisionRenewalRefusal,
     readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
     requireReviewedManagedOneOffEnrollment,
     readManagedJsonEqualityOperand,
@@ -745,6 +745,18 @@ export async function recordRenewedPrivateProvisionReceiptInTx(tx: Tx, managedId
     if (!stored?.receipt || stored.receipt.expiresAt >= receipt.expiresAt) return;
     await tx.managedMachine.update({ where: { id: managedId },
         data: { admittedInput: { ...admitted, privateProvisionBroker: { ...stored, receipt } } } });
+}
+
+export async function recordPrivateProvisionRenewalRefusalInTx(tx: Tx, managedId: string, refusal: PrivateProvisionRenewalRefusal | null): Promise<void> {
+    const row = await tx.managedMachine.findUnique({ where: { id: managedId }, select: { admittedInput: true, archivedAt: true } });
+    if (!row || row.archivedAt !== null) return;
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    if (!admitted.privateProvisionBroker?.receipt) return;
+    const { renewalRefusal, ...stored } = admitted.privateProvisionBroker;
+    if (renewalRefusal?.code === refusal?.code && renewalRefusal?.heldUntil === refusal?.heldUntil) return;
+    await tx.managedMachine.update({ where: { id: managedId }, data: {
+        admittedInput: { ...admitted, privateProvisionBroker: refusal ? { ...stored, renewalRefusal: refusal } : stored },
+    } });
 }
 
 /** A deleted computer's sign-in goes with it, and so does every connection opened with it. */

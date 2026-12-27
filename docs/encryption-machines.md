@@ -1537,9 +1537,10 @@ time first, then signs the same receipt again with the new deadline. That deadli
 signed longest time, 24 hours at most. Home takes no other change in that receipt, and no
 key or content is part of the request. A repeated request gets the present receipt. At the provider
 spending limit, a Home computer with retained storage stops at the end of its current hour and keeps its
-files, and a Run-scoped Broker computer is deleted at its existing deadline. If the hours are used up or the
-longest time is reached, Home ends the Run with
-`workflow_machine_hours_used` or `workflow_machine_time_limit` and deletes the computer. Customer
+files. Home records a Broker computer's spending or hours refusal for the held deadline and clears it
+when the hold is extended. If the computer's allocation ends at that deadline, Home ends the Run with
+`spend_limit_reached` or `workflow_machine_hours_used` and deletes the computer. The signed time limit
+takes precedence and ends the Run with `workflow_machine_time_limit`. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. Home deletes the computer once
 the Run it was made for has ended (a Run that waits for an answer hasn't) and no Session on

@@ -41,6 +41,7 @@ const closing: (() => Promise<unknown> | void)[] = [];
 beforeAll(async () => { await (await createLightSqliteHarness({ tempDirPrefix: 'private-home-providers-template-' })).close(); }, 120_000);
 afterEach(async () => {
     for (const close of closing.splice(0).reverse()) await close();
+    vi.useRealTimers();
     restoreEnv(initialEnv);
 }, 60_000);
 
@@ -530,35 +531,58 @@ it('keeps a recovered Boat ID without signing an initial receipt if Boat archive
     expect(web.state.created).toBe(1);
 }, 120_000);
 
-it('says that the hours are used up when that ends the Run', async () => {
-    const { web, run, runGoesOn, lease, start, why } = await openHomeAndBroker({ home: ['first'], broker: ['first'] },
-        undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60, credits: 167 });
-    const worker = start();
+it.each(['an old admission without a refusal', 'a refused renewal followed by an hours refill'] as const)('says that the hours ended the Broker Run for %s', async reason => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { web, run, row, runGoesOn, lease, start, addHours, why } = await openHomeAndBroker({ home: ['first'], broker: ['first'] },
+        undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60, credits: 500 });
+    let worker = start();
     await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
     await runGoesOn();
     const end = (await lease())!.expiresAt;
     await worker.stop();
+    const refusal = async () => readManagedAdmissionState((await row()).admittedInput).privateProvisionBroker?.renewalRefusal;
+    expect(await refusal()).toBeUndefined();
+    if (reason === 'a refused renewal followed by an hours refill') {
+        const refusalAt = new Date(end.getTime() - 25 * 60_000);
+        vi.setSystemTime(refusalAt);
+        worker = start(() => refusalAt);
+        await worker.settled();
+        expect(await refusal()).toEqual({ code: 'insufficient_credits', heldUntil: end.getTime() });
+        await worker.stop();
+        await addHours(1_000, 'late-refill');
+    }
+    vi.setSystemTime(end);
     start(() => end);
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_hours_used' }); }, soon);
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
 }, 120_000);
 
-it('ends a Broker Run at the existing hold when the Home reaches its provider spending limit', async () => {
+it.each(['monthly provider limit', 'daily Home limit across UTC midnight', 'monthly limit lifted before the hold ends'] as const)('keeps the Broker Run outcome for the %s', async reason => {
+    const daily = reason === 'daily Home limit across UTC midnight';
+    const lifted = reason === 'monthly limit lifted before the hold ends';
+    const startAt = new Date();
+    startAt.setUTCHours(23, 24, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
     const ids = ['first', 'backup'];
-    const { web, run, runGoesOn, lease, start, endsAt, asked, why } = await openHomeAndBroker(
+    const { web, run, row, runGoesOn, lease, start, endsAt, asked, why } = await openHomeAndBroker(
         { home: ids, broker: ids }, undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60 });
     const provider = { pluginId: 'happier.machine.boat', localId: 'boat' };
-    process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([
-        { id: 'first', provider, state: 'active', standardHourUsd: 1, monthlySpendUsd: 0.3 },
+    const providers = (monthlySpendUsd?: number) => JSON.stringify([
+        { id: 'first', provider, state: 'active', standardHourUsd: 1, monthlySpendUsd },
         { id: 'backup', provider, state: 'active' },
     ]);
+    if (daily) process.env.HAPPIER_COMPUTE_DAILY_SPEND_USD = '0.28';
+    process.env.HAPPIER_COMPUTE_PROVIDERS = providers(daily ? undefined : 0.28);
     let worker = start();
     await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'first' }); }, soon);
     await runGoesOn();
     const end = (await lease())!.expiresAt;
 
     await worker.stop();
-    worker = start(() => new Date(end.getTime() - 20 * 60_000));
+    const refusalAt = new Date(end.getTime() - 25 * 60_000);
+    if (daily) expect(refusalAt.getUTCDate()).not.toBe(end.getUTCDate());
+    vi.setSystemTime(refusalAt);
+    worker = start(() => refusalAt);
     await worker.settled();
     expect(await lease(), why()).toMatchObject({ status: 'running', expiresAt: end, provider: 'first' });
     expect(await endsAt()).toBe(end.getTime());
@@ -567,9 +591,20 @@ it('ends a Broker Run at the existing hold when the Home reaches its provider sp
     expect(web.sandboxes.size).toBe(1);
 
     await worker.stop();
+    if (lifted) {
+        const refusal = async () => readManagedAdmissionState((await row()).admittedInput).privateProvisionBroker?.renewalRefusal;
+        expect(await refusal()).toEqual({ code: 'spend_limit_reached', heldUntil: end.getTime() });
+        process.env.HAPPIER_COMPUTE_PROVIDERS = providers();
+        start(() => refusalAt);
+        await vi.waitFor(async () => { expect(await endsAt(), why()).toBeGreaterThan(end.getTime()); }, soon);
+        expect(await refusal()).toBeUndefined();
+        expect(await run()).toMatchObject({ state: 'running' });
+        return;
+    }
+    vi.setSystemTime(end);
     start(() => end);
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({
-        state: 'outcome_uncertain', errorCode: 'workflow_machine_ended',
+        state: 'outcome_uncertain', errorCode: 'spend_limit_reached',
     }); }, soon);
     // The Broker's existing Run-scoped allocation ends in deletion, like when personal hours run out.
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);

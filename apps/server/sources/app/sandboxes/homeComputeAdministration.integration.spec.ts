@@ -727,7 +727,7 @@ async function connectTeamProvider(admin: Parameters<typeof pressComputer>[0]['o
     return { entry: connected.body.providers[0].entry, revision: connected.body.revision };
 }
 
-it('refuses to extend a running Team provider lease after its member is removed', async () => {
+it.each(['the member is removed', 'the member is at their limit'] as const)('refuses to extend a running Team provider lease when %s', async (cause) => {
     process.env.HAPPIER_PLANS__CONFIG = 'cloud';
     const home = await openHome();
     const admin = await home.signIn('member');
@@ -735,7 +735,7 @@ it('refuses to extend a running Team provider lease after its member is removed'
     const team = await db.team.create({ data: { name: 'Team with a running computer', paidSeats: 2, memberships: { create: [
         { accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' },
     ] } }, include: { memberships: { where: { accountId: member.id } } } });
-    const { entry } = await connectTeamProvider(admin, team.id);
+    const { entry, revision } = await connectTeamProvider(admin, team.id);
     let now = new Date();
     const onError = vi.fn();
     const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch: home.web.request, now: () => now, onError });
@@ -751,9 +751,15 @@ it('refuses to extend a running Team provider lease after its member is removed'
     const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
     expect(lease).toMatchObject({ provider: entry.id, teamId: team.id });
 
-    expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
-        actorAccountId: admin.id, teamId: team.id, membershipId: team.memberships[0]!.id,
-    }))).toMatchObject({ ok: true });
+    if (cause === 'the member is removed') {
+        expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+            actorAccountId: admin.id, teamId: team.id, membershipId: team.memberships[0]!.id,
+        }))).toMatchObject({ ok: true });
+    } else {
+        expect(await admin.post('/v1/teams/compute/providers/set', { teamId: team.id, expectedRevision: revision,
+            memberLimit: { expectedRevision: 0, standardHoursPerMemberPerMonth: 0 },
+        })).toMatchObject({ status: 200, body: { memberLimit: { standardHoursPerMemberPerMonth: 0 } } });
+    }
     await expect(inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: managedId, now: lease.expiresAt })))
         .rejects.toMatchObject({ code: 'insufficient_credits' });
     now = lease.expiresAt;

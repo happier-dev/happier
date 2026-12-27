@@ -158,7 +158,12 @@ export const StoredPrivateProvisionBrokerSchema = z.strictObject({
     arm: PrivateProvisionBrokerArmV1Schema,
     scheduledFor: z.number().check(z.int(), z.nonnegative()),
     receipt: PrivateProvisionBrokerOperationReceiptV1Schema,
+    renewalRefusal: z.optional(z.strictObject({
+        code: z.enum(['insufficient_credits', 'spend_limit_reached']),
+        heldUntil: z.number().check(z.int(), z.nonnegative()),
+    })),
 });
+export type PrivateProvisionRenewalRefusal = NonNullable<z.infer<typeof StoredPrivateProvisionBrokerSchema>['renewalRefusal']>;
 
 const ManagedPairingBindingSchema = z.strictObject({
     requestId: z.string().check(z.minLength(1)),

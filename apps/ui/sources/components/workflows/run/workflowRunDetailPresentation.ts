@@ -870,6 +870,7 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
         if (run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1) return t('workflows.run.machineEnded', machine);
         if (run.errorCode === WORKFLOW_RUN_MACHINE_HOURS_USED_V1) return t('workflows.run.machineHoursUsed', machine);
         if (run.errorCode === WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1) return t('workflows.run.machineTimeLimit', machine);
+        if (run.errorCode === 'spend_limit_reached') return t('session.startFailure.cause.spend_limit_reached');
     }
     if (isWorkflowRunStopPending({ ...run, cancelRequested: params.cancelRequested })) {
         return describeWorkflowRunState(run.state, { workflowCustodyState: run.workflowCustodyState,

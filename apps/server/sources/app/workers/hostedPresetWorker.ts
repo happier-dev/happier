@@ -104,11 +104,11 @@ import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { readMachinePoolSpareComputers, takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
 import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
-import { recordRenewedPrivateProvisionReceiptInTx, reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
+import { recordPrivateProvisionRenewalRefusalInTx, recordRenewedPrivateProvisionReceiptInTx, reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { automationRunCustodyTerminalWhere } from '@/app/automations/automationCrudService';
-import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1, type WorkflowRunMachineEndCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { setQueuedWorkflowRunWaitInTx } from '@/app/workflows/workflowRunService';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleRunsOfEndedManagedMachineInTx } from '@/app/automations/automationMachineAssignmentRemoval';
@@ -733,14 +733,24 @@ const PRIVATE_TIME_LIMIT_ROOM_MS = 60_000;
 /** Holds the next hours first, then asks the Broker, so nothing runs that nobody pays for. Answers when the computer ends now. */
 async function renewPrivateAllocation(input: Readonly<{ row: HostedLifecycleRow; leaseExpiresAt: number; now: Date; signal: AbortSignal }>): Promise<number> {
     const { row, now } = input;
-    const { arm, scheduledFor, receipt } = readManagedAdmissionState(row.admittedInput).privateProvisionBroker!;
+    const { arm, scheduledFor, receipt, renewalRefusal } = readManagedAdmissionState(row.admittedInput).privateProvisionBroker!;
     let heldUntil = input.leaseExpiresAt;
     if (heldUntil - now.getTime() <= PRIVATE_RENEWAL_LEAD_MS) {
-        try {
-            heldUntil = (await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now }), sandboxReserveTx)).expiresAt.getTime();
-        } catch (error) {
-            if (!(error instanceof SandboxCreditError)) throw error;
-        }
+        heldUntil = await inTx(async tx => {
+            let expiresAt: Date;
+            try {
+                ({ expiresAt } = await extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now }));
+            } catch (error) {
+                if (!(error instanceof SandboxCreditError)) throw error;
+                // These refusals come from the ledger before it writes a hold.
+                if (error.code === 'insufficient_credits' || error.code === 'spend_limit_reached') {
+                    await recordPrivateProvisionRenewalRefusalInTx(tx, row.id, { code: error.code, heldUntil: input.leaseExpiresAt });
+                }
+                return input.leaseExpiresAt;
+            }
+            if (renewalRefusal) await recordPrivateProvisionRenewalRefusalInTx(tx, row.id, null);
+            return expiresAt.getTime();
+        }, sandboxReserveTx);
     }
     let endsAt = receipt!.expiresAt;
     const wanted = Math.min(heldUntil, readPrivateProvisionLatestEndV1({ arm, scheduledFor }));
@@ -753,14 +763,21 @@ async function renewPrivateAllocation(input: Readonly<{ row: HostedLifecycleRow;
 }
 
 /** Its Run can't go on without it, so the Run says why it ended before the computer is deleted. */
-async function settleRunOfEndedPrivateAllocation(row: HostedLifecycleRow, reachedTimeLimit: boolean, now: Date,
+async function settleRunOfEndedPrivateAllocation(row: StoredManagedMachine, end: Readonly<{ deadline: number; reachedTimeLimit: boolean }>, now: Date,
     readMachinePresence?: ReadMachineDaemonPresence): Promise<void> {
     const machineId = row.enrolledMachineId!;
     const lifecyclePoolSelections = readMachinePresence
         ? await prepareMachineRunsEndPoolSelections({ machineId, readMachinePresence }) : undefined;
+    const refusal = readManagedAdmissionState(row.admittedInput).privateProvisionBroker?.renewalRefusal;
     await inTx(async tx => {
-        const machineEndCode = reachedTimeLimit ? WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1
-            : await areHostedSandboxHoursUsedUpInTx(tx, { managedMachineId: row.id, now }) ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : undefined;
+        let machineEndCode: WorkflowRunMachineEndCodeV1 | undefined;
+        if (end.reachedTimeLimit) machineEndCode = WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1;
+        else if (refusal?.heldUntil === end.deadline) {
+            machineEndCode = refusal.code === 'insufficient_credits' ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : refusal.code;
+        } else if (!refusal && await areHostedSandboxHoursUsedUpInTx(tx, { managedMachineId: row.id, now })) {
+            // Preserve the end reason for admissions made before Home recorded renewal refusals.
+            machineEndCode = WORKFLOW_RUN_MACHINE_HOURS_USED_V1;
+        }
         await settleRunsOfEndedManagedMachineInTx(tx, { machineId, now, machineEndCode, lifecyclePoolSelections });
     });
 }
@@ -871,7 +888,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         type RowPlan = {
             row: HostedLifecycleRow;
             isFunded: boolean;
-            decision: Readonly<{ kind: 'delete'; allocationEnded?: 'time_limit' | 'other' }> | Readonly<{ kind: 'renew-storage'; deleteAt: number }> | StopDecision | StartDecision
+            decision: Readonly<{ kind: 'delete'; allocationEnded?: Readonly<{ deadline: number; reachedTimeLimit: boolean }> }> | Readonly<{ kind: 'renew-storage'; deleteAt: number }> | StopDecision | StartDecision
                 | Readonly<{ kind: 'start-happier' }>
                 | (ReturnType<typeof decideHostedMachineLifecycle> & { initStoppedLifecycle?: ManagedHostedLifecycleV1 });
             leaseWakeAt?: number;
@@ -935,7 +952,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     if (brokerRunsEnded.get(row.id) === 'finished') {
                         decision = { kind: 'delete' };
                     } else if (leaseNow >= deadline) {
-                        decision = { kind: 'delete', ...(row.desired === 'start' ? { allocationEnded: reachedTimeLimit ? 'time_limit' : 'other' } : {}) };
+                        decision = { kind: 'delete', ...(row.desired === 'start' ? { allocationEnded: { deadline, reachedTimeLimit } } : {}) };
                     } else if ((!observedAsleep || lease?.status === 'running' || lease?.status === 'reserved')
                         && ((row.desired === 'stop' && row.desiredWhen === 'now') || lapseState?.lapsed)) {
                         decision = { kind: 'stop', deleteAt: deadline,
@@ -1295,7 +1312,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     if (current && current.intentRevision === row.intentRevision) {
                         const allocationEnded = 'allocationEnded' in decision ? decision.allocationEnded : undefined;
                         if (allocationEnded) {
-                            await settleRunOfEndedPrivateAllocation(row, allocationEnded === 'time_limit', new Date(leaseNow), input.readMachinePresence);
+                            await settleRunOfEndedPrivateAllocation(current, allocationEnded, new Date(leaseNow), input.readMachinePresence);
                         }
                         if (await destroyMachine(current, {
                             signal: input.signal,
