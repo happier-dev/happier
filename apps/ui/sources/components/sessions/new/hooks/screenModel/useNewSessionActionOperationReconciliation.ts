@@ -80,9 +80,9 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
     isAccountCurrent: () => boolean;
     operation?: QualifiedActionOperation;
     readSurface: () => NewSessionRecoverySurface | null;
-    recoveredManagedStart?: boolean;
+    settlementRequestId: React.RefObject<string | null>;
 }>): Promise<boolean> {
-    const { sessionId, destinationServerId, draftScope, requestId, capturedFirstTurnText } = input;
+    const { sessionId, destinationServerId, draftScope, requestId, capturedFirstTurnText, settlementRequestId } = input;
     const address = { kind: 'newSession' as const, draftId: input.draftId };
     const readSubmission = () => readSessionDraftLaunchCurrentness({ scope: draftScope, address, userAttemptId: requestId });
     if (!input.isStillActive() || !readSubmission()) return false;
@@ -123,25 +123,32 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
             });
         }
         const submitted = readSubmission();
-        if (!submitted || !isStillActive()) return false;
+        if (!submitted || !isStillActive() || settlementRequestId.current === requestId) return false;
         const surface = input.readSurface();
         const unchanged = areSessionDraftCurrentnessCapturesEqual(submitted, captureSessionDraftCurrentness({ scope: draftScope, address }));
         const shouldPresent = surface?.isPresented();
-        if (unchanged) surface?.disableDraftPersistence();
-        // Clear the composer's copy before authoring autosave can put it back on a draft with newer text.
-        if (input.recoveredManagedStart) surface?.retireManagedAcquisition(requestId);
-        await clearCapturedNewSessionDraftAfterLaunch({
-            scope: draftScope,
-            draftId: input.draftId,
-            launchUserAttemptId: requestId,
-        });
+        // The Home and guest can both report success while draft cleanup waits for storage.
+        settlementRequestId.current = requestId;
+        try {
+            if (unchanged) surface?.disableDraftPersistence();
+            // Clear the composer's copy before authoring autosave can put it back on a draft with newer text.
+            surface?.retireManagedAcquisition(requestId);
+            await clearCapturedNewSessionDraftAfterLaunch({
+                scope: draftScope,
+                draftId: input.draftId,
+                launchUserAttemptId: requestId,
+            });
+        } catch (error) {
+            if (settlementRequestId.current === requestId) settlementRequestId.current = null;
+            throw error;
+        }
         if (surface && shouldPresent && input.isAccountCurrent()) await presentCreatedNewSession({
             sessionId,
             serverId: destinationServerId,
             accountId: destinationAccountId,
             requestId: input.operation?.snapshot.requestId ?? requestId,
             router: surface,
-            opensDestination: input.recoveredManagedStart === true && surface.isDocked,
+            opensDestination: surface.isDocked,
             isStillActive: () => input.isAccountCurrent() && surface.isPresented(),
             ...(input.operation ? { operation: input.operation } : {}),
             prepareDestination: capturedFirstTurnText && firstTurnLocalId
@@ -266,13 +273,13 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
     // A draft that still has a computer to make gave the one of this request up.
     const askedRequestId = acquisition ? makerIsDone ? acquisition.requestId : null
         : operation || draft?.managedMachineSelection ? null : params.requestId;
-    const settledAcquisitionRef = React.useRef<string | null>(null);
+    const settlementRequestId = React.useRef<string | null>(null);
 
     React.useEffect(() => {
         const draftScope = params.draftScope;
         const requestId = askedRequestId;
         if (!ownsRecovery || params.localCreationInFlight || !requestId || !draftScope || !executionScope
-            || settledAcquisitionRef.current === requestId) return;
+            || settlementRequestId.current === requestId) return;
         const retired = new AbortController();
         const accountCurrentness = captureActiveServerAccountScopeCurrentness();
         const isAccountCurrent = () => accountCurrentness.isCurrent();
@@ -283,7 +290,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         let wakeReceived = false;
         let sessionId = acquired?.domainRef?.kind === 'managedMachine' ? acquired.domainRef.childSessionId : undefined;
         const reconcile = async () => {
-            if (!isStillActive() || settledAcquisitionRef.current === requestId) return;
+            if (!isStillActive() || settlementRequestId.current === requestId) return;
             if (running) { wakeReceived = true; return; }
             running = true;
             let account: LazyActionAccountContext | null = null;
@@ -301,14 +308,12 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                 if (!isStillActive()) return;
                 // That computer may still be handing it over, so what it has not said stays on the draft.
                 if ((!acquisition || runtime && !acquired) && !arrived) return;
-                const settled = await settleCreatedNewSessionLaunch({ sessionId, destinationServerId: executionScope.serverId, draftScope,
+                await settleCreatedNewSessionLaunch({ sessionId, destinationServerId: executionScope.serverId, draftScope,
                     draftId: params.draftId, requestId,
                     initialInput: null, capturedFirstTurnText: arrived ? null : text,
-                    isStillActive, isAccountCurrent, readSurface: surface,
-                    recoveredManagedStart: Boolean(acquisition),
+                    isStillActive, isAccountCurrent, readSurface: surface, settlementRequestId,
                     ...(acquired ? { operation: qualifyActionOperationSnapshot(executionScope.serverId, acquired) } : {}),
                 });
-                if (settled) settledAcquisitionRef.current = requestId;
             } catch (error) {
                 if (!retired.signal.aborted) captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'reconcile_managed_start' } });
             } finally {
@@ -421,8 +426,8 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                     capturedFirstTurnText,
                     isStillActive, isAccountCurrent, readSurface: surface,
                     operation: qualifyActionOperationSnapshot(executionScope.serverId, settled),
+                    settlementRequestId,
                 });
-                if (completed) settledAcquisitionRef.current = requestId;
             } catch (error) {
                 handledTerminalOperationIdRef.current = null;
                 captureExceptionIfEnabled(error, {

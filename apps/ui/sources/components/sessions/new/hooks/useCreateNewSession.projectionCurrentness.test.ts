@@ -33,7 +33,7 @@ import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/au
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { managedMachineActionEndpointPathV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
 import type { NewSessionLaunchAttempt } from '../modules/newSessionLaunchAttempt';
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -1198,6 +1198,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'session first' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'machine first' },
         { made: 'the Home', reload: 'while the Home still worked', later: 'Written after Send', dock: 'machine first' },
+        { made: 'the Home', reload: 'while the Home still worked', later: 'Written after Send', dock: 'guest before Home' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'guest with Home' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'guest after Home' },
+        { made: 'the Home', reload: 'while the Home still worked', later: 'Written after Send', dock: 'guest during Home cleanup' },
+        { made: 'an existing computer', reload: 'before the start answered', later: null, dock: 'ordinary start' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'left composer' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, dock: 'gave up' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, disk: 'commit' },
@@ -1234,6 +1239,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const draftId = crypto.randomUUID();
         const address = { kind: 'newSession', draftId } as const;
         const home = made === 'the Home';
+        const existingComputer = dock === 'ordinary start';
+        const publishesGuestOperation = dock?.startsWith('guest ') === true;
         const ordinary = await createManagedDraft();
         const { launch, controller, ...facts } = ordinary.receipt;
         const preset = { id: 'guest-preset', revision: 1, homeId: runtime.serverIdentityId };
@@ -1245,8 +1252,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             presetOrigin: { ...preset, homeCreates: true }, archiveEffect: 'keep',
         }) : ordinary;
         const draft = () => readNewSessionDraftFromRepository({ scope, draftId });
-        const input = { selectedMachineId: null, selectedPath: '/tmp', selectedProfileId: null, selectedSecretId: null, agentType: agentId,
-            permissionMode: 'default', acpSessionModeId: null, managedMachineSelection: selection } as const;
+        const input = { selectedMachineId: existingComputer ? 'm1' : null, selectedPath: '/tmp', selectedProfileId: null, selectedSecretId: null, agentType: agentId,
+            permissionMode: 'default', acpSessionModeId: null, managedMachineSelection: existingComputer ? null : selection } as const;
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'userEdit', draft: { ...input, input: 'Submitted work', updatedAt: 1 } });
         let committed = false;
         let aborted = false;
@@ -1302,22 +1309,27 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             return null;
         };
-        else managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+        else if (!existingComputer) managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
             installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
             // The page is reloaded before this answer arrives.
             execute: async request => { managedAcquireRequests.push(request); return await new Promise(() => {}); } });
-        const sender = await mount(null, { managedMachineSelection: selection, draftScope: scope, draftId,
+        const sender = await mount(existingComputer ? await readCurrentProjection() : null, { managedMachineSelection: input.managedMachineSelection, draftScope: scope, draftId,
             authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
                 agentTarget: null, profileId: '', permissionMode: 'default', connectedServices: null }),
-            selectedMachineId: null, selectedMachine: null, promptStore: createNewSessionPromptStore('Submitted work'),
+            selectedMachineId: input.selectedMachineId,
+            selectedMachine: existingComputer ? createMachineFixture({ id: 'm1', storageMode: 'plain' }) : null,
+            promptStore: createNewSessionPromptStore('Submitted work'),
             onManagedMachineAcquisitionChange: value => writeNewSessionDraftToRepository({ scope, draftId,
                 draft: { ...input, input: 'Submitted work', managedMachineAcquisition: value, updatedAt: 2 } }),
             onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
         await act(async () => { void sender.getCurrent().handleCreateSession(); });
-        await vi.waitFor(() => expect(managedAcquireRequests).toHaveLength(1));
-        const requestId = draft()!.managedMachineAcquisition!.requestId;
-        expect(managedAcquireRequests[0]).toMatchObject({ agentStart: { initialInput: { text: 'Submitted work' } } });
+        if (existingComputer) await vi.waitFor(() => expect(spawnRequests).toHaveLength(1));
+        else {
+            await vi.waitFor(() => expect(managedAcquireRequests).toHaveLength(1));
+            expect(managedAcquireRequests[0]).toMatchObject({ agentStart: { initialInput: { text: 'Submitted work' } } });
+        }
+        const requestId = existingComputer ? draft()!.launchUserAttemptId! : draft()!.managedMachineAcquisition!.requestId;
         await sender.unmount();
         if (disk === 'abort') {
             expect(aborted).toBe(true);
@@ -1345,9 +1357,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const ready = reload === 'after the Session started';
         const row = (done: boolean): ManagedMachineV1 => ManagedMachineV1Schema.parse({ id: 'made', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
             ...(home ? { preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'plain' } } : { launch, resource }),
-            allocation: home && !done ? 'unsubmitted' : 'bound', bootstrapInstalled: true, creationState: 'active',
+            allocation: home && !done && !publishesGuestOperation ? 'unsubmitted' : 'bound', bootstrapInstalled: true, creationState: 'active',
             desired: deleted === 'before the answer' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            ...(done ? { enrolledMachineId: 'm1' } : {}),
+            ...(done || publishesGuestOperation ? { enrolledMachineId: 'm1' } : {}),
             ...(home ? { creationRequestId: requestId, homeCreation: done ? {} : { pending: true } } : { controller }) });
         const report = (done: boolean) => actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [{
             version: 1, operationId: 'made-operation', requestId, revision: done ? 2 : 1, actionId: 'machines.managed.acquire',
@@ -1378,33 +1390,73 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             recoveryNavigation.push.mockClear();
             recoveryNavigation.replace.mockClear();
             if (later) writeNewSessionDraft({ scope, draftId, patch: { text: later }, materializationIntent: 'userEdit' });
-            work(false);
+            if (!existingComputer) work(false);
             const screen = await renderScreen(React.createElement(NewSessionShellHostProvider, null,
                 React.createElement(NewSessionDockedHost, null, React.createElement(NewSessionDraftsSection))), { wrapper: runtime.Wrapper });
             const startingRow = `session-draft-launching:new-session:${draftId}`;
             const navigation = () => [...recoveryNavigation.push.mock.calls, ...recoveryNavigation.replace.mock.calls]
                 .map(([href]) => href).filter(href => typeof href === 'string' && href.includes('/session/'));
-            const { buildManualSessionCreationKey } = await import('@/sync/ops/actions/sessionSpawnNewAction');
+            const { buildManualSessionCreationKey, readManualSessionSpawnOperation } = await import('@/sync/domains/session/spawn/manualSessionSpawnOperation');
+            const { consumeActionOperationSnapshotPush } = await import('@/sync/domains/actionOperations/consumeActionOperationSnapshotPush');
+            const spawnOperationId = crypto.randomUUID();
+            const operationRequestId = existingComputer ? spawnRequests[0]!.creationKey : homeRequestIds[0]!;
+            const firstTurnLocalId = buildSessionSpawnInitialInputLocalIdV1({
+                sessionCreationTag: deriveSessionCreationTagV1({
+                    callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE,
+                    creationKey: buildManualSessionCreationKey(requestId),
+                }),
+            });
+            let spawnRevision = 0;
+            const publishSpawn = async (state: 'accepted' | 'running' | 'succeeded') => {
+                // finishHomeCreation dispatches the guest Action under the press ID. The guest publishes the
+                // released-reader shape and answers the App's qualified read with the full snapshot. An
+                // existing computer gets a direct spawn RPC, which uses the launch's creation key.
+                const snapshot = ActionOperationSnapshotV1Schema.parse({
+                    version: 1, operationId: spawnOperationId, requestId: operationRequestId, revision: ++spawnRevision,
+                    actionId: 'session.spawn_new', state, scope: { accountId: scope.accountId, machineId: 'm1' },
+                    title: 'Start Session', createdAt: 1, cancellation: 'supported',
+                    ...(state !== 'accepted' ? { startedAt: 2 } : {}),
+                    ...(state === 'succeeded' ? {
+                        settledAt: 3,
+                        result: projectSessionSpawnNewActionResultV1({
+                            type: 'success', disposition: 'created', sessionId: 'created-session',
+                            executionTarget: { serverId: runtime.serverIdentityId, machineId: 'm1' },
+                            organizationPlacement: { folderId: null, tagIds: [] },
+                            initialInput: { status: 'accepted', localId: firstTurnLocalId },
+                        }),
+                    } : {}),
+                });
+                await consumeActionOperationSnapshotPush({
+                    sourceServerId: scope.serverId, accountId: scope.accountId, accountEncryptionMode: 'plain',
+                    update: { type: ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, machineId: 'm1',
+                        content: { t: 'plain', v: projectActionOperationSnapshotForV1Reader(snapshot) } },
+                    readSnapshot: async operationId => {
+                        expect(operationId).toBe(spawnOperationId);
+                        return { kind: 'found', operation: snapshot };
+                    },
+                });
+                expect(readManualSessionSpawnOperation(scope, requestId)).toMatchObject({ operationId: spawnOperationId, state });
+            };
             const initialInputArrived = () => {
                 managedSessionLeft = 'created-session';
                 managedFirstMessage = 'Submitted work';
-                managedFirstMessageLocalId = buildSessionSpawnInitialInputLocalIdV1({
-                    sessionCreationTag: deriveSessionCreationTagV1({
-                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE,
-                        creationKey: buildManualSessionCreationKey(homeRequestIds[0]!),
-                    }),
-                });
+                managedFirstMessageLocalId = firstTurnLocalId;
                 publishHomeAccountChange(runtime.serverId, [managedSessionLeft], { source: 'socket', changeKinds: ['session'] });
+            };
+            const markHomeReady = () => {
+                managedMachine = row(true);
+                publishHomeAccountChange(runtime.serverId, undefined, { source: 'socket', managedMachineChangedIds: ['made'] });
             };
             try {
                 await vi.waitFor(() => expect(screen.root.findByType(NewSessionLaunchRecoveryRuntime)).toBeTruthy());
-                await vi.waitFor(() => expect(screen.findByTestId(startingRow)).toBeTruthy());
+                if (!existingComputer) await vi.waitFor(() => expect(screen.findByTestId(startingRow)).toBeTruthy());
                 expect(screen.findByTestId('new-session-docked-host')).toBeNull();
                 const { NewSessionScreenEntry } = await import('../NewSessionScreenEntry');
                 expect(await NewSessionScreenEntry.preload()).toBe(true);
+                await vi.waitFor(() => expect(screen.findByTestId(`session-draft-row:new-session:${draftId}`)).toBeTruthy());
                 await screen.pressByTestIdAsync(`session-draft-row:new-session:${draftId}`);
                 await act(async () => {});
-                await vi.waitFor(() => expect(screen.findByTestId('pendingMessages.managedRun.cancel')).toBeTruthy());
+                if (!existingComputer) await vi.waitFor(() => expect(screen.findByTestId('pendingMessages.managedRun.cancel')).toBeTruthy());
                 expect(draft()?.launchUserAttemptId).toBe(requestId);
                 await vi.waitFor(() => expect(
                     actionOperationPresentationCoordinator.readNewSessionRecoverySurface({ ...scope, requestId })?.isPresented()).toBe(true));
@@ -1420,17 +1472,62 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     await act(async () => initialInputArrived());
                     expect(draft()?.input).toBe('Submitted work');
                 } else {
+                    if (existingComputer || publishesGuestOperation) {
+                        await act(async () => await publishSpawn('accepted'));
+                        await act(async () => await publishSpawn('running'));
+                        expect(draft()?.launchUserAttemptId).toBe(requestId);
+                        expect(navigation()).toEqual([]);
+                    }
                     if (dock !== 'machine first') await act(async () => initialInputArrived());
-                    await act(async () => {
-                        managedMachine = row(true);
-                        publishHomeAccountChange(runtime.serverId, undefined, { source: 'socket', managedMachineChangedIds: ['made'] });
-                    });
+                    if (existingComputer || dock === 'guest before Home') {
+                        await act(async () => await publishSpawn('succeeded'));
+                        await vi.waitFor(() => expect(draft()?.launchUserAttemptId ?? null).toBeNull());
+                        if (!existingComputer) expect(managedMachine?.homeCreation).toEqual({ pending: true });
+                    }
+                    if (dock === 'guest during Home cleanup') {
+                        await flushSessionDraftLocally({ scope, address });
+                        const cleanupWritten = createDeferred<void>();
+                        const releaseCleanup = createDeferred<void>();
+                        const database = await openBrowserRecordDatabase();
+                        const storePrototype: IDBObjectStore = Object.getPrototypeOf(database.transaction('records').objectStore('records'));
+                        const put = storePrototype.put;
+                        const storageWrite = vi.spyOn(storePrototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
+                            const request = put.call(this, value, key);
+                            if (typeof value === 'string' && value.includes(draftId) && !value.includes('"managedMachineAcquisition"')) {
+                                const transaction = this.transaction;
+                                const complete = transaction.oncomplete;
+                                transaction.oncomplete = event => {
+                                    cleanupWritten.resolve();
+                                    void releaseCleanup.promise.then(() => complete?.call(transaction, event));
+                                };
+                            }
+                            return request;
+                        });
+                        try {
+                            await act(async () => markHomeReady());
+                            await cleanupWritten.promise;
+                            await act(async () => await publishSpawn('succeeded'));
+                            expect(navigation()).toEqual([]);
+                        } finally {
+                            storageWrite.mockRestore();
+                            releaseCleanup.resolve();
+                        }
+                    } else {
+                        await act(async () => {
+                            if (!existingComputer) markHomeReady();
+                            if (dock === 'guest with Home') await publishSpawn('succeeded');
+                        });
+                    }
                     if (dock === 'machine first') {
                         await vi.waitFor(() => expect(managedSessionLookups.length).toBeGreaterThan(lookupsBeforeSuccess));
                         expect(draft()?.input).toBe(later ?? 'Submitted work');
                         await act(async () => initialInputArrived());
                     }
                     await vi.waitFor(() => expect(draft()?.launchUserAttemptId ?? null).toBeNull());
+                    if (dock === 'guest after Home') {
+                        await vi.waitFor(() => expect(navigation()).toHaveLength(1));
+                        await act(async () => await publishSpawn('succeeded'));
+                    }
                 }
                 if (dock === 'left composer' || dock === 'gave up') {
                     expect(navigation()).toEqual([]);
@@ -1445,12 +1542,19 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     expect(listNewSessionDraftProjections(scope).some(row => row.draftId === draftId)).toBe(Boolean(later));
                     expect(draft()?.managedMachineAcquisition ?? null).toBeNull();
                 }
-                expect(homeRequestIds).toEqual([requestId]);
-                expect(spawnRequests).toEqual([]);
-                expect(storage.getState().sessionPending['created-session']?.messages ?? []).toEqual([]);
+                expect(homeRequestIds).toEqual(existingComputer ? [] : [requestId]);
+                expect(spawnRequests).toHaveLength(existingComputer ? 1 : 0);
+                const firstTurn = storage.getState().sessionPending['created-session']?.messages ?? [];
+                if (existingComputer || publishesGuestOperation) {
+                    // The guest result may paint the accepted message until the Session transcript arrives.
+                    expect(firstTurn.map(message => message.localId)).toEqual(firstTurn.length ? [firstTurnLocalId] : []);
+                    const { hasManualNewSessionFirstTurnArrived } = await import('../navigation/presentCreatedNewSession');
+                    expect(await hasManualNewSessionFirstTurnArrived({ sessionId: 'created-session', authorScope: scope, requestId })).toBe(true);
+                } else expect(firstTurn).toEqual([]);
                 expect(getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 'created-session' })?.composer.text.value ?? '').toBe('');
             } finally {
                 await screen.unmount();
+                if (existingComputer) spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
                 newSessionBackgroundLaunches.resetForTests();
                 resetSessionDraftRepositoryForTests();
             }
