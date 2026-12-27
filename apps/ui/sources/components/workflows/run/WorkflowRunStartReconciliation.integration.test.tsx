@@ -10,6 +10,7 @@ import {
 import { ExternalActionHttpErrorSchema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
     WorkflowRunStartRequestV1Schema,
+    WorkflowRunStartResultV1Schema,
     WorkflowRunGetResultV1Schema,
     type WorkflowRunStartResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -27,6 +28,9 @@ import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
+import type { ManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createManagedMachineSelectionDraft, managedMachinePresetOrigin, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 installDisconnectedServerSocketBoundary();
 const { useNewSessionWorkflowStart } = await import('@/components/sessions/new/hooks/useNewSessionWorkflowStart');
@@ -64,7 +68,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false, inlineReplay = false) {
+async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false, inlineReplay = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
@@ -112,6 +116,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
     };
     const serverUrl = `https://start-${crypto.randomUUID()}.test`;
     const serverIdentityId = 'srv_workflow_reconciliation';
+    const managedHome = outcome === 'managed-computer' ? createManagedComputerHttpBoundary(serverIdentityId) : null;
     let dispatch: (input: unknown) => Promise<unknown> = async () => { throw new Error('start_fixture_not_ready'); };
     const external = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId,
         machineId: 'machine-a', actionId: 'workflow.run.start', tokenEpoch: 0,
@@ -123,6 +128,8 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const managedResponse = managedHome?.handle(path, init);
+            if (managedResponse) return managedResponse;
             if (currentOutcome === 'not-admitted' && path === '/v1/actions/workflow.run.start') {
                 return json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_not_admitted' }), 500);
             }
@@ -142,7 +149,9 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                     currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
             } });
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v2/account/settings') return json({ content: null, version: 0 });
+            if (path === '/v2/account/settings') return json(managedHome
+                ? { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 }
+                : { content: null, version: 0 });
             if (path === '/v1/account/encryption/currentness') return json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
                 recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
             if (path !== '/v3/automations/runs/workflow-storage') return json({}, 404);
@@ -196,6 +205,12 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         dispatches++;
         const actual = WorkflowRunStartRequestV1Schema.parse(request);
         dispatchedInput = actual;
+        if (currentOutcome === 'managed-computer') {
+            admissions++;
+            return WorkflowRunStartResultV1Schema.parse({ admission: 'created', run: createWorkflowRunSummaryFixture({
+                id: actual.runId, ownerAccountId: accountId, machineId: 'machine-a', state: 'queued', origin: { kind: 'direct' },
+            }) });
+        }
         if (inlineRound || inlineReplay) admittedRunId = actual.runId;
         if (currentOutcome === 'stop-after-issue' || currentOutcome === 'stop-unreachable') {
             startHeld.resolve(actual.runId);
@@ -264,8 +279,12 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         isResumeSupportChecking: false,
     } satisfies NewSessionSimplePanelProps;
     let workflowChip: ReturnType<typeof useNewSessionWorkflowStart>['chip'] | undefined;
+    let acquisition: ManagedMachineAcquisitionDraft | null = null;
     const NewSessionHost = () => {
-        const workflow = useNewSessionWorkflowStart({ panelProps, prompt: 'Keep this brief' });
+        const workflow = useNewSessionWorkflowStart({ panelProps: managedHome ? { ...panelProps, selectedMachineId: null,
+            managedMachineDraft: { selection: managedHome.draft, acquisition, onAcquisitionChange: next => { acquisition = next; },
+                select: () => {}, retryInstallation: () => {}, progress: { kind: 'idle' } },
+        } : panelProps, prompt: 'Keep this brief' });
         workflowChip = workflow.chip;
         return workflow.composer;
     };
@@ -279,6 +298,8 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         getNotice: (id: string) => readPresentationNotices().find(notice => notice.key === `workflow-run-cancel:${id}`),
         recoverHomeForNewStart: () => { currentOutcome = 'stop-after-issue'; },
         dispatchedInput: () => dispatchedInput,
+        managedHome,
+        acquisition: () => acquisition,
         remount: async () => { mount++; await screen.update(renderHost()); },
         recoverTransport: () => { currentOutcome = 'admitted'; },
         finishOriginal: async () => { releaseOriginal.resolve(); return original; },
@@ -293,6 +314,105 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
             await picker.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
         } };
 }
+
+function createManagedComputerHttpBoundary(homeId: string) {
+    const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Box', choices: {} };
+    const preset = { id: 'box', homeId, revision: 1, owner: { kind: 'account' as const, accountId }, contentEncryptionMode: 'plain' as const,
+        launch, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } };
+    const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Box', launch } };
+    const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, archiveEffect: 'keep',
+        selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision },
+        presetContentOverride: { content }, presetOrigin: { ...managedMachinePresetOrigin(preset), name: 'Box' } });
+    const rows = new Map<string, ManagedOpaquePresetMachineV1>();
+    const removals: string[] = [];
+    const reads: string[] = [];
+    return {
+        draft, rows, removals, reads,
+        change(requestId: string, patch: Partial<ManagedOpaquePresetMachineV1>) {
+            const row = rows.get(requestId);
+            if (!row) throw new Error('Missing admitted computer');
+            rows.set(requestId, { ...row, ...patch });
+            return row.id;
+        },
+        handle(path: string, init?: RequestInit) {
+            if (!path.startsWith('/v1/machines/managed/')) return;
+            const body = JSON.parse(String(init?.body));
+            const byId = (id: string) => [...rows.values()].find(machine => machine.id === id);
+            if (path === '/v1/machines/managed/controller/admit') {
+                const requestId = body.requestId as string;
+                let machine = rows.get(requestId);
+                const replayed = Boolean(machine);
+                if (!machine) {
+                    expect([...rows.values()].map(row => row.allocation)).toEqual(removals.map(() => 'confirmed-absent'));
+                    machine = { id: `computer-${rows.size + 1}`, homeId, custodianAccountId: accountId,
+                        preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'plain' },
+                        allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+                        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, homeCreation: { pending: true } };
+                    rows.set(requestId, machine);
+                }
+                return Response.json({ machine, presetContent: { content, recipients: [] }, replayed });
+            }
+            if (path === '/v1/machines/managed/actions/get') {
+                const machine = body.managedId ? byId(body.managedId) : rows.get(body.creationRequestId);
+                if (!machine) return Response.json({ code: 'managed_not_found' }, { status: 404 });
+                reads.push(machine.id);
+                return Response.json({ machine, presetContent: { content, recipientEnvelope: null } });
+            }
+            if (path === '/v1/machines/managed/actions/birth.get') return Response.json({ source: null });
+            if (path === '/v1/machines/managed/controller/admit-control') {
+                expect(body.action).toBe('machines.managed.delete');
+                const entry = [...rows.entries()].find(([, machine]) => machine.id === body.input.managedId);
+                if (!entry) throw new Error('Cannot remove a missing computer');
+                const [requestId, old] = entry;
+                removals.push(old.id);
+                const machine = { ...old, allocation: 'confirmed-absent' as const, creationState: 'canceled' as const,
+                    desired: 'delete' as const, homeCreation: {} };
+                rows.set(requestId, machine);
+                return Response.json({ machine, presetContent: { content, recipients: [] }, replayed: false });
+            }
+            throw new Error(`Unexpected managed computer route: ${path}`);
+        },
+    };
+}
+
+it('resumes a pending New Workflow computer after reload and replaces it on Retry only after removal', async () => {
+    const h = await harness('managed-computer', false, false, false, true);
+    const home = h.managedHome!;
+    const start = () => h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+    const select = async () => {
+        await h.selectNewSessionWorkflow();
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+    };
+    const change = async (requestId: string, patch: Partial<ManagedOpaquePresetMachineV1>) => {
+        const managedId = home.change(requestId, patch);
+        await act(async () => publishHomeAccountChange(h.account.serverId, undefined,
+            { source: 'socket', managedMachineChangedIds: [managedId] }));
+    };
+    await select();
+    await start();
+    await vi.waitFor(() => expect(home.reads).toContain('computer-1'));
+    const original = h.acquisition()!;
+    expect(original).toMatchObject({ managedId: 'computer-1' });
+    await h.remount();
+    await select();
+    const seenBeforeReload = home.reads.length;
+    await start();
+    await vi.waitFor(() => expect(home.reads.length).toBeGreaterThan(seenBeforeReload));
+    expect([...home.rows.keys()]).toEqual([original.requestId]);
+    expect(h.acquisition()).toEqual(original);
+    await change(original.requestId, { homeCreation: { errorCode: 'credential_unavailable' } });
+    const retry = 'pendingMessages.managedRun.retry';
+    await vi.waitFor(() => expect(h.screen.findByTestId(retry)).not.toBeNull());
+    await h.screen.pressByTestIdAsync(retry);
+    await vi.waitFor(() => expect(home.removals).toEqual(['computer-1']));
+    await vi.waitFor(() => expect(home.reads).toContain('computer-2'));
+    const replacement = h.acquisition()!;
+    expect(replacement).toMatchObject({ managedId: 'computer-2' });
+    expect([...home.rows.keys()]).toEqual([original.requestId, replacement.requestId]);
+    await change(replacement.requestId, { enrolledMachineId: 'machine-a', homeCreation: {} });
+    await vi.waitFor(() => expect(h.counts()).toMatchObject({ dispatches: 1, admissions: 1 }));
+    expect(h.dispatchedInput()).toMatchObject({ managedCreation: { managedId: 'computer-2' } });
+});
 
 it('opens the returned approval without treating it as a Run admission', async () => {
     const h = await harness('approval');

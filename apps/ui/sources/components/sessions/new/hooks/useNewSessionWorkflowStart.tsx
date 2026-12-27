@@ -30,7 +30,8 @@ import { managedMachineCreationIntent, type ManagedMachineAcquisitionDraft, type
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useStartsWithoutAccountKey } from '@/components/settings/machines/managed/cloudMachineDefaultAccess';
-import { managedCreationThrownFailure, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { managedCreationThrownFailure, runManagedMachineCreation, settleEarlierManagedCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } from '../modules/newManagedWorkflowCreation';
 import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import type { NewSessionManagedMachineDraftModel } from './newSessionScreenModelTypes';
@@ -229,10 +230,12 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             let attempt = managedAttempt.current;
             if (!attempt || attempt.workflow !== selection
                 || !sameStrictJsonValue(managedMachineCreationIntent(attempt.draft), managedMachineCreationIntent(draft))) {
-                attempt = { workflow: selection, draft, acquisition: managed.acquisition ?? { requestId: runId, selection: draft.selection } };
-                managedAttempt.current = attempt;
+                attempt = null;
             }
-            const activeAttempt = attempt;
+            const earlierAcquisition = attempt?.acquisition ?? managed.acquisition;
+            const activeAttempt: ManagedWorkflowAttempt = attempt ?? { workflow: selection, draft,
+                acquisition: earlierAcquisition ?? { requestId: runId, selection: draft.selection } };
+            managedAttempt.current = activeAttempt;
             const directory = props.selectedPath || '~';
             if (draft.presetOrigin?.homeCreates) {
                 const handed = (id: string) => ({ workflowRun: readWorkflowRunStartForNewComputer({ runId: id, ...content }), directory, ownComputer: true as const });
@@ -254,17 +257,37 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             };
             setManagedBusy(true);
             try {
+                const reviewDelete: Parameters<typeof runManagedMachineCreation>[0]['reviewDelete'] = (census, machine) =>
+                    confirmManagedMachineDeleteReview(draft, lifetime.scope, census, machine);
+                const creation = { draft, scope: lifetime.scope, signal: cancellation.signal, isCurrent,
+                    onProgress: progress, onApprovalPending: managedApproval.requestApproval, reviewDelete };
+                if (earlierAcquisition && !activeAttempt.accepted && !recovery) {
+                    const earlier = await settleEarlierManagedCreation(createFrontDoorActionExecute(), earlierAcquisition,
+                        { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
+                            expectedAccountId: lifetime.scope.accountId, signal: cancellation.signal });
+                    if (!isCurrent()) return;
+                    if (earlier.kind === 'leftover') {
+                        const removed = await runManagedMachineCreation({ ...creation,
+                            acquisition: { ...earlierAcquisition, managedId: earlier.managedId, operation: undefined },
+                            setupRecovery: 'delete', onAcquisitionChange: () => {} });
+                        if (!isCurrent() || removed.kind !== 'delete_requested') return;
+                    }
+                    if (!cancelled.signal.aborted && (earlier.kind === 'ended' || earlier.kind === 'leftover')) {
+                        activeAttempt.acquisition = { requestId: randomUUID(), selection: draft.selection };
+                    } else if (earlier.kind !== 'none') {
+                        activeAttempt.acquisition = { ...earlierAcquisition, managedId: earlier.managedId };
+                    }
+                }
                 // Persist paid-resource correlation before its explicit acquire can be admitted.
                 managed.onAcquisitionChange(activeAttempt.acquisition);
-                const result = await runNewManagedWorkflowCreation({ draft, acquisition: activeAttempt.acquisition,
-                    accepted: activeAttempt.accepted, agentStart: activeAttempt.run, scope: lifetime.scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
+                const result = await runNewManagedWorkflowCreation({ ...creation, acquisition: activeAttempt.acquisition,
+                    accepted: activeAttempt.accepted, agentStart: activeAttempt.run, cancelRequested: cancelled.signal,
                     readScopeDraft: () => latestProps.current.managedMachineDraft?.selection ?? null,
                     onAcquisitionChange: value => {
                         activeAttempt.acquisition = value;
                         if (isCurrent()) managed.onAcquisitionChange?.(value);
-                    }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
+                    },
                     ...recovery,
-                    reviewDelete: (census, machine) => confirmManagedMachineDeleteReview(draft, lifetime.scope, census, machine),
                     startRun: (machineId, managedCreation) => startRun({ machineId, directory }, managedCreation),
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });
