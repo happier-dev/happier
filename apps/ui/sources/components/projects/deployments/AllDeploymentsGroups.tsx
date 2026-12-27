@@ -17,6 +17,7 @@ export function AllDeploymentsGroups(
     hereMachine?: boolean;
     /** Services → Apps: the table's Columns choice. */
     columns?: DeploymentEnvironmentColumnsBinding;
+    demandColumnProjection?: boolean;
   }>,
 ) {
   return (
@@ -29,6 +30,7 @@ export function AllDeploymentsGroups(
       {...(props.openBackups ? { openBackups: true } : {})}
       {...(props.hereMachine ? { hereMachine: true } : {})}
       {...(props.columns ? { columns: props.columns } : {})}
+      demandColumnProjection={props.demandColumnProjection === true}
     />
   );
 }

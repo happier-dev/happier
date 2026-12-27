@@ -30,8 +30,6 @@ import { t } from '@/text';
 import { AllDeploymentsGroups } from './AllDeploymentsGroups';
 import { deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext, type DeploymentEnvironmentColumnsBinding } from './DeploymentEnvironmentRows';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
-import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
-import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppShellPluginUiDeclarationProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveDeploymentAccountLifetime, useServicesDeploymentInventory } from './useDeploymentProject';
@@ -240,12 +238,11 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const localizeColumn = useProjectedPluginLocalizedTextResolver();
   const appsMenuColumns = React.useMemo(() => collectionColumnsMenuColumns(
     { id: 'title', title: t('projects.deployments.services.columnEnvironment') }, deploymentEnvironmentColumns(false, columnProjection, localizeColumn)), [columnProjection, localizeColumn]);
-  const columnsMenu = view === 'apps' && !phone ? <>
-    {props.lifetime && props.presented !== false ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope} sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}
-    <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
+  const columnsMenu = view === 'apps' && !phone
+    ? <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
       fittedIds={columnsFit.fit === null ? null : columnsFit.fit.fittedIds ?? NO_FITTED_COLUMNS}
       emptyIds={columnsFit.fit?.emptyIds} testID="all-deployments.columns" />
-  </> : null;
+    : null;
   const header = (create: boolean) => {
     const headerProps: React.ComponentProps<typeof MainScreenHeader> = {
       testID: 'all-deployments.header',
@@ -384,7 +381,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
       ) : (
         <ServicesPageSheetAfterContext.Provider value={sheetAfter}>
           <AllDeploymentsGroups items={shownItems} serverId={serverId} lifetime={props.lifetime ?? null}
-            openBackups={filtering} columns={appsColumns} />
+            openBackups={filtering} columns={appsColumns} demandColumnProjection={props.presented !== false} />
         </ServicesPageSheetAfterContext.Provider>
       )}
       <ServicesPaging testID="all-deployments.paging" page={read} onNewer={read.previousPage} onOlder={nextAppsPage} />

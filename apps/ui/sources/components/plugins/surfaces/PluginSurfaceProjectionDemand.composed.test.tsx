@@ -11,6 +11,8 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { NewAppScreen } from '@/components/projects/starters/NewAppScreen';
 import { AllDeploymentsView, type AllDeploymentsRead } from '@/components/projects/deployments/AllDeploymentsScreen';
+import { ProjectDeploymentsView } from '@/components/projects/deployments/ProjectDeploymentsBody';
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -133,14 +135,21 @@ afterEach(async () => {
 
 const storeKindSections = ['familiesById.storeKinds'] as const;
 
-it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details', 'session-row-mark', 'discussion-home', 'discussion-people'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
+it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'services-phone', 'services-project', 'workflow-row-details', 'session-row-mark', 'discussion-home', 'discussion-people'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
     const accountId = 'presented-demand-account';
     const serverIdentityId = `srv_presented_demand_${surface}`;
     const starterSurface = surface === 'starter' || surface === 'starter-warm';
     const collectorPreparation = surface === 'collector-preparation';
     const registrySurface = starterSurface || collectorPreparation;
     const skillsSurface = surface === 'skills';
-    const servicesSurface = surface === 'services';
+    const servicesPhone = surface === 'services-phone';
+    const servicesProject = surface === 'services-project';
+    const coldServices = servicesPhone || servicesProject;
+    const servicesSurface = surface === 'services' || coldServices;
+    const serviceItems = [{
+        environment: createDeploymentEnvironmentHeaderV1({ id: 'busy', projectSourceId: 'shop' }),
+        title: 'Production', currentDeployment: null,
+    }];
     const workflowSurface = surface === 'workflow-row-details';
     const sessionsSurface = surface === 'session-row-mark';
     const discussionSurface = surface === 'discussion-home' || surface === 'discussion-people';
@@ -304,8 +313,8 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         expect(tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)).toBe(true);
     }
     let availabilityCursor = 1;
-    let serviceInstalled = false;
-    let serviceEnabled = false;
+    let serviceInstalled = coldServices;
+    let serviceEnabled = coldServices;
     const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://presented-${surface}.test`,
         serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface || sessionsSurface || discussionSurface }], route: async request => {
         if ((workflowSurface || discussionSurface) && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
@@ -357,7 +366,10 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         }
         return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method, headers: request.headers }) ?? undefined;
     } });
+    const dimensions = servicesPhone
+        ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : undefined;
     let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    let projectController: ReturnType<typeof createDeploymentReadControllerV1> | undefined;
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
@@ -367,6 +379,18 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         await sync.refreshPluginAccountAvailability();
         const sessionListCredentials = sessionsSurface ? await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl) : null;
         const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const servicesCredentials = coldServices ? await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl) : null;
+        if (servicesProject) {
+            const items = serviceItems.map(item => ({ ...item, environment: { ...item.environment, serverId } }));
+            const unavailable = async () => ({ ok: false, failure: { code: 'deployment_unavailable', retryable: false } }) as const;
+            projectController = createDeploymentReadControllerV1({
+                scope: { ...lifetime.scope, projectSourceId: 'shop' },
+                transport: {
+                    listEnvironments: async () => ({ ok: true, value: { items, nextCursor: null } }),
+                    readEnvironment: unavailable, listHistory: unavailable, readReceipt: unavailable,
+                },
+            });
+        }
         const installedDirectory = readPluginAccountAvailability(lifetime.scope).readInstalledPlugins();
         if (declaredDirectory) {
             expect(installedDirectory.kind).toBe('available');
@@ -379,8 +403,8 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             });
         }
         const target = { machineId: machine.id, serverId, accountLifetime: lifetime };
-        const partial = declaredDirectory ? null : await loadDaemonMergedProjectionCacheEntry({ ...target, sections: [] });
-        if (!declaredDirectory) expect(partial).toMatchObject({ kind: 'ready' });
+        const partial = declaredDirectory || coldServices ? null : await loadDaemonMergedProjectionCacheEntry({ ...target, sections: [] });
+        if (!declaredDirectory && !coldServices) expect(partial).toMatchObject({ kind: 'ready' });
         if (surface === 'starter-warm') {
             // A prior process admitted this Machine's whole UI; only its presentation snapshot (installed packages and
             // plugin UI, never registry sources) survives the reload. Starters must not wait on the rest of the catalogue.
@@ -404,10 +428,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         }
         const definition = { kind: 'installed', surface: { pluginId, localId: 'conversations' } } as const;
         const servicesRead: AllDeploymentsRead = {
-            snapshot: { status: 'ready', failure: null, value: { items: [{
-                environment: createDeploymentEnvironmentHeaderV1({ id: 'busy', projectSourceId: 'shop' }),
-                title: 'Production', currentDeployment: null,
-            }], nextCursor: null } },
+            snapshot: { status: 'ready', failure: null, value: { items: serviceItems, nextCursor: null } },
             refresh: async () => {}, hasNextPage: false, hasPreviousPage: false, nextPage: () => {}, previousPage: () => {},
         };
         function Presented({ visible }: Readonly<{ visible: boolean }>) {
@@ -415,6 +436,12 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             if (collectorPreparation) return <AppShellPluginUiProjectionProvider><ModalProvider>{null}</ModalProvider></AppShellPluginUiProjectionProvider>;
             if (starterSurface) return <AppShellPluginUiProjectionProvider>{visible ? <NewAppScreen onClose={() => {}} /> : null}</AppShellPluginUiProjectionProvider>;
             if (skillsSurface) return <AppShellPluginUiProjectionProvider>{visible ? <SkillsSettingsLayout /> : null}</AppShellPluginUiProjectionProvider>;
+            if (coldServices) return <InjectedAuthProvider credentials={servicesCredentials}><AppShellPluginUiProjectionProvider>
+                {visible && (projectController
+                    ? <ProjectDeploymentsView controller={projectController} accountId={accountId} serverId={serverId}
+                        sourceId="shop" lifetime={lifetime} demand={{ mounted: true, visible: true, focused: true }} />
+                    : <AllDeploymentsView read={servicesRead} serverId={serverId} lifetime={lifetime} presented />)}
+            </AppShellPluginUiProjectionProvider></InjectedAuthProvider>;
             if (servicesSurface) return <AppShellPluginUiProjectionProvider>{visible ? <AllDeploymentsView read={servicesRead}
                 serverId={serverId} lifetime={lifetime} presented /> : null}</AppShellPluginUiProjectionProvider>;
             if (workflowSurface) return <AppShellPluginUiProjectionProvider>
@@ -502,7 +529,18 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         if (servicesSurface) {
             const column = `all-deployments.columns.column:${pluginId}/requests`;
             const find = (testID: string) => tree!.tree.root.findAllByProps({ testID });
-            await waitForHomeGovernance(() => expect(find('all-deployments.row.busy').length).toBeGreaterThan(0));
+            const rowId = servicesProject ? 'project-deployments.project.environments.row.busy' : 'all-deployments.row.busy';
+            await waitForHomeGovernance(() => expect(find(rowId).length).toBeGreaterThan(0));
+            if (coldServices) {
+                expect(installedDirectory.kind === 'available' && installedDirectory.plugins.find(entry => entry.pluginId === pluginId))
+                    .toMatchObject({ installations: [{ contributorDeclaration: null }] });
+                expect(find('all-deployments.columns')).toHaveLength(0);
+                await waitForHomeGovernance(() => {
+                    const extensions = readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true })?.listExtensionsById;
+                    expect(Object.values(extensions ?? {})).toContainEqual(expect.objectContaining({ pluginId }));
+                });
+                return;
+            }
             await act(async () => { find('all-deployments.columns').find(node => typeof node.props.onPress === 'function')!.props.onPress(); });
             await waitForHomeGovernance(() => expect(find('all-deployments.columns.menu').length).toBeGreaterThan(0));
             expect(find(column)).toHaveLength(0);
@@ -719,6 +757,8 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     } finally {
         vi.useRealTimers();
         if (tree) await act(async () => tree.unmount());
+        dimensions?.mockRestore();
+        projectController?.retire();
         await home.dispose();
     }
 });

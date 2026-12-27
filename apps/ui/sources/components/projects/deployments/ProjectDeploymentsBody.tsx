@@ -757,7 +757,7 @@ const ProjectDeploymentsPage = React.memo(
             {/* Its Environments in the Services row anatomy (Environment, Last deploy, Runs on, State), each opening
                 its page; a pull request's Previews follow under their own label, as they do in the rail. */}
             <DeploymentEnvironmentRows items={projectEnvironments} serverId={props.serverId} lifetime={props.lifetime ?? null}
-              columns={SERVICES_APPS_COLUMNS_BINDING}
+              columns={SERVICES_APPS_COLUMNS_BINDING} demandColumnProjection={props.demand.visible}
               testID="project-deployments.project.environments" accessibilityLabel={t('projects.deployments.environments')} />
             {projectPreviews.length > 0 ? <>
               <ItemGroup testID="project-deployments.project.previews" title={t('projects.deployments.previewsTitle')}>{null}</ItemGroup>

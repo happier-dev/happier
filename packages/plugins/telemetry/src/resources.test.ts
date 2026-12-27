@@ -72,9 +72,10 @@ it('follows the issue count and last occurrence across own records and the admit
             accountScope: { serverId: 'home', accountId: 'reader' }, signal,
             services: { storage: { account: accountStorage }, actions: { async execute(action: unknown, input: { environmentId?: string; environmentIds?: readonly string[]; cursor?: string }) {
                 if (action === 'deployments.environments.list') return { ok: true, items: (input.environmentIds ?? []).map(id => ({
-                    id, serverId: 'home', telemetryMachineId: id === 'app' ? 'member-colocated-collector' : undefined,
+                    id, serverId: 'home', telemetryMachineId: id === 'empty' ? undefined : 'member-colocated-collector',
                 })), nextCursor: null };
                 expect(action).not.toBe('deployments.environments.get');
+                if (input.environmentId === 'offline') throw new PluginError({ code: 'telemetry_collector_unavailable' });
                 return collector(input.environmentId!, input.cursor);
             } } },
         };
@@ -87,7 +88,7 @@ it('follows the issue count and last occurrence across own records and the admit
             return { ok: true, result: await run(input, context) };
         }, context: {
             kind: 'surface', mountInstanceKey: 'services', launchInput: {
-                entity: 'service', serverId: 'home', environmentIds: ['app', 'empty'], includeTrend: false,
+                entity: 'service', serverId: 'home', environmentIds: ['app', 'empty', 'offline'], includeTrend: false,
             },
         } });
         const notify = vi.fn();
@@ -100,8 +101,10 @@ it('follows the issue count and last occurrence across own records and the admit
             source: { pluginId: 'happier.telemetry', localId: 'exceptions' },
             kindId: 'exception', collisionScope: 'environment:app', entryId: 'member',
         });
-        expect(snapshot.items[1]).toEqual({ environmentId: 'empty', value: null, facts: { 'last-issue-seen': { value: null } } });
-        const index = { index: 'by-environment', prefixes: [['app'], ['empty']], order: 'asc' };
+        expect(snapshot.items[1]).toEqual({ environmentId: 'empty', value: null,
+            facts: { 'open-issues': { value: 0 }, 'last-issue-seen': { value: null } } });
+        expect(snapshot.items[2]).toEqual({ environmentId: 'offline', value: null, facts: { 'last-issue-seen': { value: null } } });
+        const index = { index: 'by-environment', prefixes: [['app'], ['empty'], ['offline']], order: 'asc' };
         expect(own.mock.calls.map(([query]) => query)).toEqual([index, { ...index, cursor: 'own-next' }]);
         expect(shared).not.toHaveBeenCalled();
         expect(collector.mock.calls).toEqual([['app', undefined], ['app', 'collector-next']]);

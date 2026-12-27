@@ -189,9 +189,9 @@ it.each([true, false])('keeps built-in column choices across width and text size
   })], true);
   const items: EnvironmentItem[] = [{
     environment: createDeploymentEnvironmentHeaderV1({ id: 'plain-app', serverId: 'services' }),
-    runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ environmentId: 'plain-app', activeDeploymentId: undefined }),
+    runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ environmentId: 'plain-app', activeDeploymentId: 'previous-deploy' }),
     title: 'Plain App',
-    currentDeployment: createDeploymentReceiptHeaderV1({ state: 'succeeded' }),
+    currentDeployment: createDeploymentReceiptHeaderV1({ state: 'failed', operation: 'deploy' }),
   }];
   const placeColumns = () => storage.setState({ settings: settingsParse({ collectionColumnPreferencesV1: {
     [SERVICES_APPS_COLLECTION_ID]: { orderedIds: [], placements: {
@@ -212,6 +212,8 @@ it.each([true, false])('keeps built-in column choices across width and text size
   const byline = () => screen.findByTestId(`${base}.byline`);
   await resize(1440);
   expect(lastDeploy()).not.toBeNull();
+  const cause = screen.getTextContent().match(/Couldn.t deploy/u)?.[0];
+  expect(cause).toBeTruthy();
   expect(screen.getTextContent()).toContain(machineName);
   await act(async () => placeColumns());
   const preference = storage.getState().settings.collectionColumnPreferencesV1;
@@ -227,6 +229,10 @@ it.each([true, false])('keeps built-in column choices across width and text size
   expect(screen.getTextContent()).not.toContain(machineName);
   await resize(1440);
   expect(lastDeploy() !== null).toBe(!hideAll);
+  expect(state()).toBeNull();
+  expect(screen.getTextContent()).toContain(cause);
+  await resize(390);
+  expect(screen.getTextContent()).toContain(cause);
   expect(state()).toBeNull();
   expect(storage.getState().settings.collectionColumnPreferencesV1).toEqual(preference);
 });

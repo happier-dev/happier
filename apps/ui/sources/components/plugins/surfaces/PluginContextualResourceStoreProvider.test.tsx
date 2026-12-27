@@ -191,6 +191,55 @@ it.each([
     } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
 });
 
+it('renders compact Services counts with exact readouts and omits the zero issue byline', async () => {
+    const { ServiceColumnCell, ServiceBylineFact } = await import('@/components/projects/deployments/ServiceColumnCell');
+    const { Tooltip } = await import('@/components/ui/overlays/Tooltip');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const count = 1_234_567;
+    const harness = await createPortableAccountResourceHarness({
+        read({ context }) {
+            if (context.kind !== 'surface') throw new Error('Expected Services surface');
+            const { environmentIds } = PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput);
+            return JSON.stringify({ items: environmentIds.map(environmentId => ({
+                environmentId, value: count, trend: [{ at: 100, value: 100 }, { at: 200, value: 200 }],
+                facts: { issues: { value: environmentId === 'complete' ? 0 : null } },
+            })) });
+        },
+        observe() { return { dispose() {} }; },
+    }, {}, 'surface');
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, resourcesById: harness.input.resourcesById,
+        installedPackagesById: { [harness.pluginId]: widgetInstalledPackage(harness.pluginId, 'Service facts') } };
+    const fieldFor = (id: string, unit: string, title: string) => {
+        const admitted = admitPluginListFilterFieldV1({ pluginId: harness.pluginId, factKeys: new Set(), field: {
+            id, title, source: { resource: 'status', ...(id === 'issues' ? { fact: id } : {}) },
+            value: { kind: 'number', unit },
+        } });
+        if (admitted.kind !== 'admitted') throw new Error('Expected public number field');
+        return { key: admitted.field.id, title, field: admitted.field, source: 'Service facts', description: title,
+            pluginId: harness.pluginId, minWidth: 112, priority: 20, listColumn: true as const };
+    };
+    const requests = fieldFor('requests', '{request}', 'Requests');
+    const issues = fieldFor('issues', '{issue}', 'Open issues');
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    const screen = await renderScreen(<ServiceColumnResources projection={projection} lifetime={harness.account.lifetime}>
+        <ServiceColumnCell column={requests} environmentId="complete" collectorMachineId={null} />
+        <ServiceColumnCell column={issues} environmentId="complete" collectorMachineId={null} />
+        <ServiceColumnCell column={issues} environmentId="incomplete" collectorMachineId={null} />
+        <ServiceBylineFact fact={issues} environmentId="complete" collectorMachineId={null} testID="zero-issues-byline" />
+    </ServiceColumnResources>);
+    try {
+        const readout = (label: string) => screen.findAllByType(Tooltip).find(node => node.props.label.startsWith(label));
+        await vi.waitFor(() => expect(readout('Requests 1,234,567')).toBeDefined());
+        expect.soft(screen.getTextContent()).toContain('1.2M');
+        expect.soft(screen.getTextContent()).not.toContain('1,234,567');
+        expect.soft(screen.findAllByType(StackedSeriesChart)).toHaveLength(1);
+        await vi.waitFor(() => expect(readout('Open issues 0')).toBeDefined());
+        expect.soft(readout('Open issues Unavailable')).toBeDefined();
+        expect.soft(screen.getTextContent()).toContain('—');
+        expect.soft(screen.findHostByTestId('zero-issues-byline')).toBeNull();
+    } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
+});
+
 it('collects only mounted Services fields into one Resource batch and releases hidden fields', async () => {
     let reads = 0;
     let observers = 0;

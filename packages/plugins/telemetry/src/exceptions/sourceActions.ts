@@ -1,5 +1,5 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
@@ -46,6 +46,7 @@ const environmentFactsInput = defineProtocolObject({
 export const environmentFactsResult = defineProtocolArray(defineProtocolObject({
   environmentId: defineProtocolString({ minLength: 1 }),
   openCount: defineProtocolNumber({ integer: true, minimum: 0 }),
+  complete: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
   latest: defineProtocolObject({
     seenAtMs: defineProtocolNumber({ integer: true, minimum: 0 }),
     entryRoute: defineProtocolString({ minLength: 1 }),
@@ -58,7 +59,9 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
   if (!ids.length) return [];
   const state = (known?: ReadonlySet<string>) => ({ ids: new Set(known), openCount: 0,
     latest: undefined as { seenAtMs: number; entryRoute: string } | undefined });
-  const facts = new Map(ids.map(id => [id, { ...state(), collectorRead: false }]));
+  const facts = new Map<string, ReturnType<typeof state> & { collector: 'unknown' | 'absent' | 'read' }>(
+    ids.map(id => [id, { ...state(), collector: 'unknown' }]),
+  );
   function include(summary: ReturnType<typeof state>, row: Readonly<{ id: string; status: string; lastSeenAtMs: number }>,
     ref: ReturnType<typeof exceptionLocalRefV1>) {
     if (summary.ids.has(row.id)) return;
@@ -96,7 +99,10 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
         }, { signal });
         if (!('ok' in listed) || !listed.ok) break;
         for (const environment of listed.items) {
-          if (environment.telemetryMachineId && facts.has(environment.id) && !collectorEnvironments.has(environment.id)) {
+          const summary = facts.get(environment.id);
+          if (!summary) continue;
+          if (!environment.telemetryMachineId) summary.collector = 'absent';
+          else if (!collectorEnvironments.has(environment.id)) {
             collectorEnvironments.set(environment.id, {
               serverId: environment.serverId,
               collector: environment.telemetryMachineId,
@@ -125,7 +131,7 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
           });
           issueCursor = page.nextCursor;
           if (!issueCursor) {
-            summary.collectorRead = true;
+            summary.collector = 'read';
             summary.openCount += remote.openCount;
             if (remote.latest && (!summary.latest || remote.latest.seenAtMs > summary.latest.seenAtMs)) summary.latest = remote.latest;
           }
@@ -136,9 +142,11 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
       }
     }));
   }
-  return [...facts].filter(([, summary]) => personalRead || summary.collectorRead)
-    .map(([environmentId, { openCount, latest }]) => ({ environmentId, openCount,
-      ...(latest === undefined ? {} : { latest }) }));
+  return [...facts].filter(([, summary]) => personalRead || summary.collector === 'read')
+    .map(([environmentId, { openCount, latest, collector }]) => ({
+      environmentId, openCount, complete: personalRead && collector !== 'unknown',
+      ...(latest === undefined ? {} : { latest }),
+    }));
 }
 
 export const TELEMETRY_EXCEPTION_SOURCE_ACTIONS = {

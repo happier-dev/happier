@@ -35,10 +35,10 @@ const issueResource: PluginDynamicResourceRuntime = {
                 ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }),
                 ...(details.success ? { details: details.data } : {}) });
         }
-        return JSON.stringify({ items: environmentFactsResult.parse(result.result).map(({ environmentId, openCount, latest }) => ({
+        return JSON.stringify({ items: environmentFactsResult.parse(result.result).map(({ environmentId, openCount, complete, latest }) => ({
             environmentId, value: null, facts: {
-                // No retained count is shown when there are zero open issues.
-                ...(openCount > 0 ? { [TELEMETRY_OPEN_ISSUES_FIELD.id]: { value: openCount } } : {}),
+                // A zero requires a complete read. A partial read can still report known open issues.
+                ...(openCount > 0 || complete ? { [TELEMETRY_OPEN_ISSUES_FIELD.id]: { value: openCount } } : {}),
                 [TELEMETRY_LAST_ISSUE_SEEN_FACT_ID]: { value: latest?.seenAtMs ?? null },
                 ...(latest ? { [TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID]: { value: latest.entryRoute } } : {}),
             },

@@ -170,7 +170,7 @@ async function replay(resources) {
             await expect(choice(field)).toHaveAttribute('aria-checked', 'false');
             await visible(menus).click();
             await expect(cell(field)).toHaveCount(0);
-            await expect(byline(field)).toHaveText(bylineValue);
+            await expect(byline(field)).toHaveCount(0);
             await menu();
             await choice(field).click();
             await expect(choice(field)).toHaveAttribute('aria-checked', 'true');

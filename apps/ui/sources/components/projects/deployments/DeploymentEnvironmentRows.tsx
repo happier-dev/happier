@@ -44,6 +44,8 @@ import { DeploymentEnvironmentMark, DeploymentEnvironmentStateMark } from './row
 
 import { deploymentEnvironmentFields, type DeploymentEnvironmentColumn } from './deploymentEnvironmentColumns';
 import { useAppShellPluginUiDeclarationSources, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { renderServiceColumnRowPresentation, ServiceColumnResources } from './ServiceColumnResources';
 import { ServiceBylineFact, ServiceColumnCell } from './ServiceColumnCell';
 export { deploymentEnvironmentColumns } from './deploymentEnvironmentColumns';
@@ -97,6 +99,8 @@ type DeploymentEnvironmentRowsProps = Readonly<{
   hereMachine?: boolean;
   /** Explicitly opt in to the Services Apps columns. Machine rows leave this unset. */
   columns?: DeploymentEnvironmentColumnsBinding;
+  /** The page's primary collection acquires declarations on behalf of its sibling lists. */
+  demandColumnProjection?: boolean;
 }>;
 
 /**
@@ -117,7 +121,11 @@ function DeploymentEnvironmentRowsWithColumns(props: DeploymentEnvironmentRowsPr
     [hereMachine, projection, localize]);
   const lifetime = areServerAccountScopesEqual(props.lifetime?.scope, accountLifetime?.scope) ? accountLifetime : null;
   const body = <DeploymentEnvironmentRowsBody {...props} contributed={contributed} />;
-  return lifetime ? <ServiceColumnResources projection={projection} lifetime={lifetime}>{body}</ServiceColumnResources> : body;
+  return <>
+    {props.lifetime && props.demandColumnProjection ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope}
+      sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}
+    {lifetime ? <ServiceColumnResources projection={projection} lifetime={lifetime}>{body}</ServiceColumnResources> : body}
+  </>;
 }
 
 /** Formats a running step's elapsed time as `m:ss` (lab f-a1 "Build · 0:52"). */
@@ -286,12 +294,12 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       const deploying = row.steps?.some(step => step.state === 'running') === true;
       const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
       const author = deploying && row.author === t('projects.deployments.byYou') ? `started ${row.author}` : row.author;
-      const showState = !layout?.hiddenColumnKeys?.has('state');
-      const cause = !columns && showState ? row.state?.causeTitle ?? null : null;
+      const separateCause = !columns || layout?.hiddenColumnKeys?.has('state');
+      const cause = separateCause ? row.state?.causeTitle ?? null : null;
       const lineRow = caption === row.stepCaption ? row : { ...row, stepCaption: caption };
       const lastDeploy = foldsColumn('lastDeploy');
       const line = deploymentEnvironmentRowLine(lineRow, author, {
-        cause: showState && cause === null,
+        cause: !separateCause,
         runsOn: !hereMachine && foldsColumn('runsOn'),
         lastDeploy,
       });
