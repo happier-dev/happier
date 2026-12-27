@@ -817,17 +817,19 @@ function buildRemoteControlCommand(params: Readonly<{ backend: ServiceBackend; s
     return `${sudoSetup}${'${SUDO_PREFIX}'}systemctl ${params.action} ${quoteRemoteShellArg(svc)}`;
   }
   if (params.backend === 'launchd-user' || params.backend === 'launchd-system') {
-    const sudoSetup = params.backend === 'launchd-system'
+    const system = params.backend === 'launchd-system';
+    const sudoSetup = system
       ? "SUDO_PREFIX=''; if [ \"$(id -u)\" -ne 0 ]; then SUDO_PREFIX=\"sudo -n \"; fi; "
       : '';
-    const privilegedPrefix = params.backend === 'launchd-system' ? '${SUDO_PREFIX}' : '';
+    const privilegedPrefix = system ? '${SUDO_PREFIX}' : '';
+    const plistPath = quoteRemoteShellArg(resolveLaunchdPlistPath(params.serviceName, system));
     if (params.action === 'stop') {
-      return `${sudoSetup}${privilegedPrefix}launchctl unload -w ${quoteRemoteShellArg(resolveLaunchdPlistPath(params.serviceName, params.backend === 'launchd-system'))}`;
+      return `${sudoSetup}${privilegedPrefix}launchctl unload -w ${plistPath}`;
     }
-    const plistPath = resolveLaunchdPlistPath(params.serviceName, params.backend === 'launchd-system');
-    const launchdDomain = params.backend === 'launchd-system' ? 'system' : 'gui/$(id -u)';
-    const serviceDomain = `${launchdDomain}/${params.serviceName}`;
-    return `${sudoSetup}${privilegedPrefix}launchctl bootout -w ${quoteRemoteShellArg(plistPath)} 2>/dev/null || true; ${privilegedPrefix}launchctl bootstrap ${launchdDomain} ${quoteRemoteShellArg(plistPath)}; ${privilegedPrefix}launchctl enable ${quoteRemoteShellArg(serviceDomain)}; ${privilegedPrefix}launchctl kickstart -k ${quoteRemoteShellArg(serviceDomain)}`;
+    const domainSetup = system ? '' : 'launchd_domain="gui/$(id -u)"; ';
+    const launchdDomain = system ? 'system' : '"$launchd_domain"';
+    const serviceTarget = system ? quoteRemoteShellArg(`system/${params.serviceName}`) : `${launchdDomain}/${quoteRemoteShellArg(params.serviceName)}`;
+    return `${sudoSetup}${domainSetup}${privilegedPrefix}launchctl bootout -w ${plistPath} 2>/dev/null || true; ${privilegedPrefix}launchctl bootstrap ${launchdDomain} ${plistPath}; ${privilegedPrefix}launchctl enable ${serviceTarget}; ${privilegedPrefix}launchctl kickstart -k ${serviceTarget}`;
   }
   throw new Error(`Unsupported remote backend: ${params.backend}`);
 }

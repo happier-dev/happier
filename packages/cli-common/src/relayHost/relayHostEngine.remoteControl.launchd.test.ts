@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 
 describe('RelayHostEngine (remote launchd control)', () => {
@@ -70,19 +71,20 @@ describe('RelayHostEngine (remote launchd control)', () => {
     expect(command).not.toContain('launchctl');
   });
 
-  it('uses the remote uid when restarting a user launchd relay over ssh', async () => {
-    const remoteCommands: string[] = [];
+  it.skipIf(process.platform === 'win32').each(['start', 'restart'] as const)('uses the remote uid to %s a user launchd relay over ssh', async (action) => {
+    let launchctlArguments: string[] = [];
     const { createRelayHostEngine } = await import('./relayHostEngine.js');
 
     const engine = createRelayHostEngine({
       resolveRemoteReleaseTarget: async () => ({ os: 'darwin', arch: 'arm64' }),
       runRemoteText: async ({ remoteCommand }) => {
-        remoteCommands.push(remoteCommand);
-        if (remoteCommand.includes('server.env')) {
-          return { status: 0, stdout: 'PORT=3005\nHAPPIER_SERVER_HOST=127.0.0.1\n', stderr: '' };
-        }
-        if (remoteCommand.includes('if [ -f ')) {
-          return { status: 0, stdout: 'yes\n', stderr: '' };
+        if (remoteCommand.includes('launchctl kickstart')) {
+          const output = execFileSync('/bin/sh', ['-c', `
+            id() { [ "$#" -eq 1 ] && [ "$1" = '-u' ] && printf '501\\n'; }
+            launchctl() { printf '<%s>' "$@"; printf '\\n'; }
+            ${remoteCommand}
+          `], { encoding: 'utf8', env: { HOME: '/Users/remote', PATH: '' } });
+          launchctlArguments = output.trimEnd().split('\n');
         }
         return { status: 0, stdout: '', stderr: '' };
       },
@@ -103,11 +105,14 @@ describe('RelayHostEngine (remote launchd control)', () => {
       },
       mode: 'user',
       channel: 'preview',
-      action: 'restart',
+      action,
     })).resolves.toBeUndefined();
 
-    expect(remoteCommands[0]).toContain('launchctl kickstart -k');
-    expect(remoteCommands[0]).toContain('gui/$(id -u)/happier-server-preview');
-    expect(remoteCommands[0]).not.toContain(`gui/${typeof process.getuid === 'function' ? process.getuid() : 0}/happier-server-preview`);
+    expect(launchctlArguments).toEqual([
+      '<bootout><-w></Users/remote/Library/LaunchAgents/happier-server-preview.plist>',
+      '<bootstrap><gui/501></Users/remote/Library/LaunchAgents/happier-server-preview.plist>',
+      '<enable><gui/501/happier-server-preview>',
+      '<kickstart><-k><gui/501/happier-server-preview>',
+    ]);
   });
 });
