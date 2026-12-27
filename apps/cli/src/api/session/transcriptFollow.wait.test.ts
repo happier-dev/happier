@@ -37,9 +37,10 @@ describe('Home-backed transcript Action waits', () => {
     if (!address || typeof address === 'string') throw new Error('Missing fixture address');
     const endpoint = `http://127.0.0.1:${address.port}`;
     const registry = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 20 });
+    const connectionChanges: boolean[] = [];
     let controller = new AbortController();
     const store = createServerBackedSessionTranscriptStore({ token: 'terminal-test', sessionId: 'session-1', mode: 'plain', ctx: null,
-      settledHistoryFollow: createSettledTranscriptHistoryFollow() });
+      settledHistoryFollow: createSettledTranscriptHistoryFollow(connected => connectionChanges.push(connected)) });
     const follow = (cursor: string) => runWithServerHttpBaseUrl(endpoint, () => followSessionTranscript({
       store,
       registry, sessionId: 'session-1', signal: controller.signal,
@@ -100,6 +101,17 @@ describe('Home-backed transcript Action waits', () => {
       await expect.poll(() => reads).toBe(7);
       await expect(access).rejects.toMatchObject({ response: { status: 404 } });
       expect(registry.activeCount()).toBe(0);
+
+      // The waiter gets a transport transition even though no history read failed.
+      canRead = true;
+      const reconnect = follow('2');
+      void reconnect.catch(() => undefined);
+      await expect.poll(() => reads).toBe(8);
+      const [socket] = Array.from(io.sockets.sockets.values());
+      socket!.conn.close();
+      await expect.poll(() => connectionChanges).toEqual([false, true]);
+      await expect(reconnect).resolves.toMatchObject({ ok: true, items: [], changes: [{ kind: 'reset' }] });
+      expect(reads).toBe(9);
     } finally {
       controller.abort();
       await registry.dispose();

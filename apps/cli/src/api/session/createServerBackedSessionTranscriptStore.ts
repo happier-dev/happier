@@ -44,11 +44,12 @@ type ObserveChanges = NonNullable<FileBackedTranscriptSessionStore['observeChang
 // cursor advances through stored rows, while unfinished rows remain eligible
 // for an exact read on a revision or a recorded end. A lost connection alone
 // cannot settle them: the same turn can still resume on its computer.
-export function createSettledTranscriptHistoryFollow() {
+export function createSettledTranscriptHistoryFollow(onHomeConnectionChange?: (connected: boolean) => void) {
     const pending = new Set<string>();
     const revised = new Set<string>();
     let refreshPending = false;
     return {
+        onHomeConnectionChange,
         onChange(change: TranscriptFollowChangeV1): void {
             if (change.kind === 'revision') revised.add(change.messageId);
             if (change.kind === 'reset' || change.kind === 'session') refreshPending = true;
@@ -359,10 +360,16 @@ export function createServerBackedSessionTranscriptStore(
                     }
                 },
                 onConnected: () => {
-                    if (connected) changed({ kind: 'reset' });
+                    if (connected) {
+                        params.settledHistoryFollow?.onHomeConnectionChange?.(true);
+                        changed({ kind: 'reset' });
+                    }
                     else params.settledHistoryFollow?.onChange({ kind: 'reset' });
                     connected = true;
                     resolveReady();
+                },
+                onDisconnected: () => {
+                    if (connected) params.settledHistoryFollow?.onHomeConnectionChange?.(false);
                 },
                 onError: (error) => { rejectReady(error); onError(error); },
             });

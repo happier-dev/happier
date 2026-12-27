@@ -138,6 +138,23 @@ function isHistoryHomeUnreachable(result: Extract<NormalizedCliActionExecuteResu
     ));
 }
 
+function createHistoryHomeConnectionNotice(signal?: AbortSignal) {
+  let connected = true;
+  let canRead = true;
+  let waiting = false;
+  const update = () => {
+    const nowWaiting = !connected || !canRead;
+    if (waiting === nowWaiting || signal?.aborted) return;
+    waiting = nowWaiting;
+    console.error(waiting ? 'Waiting for Home to reconnect…' : 'Home is back. Following session history.');
+  };
+  return {
+    onConnectionChange(value: boolean) { connected = value; update(); },
+    onReadChange(value: boolean) { canRead = value; update(); },
+    isWaiting: () => waiting,
+  };
+}
+
 async function followSessionHistory(params: Readonly<{
   sessionId: string;
   format: 'compact' | 'raw';
@@ -150,12 +167,12 @@ async function followSessionHistory(params: Readonly<{
   releaseExecutor: SessionActionExecutor;
   initialCursor: string;
   stopWhenInactive: boolean;
+  homeNotice: ReturnType<typeof createHistoryHomeConnectionNotice>;
 }>): Promise<Readonly<{ stopped: 'inactive' | 'aborted' }>> {
   const leaseId = randomUUID();
   const { followTranscriptSourceWithFiniteActions } = await import(
     '@happier-dev/agents/runtime/facets/transcriptSource'
   );
-  let waitingForHome = false;
   let canRelease = true;
   const actionContext = { surface: 'cli', defaultSessionId: null } as const;
   const retrySignal = params.signal ?? new AbortController().signal;
@@ -172,10 +189,7 @@ async function followSessionHistory(params: Readonly<{
         );
         retrySignal.throwIfAborted();
         if (result.ok) {
-          if (waitingForHome && !params.signal?.aborted) {
-            waitingForHome = false;
-            console.error('Home is back. Following session history.');
-          }
+          params.homeNotice.onReadChange(true);
           return result;
         }
         const rateLimited = result.errorCode === 'rate_limited' || result.failureCause?.httpStatus === 429;
@@ -191,10 +205,7 @@ async function followSessionHistory(params: Readonly<{
           }
           throwNormalizedActionError(result);
         }
-        if (!waitingForHome) {
-          waitingForHome = true;
-          console.error('Waiting for Home to reconnect…');
-        }
+        params.homeNotice.onReadChange(false);
         const retryAfterMs = readRecord(result.details)?.retryAfterMs;
         throw Object.assign(new Error('Home is temporarily unavailable.'), {
           status: rateLimited ? 429 : 503,
@@ -218,7 +229,7 @@ async function followSessionHistory(params: Readonly<{
     },
     release: async ({ leaseId: activeLeaseId }) => {
       // When interrupted during an outage, let the existing follow lease expire.
-      if (!canRelease || (waitingForHome && params.signal?.aborted)) return;
+      if (!canRelease || (params.homeNotice.isWaiting() && params.signal?.aborted)) return;
       try {
         const normalized = normalizeActionExecuteResult(await params.releaseExecutor.execute(
           'transcript.unfollow',
@@ -322,8 +333,9 @@ export async function cmdSessionHistory(
     process.exit(1);
   }
 
+  const homeNotice = createHistoryHomeConnectionNotice(deps.signal);
   const settledHistoryFollow = follow && deps.initialFollowCursor === undefined && machineId === null
-    ? (await import('@/api/session/createServerBackedSessionTranscriptStore')).createSettledTranscriptHistoryFollow()
+    ? (await import('@/api/session/createServerBackedSessionTranscriptStore')).createSettledTranscriptHistoryFollow(homeNotice.onConnectionChange)
     : undefined;
   const transcriptFollowLeaseRegistry = settledHistoryFollow
     ? await import('@/api/session/followSessionTranscript').then(({ createSessionTranscriptFollowLeaseRegistry,
@@ -348,6 +360,7 @@ export async function cmdSessionHistory(
       jsonl,
       initialCursor: deps.initialFollowCursor ?? 'tail',
       stopWhenInactive: deps.initialFollowCursor !== undefined,
+      homeNotice,
       ...(deps.signal ? { signal: deps.signal } : {}),
       executor,
       releaseExecutor: actionExecutor,
