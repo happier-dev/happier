@@ -135,7 +135,7 @@ function buildGenericInstallableUi(
     projected: InstallableProjectionEntry,
 ): Omit<InstallableRegistryEntry, 'key' | 'kind' | 'canInstall' | 'experimental' | 'capabilityId' | 'defaultPolicy'> {
     const capabilityId = projected.capabilityId as Extract<CapabilityId, `dep.${string}`>;
-    const isPinnedFirstPartyRuntime = projected.sourceKind === 'first_party_runtime';
+    const inventoryOnly = projected.sourceKind === 'first_party_runtime' || projected.sourceKind === 'manual_only';
     return {
         enabledWhen: () => true,
         title: projected.display.name,
@@ -159,7 +159,7 @@ function buildGenericInstallableUi(
         },
         getStatus: (results) => getInstallableDepData(capabilityId, results),
         getDetectResult: (results) => getInstallableDetectResult(capabilityId, results),
-        shouldPrefetchLatestVersion: isPinnedFirstPartyRuntime
+        shouldPrefetchLatestVersion: inventoryOnly
             ? () => false
             : ({ requireExistingResult, result, data }) =>
                 shouldPrefetchInstallableLatestVersion({
@@ -167,7 +167,7 @@ function buildGenericInstallableUi(
                     result,
                     data: data ?? null,
                 }),
-        buildLatestVersionDetectRequest: isPinnedFirstPartyRuntime
+        buildLatestVersionDetectRequest: inventoryOnly
             ? () => ({ requests: [{ id: capabilityId }] })
             : () => buildLatestVersionDetectRequest(capabilityId),
     };
