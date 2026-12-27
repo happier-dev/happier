@@ -35,12 +35,35 @@ vi.mock('node:child_process', async importOriginal => ({
 vi.mock('@happier-dev/cli-common/ssh', async importOriginal => ({
   ...await importOriginal<typeof import('@happier-dev/cli-common/ssh')>(),
   runOpenSshRemoteCommand: remoteCommand,
+  runOpenSshCommand: async ({ command, args }: { command: string; args: readonly string[] }) => {
+    expect(command).toBe('ssh');
+    expect(args).toContain('-G');
+    const target = args.at(-1)?.split('@').at(-1);
+    const host = target === 'home-alias' ? 'home.example.test' : target;
+    return { status: 0, stdout: `hostname ${host}\nport 22\n`, stderr: '' };
+  },
 }));
 
 import { runRelayAccessSubcommand } from './relay/access';
 import { runRelayHostSubcommand } from './relay/host';
 
 beforeEach(() => vi.clearAllMocks());
+
+it('reuses saved relay access trust for a hostname from default SSH configuration', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-relay-alias-trust-'));
+  const path = join(root, 'known_hosts');
+  const saved = 'home.example.test ssh-ed25519 AAAATEST\n';
+  await writeFile(path, saved);
+  promptInput.mockRejectedValue(new Error('Unexpected SSH trust prompt'));
+  try {
+    await expect(runRelayAccessSubcommand([
+      'status', '--ssh', 'dev@home-alias', '--ssh-auth', 'agent', '--known-hosts-path', path,
+    ])).rejects.toThrow('Stopped at the SSH execution boundary');
+    expect(await readFile(path, 'utf8')).toBe(saved);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it.each([
   ['access', runRelayAccessSubcommand],

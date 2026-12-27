@@ -40,6 +40,7 @@ import { createLivePersonalHomeOperations } from '../relayRuntime/liveRelayRunti
 import { getRestoreOutcomeFailure } from '../relayRuntime/personalHomeRestoreOutcome';
 
 import { buildRemoteBootstrapCommand } from './remoteBootstrapCommandBuilder';
+import { resolveSshEndpoint } from './resolveSshEndpoint';
 import { sshCommandError, sshCommandFailure } from './sshCommandFailure';
 import {
   parseJsonLinesBestEffort,
@@ -83,26 +84,6 @@ function resolveKnownHostsPath(
 
 function readKnownHostsText(knownHostsPath: string | undefined): string {
   return readKnownHostsTextSyncWithFs(knownHostsPath, { readFileSync });
-}
-
-function parseSshTarget(target: string): Readonly<{ host: string; port?: number }> {
-  const raw = String(target ?? '').trim();
-  const withoutUser = raw.includes('@') ? raw.slice(raw.lastIndexOf('@') + 1) : raw;
-  const bracketMatch = /^\[(.+)\](?::(\d+))?$/u.exec(withoutUser);
-  if (bracketMatch) {
-    return {
-      host: bracketMatch[1],
-      ...(bracketMatch[2] ? { port: Number(bracketMatch[2]) } : {}),
-    };
-  }
-  const colonParts = withoutUser.split(':');
-  if (colonParts.length === 2 && /^\d+$/u.test(colonParts[1] ?? '')) {
-    return {
-      host: colonParts[0] ?? withoutUser,
-      port: Number(colonParts[1]),
-    };
-  }
-  return { host: withoutUser };
 }
 
 function formatKnownHostsHostToken(params: Readonly<{ host: string; port?: number }>): string {
@@ -192,66 +173,6 @@ async function resolveLegacyApprovalSelection(
       preferredTransport: 'https',
       authority: 'current_connection',
     },
-  };
-}
-
-async function resolveSshEndpoint(params: Readonly<{
-  ssh: SystemTaskSshConnectionConfig;
-  signal?: AbortSignal;
-}>): Promise<Readonly<{ host: string; port?: number }>> {
-  const parsedTarget = parseSshTarget(params.ssh.target);
-  const explicitPort = typeof params.ssh.port === 'number' && Number.isFinite(params.ssh.port) && params.ssh.port > 0
-    ? Math.floor(params.ssh.port)
-    : undefined;
-  const baselinePort = explicitPort ?? parsedTarget.port;
-  const sshConfigFile = String(params.ssh.sshConfigFile ?? '').trim();
-  if (!sshConfigFile) {
-    return {
-      host: parsedTarget.host,
-      ...(typeof baselinePort === 'number' ? { port: baselinePort } : {}),
-    };
-  }
-
-  let result: RemoteCommandResult;
-  try {
-    result = await runOpenSshCommand({
-      command: 'ssh', args: ['-G', '-F', sshConfigFile, params.ssh.target],
-      signal: params.signal, timeoutMs: null, rejectOnNonZero: false,
-      errorPrefix: 'SSH configuration failed',
-    });
-  } catch (error) {
-    params.signal?.throwIfAborted();
-    throw sshCommandFailure(error instanceof Error ? error : '');
-  }
-  if ((result.status ?? 1) !== 0) {
-    const stdout = result.stdout ?? '';
-    const stderr = result.stderr ?? '';
-    throw sshCommandFailure(stderr, typeof result.status === 'number'
-      ? { status: result.status, stdout, stderr }
-      : undefined);
-  }
-
-  const values = new Map<string, string>();
-  for (const line of String(result.stdout ?? '').split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const splitIndex = trimmed.indexOf(' ');
-    if (splitIndex < 0) continue;
-    const key = trimmed.slice(0, splitIndex).trim().toLowerCase();
-    const value = trimmed.slice(splitIndex + 1).trim();
-    if (key && value) {
-      values.set(key, value);
-    }
-  }
-
-  const resolvedPort = Number(values.get('port') ?? '');
-  return {
-    host: values.get('hostname')?.trim() || parsedTarget.host,
-    ...(explicitPort
-      ? { port: explicitPort }
-      : (Number.isFinite(resolvedPort) && resolvedPort > 0
-          ? { port: Math.floor(resolvedPort) }
-          : (typeof baselinePort === 'number' ? { port: baselinePort } : {}))),
   };
 }
 

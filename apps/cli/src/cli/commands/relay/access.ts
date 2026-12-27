@@ -34,7 +34,7 @@ function loadRelayAccessRuntime() {
 }
 
 let relayAccessSshRuntimePromise: Promise<Readonly<{
-    childProcess: typeof import('node:child_process');
+    sshEndpoint: typeof import('@/capabilities/systemTasks/ssh/resolveSshEndpoint');
     sshTransport: typeof import('@/capabilities/systemTasks/ssh/sshTransport');
     sshHostTrustPrompt: typeof import('@/cli/commands/sshHostTrustPrompt');
     promptInput: typeof import('@/terminal/prompts/promptInput');
@@ -43,13 +43,13 @@ let relayAccessSshRuntimePromise: Promise<Readonly<{
 
 function loadRelayAccessSshRuntime() {
     relayAccessSshRuntimePromise ??= Promise.all([
-        import('node:child_process'),
+        import('@/capabilities/systemTasks/ssh/resolveSshEndpoint'),
         import('@/capabilities/systemTasks/ssh/sshTransport'),
         import('@/cli/commands/sshHostTrustPrompt'),
         import('@/terminal/prompts/promptInput'),
         import('@happier-dev/cli-common/ssh'),
-    ]).then(([childProcess, sshTransport, sshHostTrustPrompt, promptInput, ssh]) => ({
-        childProcess,
+    ]).then(([sshEndpoint, sshTransport, sshHostTrustPrompt, promptInput, ssh]) => ({
+        sshEndpoint,
         sshTransport,
         sshHostTrustPrompt,
         promptInput,
@@ -380,56 +380,6 @@ async function createRelayAccessSshRunner(params: Readonly<{
         });
     };
 
-    function resolveSshEndpointForKeyscan(): Readonly<{ host: string; port?: number }> {
-        const parsedTarget = systemTasksMod.parseSshTarget(ssh.target);
-        const explicitPort = typeof ssh.port === 'number' && Number.isFinite(ssh.port) && ssh.port > 0
-            ? Math.floor(ssh.port)
-            : undefined;
-        const baselinePort = explicitPort;
-
-        const sshConfigFile = String(ssh.sshConfigFile ?? '').trim();
-        if (!sshConfigFile) {
-            return {
-                host: parsedTarget.host,
-                ...(typeof baselinePort === 'number' ? { port: baselinePort } : {}),
-            };
-        }
-
-        const result = sshRuntime.childProcess.spawnSync('ssh', ['-G', '-F', sshConfigFile, ssh.target], { encoding: 'utf8', windowsHide: true });
-        if (result.error) {
-            throw result.error;
-        }
-        if ((result.status ?? 1) !== 0) {
-            const stderr = String(result.stderr ?? '').trim();
-            const stdout = String(result.stdout ?? '').trim();
-            const detail = stderr || stdout;
-            throw new Error(detail ? `SSH config resolution failed: ${detail}` : 'SSH config resolution failed');
-        }
-
-        const values = new Map<string, string>();
-        for (const line of String(result.stdout ?? '').split(/\r?\n/u)) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            const splitIndex = trimmed.indexOf(' ');
-            if (splitIndex < 0) continue;
-            const key = trimmed.slice(0, splitIndex).trim().toLowerCase();
-            const value = trimmed.slice(splitIndex + 1).trim();
-            if (key && value) {
-                values.set(key, value);
-            }
-        }
-
-        const resolvedPort = Number(values.get('port') ?? '');
-        return {
-            host: values.get('hostname')?.trim() || parsedTarget.host,
-            ...(explicitPort
-                ? { port: explicitPort }
-                : (Number.isFinite(resolvedPort) && resolvedPort > 0
-                    ? { port: Math.floor(resolvedPort) }
-                    : (typeof baselinePort === 'number' ? { port: baselinePort } : {}))),
-        };
-    }
-
     const ensureHostTrusted = (() => {
         let resolved = false;
         return async () => {
@@ -444,13 +394,7 @@ async function createRelayAccessSshRunner(params: Readonly<{
                 return;
             }
 
-            const parsedTarget = systemTasksMod.parseSshTarget(ssh.target);
-            const host = parsedTarget.host.trim();
-            if (!host) {
-                throw new Error('Missing required SSH host.');
-            }
-
-            const endpoint = resolveSshEndpointForKeyscan();
+            const endpoint = await sshRuntime.sshEndpoint.resolveSshEndpoint({ ssh });
             const scannedOutput = sshRuntime.ssh.sshKeyscanSync({
                 host: endpoint.host,
                 ...(typeof endpoint.port === 'number' ? { port: endpoint.port } : {}),
