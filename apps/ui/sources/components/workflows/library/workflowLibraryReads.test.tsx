@@ -85,7 +85,8 @@ beforeEach(async () => {
     apiSocket.initialize({ endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
         token: credentials.token, credentials }, null);
     publishAppliedActiveServerSnapshot(target);
-    storage.setState({ profileScope: { serverId, accountId }, workflowRunsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {}, machines: {}, machineListByServerId: {} });
+    storage.setState({ profileScope: { serverId, accountId }, workflowRunsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {}, machines: {}, machineListByServerId: { [serverId]: [] },
+        machineListStatusByServerId: { [serverId]: 'idle' } });
     home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     machineRpc.mockReset();
@@ -998,6 +999,71 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         expect(artifactInventoryReads()).toHaveLength(before);
     });
 
+    it('refreshes an exact plugin link for a plugin-only Home change', async () => {
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        const machine = pluginMachine('exact-plugin-wake-machine');
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        machineRpc.mockResolvedValue(externalWorkflowProjection());
+        const hook = await renderHook(() => useWorkflowPluginSource('plugin:external.recipe/review'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        const inventoryReads = artifactInventoryReads().length;
+        machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 2,
+            installedPackagesById: {}, familiesById: {} }) });
+        const reads = machineRpc.mock.calls.length;
+        await act(async () => {
+            publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId }, 'refresh');
+            publishHomeAccountChange(serverId, ['session-id'], {
+                source: 'socket', changeKinds: ['session'], workflowDefinitionsAffect: false, workflowPluginSourcesAffect: false,
+            });
+        });
+        expect(hook.getCurrent().status).toBe('ready');
+        expect(machineRpc).toHaveBeenCalledTimes(reads);
+        await act(async () => {
+            publishHomeAccountChange(serverId, [machine.id], {
+                source: 'socket', changeKinds: ['machine'], workflowDefinitionsAffect: false, workflowPluginSourcesAffect: true,
+            });
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('missing'));
+        expect(machineRpc).toHaveBeenCalledTimes(reads + 1);
+        expect(artifactInventoryReads()).toHaveLength(inventoryReads);
+    });
+
+    it('waits for the initial Home Machine inventory before settling a cold plugin link', async () => {
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        const machine = pluginMachine('cold-link-machine');
+        storage.setState({ machineListByServerId: {}, machineListStatusByServerId: {} });
+        machineRpc.mockResolvedValue(externalWorkflowProjection());
+        const inventoryReads = artifactInventoryReads().length;
+        const hook = await renderHook(() => useWorkflowPluginSource('plugin:external.recipe/review'));
+        await flushHookEffects();
+        expect(hook.getCurrent().status).toBe('loading');
+        expect(machineRpc).not.toHaveBeenCalled();
+        await act(async () => {
+            storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+            storage.getState().markMachineListSettled(serverId);
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        expect(machineRpc).toHaveBeenCalledTimes(1);
+        expect(artifactInventoryReads()).toHaveLength(inventoryReads);
+    });
+
+    it('fails an exact plugin link on an offline own Machine and recovers on Retry', async () => {
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        const machine = pluginMachine('exact-plugin-offline-machine');
+        storage.getState().applyMachines([{ ...machine, active: false, activeAt: 1, daemonState: null }], true, { sourceServerId: serverId });
+        const inventoryReads = artifactInventoryReads().length;
+        const hook = await renderHook(() => useWorkflowPluginSource('plugin:external.recipe/review'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('failed'));
+        expect(machineRpc).not.toHaveBeenCalled();
+        machineRpc.mockResolvedValue(externalWorkflowProjection());
+        await act(async () => {
+            storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+            hook.getCurrent().retry();
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        expect(artifactInventoryReads()).toHaveLength(inventoryReads);
+    });
+
     it('settles an unavailable plugin without scanning saved bodies and cancels disabled demand', async () => {
         await saved();
         const before = artifactInventoryReads().length;
@@ -1709,6 +1775,24 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
             artifactKinds: [deriveArtifactStoredKindV1({ kind: 'workflow-definition.v1' })] }, 'socket'); });
         await waitForHomeGovernance(() => expect(artifactReads()).toBeGreaterThan(before));
         await hook.unmount();
+    });
+
+    it('keeps already shown plugin rows when the own Machine goes offline', async () => {
+        const machine = pluginMachine('library-plugin-offline-machine');
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        machineRpc.mockResolvedValue(externalWorkflowProjection());
+        const hook = await renderHook(() => useWorkflowDefinitionLibrary());
+        await waitForHomeGovernance(() => expect(hook.getCurrent().pluginWorkflows).toHaveLength(1));
+        const retained = hook.getCurrent().pluginWorkflows;
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        await act(async () => {
+            recordMachineRequestFailed({ serverId, accountId, machineId: machine.id });
+            publishHomeAccountChange(serverId, [machine.id], { source: 'socket', workflowDefinitionsAffect: false, workflowPluginSourcesAffect: true });
+        });
+        await act(async () => { hook.getCurrent().retry(); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().loadingMore).toBe(false));
+        expect(hook.getCurrent()).toMatchObject({ status: 'loaded', loadMoreFailed: false });
+        expect(hook.getCurrent().pluginWorkflows).toBe(retained);
     });
 
     it('re-derives only plugin sources for Machine row wakes, never re-listing saved definitions', async () => {

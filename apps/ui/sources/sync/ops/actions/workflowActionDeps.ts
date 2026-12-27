@@ -497,7 +497,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         readPluginWorkflows: async (workflow, signal) => {
             account.assertCurrent();
             const machineId = resolveUiAccountActionFallbackMachineId(account);
-            if (!machineId) return [];
+            if (!machineId) {
+                if (resolveUiAccountActionFallbackMachineId(account, { allowUnreachableFallback: true }) === null) return [];
+                if (workflow !== undefined) return targetUnavailable();
+                return undefined;
+            }
             if (workflow !== undefined) {
                 const source = await readMachineWorkflowPluginSource({ machineId, serverId: account.serverId,
                     accountId: account.accountId, workflow, signal });

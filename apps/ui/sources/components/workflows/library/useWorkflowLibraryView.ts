@@ -135,7 +135,8 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     const summaryIds = React.useMemo(() => enabled ? [...split.library, ...split.sharedWithYou].map((definition) => definition.definitionId) : EMPTY_STRING_IDS,
         [enabled, split.library, split.sharedWithYou]);
     const summaryObservation = enabled && observesSummaries ? (activeFocus && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
-    const { summaries } = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
+    const sourceSummaries = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
+    const { summaries } = sourceSummaries;
     const automationIds = React.useMemo(() => enabled ? accountWorkflows.sets.map(set => set.automationId) : EMPTY_STRING_IDS,
         [enabled, accountWorkflows.sets]);
     const automationSummaries = useWorkflowAutomationSummaries(automationIds, summaryObservation);
@@ -228,6 +229,8 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         const filterResult: EntityListFilterResultV1 = { matchedCount: visibleKeySet.size, coverage };
         return { visibleKeys: [...visibleKeySet], visibleKeySet, filterResult };
     }, [enabled, binding.spacesReady, binding.bound, match, needle, ownerKeys, rows, sourceCoverage, summaries]);
+    const hasActiveFilter = needle.length > 0 || ownerKeys !== null || workflowListFilterFieldsV1.some(field => field.isActive(filters));
+    const filteredToNoMatches = hasActiveFilter && visibleKeys.length === 0 && !inventoryPending;
     const filter = React.useCallback((row: WorkflowLibraryRow) => visibleKeySet.has(row.key), [visibleKeySet]);
     const isVisible = React.useCallback((key: string) => visibleKeySet.has(key), [visibleKeySet]);
     // Examples are not library rows (their catalog loads in its own section): the same view narrows them by their definition.
@@ -258,6 +261,8 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         searchQuery,
         offeredViews,
         visibleKeys,
+        hasActiveFilter,
+        filteredToNoMatches,
         filterResult,
         filter,
         isVisible,
@@ -274,6 +279,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         projectsByWorkflow,
         workflowSections,
         summaries,
+        sourceSummaries,
         accountWorkflows,
         automationSummaries,
         libraryRows,
@@ -287,9 +293,9 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     }), [
         accountWorkflows, activeFocus, automationSummaries, binding.activeSpace, binding.selectedSpace,
         binding.setFilters, binding.spaceSettingsScope, binding.spaces, binding.spacesEnabled, binding.spacesReady,
-        filter, filterResult, filters, inventoryPending, isDefinitionVisible, isVisible, library, libraryCount, libraryIsEmpty,
+        filter, filteredToNoMatches, filterResult, filters, hasActiveFilter, inventoryPending, isDefinitionVisible, isVisible, library, libraryCount, libraryIsEmpty,
         libraryRows, lifetime, needle, offeredViews, ownerFilter, ownerGroups, projectsByWorkflow, reset, rows, searchQuery,
-        selectedSpaceId, setSearchQuery, setView, sourceCoverage, split, summaries, update,
+        selectedSpaceId, setSearchQuery, setView, sourceCoverage, sourceSummaries, split, summaries, update,
         visibleKeys, visibleLibraryRows, workflowSections,
     ]);
     const controllerRef = React.useRef<typeof candidateController | undefined>(undefined);

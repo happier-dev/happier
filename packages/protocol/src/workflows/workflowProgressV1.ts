@@ -1486,6 +1486,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     errorCode: z.literal('currentness_conflict'),
     details: z.optional(z.union([
       z.strictObject({ revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
+      z.strictObject({ currentRevision: WorkflowArtifactRevisionV1Schema }),
       z.strictObject({ errorCode: z.enum(FILESYSTEM_WRITE_GUARD_ERROR_CODES),
         filesystem: z.optional(FilesystemEffectFailureDetailsV1Schema) }),
       z.strictObject({ reason: z.literal('event_contribution_not_current') }),

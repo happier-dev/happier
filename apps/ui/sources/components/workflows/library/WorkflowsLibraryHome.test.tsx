@@ -307,6 +307,116 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('offers one retry when Library run summaries fail and clears it after recovery', async () => {
+        const definitionId = '10000000-0000-4000-8000-000000000075';
+        let failSummaries = true;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Held workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [{
+                sourceArtifactId: definitionId, lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null,
+            }], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const boundary = httpBoundary!;
+        setRuntimeFetch((input, init) => {
+            if (failSummaries && new URL(String(input)).pathname === '/v3/automations/runs/workflow-storage'
+                && JSON.parse(String(init?.body)).operation === 'summaries') {
+                return Promise.resolve(Response.json({ error: 'storage_unavailable' }, { status: 503 }));
+            }
+            return boundary.request(input, init);
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        const notices = () => screen.findAllByType(SurfaceFreshnessLine);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).not.toBeNull());
+        await vi.waitFor(() => expect(notices()).toHaveLength(1));
+        expect(notices()[0]?.props.action?.label).toBe('workflows.retry');
+        failSummaries = false;
+        await act(async () => { notices()[0]!.props.action.onPress(); });
+        await vi.waitFor(() => expect(notices()).toHaveLength(0));
+    });
+
+    it('retries the failed plugin continuation from the column and keeps saved rows', async () => {
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const { createMachineFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc');
+        const machine = createMachineFixture({ id: 'column-plugin-retry', activeAt: Date.now() });
+        machineRows = [createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })];
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
+        const definitionId = '10000000-0000-4000-8000-000000000075';
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Held workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [{
+                sourceArtifactId: definitionId, lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null,
+            }], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        machineRpcAck.mockRejectedValue(new Error('Daemon unavailable'));
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: Wrapper });
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        const notice = () => screen.findAllByType(SurfaceFreshnessLine).find(node => node.props.testID === 'workflow-library:continuation-failed');
+        await vi.waitFor(() => expect(notice()).toBeDefined());
+        expect(screen.findHostByTestId(`workflows-column:library:${definitionId}`)).not.toBeNull();
+        // An older daemon answers that it does not support plugin inventory. This is a settled page.
+        machineRpcAck.mockResolvedValue({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        await act(async () => { notice()!.props.action.onPress(); });
+        await vi.waitFor(() => expect(notice()).toBeUndefined());
+        expect(screen.findHostByTestId(`workflows-column:library:${definitionId}`)).not.toBeNull();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        await act(async () => { await createDefaultActionExecutor().execute('workflow.library.view.set',
+            { searchQuery: 'no matching saved workflow' }, { surface: 'agent', serverId: storage.getState().profileScope!.serverId }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.noMatches'));
+        expect(screen.findHostByTestId(`workflows-column:library:${definitionId}`)).toBeNull();
+    });
+
+    it.each(['delete', 'export'] as const)('shows the reason when the Library refuses %s', async operation => {
+        const definitionId = '10000000-0000-4000-8000-000000000075';
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Held workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const { Alert } = await import('react-native');
+        const alert = vi.spyOn(Alert, 'alert');
+        const boundary = httpBoundary!;
+        setRuntimeFetch((input, init) => {
+            const url = new URL(String(input));
+            if ((operation === 'delete' && url.pathname === `/v1/artifacts/${definitionId}` && init?.method === 'DELETE')
+                || (operation === 'export' && (url.pathname === `/v1/artifacts/${definitionId}` || url.pathname === '/v1/artifacts/read'))) {
+                return Promise.resolve(Response.json({ error: 'artifact_access_forbidden' }, { status: 403 }));
+            }
+            return boundary.request(input, init);
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        const { ContextMenu } = await import('@happier-dev/plugin-ui');
+        const row = () => screen.findAll(node => node.props.testID === `workflows-home:row:${definitionId}`
+            && Array.isArray(node.props.secondaryActions))[0];
+        await vi.waitFor(() => expect(row()).toBeDefined());
+        await act(async () => { row()!.findByType(ContextMenu).props.onSelect(operation); });
+        if (operation === 'delete') await confirmDeletion(screen);
+        const { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
+        try {
+            await vi.waitFor(() => expect(alert.mock.lastCall?.[1]).toBe(WORKFLOW_OPERATION_PROBLEM_COPY_V1.run_access_denied.key));
+        } finally {
+            alert.mockRestore();
+        }
+    });
+
     it('cold-loads the phone Runs view with one lent toolbar and scoped recovery', async () => {
         windowSize.width = 390;
         let failed = true;
@@ -2512,6 +2622,10 @@ describe('workflow library page anatomy', () => {
         });
         expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
         expect(screen.findByTestId('workflows-home:noMatch')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('common.noMatches');
+        await act(async () => { await action.execute('workflow.library.view.set', { filters: { view: 'triggered' }, searchQuery: '' }, context); });
+        expect(screen.findByTestId('workflows-home:noMatch')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('common.noMatches');
         await act(async () => { await action.execute('workflow.library.view.reset', {}, context); });
         expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull();
     });

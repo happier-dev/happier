@@ -273,7 +273,7 @@ describe('workflow.definition.edit through the real Action and Artifact owners',
   it.each([{ headerVersion: 1, bodyVersion: 3 }, { headerVersion: 2, bodyVersion: 2 }])('refuses stale structured revision %j without writing', async (revision) => {
     const { executor } = harness();
     await expect(executor.execute('workflow.definition.edit', { definitionId, expectedRevision: revision, ops }, human))
-      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { currentRevision: expectedRevision } });
     expect(http.post).not.toHaveBeenCalled();
   });
 

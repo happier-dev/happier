@@ -129,7 +129,8 @@ function header(definitionId: string, revision: WorkflowArtifactRevisionV1, meta
 
 export function assertRevisionMatches(actual: WorkflowArtifactRevisionV1, expected: WorkflowArtifactRevisionV1) {
   if (actual.headerVersion !== expected.headerVersion || actual.bodyVersion !== expected.bodyVersion) {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'currentness_conflict', error: 'artifact_version_mismatch', effectAttempted: false });
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'currentness_conflict', error: 'artifact_version_mismatch', effectAttempted: false,
+      details: { currentRevision: actual } });
   }
 }
 
@@ -358,6 +359,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       let definitionBytes = 0;
       const pluginPage = async (start: number) => {
         const sources = await readPluginWorkflows(undefined, signal);
+        if (sources === undefined) return { definitions };
         const pluginWorkflows: WorkflowPluginSourceV1[] = [];
         let pluginBytes = 0;
         for (let index = start; index < sources.length; index += 1) {
@@ -377,7 +379,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           pluginWorkflows.push(source);
           pluginBytes += addedBytes;
         }
-        return { definitions, ...(pluginWorkflows.length ? { pluginWorkflows } : {}) };
+        return { definitions, pluginWorkflows };
       };
       if (!exactSelection && inputCursor && workflowDefinitionListCursorPhaseV1(inputCursor) !== 'artifacts') {
         const offset = inputCursor.slice(PLUGIN_WORKFLOW_CURSOR_PREFIX.length);

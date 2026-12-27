@@ -527,7 +527,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                     </ColumnRowWindow>
                 </CollectionRowOrder>)}
             </React.Fragment>)}
-            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
+            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={props.libraryView.sourceSummaries} retryContinuation />
             {accountFailed ? <View style={styles.stale}>
                 <SurfaceFreshnessLine testID="workflows-column:library:account-failed" tone="warning"
                     reason={t('workflows.triggers.section.accountLoadFailed')}
@@ -541,7 +541,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             {...(visibleLibraryRows.length > 0 ? { count: visibleLibraryRows.length } : {})} first={sectioned.length === 0} /> : null}
         {libraryReadState}
         {empty && !firstLoad && !libraryFailed && !accountFailed ? <EmptyState testID="workflows-column:library:empty"
-            layout="line" title={t('workflows.destination.libraryEmpty')} /> : null}
+            layout="line" title={props.libraryView.filteredToNoMatches ? t('common.noMatches') : t('workflows.destination.libraryEmpty')} /> : null}
         {visibleLibraryRows.map((row, index) => <CollectionRowOrder key={row.key} followed={index < visibleLibraryRows.length - 1}
             precedesSelected={libraryRowSelected(visibleLibraryRows[index + 1], selectedDefinitionId)}>
         <ColumnRowWindow id={row.key} index={index}
@@ -554,7 +554,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                 <ColumnAccountWorkflowEntry row={row} editor={accountEditor} />
             )}
         </ColumnRowWindow></CollectionRowOrder>)}
-        <WorkflowLibraryFreshness library={library} hasRows={!empty} />
+        <WorkflowLibraryFreshness library={library} hasRows={!empty} sourceSummaries={props.libraryView.sourceSummaries} retryContinuation />
         {accountFailed ? <View style={styles.stale}>
             <SurfaceFreshnessLine testID="workflows-column:library:account-failed" tone="warning"
                 reason={t('workflows.triggers.section.accountLoadFailed')}

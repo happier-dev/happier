@@ -17,7 +17,10 @@ import {
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { classifySessionListFailure, type SessionListFailure } from '@/sync/domains/session/listing/sessionListFailure';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
+import {
+    getStorage, useStorage, useAccountInventoryDemand, useActiveServerAccountScopeLifetime,
+    useIsMachineListSettled, useMachineListStatusForServer, useWorkflowRunRows,
+} from '@/sync/domains/state/storage';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import {
@@ -390,7 +393,9 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                     loadingMore: false,
                     loadMoreFailed: false,
                     definitions: retainKeyedRows(current.definitions, [...definitions.values()], (row) => row.definitionId),
-                    pluginWorkflows: retainKeyedRows(current.pluginWorkflows, [...plugins.values()], (row) => row.workflow),
+                    pluginWorkflows: page.pluginWorkflows === undefined
+                        ? current.pluginWorkflows
+                        : retainKeyedRows(current.pluginWorkflows, [...plugins.values()], (row) => row.workflow),
                     nextCursor: page.nextCursor ?? null,
                     loadedPages,
                     deletedDefinitionId: current.deletedDefinitionId,
@@ -464,15 +469,19 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                 const plugins = new Map<string, WorkflowPluginSourceV1>();
                 let cursor: string | undefined = `${WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1}0`;
                 let nextCursor: string | null = null;
+                let pluginInventoryAnswered = false;
                 while (cursor !== undefined && isCurrent()) {
                     const page = await listWorkflowDefinitions({ cursor, signal: controller.signal, ...(addressed ? { accountLifetime: lifetime } : {}) });
                     for (const row of page.pluginWorkflows ?? []) plugins.set(row.workflow, row);
+                    pluginInventoryAnswered = page.pluginWorkflows !== undefined;
                     nextCursor = page.nextCursor ?? null;
                     cursor = page.nextCursor !== undefined && plugins.size < current.pluginWorkflows.length ? page.nextCursor : undefined;
                 }
                 if (!isCurrent() || definitionsInFlight?.deletionInvalidated) return;
                 const latest = definitionsCell.get();
-                const pluginWorkflows = retainKeyedRows(latest.pluginWorkflows, [...plugins.values()], (row) => row.workflow);
+                const pluginWorkflows = pluginInventoryAnswered
+                    ? retainKeyedRows(latest.pluginWorkflows, [...plugins.values()], (row) => row.workflow)
+                    : latest.pluginWorkflows;
                 if (pluginWorkflows !== latest.pluginWorkflows || nextCursor !== latest.nextCursor || latest.loadMoreFailed) {
                     definitionsCell.set({ ...latest, pluginWorkflows, nextCursor, loadMoreFailed: false });
                 }
@@ -519,7 +528,7 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                 const latest = definitionsCell.get();
                 const seen = new Set(latest.definitions.map((entry) => entry.definitionId));
                 const addedDefinitions = page.definitions.filter((entry) => !seen.has(entry.definitionId));
-                const replacingPlugins = workflowDefinitionListCursorPhaseV1(cursor) === 'plugins-start';
+                const replacingPlugins = page.pluginWorkflows !== undefined && workflowDefinitionListCursorPhaseV1(cursor) === 'plugins-start';
                 const seenPlugins = new Set(replacingPlugins ? [] : latest.pluginWorkflows.map((entry) => entry.workflow));
                 const addedPlugins = (page.pluginWorkflows ?? []).filter((entry) => {
                     if (seenPlugins.has(entry.workflow)) return false;
@@ -733,23 +742,36 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
         return library.scopeKey === scopeKey ? library.pluginWorkflows.find(entry => entry.workflow === workflow) ?? null : null;
     }, [enabled, workflow, lifetime, reader, scopeKey]);
     const known = React.useSyncExternalStore(enabled && workflow !== null ? reader.cell.subscribe : subscribeInactiveDefinitions, getKnown, getKnown);
+    const machineScope = enabled && workflow !== null && lifetime?.isCurrent() ? lifetime.scope : null;
+    useAccountInventoryDemand(['machines'], known === null && machineScope !== null, machineScope);
+    const inventorySettled = useIsMachineListSettled(machineScope?.serverId);
+    const inventoryStatus = useMachineListStatusForServer(inventorySettled ? '' : machineScope?.serverId ?? '');
     const [attempt, setAttempt] = React.useState(0);
-    const retry = React.useCallback(() => setAttempt(value => value + 1), []);
+    const invalidate = React.useCallback(() => setAttempt(value => value + 1), []);
+    const retry = React.useCallback(() => {
+        if (machineScope && !inventorySettled) {
+            void sync.refreshMachines({ serverId: machineScope.serverId }).catch(() => {
+                // The Machine inventory owner publishes its own read failure.
+            });
+        }
+        invalidate();
+    }, [machineScope, inventorySettled, invalidate]);
     const [read, setRead] = React.useState<Readonly<{
         workflow: string; lifetime: ServerAccountScopeLifetime; attempt: number;
         source: WorkflowPluginSourceV1 | null; status: 'ready' | 'missing' | 'failed';
     }> | null>(null);
     React.useEffect(() => {
         if (!enabled || workflow === null || !lifetime?.isCurrent()) return;
-        const retirement = lifetime.onRetire(retry);
+        const retirement = lifetime.onRetire(invalidate);
         const unsubscribe = subscribeHomeAccountChange(event => {
-            if (!affectsWorkflowDefinitions(event, lifetime)) return;
-            retry();
+            if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)
+                || (event.workflowDefinitionsAffect === false && event.workflowPluginSourcesAffect !== true)) return;
+            invalidate();
         }, { reconnect: 'refresh' });
         return () => { unsubscribe(); retirement.dispose(); };
-    }, [enabled, workflow, lifetime, retry]);
+    }, [enabled, workflow, lifetime, invalidate]);
     React.useEffect(() => {
-        if (!enabled || workflow === null || !lifetime?.isCurrent() || (known !== null && attempt === 0)) return;
+        if (!enabled || workflow === null || !lifetime?.isCurrent() || !inventorySettled || (known !== null && attempt === 0)) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => { controller.abort(); setRead(null); });
         void listWorkflowDefinitions({ workflow, signal: controller.signal,
@@ -761,9 +783,12 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
             if (!controller.signal.aborted && lifetime.isCurrent()) setRead({ workflow, lifetime, attempt, source: null, status: 'failed' });
         });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [enabled, workflow, lifetime, accountLifetime, known, attempt]);
+    }, [enabled, workflow, lifetime, accountLifetime, inventorySettled, known, attempt]);
     if (!enabled || workflow === null) return { source: null, status: 'idle', retry };
     if (!lifetime?.isCurrent()) return { source: null, status: 'failed', retry };
+    if (!inventorySettled && known === null) {
+        return { source: null, status: inventoryStatus === 'error' || inventoryStatus === 'signedOut' ? 'failed' : 'loading', retry };
+    }
     const current = read?.workflow === workflow && read.lifetime === lifetime && read.attempt === attempt ? read : null;
     return { source: current?.source ?? (current === null ? known : null),
         status: current?.status ?? (known === null ? 'loading' : 'ready'), retry };

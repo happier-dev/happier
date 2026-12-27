@@ -20,7 +20,9 @@ export const WorkflowPluginSourceV1Schema = lazyZodSchema(() => z.strictObject({
   }
 })));
 export type WorkflowPluginSourceV1 = z.infer<typeof WorkflowPluginSourceV1Schema>;
-export type WorkflowPluginSourceReaderV1 = (workflow?: string, signal?: AbortSignal) => readonly WorkflowPluginSourceV1[] | Promise<readonly WorkflowPluginSourceV1[]>;
+/** An absent inventory means there is no answer from its Machine; an empty inventory is authoritative. */
+export type WorkflowPluginSourceReaderV1 = (workflow?: string, signal?: AbortSignal) =>
+    readonly WorkflowPluginSourceV1[] | undefined | Promise<readonly WorkflowPluginSourceV1[] | undefined>;
 
 /**
  * Projects an admitted contribution; semantic admission owns qualification and validation. The App supplies

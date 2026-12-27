@@ -18,7 +18,6 @@ import {
 } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS, type HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { workflowListFilterFieldsV1 } from '@happier-dev/protocol/workflows/listing/workflowListFilterV1';
 
 import { useGlobalSearchParams, useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -80,7 +79,7 @@ import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthorin
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { formatNextScheduledRun } from '../triggers/formatTriggerSummary';
 import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
-import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
+import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
 
 const LazyAccountTriggersSection = retryableLazy(() =>
@@ -200,8 +199,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const firstVisitEligible = !(addressedHome && typeof params.trigger === 'string')
         && libraryIsEmpty
         && !deleted
-        && needle.length === 0
-        && !workflowListFilterFieldsV1.some(field => field.isActive(libraryView.filters));
+        && !libraryView.hasActiveFilter;
     // Only a presented, eligible empty library needs history to distinguish first visit from returning to it.
     const history = useWorkflowRunWindow('all', { enabled: firstVisitEligible, demanded: presented });
     const allRows = libraryView.rows;
@@ -432,12 +430,12 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             action={library.failure?.repairLabel ? { label: library.failure.repairLabel, onPress: library.retry } : undefined}
             accessibilitySemantics="alert"
         />
-    ) : needle.length > 0 && !libraryView.inventoryPending ? (
+    ) : libraryView.filteredToNoMatches ? (
         <EmptyState
             testID="workflows-home:noMatch"
             layout="inline"
             iconName="magnifying-glass"
-            title={t('workflows.destination.noMatch', { query: query.trim() })}
+            title={t('common.noMatches')}
         />
     ) : libraryLoading || accountFailed ? null : inHunts ? (
         // The Hunts view with no saved Hunt yet: what a Hunt is, and New hunt (lab hunts-empty).
@@ -497,7 +495,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 loading={libraryLoading}
                                 empty={empty}
                             />
-                        <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
+                        <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={libraryView.sourceSummaries} />
                         {accountFailed ? <SurfaceFreshnessLine testID="workflows-home:account-failed" tone="warning"
                             reason={t('workflows.triggers.section.accountLoadFailed')}
                             action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
@@ -915,7 +913,7 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
                             setFocusRequest({ key: definitionId });
                             return;
                         }
-                        await Modal.alertAsync(t('workflows.destination.deleteFailedTitle'), t('workflows.loadFailedBody'));
+                        await Modal.alertAsync(t('workflows.destination.deleteFailedTitle'), formatWorkflowProblemMessage(error));
                         if (lifetime.isCurrent()) setFocusRequest({ key: definitionId });
                     }
                 } finally {
@@ -939,8 +937,8 @@ async function exportDefinition(definitionId: string): Promise<void> {
         const exported = await exportSavedWorkflowDocument({ definitionId });
         if (!lifetime.isCurrent()) return;
         await confirmWorkflowDocumentExport({ name: exported.metadata.title, json: exported.json, isCurrent: lifetime.isCurrent });
-    } catch {
-        if (lifetime.isCurrent()) await Modal.alert(t('workflows.destination.exportFailedTitle'), t('workflows.loadFailedBody'));
+    } catch (error) {
+        if (lifetime.isCurrent()) await Modal.alert(t('workflows.destination.exportFailedTitle'), formatWorkflowProblemMessage(error));
     }
 }
 
