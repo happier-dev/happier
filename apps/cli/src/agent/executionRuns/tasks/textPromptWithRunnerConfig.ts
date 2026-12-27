@@ -64,6 +64,7 @@ export async function runLlmTaskTextPrompt(params: TextPromptRunParams & Readonl
   const resolved = await resolveLlmTaskRunnerOnThisMachine({
     task: params.task,
     choice: params.choice,
+    requester: params.requester,
     ...(params.sessionAgentTargetKey !== undefined ? { sessionAgentTargetKey: params.sessionAgentTargetKey } : {}),
     ...(params.credentials !== undefined ? { credentials: params.credentials } : {}),
     ...(params.signal ? { signal: params.signal } : {}),

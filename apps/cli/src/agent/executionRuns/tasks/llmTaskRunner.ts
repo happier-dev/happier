@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
 import type { StoredCredentials } from '@/persistence';
+import type { EphemeralExecutionRunTextPromptRequester } from '@/agent/runtime/bridges/executionRun/runtime/textPrompt';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 export type LlmTaskRunnerMachineCandidates = Readonly<{
@@ -52,12 +53,16 @@ export class LlmTaskRunnerUnavailableError extends Error {
  */
 export async function readLlmTaskRunnerCandidatesOnThisMachine(
   services: Parameters<typeof import('@/session/actions/settingsCatalogServices').createCliSettingsCatalogServices>[0],
-  settings: AccountSettings = getActiveAccountSettingsSnapshot()?.settings ?? accountSettingsParse({}),
+  settings?: AccountSettings,
 ): Promise<LlmTaskRunnerMachineCandidates> {
-  const { createCliSettingsCatalogServices } = await import('@/session/actions/settingsCatalogServices');
-  const catalog = await createCliSettingsCatalogServices(services).readScmDiffSummaryCatalog?.(settings, '');
   const operation = services.savedSecretOperationContext;
-  const current = operation ? operation.readSnapshot()?.settings : getActiveAccountSettingsSnapshot()?.settings ?? settings;
+  const selectedSettings = settings ?? (operation
+    ? operation.readSnapshot()?.settings
+    : getActiveAccountSettingsSnapshot()?.settings ?? accountSettingsParse({}));
+  if (!selectedSettings) return { candidates: [], unavailableAgents: [] };
+  const { createCliSettingsCatalogServices } = await import('@/session/actions/settingsCatalogServices');
+  const catalog = await createCliSettingsCatalogServices(services).readScmDiffSummaryCatalog?.(selectedSettings, '');
+  const current = operation ? operation.readSnapshot()?.settings : getActiveAccountSettingsSnapshot()?.settings ?? selectedSettings;
   return projectLlmTaskRunnerCandidatesFromCatalog(current && catalog?.isCurrent(current) ? catalog : { profiles: [] });
 }
 
@@ -67,12 +72,17 @@ export async function resolveLlmTaskRunnerOnThisMachine(params: Readonly<{
   choice: LlmTaskRunnerChoiceV1 | null | undefined;
   sessionAgentTargetKey?: string | null;
   credentials?: StoredCredentials | null;
+  requester?: EphemeralExecutionRunTextPromptRequester;
   signal?: AbortSignal;
   readCandidates?: () => Promise<LlmTaskRunnerMachineCandidates>;
 }>): Promise<LlmTaskRunnerResolutionV1> {
   const machine = needsLlmTaskRunnerCandidatesV1(params.task, params.choice)
     ? await (params.readCandidates ?? (() => readLlmTaskRunnerCandidatesOnThisMachine({
-      ...(params.credentials ? { credentials: params.credentials } : {}),
+      credentials: params.credentials ?? undefined,
+      machineId: params.requester?.machineId,
+      savedSecretOperationContext: params.requester?.savedSecretOperationContext,
+      serverId: params.requester?.home?.serverId,
+      serverHttpBaseUrl: params.requester?.home?.serverApiUrl,
       ...(params.signal ? { signal: params.signal } : {}),
     })))()
     : { candidates: [], unavailableAgents: [] };

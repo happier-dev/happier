@@ -51,6 +51,7 @@ export type ContinueSessionWithReplayParams = Readonly<{
 export type ContinueSessionWithReplayDeps = Readonly<{
     credentials?: StoredCredentials;
     isCurrent?: () => Promise<boolean>;
+    summaryExecution?: Parameters<typeof buildReplaySeededSpawnRecipe>[0]['summaryExecution'];
     spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
     runReplaySummaryForDialog?: RunReplaySummaryForDialogFn;
 }>;
@@ -138,6 +139,7 @@ export async function continueSessionWithReplay(
         candidateLimit: configuration.replaySeedCandidateLimit,
         ...(typeof maxTextChars === 'number' ? { maxTextChars } : {}),
         summaryRunner: replay.summaryRunner ?? null,
+        summaryExecution: { sessionId: null, ...deps.summaryExecution },
         ...(deps.runReplaySummaryForDialog
             ? { deps: { runReplaySummaryForDialog: deps.runReplaySummaryForDialog } }
             : {}),

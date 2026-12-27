@@ -51,6 +51,7 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
     refused(): T;
     run(input: Readonly<{
         requester: NonNullable<Parameters<SessionLifecycleActionHandler>[1]>['requesterSessionBootstrap'];
+        startsOnInstalledSignIn: boolean;
         spawnSession: SessionLifecycleMachineHandlers['spawnSession'];
         isCurrent(): Promise<boolean>;
     }>): Promise<T>;
@@ -62,10 +63,12 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
     const foreign = params.context?.machineAdmission
         && params.context.machineAdmission.actorAccountId !== params.context.machineAdmission.custodianAccountId;
     if (!requester) return foreign ? params.refused() : await params.run({ requester: undefined,
+        startsOnInstalledSignIn: true,
         spawnSession: startupSpawnSession, isCurrent: async () => !params.context?.signal?.aborted });
     const isCurrent = () => isRequesterSessionLifecycleCurrent(params.sessionId, params.context);
     if (!await isCurrent()) return params.refused();
-    const ordinary = await startsOnInstalledSignIn(await readStoredCredentialsForServerId(requester.attribution.serverId), requester);
+    const ordinary = !foreign && requester.allowNativeAccountCredentials
+        && await startsOnInstalledSignIn(await readStoredCredentialsForServerId(requester.attribution.serverId), requester);
     const spawnSession: SessionLifecycleMachineHandlers['spawnSession'] = options => ordinary
         ? startupSpawnSession({ ...options, requesterWorkAttributionV1: requester.attribution })
         : startSessionWithOwnRequester<SpawnSessionResult>({ parent: requester, context: params.context, isCurrent,
@@ -73,5 +76,5 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
                 errorMessage: 'Requester Session authority is unavailable' }),
             start: own => startupSpawnSession({ ...options, requesterSessionBootstrap: own, requesterWorkAttributionV1: own.attribution }) });
     return await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
-        () => params.run({ requester, spawnSession, isCurrent }));
+        () => params.run({ requester, startsOnInstalledSignIn: ordinary, spawnSession, isCurrent }));
 }
