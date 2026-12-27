@@ -42,7 +42,8 @@ export async function runTranscriptPrependOlderLoad(params: Readonly<{
         if (params.loadOlderInFlight.current && showLoadingIndicator && options.loadingIndicatorDelayMs === 0) {
             params.showOlderLoadSpinner();
         }
-        return null;
+        // Busy, not finished: callers that fill until sufficient wait for the current load.
+        return { loaded: 0, hasMore: true, status: 'in_flight' };
     }
     params.loadOlderInFlight.current = true;
     const loadingIndicatorDelayMs = typeof options.loadingIndicatorDelayMs === 'number' && Number.isFinite(options.loadingIndicatorDelayMs)
