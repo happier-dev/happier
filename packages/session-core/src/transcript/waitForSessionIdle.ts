@@ -66,8 +66,11 @@ export function resolveSessionIdleWaitDurationMs(timeoutSeconds: number | undefi
 export type IdleSocketObserver = (handlers: Readonly<{
   onUpdate: (value: unknown) => Promise<void>;
   onConnected: () => void;
+  onRemoved: () => void;
   onError: (error: unknown) => void;
 }>) => Readonly<{ dispose: () => Promise<void> }>;
+
+class SessionIdleTargetMissingError extends Error {}
 
 export async function waitForIdleObservation(params: Readonly<{
   sessionId: string;
@@ -82,7 +85,7 @@ export async function waitForIdleObservation(params: Readonly<{
   initialAgentState: unknown;
   confirmMs?: number;
   observe: IdleSocketObserver;
-  readSnapshot: () => Promise<{ projection: unknown; agentState: unknown } | null>;
+  readSnapshot: () => Promise<{ projection: unknown; agentState: unknown } | 'session_not_found' | null>;
   openAgentState: (value: string, version: number) => unknown | Promise<unknown>;
   openMessage: (content: unknown) => unknown | Promise<unknown>;
 }>): Promise<{ idle: true; observedAt: number }> {
@@ -174,6 +177,12 @@ export async function waitForIdleObservation(params: Readonly<{
       resolve({ idle: true, observedAt: Math.min(Date.now(), deadlineMs) });
     };
 
+    const completeMissing = () => {
+      if (settled) return;
+      cleanup();
+      reject(new SessionIdleTargetMissingError('session_not_found'));
+    };
+
     const recheckRequiredTranscriptIdleEvidence = async (): Promise<boolean> => {
       if (!requiresTranscriptIdleEvidence) return true;
       if (!params.recheckTurnActivity) return false;
@@ -201,11 +210,17 @@ export async function waitForIdleObservation(params: Readonly<{
       const revision = ++observationRevision;
       void (async () => {
         try {
+          const refreshed = await params.readSnapshot().catch(() => null);
+          if (settled) return;
+          if (refreshed === 'session_not_found') {
+            completeMissing();
+            return;
+          }
+          if (revision !== observationRevision) return;
           const latestTurnActivity = await params.recheckTurnActivity?.();
           if (settled || revision !== observationRevision) return;
           if (latestTurnActivity && !applyRecheckedTurnActivity(latestTurnActivity)) return;
-          const refreshed = await params.readSnapshot();
-          if (settled || revision !== observationRevision || !refreshed) return;
+          if (!refreshed) return;
           const refreshedProjectionActivity = preferProjectionUpdates
             ? detectSessionTurnActivityFromProjection(refreshed.projection) : null;
           if (refreshedProjectionActivity) {
@@ -263,7 +278,7 @@ export async function waitForIdleObservation(params: Readonly<{
         if (targetSessionId !== params.sessionId) return;
       } else if (bodyType === 'update-session') {
         if (bodyRecord.id !== params.sessionId) return;
-      } else if (bodyType === 'new-message') {
+      } else if (bodyType === 'new-message' || bodyType === 'delete-session') {
         if (bodyRecord.sid !== params.sessionId) return;
       } else {
         return;
@@ -271,6 +286,11 @@ export async function waitForIdleObservation(params: Readonly<{
       const parsed = UpdateContainerSchema.safeParse(raw);
       if (!parsed.success) return;
       const update: UpdateContainer = parsed.data;
+      if (update.body.t === 'delete-session') {
+        completeMissing();
+        return;
+      }
+
       if (update.body?.t === 'pending-changed') {
         if (!preferProjectionUpdates && !readyCompletesPendingUserTurns) return;
         const body = update.body;
@@ -529,7 +549,7 @@ export async function waitForIdleObservation(params: Readonly<{
     };
 
     observation = params.observe({
-      onUpdate, onConnected: onConnect,
+      onUpdate, onConnected: onConnect, onRemoved: completeMissing,
       onError: (error) => { clearTimeout(timer); cleanup(); reject(error); },
     });
 
@@ -654,7 +674,8 @@ export async function waitForSessionIdle(params: Readonly<{
         sessionId: sessionTarget.sessionId,
         ...result,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof SessionIdleTargetMissingError) return { ok: false, code: 'session_not_found' };
       return {
         ok: false,
         code: params.signal?.aborted ? 'cancelled' : 'timeout',

@@ -54,6 +54,45 @@ it('keeps waiting when a metadata-only sidechain completion arrives over the soc
   expect(await result).toBe('timeout');
 });
 
+it.each(['push', 'reconnect'] as const)('settles when a Session with Pending input has been removed (%s)', async (delivery) => {
+  vi.useFakeTimers();
+  const sessionId = 'waiting-session';
+  const subscribed = Promise.withResolvers<Parameters<IdleSocketObserver>[0]>();
+  const dispose = vi.fn(async () => {});
+  let removed = false;
+  const readSnapshot = async () => {
+    if (removed) return 'session_not_found' as const;
+    throw new Error('Home temporarily unreachable');
+  };
+  const result = waitForSessionIdle({
+    timeoutMs: 1_000,
+    readTarget: async () => ({
+      ok: true, sessionId,
+      projection: { latestTurnStatus: 'in_progress', pendingCount: 1 },
+      readTurnActivity: async () => { throw new Error('Transcript unavailable'); },
+      waitForObservation: options => waitForIdleObservation({
+        ...options,
+        initialAgentState: null, readSnapshot,
+        observe: handlers => { subscribed.resolve(handlers); return { dispose }; },
+        openAgentState: JSON.parse, openMessage: () => null,
+      }),
+    }),
+  });
+  const socket = await subscribed.promise;
+  const deletion = (sid: string) => ({ id: 'delete', seq: 2, createdAt: 2, body: { t: 'delete-session', sid } });
+  await socket.onUpdate(deletion('other-session'));
+  await socket.onUpdate({ body: deletion(sessionId).body });
+  socket.onConnected();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dispose).not.toHaveBeenCalled();
+
+  if (delivery === 'push') await socket.onUpdate(deletion(sessionId));
+  else { removed = true; socket.onConnected(); }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dispose).toHaveBeenCalledTimes(1);
+  await expect(result).resolves.toEqual({ ok: false, code: 'session_not_found' });
+});
+
 it('keeps reconnect catch-up when an unrelated Session metadata update follows turn completion', async () => {
   vi.useFakeTimers();
   const sessionId = 'session';

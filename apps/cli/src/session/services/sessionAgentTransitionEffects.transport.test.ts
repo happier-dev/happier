@@ -263,6 +263,37 @@ describe('Agent transition service effect transports', () => {
     }
   });
 
+  it.each(['push', 'reconnect'] as const)('ends an active Session wait on confirmed removal by %s', async (delivery) => {
+    const socket = createApiSessionSocketStub();
+    bindApiSessionSocketMock(io, socket);
+    const get = vi.mocked(axios.get);
+    const ordinaryGet = get.getMockImplementation()!;
+    let removed = false;
+    get.mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${sessionId}`) {
+        return removed ? { status: 404, data: { error: 'Session not found' } } : { status: 200, data: {
+          session: { ...rawSession, active: true, latestTurnStatus: 'in_progress' },
+        } };
+      }
+      if (path.endsWith('/messages')) throw new Error('Transcript temporarily unavailable');
+      return await ordinaryGet(url, config);
+    });
+    const waiting = waitForSessionIdle({ credentials, idOrPrefix: sessionId, timeoutMs: 1_000 });
+    await vi.waitFor(() => expect(socket.connected).toBe(true));
+    if (delivery === 'push') {
+      const auth = io.mock.calls[0]?.[1]?.auth as { clientType?: string } | undefined;
+      // The Home publishes Session deletions on the Account socket.
+      if (auth?.clientType === 'user-scoped') {
+        socket.trigger('update', { id: 'deleted-update', seq: 1, createdAt: 1, body: { t: 'delete-session', sid: sessionId } });
+      }
+    } else {
+      removed = true;
+      socket.trigger('connect');
+    }
+    expect(await waiting).toEqual({ ok: false, code: 'session_not_found' });
+  });
+
   it('retains proof on refreshed activity projection and after-sequence transcript fallback', async () => {
     const get = vi.mocked(axios.get);
     const ordinaryGet = get.getMockImplementation()!;

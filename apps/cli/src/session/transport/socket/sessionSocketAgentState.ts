@@ -385,6 +385,7 @@ function createCliIdleSocketObserver(params: Readonly<{
   token: string;
   sessionId: string;
   scope?: 'user';
+  signal?: AbortSignal;
   ctx: SessionEncryptionContext | null;
   sessionEncryptionMode: SessionStoredContentEncryptionMode;
   resolveAuthorizationHeaders?: Parameters<typeof fetchSessionById>[0]['resolveAuthorizationHeaders'];
@@ -405,10 +406,12 @@ function createCliIdleSocketObserver(params: Readonly<{
     observe,
     readSnapshot: async () => {
       const projection = await fetchSessionById({
-        reason: 'reconnect', token: params.token, sessionId: params.sessionId,
+        reason: 'reconnect', token: params.token, sessionId: params.sessionId, signal: params.signal,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       });
-      return projection ? { projection, agentState: open(typeof projection.agentState === 'string' ? projection.agentState : null) } : null;
+      return projection
+        ? { projection, agentState: open(typeof projection.agentState === 'string' ? projection.agentState : null) }
+        : 'session_not_found' as const;
     },
   };
 }

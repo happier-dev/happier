@@ -4,6 +4,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPlainMachineRowFixture } from "@/dev/testkit/fixtures/machineFixtures";
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishHomeAccountChange, publishSessionRecordHistorySocketUpdate } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const homes = createHomeGovernanceHarness();
 const network = await installSessionOpsNetworkBoundary();
@@ -77,6 +78,37 @@ it('waits on requester evidence for an idle Session and conceals a foreign Sessi
     } });
     expect(await pending).toMatchObject({ ok: true, result: { ok: true, sessionId: visible, idle: true, observedAt: expect.any(Number) } });
     expect(await execute('foreign-session')).toMatchObject({ ok: false, errorCode: 'session_not_found', details: { ok: false, code: 'session_not_found' } });
+});
+
+it.each(['account update', 'reconnect'] as const)('settles an active idle wait when deletion is learned by %s', async observedBy => {
+    const serverId = await homes.addHome({ name: 'Idle Home', serverUrl: 'https://session-idle-removal.test',
+        accountId: 'reader', currentAccount: true, accountEncryptionMode: 'plain' });
+    const sessionId = 'deleted-session';
+    const sessionRequest = `GET /v2/sessions/${sessionId}`;
+    const response = createPlainSessionByIdResponseFixture(createSessionFixture({
+        id: sessionId, active: true, encryptionMode: 'plain', access: createSessionAccessFixture('owner'),
+        agentState: { controlledByUser: false, requests: {} },
+    }));
+    homes.answer(serverId, sessionRequest, { body: { session: {
+        ...response.session, latestTurnStatus: 'in_progress', pendingCount: 0,
+        pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+    } } });
+    homes.answer(serverId, `GET /v1/sessions/${sessionId}/messages`, { body: {
+        messages: [], hasMore: false, activity: { latestTurnStatus: 'in_progress',
+            pendingCount: 0, pendingBlockedCount: 0, pendingBlockedNoEffectCount: 0,
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 },
+    } });
+    const pending = createDefaultActionExecutor().execute('session.wait.idle', { sessionId, timeoutSeconds: 1 },
+        { surface: 'ui', serverId, expectedAccountId: 'reader' });
+    await vi.waitFor(() => expect(network.socketBoundaries.some(socket => socket.listeners.get('update')?.size)).toBe(true),
+        { timeout: 750 });
+    if (observedBy === 'account update') {
+        publishSessionRecordHistorySocketUpdate(serverId, 'reader', { t: 'delete-session', sid: sessionId });
+    } else {
+        homes.answer(serverId, sessionRequest, { status: 404, body: { error: 'Session not found' } });
+        publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
+    }
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'session_not_found', details: { ok: false, code: 'session_not_found' } });
 });
 
 it('projects the Machine preview and preserves the Machine refusal', async () => {
