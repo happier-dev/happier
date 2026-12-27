@@ -160,14 +160,6 @@ const activeDifferentPreviewExposure = {
     rateLimitProfileId: 'default',
 } satisfies LocalServicePublicExposureV1;
 
-const limitReachedPreviewState = applyLocalServicePublicPreviewSnapshot(
-    createLocalServicePublicPreviewState(),
-    {
-        ...snapshot,
-        exposures: [activeDifferentPreviewExposure],
-    },
-);
-
 const activeCurrentPreviewExposure = {
     ...activeDifferentPreviewExposure,
     exposureId: 'public_preview_1',
@@ -700,24 +692,41 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         }
     });
 
-    it('keeps public preview controls visible with a disabled reason when the exposure limit is reached', async () => {
-        const result = await renderWithAppProviders(
-            <LocalServicePublicPreviewControls
-                launchTargets={[target]}
-                state={limitReachedPreviewState}
-                actions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }}
-            />,
-        );
+    it('lets the Home admit or refuse a share independently of existing tailnet links', async () => {
+        const { rateLimitProfileId: _homeProfile, ...binding } = activeDifferentPreviewExposure;
+        const tailnet = { ...binding, mode: 'tailnet',
+            publicUrl: 'https://machine.fixture.ts.net/',
+            temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
+        } satisfies LocalServicePublicExposureV1;
+        const create = vi.fn<FrontDoorRuntimeActionExecute>()
+            .mockResolvedValueOnce({ protocolVersion: 1, exposure: activeCurrentPreviewExposure })
+            .mockResolvedValueOnce({ ok: false, errorCode: 'local_services_preview_refused:too_many_public_exposures',
+                error: 'too_many_public_exposures', details: { reasonCode: 'too_many_public_exposures' } });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute: create, copyToClipboard: async () => false });
+        const third = { ...target, id: 'preview:preview_3', browserTarget: { ...target.browserTarget, targetId: 'preview_3' } };
 
-        expect(result.tree.root.findByProps({
-            testID: 'local-service-public-preview-controls-target:preview_1-disabled',
-        })).toBeTruthy();
-        const reason = result.tree.root.findByProps({
-            testID: 'local-service-public-preview-controls-target:preview_1-disabled',
-        });
-        // The reason is a sentence, never a raw protocol id.
-        expect(String(reason.props.children)).not.toContain('secret_link');
-        await result.unmount();
+        async function share(service: typeof target, exposures: LocalServicePublicExposureV1[]) {
+            const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), { ...snapshot, exposures });
+            const rendered = await renderWithAppProviders(<LocalServicePublicPreviewControls launchTargets={[service]} state={state} actions={actions} />);
+            try {
+                const pressable = rendered.tree.root.findAll(node => node.props?.testID
+                    === `local-service-public-preview-controls-target:${service.browserTarget.targetId}-create` && typeof node.props.onPress === 'function')[0];
+                expect(pressable, 'the Home decides whether to admit the next share').toBeTruthy();
+                answerExposureSheet({});
+                await pressTestInstanceAsync(pressable, 'request a Home share');
+                await flushCreateChain();
+            } finally { await rendered.unmount(); }
+        }
+
+        await share(target, [tailnet]);
+        expect(create).toHaveBeenNthCalledWith(1, expect.objectContaining({ input: expect.objectContaining({ previewId: 'preview_1', mode: 'secret_link' }) }));
+        expect(modalSpies.alert).not.toHaveBeenCalled();
+        await share(third, [tailnet, activeCurrentPreviewExposure]);
+        expect(create).toHaveBeenNthCalledWith(2, expect.objectContaining({ input: expect.objectContaining({ previewId: 'preview_3', mode: 'secret_link' }) }));
+        const details = modalSpies.alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.details'));
+        expect(details).toBeTruthy();
+        details?.onPress?.();
+        expect(modalSpies.alert.mock.calls.at(-1)?.[1]).toContain('too_many_public_exposures');
     });
 
     it('keeps public preview controls visible with a disabled reason when policy disables creation', async () => {

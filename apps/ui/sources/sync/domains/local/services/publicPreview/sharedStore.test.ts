@@ -29,6 +29,7 @@ import { selectLocalServicePublicPreviewRows } from './store';
 import { createLocalServicesRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createLocalServicePublicPreviewExposureViaMachineRpc } from './machineRpc';
 import { handleEphemeralSocketUpdate } from '@/sync/engine/socket/socket';
+import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
 
 const exposure = {
     exposureId: 'public_preview_1',
@@ -98,6 +99,28 @@ describe('shared local-service public-preview store', () => {
             expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(second))).toEqual([]);
         } finally { releaseFirst(); releaseSecond(); }
     });
+    it('recovers a failed mounted Share read when its Machine reconnects on the same Home', async () => {
+        const key = { machineId: 'machine_1', serverId: 'server_1', accountId: 'account_1' };
+        rpc.machine.mockRejectedValueOnce(new Error('Machine unavailable'))
+            .mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ exposures: [] }) });
+        const release = subscribeLocalServicePublicPreviewStore(key, () => {});
+        try {
+            await vi.waitFor(() => expect(getLocalServicePublicPreviewState(key).refreshState).toBe('error'));
+            expect(getLocalServicePublicPreviewState(key).generatedAt).toBeNull();
+            clearMachineRequestReachabilityForMachine({ ...key, accountId: 'other_account' }, key.machineId);
+            clearMachineRequestReachabilityForMachine(key, 'other_machine');
+            await flushMicrotasks();
+            expect(rpc.machine).toHaveBeenCalledTimes(1);
+
+            clearMachineRequestReachabilityForMachine(key, key.machineId);
+            await flushMicrotasks();
+            expect(rpc.machine).toHaveBeenCalledTimes(2);
+            expect(getLocalServicePublicPreviewState(key)).toMatchObject({
+                refreshState: 'idle', generatedAt: 2_000, policy: { enabled: true },
+            });
+        } finally { release(); }
+    });
+
     it('reconciles an external revoke push once for the active Home and Account without reading unrelated scopes', async () => {
         const key = { machineId: 'machine_1', serverId: 'server_1', accountId: 'account_1',
             previewId: exposure.previewId, exposureId: exposure.exposureId };

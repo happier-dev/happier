@@ -45,7 +45,7 @@ function buildState(policy: LocalServicePublicPolicyV1): LocalServicePublicPrevi
 describe('public preview disabled subtitle — server capability reasons (P1-3)', () => {
     it('keeps sharing usable on a Home that admits only chosen people, and says so when it admits nobody', () => {
         const read = (allowedModes: LocalServicePublicPolicyV1['allowedModes']) => resolveLocalServicePublicPreviewCreateDisabledSubtitle({
-            state: buildState({ ...READY_POLICY, allowedModes }), activeExposureCount: 0, previewId: 'preview_1' });
+            state: buildState({ ...READY_POLICY, allowedModes }), previewId: 'preview_1' });
         expect(read(['people'])).toBeNull();
         expect(read([])).toBe('localServices.publicPreview.disabledReason.modeUnconfigured');
     });
@@ -53,7 +53,6 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
     it('names the exact unmet prerequisite instead of the generic policy sentence', () => {
         const subtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state: buildState({ ...READY_POLICY, enabled: false }),
-            activeExposureCount: 0,
             previewId: 'preview_1',
             capabilityDisabledReasons: ['pms_allowed_ports_empty'],
         });
@@ -64,13 +63,11 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
     it('distinguishes one mis-set prerequisite from another', () => {
         const relayOff = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state: buildState({ ...READY_POLICY, enabled: false }),
-            activeExposureCount: 0,
             previewId: 'preview_1',
             capabilityDisabledReasons: ['pms_server_relay_disabled'],
         });
         const ttlMissing = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state: buildState({ ...READY_POLICY, enabled: false }),
-            activeExposureCount: 0,
             previewId: 'preview_1',
             capabilityDisabledReasons: ['max_ttl_unconfigured'],
         });
@@ -83,7 +80,6 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
     it('reports every unmet prerequisite, not only the first', () => {
         const subtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state: buildState({ ...READY_POLICY, enabled: false }),
-            activeExposureCount: 0,
             previewId: 'preview_1',
             capabilityDisabledReasons: [
                 'pms_server_relay_disabled',
@@ -121,7 +117,6 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
         for (const code of serverCodes) {
             const subtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
                 state: buildState({ ...READY_POLICY, enabled: false }),
-                activeExposureCount: 0,
                 previewId: 'preview_1',
                 capabilityDisabledReasons: [code],
             });
@@ -134,7 +129,6 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
     it('falls back to the generic sentence when the server sends a code this client does not know', () => {
         const subtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state: buildState({ ...READY_POLICY, enabled: false }),
-            activeExposureCount: 0,
             previewId: 'preview_1',
             capabilityDisabledReasons: ['a_code_from_a_newer_server'],
         });
@@ -165,7 +159,6 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
 
         const subtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state,
-            activeExposureCount: 0,
             previewId: 'preview_1',
             capabilityDisabledReasons: ['mode_unconfigured'],
         });
@@ -176,7 +169,6 @@ describe('public preview disabled subtitle — server capability reasons (P1-3)'
     it('leaves a ready policy enabled', () => {
         const subtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state: buildState(READY_POLICY),
-            activeExposureCount: 0,
             previewId: 'preview_1',
             capabilityDisabledReasons: [],
         });
