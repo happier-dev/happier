@@ -54,10 +54,22 @@ export function createTailscaleRelayAccessProvider(exposure: RelayAccessProvider
                     signal,
                 });
                 const deps = { runCommand: ctx.runCommand, resolveCommandOnPath: ctx.resolveCommandOnPath };
-                const rootSlot = privateExposure
-                    ? await readTailscaleRelayRootSlot(upstreamUrl, commandParams, deps, ctx.route?.httpsPort)
-                    : readTailscaleFunnelConflict(await runTailscaleServeStatus({ ...commandParams, json: true }, deps),
-                        upstreamUrl, ctx.route);
+                let rootSlot;
+                if (privateExposure) {
+                    rootSlot = await readTailscaleRelayRootSlot(upstreamUrl, commandParams, deps, ctx.route?.httpsPort);
+                } else {
+                    const snapshot = await runTailscaleStatusJson(commandParams, deps);
+                    if (!snapshot.daemonReachable || snapshot.backendState === 'Stopped') {
+                        return { state: 'error', details: { reason: 'tailscale_not_running',
+                            message: 'Start Tailscale and try again.', effectAttempted } };
+                    }
+                    // Funnel publishes this computer's own name, whatever name the person typed for the Home.
+                    const serveConfig = await runTailscaleServeStatus({ ...commandParams, json: true }, deps);
+                    rootSlot = readTailscaleFunnelConflict(serveConfig, upstreamUrl, {
+                        hostname: snapshot.dnsName,
+                        httpsPort: ctx.route?.httpsPort,
+                    });
+                }
                 if (rootSlot?.kind === 'conflict') {
                     return {
                         state: 'error',

@@ -9,6 +9,8 @@ const route = {
     path: '/', upstream: 'http://127.0.0.1:3005',
 };
 
+const RUNNING = JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${route.hostname}.` } });
+
 type NativeHandler = Readonly<{ Proxy?: string; Path?: string }>;
 /** What `tailscale serve status --json` prints (ipn.ServeConfig). */
 function serveConfig(handlers: Readonly<Record<string, NativeHandler>>, options: Readonly<{ isPublic?: boolean; more?: object }> = {}) {
@@ -22,7 +24,7 @@ function nativeRoot(upstream: string) {
         const isStatus = args.includes('status');
         if (!isStatus) changes.push([...args]);
         return { command, args, exitCode: 0, stderr: '',
-            stdout: args.includes('--json') ? serveConfig({ '/': { Proxy: upstream } }) : isStatus ? `https://${route.hostname}\n|-- / proxy ${upstream}\n` : '' };
+            stdout: args[0] === 'status' ? RUNNING : args.includes('--json') ? serveConfig({ '/': { Proxy: upstream } }) : isStatus ? `https://${route.hostname}\n|-- / proxy ${upstream}\n` : '' };
     };
     const ctx: RelayAccessExecutionContext = { env: {}, upstreamUrl: route.upstream, route,
         runCommand, resolveCommandOnPath: () => '/fixture/tailscale' };
@@ -61,7 +63,7 @@ describe('admitted Home Relay Tailscale root mount', () => {
         const runCommand: RelayAccessCommandRunner = async ({ command, args }) => {
             const isStatus = args.includes('status');
             if (!isStatus) changes.push([...args]);
-            return { command, args, exitCode: 0, stderr: '', stdout: args.includes('--json') ? config
+            return { command, args, exitCode: 0, stderr: '', stdout: args[0] === 'status' ? RUNNING : args.includes('--json') ? config
                 : isStatus ? `https://${route.hostname} (Funnel on)\n|-- / proxy ${route.upstream}` : '' };
         };
         const result = await tailscaleFunnelRelayAccessProvider.configure?.({ config: createBuiltinRelayAccessSelection('tailscaleFunnel'),

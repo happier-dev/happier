@@ -31,6 +31,7 @@ const configureId = 'machines.reachability.configure';
 let serverId: string;
 const current = { provider: { kind: 'builtin' as const, id: 'tailscaleFunnel' }, config: {}, credentialRefs: [] };
 
+let refusal = 'tailscale_root_slot_conflict';
 beforeEach(async () => {
     await homes.reset();
     serverId = await homes.addHome({ name: 'Relay Home', serverUrl: 'https://relay-home.test',
@@ -69,7 +70,7 @@ beforeEach(async () => {
     } });
     homes.answer(serverId, `/v1/actions/${configureId}`, { select: body => ({
         body: { v: 1, actionId: configureId, requestId: readEnvelope(body).requestId, execution: { ok: false,
-            errorCode: 'tailscale_root_slot_conflict', error: 'tailscale_root_slot_conflict', effectAttempted: false } } }) });
+            errorCode: refusal, error: refusal, effectAttempted: false } } }) });
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); storage.setState(baseline, true); });
 
@@ -84,7 +85,11 @@ it('names what each of its buttons does', async () => {
     await screen.unmount();
 });
 
-it('applies a reviewed change without a second question and names the service that shares the address', async () => {
+it.each([
+    ['tailscale_root_slot_conflict', 'homeGovernance.reach.relayAddressShared'],
+    ['tailscale_not_running', 'localServices.publicPreview.temporary.tailscaleNotRunning'],
+] as const)('applies a reviewed change without a second question and says what to do about %s', async (code, text) => {
+    refusal = code;
     const machine = createMachineFixture({ id: 'relay-host' });
     await publishMachineInventoryForTest({ serverId, accountId: 'relay-owner' }, [machine]);
     const screen = await renderScreen(<HomeRelayManageSection serverId={serverId} disabled={false} />);
@@ -93,7 +98,7 @@ it('applies a reviewed change without a second question and names the service th
     await screen.pressByTestIdAsync('home-relay-disable');
     await vi.waitFor(() => expect(screen.findByTestId('home-relay-apply')).not.toBeNull(), { timeout: 5000 });
     await screen.pressByTestIdAsync('home-relay-apply');
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homeGovernance.reach.relayAddressShared')), { timeout: 5000 });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(text)), { timeout: 5000 });
     expect(personAsked).not.toHaveBeenCalled();
     await screen.unmount();
 });

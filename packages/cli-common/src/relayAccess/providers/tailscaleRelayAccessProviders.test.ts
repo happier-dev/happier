@@ -79,8 +79,10 @@ describe('tailscale relay access providers through native commands', () => {
     const refusal = "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket";
     const runCommand: TailscaleCommandRunner = async request => {
       requests.push([...request.args]);
-      return { ...request, stdout: request.args.includes('--json') ? 'null' : '', exitCode: request.args[1] === 'status' ? 0 : 1,
-        stderr: request.args[1] === 'status' ? '' : `${refusal}\n/private/alice token=secret-value` };
+      const status = request.args.includes('status');
+      const stdout = request.args[0] === 'status' ? '{"BackendState":"Running"}' : status ? 'null' : '';
+      return { ...request, stdout, exitCode: status ? 0 : 1,
+        stderr: status ? '' : `${refusal}\n/private/alice token=secret-value` };
     };
     const task = createRelayAccessConfigureTaskKind({ writeConfig: async () => {}, getProvider: () => provider,
       createExecutionContext: () => ({ env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl, runCommand }) });

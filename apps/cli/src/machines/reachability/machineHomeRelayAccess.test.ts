@@ -1,30 +1,34 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { resolveRelayRuntimeDefaults } from '@happier-dev/cli-common/firstPartyRuntime';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createBuiltinRelayAccessSelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import { readLocalRelayAccessConfig, writeLocalRelayAccessConfig, type RelayAccessCommandRunner } from '@happier-dev/cli-common/relayAccess';
-import { applyMachineHomeRelayAccess } from './machineHomeRelayAccess';
+import { applyMachineHomeRelayAccess, readMachineHomeRelayTarget } from './machineHomeRelayAccess';
 import { createReachabilityProviderHost } from './reachabilityProviderHost';
 
 const route = { ownerId: 'fixture-home', hostname: 'box.tailnet.ts.net', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' };
 const selection = createBuiltinRelayAccessSelection('tailscaleFunnel');
 let homeDir: string;
 beforeEach(async () => { homeDir = await mkdtemp(join(tmpdir(), 'happier-home-relay-')); });
-afterEach(async () => { await rm(homeDir, { recursive: true, force: true }); });
+afterEach(async () => { vi.unstubAllEnvs(); await rm(homeDir, { recursive: true, force: true }); });
 
 /** Only the native process is replaced; provider, codecs and the saved record are real. */
-function relay(handlers: Readonly<Record<string, string>>, isPublic: boolean, stopped = false) {
+function relay(handlers: Readonly<Record<string, string>>, isPublic: boolean, stopped = false, options: { dnsName?: string | null; formerName?: boolean } = {}) {
   const address = `${route.hostname}:443`;
   const config = JSON.stringify({ TCP: { 443: { HTTPS: true } }, ...(isPublic ? { AllowFunnel: { [address]: true } } : {}),
-    Web: { [address]: { Handlers: Object.fromEntries(Object.entries(handlers).map(([path, Proxy]) => [path, { Proxy }])) } } });
+    Web: { ...(options.formerName ? { 'old.tailnet.ts.net:443': { Handlers: { '/files': { Path: '/private' } } } } : {}), [address]: { Handlers: Object.fromEntries(Object.entries(handlers).map(([path, Proxy]) => [path, { Proxy }])) } } });
   const status = [`https://${route.hostname} (${isPublic ? 'Funnel on' : 'tailnet only'})`,
     ...Object.entries(handlers).map(([path, target]) => `|-- ${path} proxy ${target}`)].join('\n');
   const changes: string[][] = [];
   const runCommand: RelayAccessCommandRunner = async ({ command, args }) => {
     const isStatus = args.includes('status');
     if (!isStatus) changes.push([...args]);
-    return { command, args, exitCode: stopped ? 1 : 0, stderr: stopped ? 'failed to connect to local tailscaled' : '', stdout: args.includes('--json') ? config : isStatus ? status : '' };
+    return { command, args, exitCode: stopped ? 1 : 0, stderr: stopped ? 'failed to connect to local tailscaled' : '', stdout: args[0] === 'status'
+      ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: options.dnsName === undefined ? route.hostname + '.' : options.dnsName } })
+      : args.includes('--json') ? config : isStatus ? status : '' };
   };
   const providers = createReachabilityProviderHost({
     // A builtin provider needs no contribution; the registry is only looked at for plugins.
@@ -47,7 +51,7 @@ it('refuses before changing anything when public access would also open somebody
 it('says nothing was changed when Tailscale is stopped', async () => {
   const { providers, changes } = relay({}, false, true);
   expect(await applyMachineHomeRelayAccess({ target: { route, currentSelection: null }, selection, providers, homeDir }))
-    .toMatchObject({ ok: false, errorCode: 'provider_command_failed', effectAttempted: false });
+    .toMatchObject({ ok: false, errorCode: 'tailscale_not_running', effectAttempted: false });
   expect(changes).toEqual([]);
 });
 
@@ -58,4 +62,59 @@ it('turns the wanted route on again beside a service that is public already', as
     .toMatchObject({ ok: true, status: 'applied', relayAccess: { status: { state: 'enabled', shareUrl: `https://${route.hostname}` } } });
   expect(changes).toEqual([['funnel', '--bg', route.upstream]]);
   expect(await readLocalRelayAccessConfig(homeDir)).toEqual({ selection, route });
+});
+
+async function withInstalledHome(run: (upstream: string) => Promise<void>) {
+  const listener = createServer((request, response) => {
+    if (request.url !== '/v1/features') {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_fixture_home' } },
+    }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('Expected an HTTP listener');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    vi.stubEnv(process.platform === 'win32' ? 'USERPROFILE' : 'HOME', homeDir);
+    const defaults = resolveRelayRuntimeDefaults({ platform: process.platform, mode: 'user', channel: 'stable', homeDir });
+    await mkdir(defaults.installRoot, { recursive: true });
+    await writeFile(join(defaults.installRoot, 'self-host-state.json'), JSON.stringify({ version: '0.3.0', baseUrl }));
+    await run(baseUrl);
+  } finally {
+    await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+it.each([
+  { label: 'without a typed hostname', hostname: undefined, dnsName: undefined },
+  { label: 'without an observed Tailscale name', hostname: undefined, dnsName: null },
+  { label: 'with a typed hostname', hostname: 'typed.example.test', dnsName: undefined },
+])('protects the real Home listener $label', async ({ hostname, dnsName }) => {
+  await withInstalledHome(async upstream => {
+    const target = await readMachineHomeRelayTarget({
+      demand: { relay: { mode: 'user', channel: 'stable' }, hostname }, homeIdentity: 'srv_fixture_home', homeDir,
+    });
+    expect(target?.route).toMatchObject({ upstream, hostname: hostname ?? '127.0.0.1' });
+    if (!target) throw new Error('Expected an installed Home');
+    const { providers, changes } = relay({ '/files': 'http://127.0.0.1:9999' }, false, false, { dnsName });
+    expect(await applyMachineHomeRelayAccess({ target, selection, providers, homeDir }))
+      .toMatchObject({ ok: false, errorCode: 'tailscale_root_slot_conflict', effectAttempted: false });
+    expect(changes).toEqual([]);
+    expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
+  });
+});
+
+it('can enable beside Happier transfer and a private mount at a former name', async () => {
+  const { providers, changes } = relay({ '/': route.upstream, '/__happier/transfer': 'http://127.0.0.1:46001' }, false, false,
+    { formerName: true });
+  expect(await applyMachineHomeRelayAccess({ target: { route, currentSelection: null }, selection, providers, homeDir }))
+    .toMatchObject({ ok: true, status: 'applied' });
+  expect(changes).toEqual([['funnel', '--bg', route.upstream]]);
 });

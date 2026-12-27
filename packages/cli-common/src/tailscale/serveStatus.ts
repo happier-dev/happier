@@ -138,7 +138,7 @@ export const HAPPIER_TRANSFER_SERVE_PATH = '/__happier/transfer';
 export function readTailscaleFunnelConflict(
   serveConfigJson: string,
   upstream: string,
-  listener: Readonly<{ hostname?: string; httpsPort?: number }> = {},
+  listener: Readonly<{ hostname: string | null; httpsPort?: number }>,
 ): Extract<TailscaleServeRootSlot, { kind: 'conflict' }> | null {
   type Listeners = Readonly<{ TCP?: Readonly<Record<string, Readonly<{ TCPForward?: string }>>> | null }>;
   const config = JSON.parse(serveConfigJson) as (Listeners & Readonly<{
