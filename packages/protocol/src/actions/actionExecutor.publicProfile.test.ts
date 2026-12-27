@@ -5,7 +5,7 @@ import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1 } from './homeDomainActionFamily.js';
 import { bindPublicProfileActionPorts, type PreparedPublicProfileAction, type PublicProfilePreviewAdmission } from './executor/publicProfileActions.js';
-import { normalizeUsageQuery, type UsageQuery } from '../inputs/usageQuery.js';
+import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '../inputs/usageQuery.js';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PUBLIC_PROFILE_FIELDS_V1, PublicProfileSnapshotV1Schema } from '../account/publicProfile.js';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfileViewV1Schema, type PublicProfilePreparedAppearanceV1 } from '../account/publicProfilePublication.js';
 import { PublicProfilePreviewResultV1Schema, PublicProfileUpdateResultV1Schema } from '../account/publicProfileIntents.js';
@@ -681,6 +681,52 @@ describe('public-profile Actions through the shared executor', () => {
     })).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     expect(reviewed).toHaveLength(1);
     expect(queries).toHaveLength(scenario === 'retained' ? 1 : 2);
+  });
+
+  it('previews only the requested Usage slice after validating its query keys once', async () => {
+    let foreign = false;
+    let responseKeys = 0;
+    let validatedKeys = 0;
+    const stringify = JSON.stringify;
+    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((value, replacer, space) => {
+      if (Array.isArray(replacer) && replacer.includes('includeAccounting') && replacer.includes('agents')) responseKeys++;
+      return Reflect.apply(stringify, JSON, [value, replacer, space]);
+    });
+    const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async () => owner();
+    const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {},
+        buildSnapshot: input => {
+          validatedKeys = responseKeys;
+          return buildPublicProfileSnapshot(input);
+        }, usage: { query: async ({ queries }) => {
+          const requested = queries[0]!;
+          const query = foreign ? normalizeUsageQuery({ ...requested, agents: ['foreign'] }) : requested;
+          const result = resolveUsagePageAggregation({ queries: [query], accounting: [{ query,
+            status: 'available', asOfMs: 1_000, value: UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+              totals: { eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, contributions: [],
+              coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+                range: { startMs: 0, endMs: 1_000, complete: true }, sources: [] },
+            }),
+          }] }, bundledUsageModelPriceCatalog);
+          getUsageQueryKey(requested);
+          responseKeys = 0;
+          return result;
+        } },
+      }),
+    } as ActionExecutorDeps);
+    const intent = { policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadataSelection: {},
+      query: normalizeUsageQuery({ period: { relative: '30days' } }), layout, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 };
+    try {
+      await expect(executor.execute('account.public_profile.preview', intent, context))
+        .resolves.toMatchObject({ ok: true, result: { kind: 'ready' } });
+      foreign = true;
+      await expect(executor.execute('account.public_profile.preview', intent, context))
+        .resolves.toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'usage_unavailable' } });
+      expect(validatedKeys).toBe(2);
+    } finally {
+      stringifySpy.mockRestore();
+    }
   });
 
   it.each([

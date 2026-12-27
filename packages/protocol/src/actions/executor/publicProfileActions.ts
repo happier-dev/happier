@@ -171,8 +171,7 @@ async function snapshot(query: UsageQuery, policy: PublicProfilePolicyV1, ports:
   if (readActionFailureEnvelope(queried)) return { kind: 'unavailable', reason: 'usage_unavailable' };
   const batch = UsageQueryBatchResultSchema.safeParse(queried);
   const slice = batch.success && batch.data.results.length === 1 ? batch.data.results[0] : undefined;
-  if (!slice || getUsageQueryKey(slice.requestedQuery) !== getUsageQueryKey(requested)
-    || getUsageQueryKey(slice.shownQuery) !== getUsageQueryKey(requested)) return { kind: 'unavailable', reason: 'usage_unavailable' };
+  if (!slice || slice.key !== getUsageQueryKey(requested)) return { kind: 'unavailable', reason: 'usage_unavailable' };
   const built = ports.buildSnapshot({ queryResult: slice, policy, nowMs: Date.now() });
   throwIfAborted(context.signal);
   return built;

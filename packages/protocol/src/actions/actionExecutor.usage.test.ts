@@ -1,6 +1,7 @@
 import { projectUsageModelPriceDelivery } from '../usage/usageModelPriceDelivery.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { executeUsageAction, type UsageActionPorts } from './executor/usageActions.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod } from '../inputs/usageQuery.js';
 import { resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '../usage/resolveUsagePageAggregation.js';
 import { enforceExternalActionResponseEnvelopeLimitV1 } from './externalActionApi.js';
@@ -675,14 +676,34 @@ describe('personal usage Action execution', () => {
       expect.objectContaining({ requestedQuery: pinned, shownQuery: pinned, pending: true }),
     ]) } });
   });
-  it('refuses incomplete or foreign slice sets instead of presenting unrequested accounting', async () => {
-    const deps: Partial<ActionExecutorDeps> = { usageActions: {
-      query: async () => resolveUsagePageAggregation({ queries: [normalizeUsageQuery({ agents: ['foreign'] })],
-        accounting: [{ query: normalizeUsageQuery({ agents: ['foreign'] }), status: 'available', value: accounting }] }, bundledUsageModelPriceCatalog),
-    } };
-    const executor = createActionExecutor(deps as ActionExecutorDeps);
-    expect(await executor.execute('usage.query', { queries: [query] }, { surface: 'mcp' }))
-      .toMatchObject({ ok: false, errorCode: 'usage_query_result_invalid' });
+  it('uses the admitted result key and refuses a valid foreign slice', async () => {
+    let foreign = false;
+    let responseKeys = 0;
+    const stringify = JSON.stringify;
+    const request = { queries: [normalizeUsageQuery({ ...query, includeComparison: false })] };
+    const ports: UsageActionPorts = {
+      query: async ({ queries }) => {
+        const selected = foreign ? normalizeUsageQuery({ ...queries[0], agents: ['foreign'] }) : queries[0]!;
+        const batch = resolveUsagePageAggregation({ queries: [selected],
+          accounting: [{ query: selected, status: 'available', value: accounting }] }, bundledUsageModelPriceCatalog);
+        responseKeys = 0;
+        return batch;
+      },
+    };
+    const observe = vi.spyOn(JSON, 'stringify').mockImplementation((value, replacer, space) => {
+      if (Array.isArray(replacer) && replacer.includes('includeAccounting') && replacer.includes('agents')) responseKeys++;
+      return Reflect.apply(stringify, JSON, [value, replacer, space]);
+    });
+    try {
+      expect(await executeUsageAction(USAGE_QUERY_ACTION_ID_V1, request, ports, { surface: 'cli' })).toMatchObject({ ok: true });
+      const validatedKeys = responseKeys;
+      foreign = true;
+      expect(await executeUsageAction(USAGE_QUERY_ACTION_ID_V1, request, ports, { surface: 'mcp' }))
+        .toMatchObject({ ok: false, errorCode: 'usage_query_result_invalid' });
+      expect(validatedKeys).toBe(3);
+    } finally {
+      observe.mockRestore();
+    }
   });
   it('exports selected facts through the same authorized read and the single canonical byte serializer', async () => {
     let quotaDemands = 0;

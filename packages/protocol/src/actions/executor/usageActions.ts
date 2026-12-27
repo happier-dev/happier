@@ -127,8 +127,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     const parsed = UsageQueryBatchResultSchema.safeParse(raw);
     if (!parsed.success) return failure('usage_query_result_invalid', { issues: projectUsageQueryResultIssues(parsed.error.issues, UsageQueryBatchResultSchema) });
     const wanted = new Set(queries.map(getUsageQueryKey));
-    if (parsed.data.results.length !== wanted.size || parsed.data.results.some(slice =>
-      !wanted.delete(slice.key) || getUsageQueryKey(slice.requestedQuery) !== slice.key || getUsageQueryKey(slice.shownQuery) !== slice.key)) {
+    if (parsed.data.results.length !== wanted.size || parsed.data.results.some(slice => !wanted.has(slice.key))) {
       return failure('usage_query_result_invalid', { issues: [{ code: 'custom', path: ['results'] }] });
     }
     return parsed.data;
