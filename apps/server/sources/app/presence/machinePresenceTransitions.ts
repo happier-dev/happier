@@ -1,4 +1,5 @@
-import { MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { z } from 'zod/mini';
+import { MachinePresenceTransitionsV1Schema, type MachinePresenceTransitionsV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { enqueueAccountChangePublication, markAccountChanged, markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { buildAccountChangeWakeUpdate } from '@/app/events/eventPayloadBuilders';
@@ -13,6 +14,14 @@ import { keepMachineKeyStep } from '@/app/changes/machineKeyStepChangeHint';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { MachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventAdmissionSelectorV1';
+
+const StoredMachinePresenceSchema = z.union([
+    MachinePresenceTransitionsV1Schema,
+    z.strictObject({
+        firstConnectedAt: z.number().check(z.int(), z.minimum(0)),
+        transitions: z.nullable(MachinePresenceTransitionsV1Schema),
+    }),
+]);
 
 async function readPresenceCandidatesInTx(tx: Tx, input: Readonly<{
     serverId: string; machineId: string; transition: 'online' | 'offline'; recipientAccountIds: readonly string[];
@@ -94,16 +103,30 @@ export async function readMachinePresenceForAccountInTx(tx: Tx, input: Readonly<
 }
 
 /** The containing presence transaction already locks and decides this Machine. */
-export async function readMachinePresenceTransitionsInTx(tx: Pick<Tx, '$queryRaw'>, machineId: string) {
+async function readMachinePresenceInTx(tx: Pick<Tx, '$queryRaw'>, machineId: string) {
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     const rows = dialect === 'mysql'
         ? await tx.$queryRaw<Array<{ presenceTransitions: string | null }>>`SELECT \`presenceTransitions\` FROM \`Machine\` WHERE \`id\` = ${machineId}`
         : await tx.$queryRaw<Array<{ presenceTransitions: string | null }>>`SELECT "presenceTransitions" FROM "Machine" WHERE "id" = ${machineId}`;
-    return parseStoredMachinePresenceTransitions(rows[0]?.presenceTransitions);
+    return parseStoredMachinePresence(rows[0]?.presenceTransitions);
+}
+
+export function parseStoredMachinePresence(stored: string | null | undefined) {
+    if (stored == null) return { firstConnectedAt: null, transitions: null };
+    const presence = StoredMachinePresenceSchema.parse(JSON.parse(stored));
+    return 'firstConnectedAt' in presence ? presence : { firstConnectedAt: null, transitions: presence };
 }
 
 export function parseStoredMachinePresenceTransitions(stored: string | null | undefined) {
-    return stored == null ? null : MachinePresenceTransitionsV1Schema.parse(JSON.parse(stored));
+    return parseStoredMachinePresence(stored).transitions;
+}
+
+async function writeMachinePresenceInTx(tx: Tx, machineId: string, firstConnectedAt: number | null, transitions: MachinePresenceTransitionsV1 | null) {
+    const stored = JSON.stringify(firstConnectedAt === null ? transitions : { firstConnectedAt, transitions });
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    // Like the owning presence write, this must leave content clocks untouched.
+    if (dialect === 'mysql') await tx.$executeRaw`UPDATE \`Machine\` SET \`presenceTransitions\` = ${stored} WHERE \`id\` = ${machineId}`;
+    else await tx.$executeRaw`UPDATE "Machine" SET "presenceTransitions" = ${stored} WHERE "id" = ${machineId}`;
 }
 
 /** Retain only decided changes, with identity independent of heartbeat clocks.
@@ -111,11 +134,12 @@ export function parseStoredMachinePresenceTransitions(stored: string | null | un
 export async function retainMachinePresenceTransitionInTx(tx: Tx, input: Readonly<{
     machineId: string; active: boolean; occurredAt: number; recipientAccountIds: readonly string[];
 }>): Promise<void> {
-    const previous = await readMachinePresenceTransitionsInTx(tx, input.machineId);
+    const { firstConnectedAt, transitions: previous } = await readMachinePresenceInTx(tx, input.machineId);
     // Publication is queued until the containing transaction finishes domain
     // writes, including the first inactive→active inventory change.
     await invalidateManagedWakeControllerInTx(tx, input.machineId);
     if (input.active && previous === null) {
+        if (firstConnectedAt === null) await writeMachinePresenceInTx(tx, input.machineId, input.occurredAt, null);
         if (input.recipientAccountIds.length > 0) {
             await markAccountsChanged(tx, { accountIds: input.recipientAccountIds, kind: 'machine', entityId: input.machineId });
         }
@@ -126,11 +150,7 @@ export async function retainMachinePresenceTransitionInTx(tx: Tx, input: Readonl
     const transitions = MachinePresenceTransitionsV1Schema.parse({ v: 1, revision,
         offline: input.active ? previous?.offline ?? null : occurrence,
         online: input.active ? occurrence : previous?.online ?? null });
-    const stored = JSON.stringify(transitions);
-    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
-    // Like the owning presence write, this must leave content clocks untouched.
-    if (dialect === 'mysql') await tx.$executeRaw`UPDATE \`Machine\` SET \`presenceTransitions\` = ${stored} WHERE \`id\` = ${input.machineId}`;
-    else await tx.$executeRaw`UPDATE "Machine" SET "presenceTransitions" = ${stored} WHERE "id" = ${input.machineId}`;
+    await writeMachinePresenceInTx(tx, input.machineId, firstConnectedAt, transitions);
     const serverId = await readCurrentServerIdentityId(process.env, tx);
     const transition = input.active ? 'online' : 'offline';
     const byAccount = serverId === null ? new Map<string, MachinePresenceAutomationOccurrenceV1['definitions']>() : await readPresenceCandidatesInTx(tx,

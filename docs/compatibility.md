@@ -12060,7 +12060,11 @@ A target offline at the due instant produces a terminal `missed` occurrence with
 `machine_offline`, rather than queued work that fires on reconnect. If later
 presence transitions have erased evidence for the due instant, admission also
 records `missed`, with `machine_presence_at_due_unavailable`; it never guesses
-that the Machine was online. The UI
+that the Machine was online. For a first connection observed by the current
+Home, the presence owner retains that instant in the existing Machine record.
+A due instant before it is offline. The first-connect timestamp is private to
+the Home. The existing transition projection and older stored rows retain their
+behavior. The UI
 resolves a relative delay when confirming the trigger and then retains only
 the absolute instant. Cron and interval shapes remain unchanged; this new
 kind requires matching development components and the additive schedule

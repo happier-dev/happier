@@ -1,4 +1,4 @@
-import { MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { parseStoredMachinePresence } from './machinePresenceTransitions';
 
 /**
  * A due-time consumer must not mistake a later reconnect for on-time presence.
@@ -10,8 +10,8 @@ import { MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machin
 export function classifyMachinePresenceAtInstant(machine: Readonly<{
     active: boolean; presenceTransitions: string | null;
 }>, instant: number): "present" | "offline" | "unavailable" {
-    const transitions = machine.presenceTransitions === null ? null
-        : MachinePresenceTransitionsV1Schema.parse(JSON.parse(machine.presenceTransitions));
+    const { firstConnectedAt, transitions } = parseStoredMachinePresence(machine.presenceTransitions);
+    if (firstConnectedAt !== null && instant < firstConnectedAt) return "offline";
     if (!transitions) return machine.active ? "present" : "offline";
     const offline = transitions.offline?.occurredAt;
     const online = transitions.online?.occurredAt;
