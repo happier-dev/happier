@@ -56,6 +56,8 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
     /** This month's standard hours in thousandths; null where they are not counted. */
     includedMillicredits: millicredits(),
     availableMillicredits: millicredits(),
+    /** Of the available ones, those added on top of the month's; left out where there are none. */
+    purchasedMillicredits: z.optional(z.int().check(z.nonnegative())),
   })),
 }));
 export type CloudComputerOfferV1 = Readonly<z.infer<typeof CloudComputerOfferV1Schema>>;

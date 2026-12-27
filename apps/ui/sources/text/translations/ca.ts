@@ -1978,9 +1978,6 @@ export const ca: TranslationStructure = {
             extraServers: 'Servidors gestionats addicionals',
             extraServersSub: ({ count }: { count: string }) => `A més dels ${count} del teu pla`,
             extraServersSubNone: 'Afegits al teu pla',
-            sandbox: 'Minuts de sandbox',
-            sandboxSub: 'Crèdit per a sandboxes allotjats',
-            minutesLeft: 'min restants',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `Has fet servir els ${meter} d’aquest mes`,

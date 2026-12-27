@@ -1959,9 +1959,6 @@ export const fr: TranslationStructure = {
             extraServers: 'Serveurs gérés supplémentaires',
             extraServersSub: ({ count }: { count: string }) => `En plus des ${count} de votre offre`,
             extraServersSubNone: 'Ajoutés à votre offre',
-            sandbox: 'Minutes de sandbox',
-            sandboxSub: 'Crédit pour les sandboxes hébergées',
-            minutesLeft: 'min restantes',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `Vous avez utilisé les ${meter} de ce mois`,

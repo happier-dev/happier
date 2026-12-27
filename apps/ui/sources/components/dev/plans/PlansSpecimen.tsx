@@ -49,7 +49,7 @@ function lowering(several: boolean, nowMs: number, cloud: AccountPlanResponseV1)
             expiresAt: new Date(monthStart(1)).toISOString(),
             live: {
                 connectedMachines: 12, concurrentAgents: 7, workflowRuns: 4, activeVoiceSessions: 0,
-                extraAlwaysOnServers: 1, sandboxAvailableMillicredits: 500, backupVaultBytesEstimate: 38_200_000_000,
+                extraAlwaysOnServers: 1, sandboxAvailableMillicredits: 20_000, sandboxIncludedMillicredits: 10_000, sandboxPurchasedMillicredits: 10_000, backupVaultBytesEstimate: 38_200_000_000,
                 backupVaultMeasuredDay: new Date(nowMs - 2 * DAY_MS).toISOString().slice(0, 10),
             },
             meters: [
@@ -83,7 +83,7 @@ function plusMonth(plan: AccountLimitsV1, nowMs: number): NonNullable<AccountPla
         expiresAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(),
         live: {
             connectedMachines: 2, concurrentAgents: 1, workflowRuns: 0, activeVoiceSessions: 0,
-            extraAlwaysOnServers: 0, sandboxAvailableMillicredits: 12_500,
+            extraAlwaysOnServers: 0, sandboxAvailableMillicredits: 12_500, sandboxIncludedMillicredits: 0, sandboxPurchasedMillicredits: 12_500,
         },
         meters: voiceMinutes > 0 ? [meter('voice_seconds', 6 * 60, voiceMinutes * 60)] : [],
     };

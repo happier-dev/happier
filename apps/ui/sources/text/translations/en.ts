@@ -27184,9 +27184,6 @@ const enPlanSurface = {
             extraServers: 'Extra managed servers',
             extraServersSub: ({ count }: { count: string }) => `Beyond the ${count} in your plan`,
             extraServersSubNone: 'Added to your plan',
-            sandbox: 'Sandbox minutes',
-            sandboxSub: 'Credit for hosted sandboxes',
-            minutesLeft: 'min left',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `You’ve used this month’s ${meter}`,

@@ -38,16 +38,16 @@ const METERS: readonly PrepaidCreditMeter[] = [
   'voice_seconds',
   'sandbox_credits',
 ];
-/** One press of a stepper: ten voice minutes, an hour of sandbox. */
+/** One press of a stepper: ten voice minutes, one cloud computer hour. */
 const STEP: Readonly<Record<PrepaidCreditMeter, number>> = {
   voice_seconds: 10,
-  sandbox_credits: 60,
+  sandbox_credits: 1,
 };
 
 function meterTitle(meter: PrepaidCreditMeter): string {
   return meter === 'voice_seconds'
     ? t('homeGovernance.billing.sheets.voiceMinutes')
-    : t('homeGovernance.billing.sheets.sandboxMinutes');
+    : t('cloudComputers.addedHours');
 }
 
 const BILLING_CREDIT_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
@@ -66,12 +66,12 @@ function meterAmount(
   );
   return meter === 'voice_seconds'
     ? t('homeGovernance.billing.sheets.voiceAmount', { count: words })
-    : t('homeGovernance.billing.sheets.sandboxAmount', { count: words });
+    : t('homeGovernance.billing.sheets.cloudHoursAmount', { count: words });
 }
 
 /**
  * Each stepper's number as it stands, from the rows Plan & usage draws from the same read: voice against this
- * month's included minutes ("38 of 60 min"), sandbox as the minutes left. A balance the read does not carry says nothing.
+ * month's included minutes ("38 of 60 min"), cloud hours as those left. A balance the read does not carry says nothing.
  */
 function currentNumbers(
   quota: AccountPlanQuotaV1 | null,
@@ -87,7 +87,7 @@ function currentNumbers(
   };
   return {
     voice_seconds: line('voice_seconds'),
-    sandbox_credits: line('sandboxMinutes'),
+    sandbox_credits: line('addedCloudHours'),
   };
 }
 
@@ -97,7 +97,7 @@ function draftCount(text: string): number {
 }
 
 /**
- * Adjust credits (lab `abSheets-CR`): adds to or takes from a person's prepaid Voice and Sandbox balances, each with
+ * Adjust credits (lab `abSheets-CR`): adds to or takes from a person's prepaid voice minutes and cloud hours, each with
  * its stepper. Each correction carries a key made once when the sheet opens, so a retry after a failure lands once.
  */
 export function HomeBillingCreditsSheet(

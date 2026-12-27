@@ -67,10 +67,17 @@ export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV
     const rate = funding.size ? HOSTED_COMPUTE_SIZES[funding.size].multiplier : 1;
     const counted = source && source.includedMillicredits !== null && source.availableMillicredits !== null;
     return [...(payer ? [{ ...paidBy, value: payer }] : []), ...(counted ? [{ ...left,
-        value: t('cloudComputers.hoursLeftOf', { left: formatCloudComputerHours(source.availableMillicredits!), total: formatCloudComputerHours(source.includedMillicredits!) }),
+        value: describeHoursLeft(source.includedMillicredits!, source.availableMillicredits!, source.purchasedMillicredits ?? 0),
         note: [...(rate === 1 ? [] : [rate === 0.5 ? t('cloudComputers.rateHalf')
             : t('cloudComputers.rateTimes', { times: formatWithCachedNumberFormatter(rate, undefined, { maximumFractionDigits: 2 }) })]),
             t('cloudComputers.preview')].join(' · ') + (held ? `\n${t('cloudComputers.heldWhileOn')}` : '') }] : [])];
+}
+
+/** The month's hours against what it includes, and those added on top beside them. */
+function describeHoursLeft(included: number, available: number, purchased: number): string {
+    return [...(included > 0 || purchased === 0 ? [t('cloudComputers.hoursLeftOf',
+        { left: formatCloudComputerHours(available - purchased), total: formatCloudComputerHours(included) })] : []),
+        ...(purchased > 0 ? [t('cloudComputers.hoursAdded', { hours: formatCloudComputerHours(purchased) })] : [])].join(' · ');
 }
 
 /** Whose hours pay, in the words of the computer's receipt. */

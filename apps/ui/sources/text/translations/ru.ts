@@ -2030,9 +2030,6 @@ export const ru: TranslationStructure = {
             extraServers: 'Дополнительные управляемые серверы',
             extraServersSub: ({ count }: { count: string }) => `Сверх ${count} в вашем плане`,
             extraServersSubNone: 'Добавлены к вашему плану',
-            sandbox: 'Минуты песочницы',
-            sandboxSub: 'Кредит для размещённых песочниц',
-            minutesLeft: 'мин осталось',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `Лимит исчерпан: ${meter} за этот месяц`,

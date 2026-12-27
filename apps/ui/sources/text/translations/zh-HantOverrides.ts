@@ -1906,9 +1906,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             extraServers: '額外託管伺服器',
             extraServersSub: ({ count }: { count: string }) => `方案內 ${count} 台之外`,
             extraServersSubNone: '已加入你的方案',
-            sandbox: '沙盒分鐘數',
-            sandboxSub: '託管沙盒額度',
-            minutesLeft: '分鐘剩餘',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `你已用完本月的${meter}`,

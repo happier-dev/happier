@@ -19,12 +19,14 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const sources: CloudComputerOfferV1['sources'] = [];
     for (const { team, allowance } of await readHomeComputerSourcesInTx(tx, accountId, env, now)) {
         const wallet = await readSandboxWalletInTx(tx, { accountId, teamId: team?.id ?? null }, allowance, now);
-        const available = Math.max(0, wallet.availableIncluded) + Math.max(0, wallet.availablePurchased);
+        const purchased = Math.max(0, wallet.availablePurchased);
+        const available = Math.max(0, wallet.availableIncluded) + purchased;
         if (allowance.kind === 'disabled' && available === 0) continue;
         sources.push({ ...(team ? { team } : {}),
             includedMillicredits: allowance.kind === 'unlimited' ? null
                 : allowance.kind === 'limited' ? allowance.value * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR : 0,
-            availableMillicredits: Number.isFinite(available) ? available : null });
+            availableMillicredits: Number.isFinite(available) ? available : null,
+            ...(purchased > 0 ? { purchasedMillicredits: purchased } : {}) });
     }
     return { sizes, sources };
 }

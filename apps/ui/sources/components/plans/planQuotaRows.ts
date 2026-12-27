@@ -123,23 +123,21 @@ export function fromDisplayUnits(metric: PlanQuotaMetric, value: number): number
 /** A prepaid balance an Admin can correct: voice in seconds, sandbox in integer millicredits. */
 export type PrepaidCreditMeter = 'voice_seconds' | 'sandbox_credits';
 
-const SANDBOX_MILLICREDITS_PER_MINUTE = SANDBOX_MILLICREDITS_PER_STANDARD_HOUR / 60;
-
 /**
- * A prepaid balance as the person reads it: whole minutes of voice or sandbox. Sandbox rounds to the nearest minute,
- * because a minute is not a whole number of millicredits: 20 minutes added as 333 still read 20.
+ * A prepaid balance as the person reads it: minutes of voice, or hours of a cloud computer to a tenth, rounded towards
+ * zero as everywhere those hours stand.
  */
 export function prepaidCreditToDisplay(meter: PrepaidCreditMeter, amount: number): number {
   return meter === 'voice_seconds'
     ? toDisplayUnits('voice_seconds', amount)
-    : Math.round(amount / SANDBOX_MILLICREDITS_PER_MINUTE);
+    : Math.trunc(amount / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * 10) / 10;
 }
 
-/** The ledger amount for a correction typed in minutes. */
+/** The ledger amount for a correction typed in minutes of voice or cloud computer hours. */
 export function prepaidCreditFromDisplay(meter: PrepaidCreditMeter, value: number): number {
   return meter === 'voice_seconds'
     ? fromDisplayUnits('voice_seconds', value)
-    : Math.round(value * SANDBOX_MILLICREDITS_PER_MINUTE);
+    : Math.round(value * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR);
 }
 
 const isPlanQuotaMetric = (meter: string): meter is PlanQuotaMetric =>
@@ -311,19 +309,33 @@ export function buildQuotaMonthRows(
 }
 
 /**
- * The cloud computer hours a person has left: what the plan still includes this month and what was credited on top, which
- * the Home reports as one number. `null` where the Home doesn't count them, or there are none.
+ * The cloud computer hours the month still includes. What was bought or credited on top has a row of its own. `null` where the
+ * Home doesn't count them, or there are none.
  */
-function cloudComputerHoursRow(available: number | null | undefined, includedHours: number, held: boolean): PlanLimitRowModel | null {
-  if (available == null || (includedHours <= 0 && available <= 0)) return null;
-  const left = formatCloudComputerHours(available);
+function cloudComputerHoursRow(left: number | null | undefined, includedHours: number, held: boolean): PlanLimitRowModel | null {
+  if (left == null || (includedHours <= 0 && left <= 0)) return null;
   const row = { id: 'cloudComputerHours', label: t('cloudComputers.titlePlural'), sub: t('cloudComputers.preview'),
-    value: t('cloudComputers.hoursLeft', { hours: left }), tail: '', ...(held ? { note: t('cloudComputers.heldWhileOn') } : {}) };
+    value: t('cloudComputers.hoursLeft', { hours: formatCloudComputerHours(left) }), tail: '', ...(held ? { note: t('cloudComputers.heldWhileOn') } : {}) };
   if (includedHours <= 0) return { ...row, fillPct: 0, state: 'ok' };
   const included = includedHours * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
-  const used = Math.max(0, included - available);
+  const used = Math.max(0, included - left);
   const state = resolvePlanLimitState(used, included, 'near');
-  return { ...row, fillPct: share(used, included), state, ...(used >= included && !held ? { note: t('planSurface.quota.atLimit') } : {}) };
+  return { ...row, value: t('cloudComputers.hoursLeftOfIncluded', { left: formatCloudComputerHours(left), total: formatCloudComputerHours(included) }),
+    fillPct: share(used, included), state, ...(used >= included && !held ? { note: t('planSurface.quota.atLimit') } : {}) };
+}
+
+/** The hours bought or credited on top of the month's. */
+function addedCloudHoursRows(added: number): PlanLimitRowModel[] {
+  if (added <= 0) return [];
+  return [{
+    id: 'addedCloudHours',
+    label: t('cloudComputers.addedHours'),
+    sub: t('cloudComputers.addedHoursSub'),
+    value: t('cloudComputers.hoursLeftShort', { hours: formatCloudComputerHours(added) }),
+    tail: '',
+    fillPct: 0,
+    state: 'ok',
+  }];
 }
 
 /** The Backup Vault's last measured size: an estimate, never a live balance. */
@@ -344,27 +356,20 @@ function backupVaultRows(live: AccountPlanQuotaV1['live'], locale: string | unde
 }
 
 /**
- * The balances a quota read carries beside its month meters, for a Home owner's view of a person: the Backup Vault and
- * the cloud computer time left, in the minutes a correction adds or takes. A balance the read does not carry is left out.
+ * The balances a quota read carries beside its month meters, for a Home owner's view of a person: the Backup Vault, the
+ * cloud computer hours the month still includes, and those added on top. A balance the read does not carry is left out.
  */
 export function buildQuotaBalanceRows(
   quota: AccountPlanQuotaV1 | null,
   locale: string | undefined = undefined,
+  includedCloudHours = 0,
 ): PlanLimitRowModel[] {
   const live = quota?.live;
   const rows = backupVaultRows(live, locale);
-  const sandboxMinutes = prepaidCreditToDisplay('sandbox_credits', live?.sandboxAvailableMillicredits ?? 0);
-  if (sandboxMinutes > 0) {
-    rows.push({
-      id: 'sandboxMinutes',
-      label: t('planSurface.quotaLive.sandbox'),
-      sub: t('planSurface.quotaLive.sandboxSub'),
-      value: formatWithCachedNumberFormatter(sandboxMinutes, locale),
-      tail: ` ${t('planSurface.quotaLive.minutesLeft')}`,
-      fillPct: 0,
-      state: 'ok',
-    });
-  }
+  const included = cloudComputerHoursRow(live?.sandboxIncludedMillicredits, includedCloudHours, false);
+  if (included) rows.push(included);
+  // The settled balance, the one a correction changes and names again.
+  rows.push(...addedCloudHoursRows(live?.sandboxPurchasedMillicredits ?? 0));
   return rows;
 }
 
@@ -608,10 +613,10 @@ export function buildPlanQuotaGroups(
       ),
     }));
   });
-  const cloudHours = cloudComputerHoursRow(live?.sandboxAvailableMillicredits, limits.cloudComputerHoursPerMonth ?? 0, cloudComputerRunning);
+  const cloudHours = cloudComputerHoursRow(live?.sandboxIncludedMillicredits, limits.cloudComputerHoursPerMonth ?? 0, cloudComputerRunning);
   if (cloudHours) {
     month.push(lowered(cloudHours, lowering, 'cloudComputerHoursPerMonth', (to) => ({
-      to: formatWithCachedNumberFormatter(to, locale, { style: 'unit', unit: 'hour', unitDisplay: 'short' }),
+      to: t('cloudComputers.hours', { hours: formatWithCachedNumberFormatter(to, locale) }),
     })));
   }
   const storage: PlanLimitRowModel[] = [];
@@ -691,6 +696,10 @@ export function buildPlanQuotaGroups(
       fillPct: 0,
       state: 'ok',
     });
+  }
+  // What is left of them now: a computer that is on holds some.
+  if (live?.sandboxAvailableMillicredits != null && live.sandboxIncludedMillicredits != null) {
+    storage.push(...addedCloudHoursRows(live.sandboxAvailableMillicredits - live.sandboxIncludedMillicredits));
   }
   storage.push(...backupVaultRows(live, locale));
   return [

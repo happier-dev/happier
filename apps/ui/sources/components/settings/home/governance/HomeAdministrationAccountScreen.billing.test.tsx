@@ -964,7 +964,8 @@ describe('a person’s balances and the sheets that change them', () => {
         ],
         live: {
           connectedMachines: 4, concurrentAgents: 1, workflowRuns: 0, activeVoiceSessions: 0,
-          sandboxAvailableMillicredits: 6_500,
+          // 20 of 30 included hours are used, and 10 were credited on top.
+          sandboxAvailableMillicredits: 20_000, sandboxIncludedMillicredits: 10_000, sandboxPurchasedMillicredits: 10_000,
           backupVaultBytesEstimate: 41_200_000_000, backupVaultMeasuredDay: '2026-12-05',
         },
       },
@@ -975,7 +976,7 @@ describe('a person’s balances and the sheets that change them', () => {
   async function renderWithBalances(home: string) {
     const screen = await renderWithBilling(home);
     await waitForHomeGovernance(() =>
-      expect(hasTestId(screen, 'plan-quota-row-sandboxMinutes')).toBe(true),
+      expect(hasTestId(screen, 'plan-quota-row-addedCloudHours')).toBe(true),
     );
     return screen;
   }
@@ -989,7 +990,9 @@ describe('a person’s balances and the sheets that change them', () => {
     const limitCells = screen.tree.root
       .findAll((node) => typeof node.props.row?.id === 'string' && typeof node.props.row?.fillPct === 'number')
       .map((node) => node.props.row.id as string);
-    expect([...new Set(limitCells)]).toEqual(['hosted_ingress_events', 'voice_seconds', 'backupVault', 'sandboxMinutes']);
+    expect([...new Set(limitCells)]).toEqual(['hosted_ingress_events', 'voice_seconds', 'backupVault', 'cloudComputerHours', 'addedCloudHours']);
+    const hours = screen.tree.root.findAll((node) => node.props.row?.id === 'cloudComputerHours')[0]!.props.row;
+    expect(hours).toMatchObject({ value: t('cloudComputers.hoursLeftOfIncluded', { left: '10', total: '30' }), fillPct: expect.closeTo(66.7, 1) });
     const plan = screen.tree.root.findByProps({ testID: 'home-billing-person' });
     const resets = plan.findAll((node) => node.props.testID === 'home-billing-person-resets' && typeof node.props.subtitle === 'string')[0]!;
     expect(resets.props.title).toBe(t('planSurface.reset.resetsTitle'));
@@ -1003,6 +1006,19 @@ describe('a person’s balances and the sheets that change them', () => {
     const screen = await renderWithBilling(home);
 
     expect(hasTestId(screen, 'home-billing-person-resets')).toBe(false);
+  });
+
+  it('adds a cloud computer hour with one press and names the new balance in hours', async () => {
+    const home = await addHome({ person: personWithBalances() });
+    harness.answer(home, CREDITS_PATH, { body: { balance: 11_000 } });
+    const screen = await renderWithBalances(home);
+    await openSheet(screen, 'home-billing-person-credits', 'home-billing-credits-body');
+    await press(screen, 'home-billing-credits:sandbox_credits.increment');
+    await pressPrimary(screen);
+    await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-credits-balance:sandbox_credits')).toBe(true));
+    expect(harness.requestsFor(CREDITS_PATH).map((request) => request.input)).toMatchObject([{ meter: 'sandbox_credits', amount: 1_000 }]);
+    expect(screen.getTextContent()).toContain(t('homeGovernance.billing.sheets.balanceNow', {
+      what: t('cloudComputers.addedHours'), balance: t('cloudComputers.hours', { hours: '11' }) }));
   });
 
   it('gives each credit stepper the person’s current number from the same read', async () => {
@@ -1019,11 +1035,8 @@ describe('a person’s balances and the sheets that change them', () => {
         .filter((subtitle): subtitle is string => typeof subtitle === 'string');
     const voice = says('home-billing-credits-row:voice_seconds');
     expect(voice.some((line) => line.includes('38') && line.includes('planSurface.quota.of'))).toBe(true);
-    expect(
-      says('home-billing-credits-row:sandbox_credits').some((line) =>
-        line.includes('planSurface.quotaLive.minutesLeft'),
-      ),
-    ).toBe(true);
+    // Only what was credited, the balance the sheet names again after saving: 10 hours, without the 10 included ones.
+    expect(says('home-billing-credits-row:sandbox_credits')).toContain(t('cloudComputers.hoursLeftShort', { hours: '10' }));
     expect(harness.requestsFor(PERSON_PATH)).toHaveLength(1);
   });
 

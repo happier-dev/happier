@@ -625,8 +625,11 @@ async function readMachineMadeFromPreset(reference: Extract<ApprovalReference, {
         if (!preset) return null;
         const { describeMachineMadeFromPreset } = await import('@/components/settings/machines/managed/managedConfigurationPresentation');
         const { readUiMachineProvisionerDeclaration } = await import('@/sync/domains/machines/readUiMachineProvisionerDeclaration');
+        const teamId = preset.funding?.kind === 'home' ? preset.funding.teamId : undefined;
+        const teamName = teamId ? await readApprovalPrincipalName({ kind: 'team', id: teamId },
+            { serverId: account.serverId, accountId: account.accountId }, signal) : null;
         return { name: preset.name, ...describeMachineMadeFromPreset(preset, preset.launch
-            ? readUiMachineProvisionerDeclaration(preset.launch.provider, account.accountLifetime) : null) };
+            ? readUiMachineProvisionerDeclaration(preset.launch.provider, account.accountLifetime) : null, teamName) };
     } catch {
         return null;
     }

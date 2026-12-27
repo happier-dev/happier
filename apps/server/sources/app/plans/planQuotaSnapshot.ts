@@ -10,6 +10,7 @@ import { countConcurrentAutomationRunsInTx, countConcurrentInteractiveRunsInTx, 
     readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult, TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
 import { resolveAccountAllowances } from './accountLimits';
 import { isPersonalAccountQuotaMeter, resolveAccountQuotaOwner } from './accountQuotaOwner';
+import { readPrepaidBalanceInTx } from './creditLedgerFacade';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
 
@@ -109,6 +110,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
             sandboxAvailableMillicredits: Number.isFinite(wallet.availableIncluded)
                 ? Math.max(0, wallet.availableIncluded) + Math.max(0, wallet.availablePurchased) : null,
+            sandboxIncludedMillicredits: Number.isFinite(wallet.availableIncluded) ? Math.max(0, wallet.availableIncluded) : null,
+            sandboxPurchasedMillicredits: await readPrepaidBalanceInTx(tx, { meter: 'sandbox_credits', accountId: input.accountId }, now),
             // Daily estimates have no generation. The retirement day can include the prior repository.
             ...(vault && (!vaultGenerationStart || vault.dayKey > vaultGenerationStart.slice(0, 10))
                 && (vault.measuredMask & measuredVaultBytes) !== 0

@@ -2012,9 +2012,6 @@ export const es: TranslationStructure = {
             extraServers: 'Servidores gestionados extra',
             extraServersSub: ({ count }: { count: string }) => `Además de los ${count} de tu plan`,
             extraServersSubNone: 'Añadidos a tu plan',
-            sandbox: 'Minutos de sandbox',
-            sandboxSub: 'Crédito para sandboxes alojados',
-            minutesLeft: 'min restantes',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `Has usado los ${meter} de este mes`,

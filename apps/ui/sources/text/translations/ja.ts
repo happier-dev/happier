@@ -1995,9 +1995,6 @@ export const ja: TranslationStructure = {
             extraServers: '追加の管理サーバー',
             extraServersSub: ({ count }: { count: string }) => `プランの ${count} 台に追加`,
             extraServersSubNone: 'プランに追加',
-            sandbox: 'サンドボックス時間（分）',
-            sandboxSub: 'ホスト型サンドボックスのクレジット',
-            minutesLeft: '分残り',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `今月の${meter}を使い切りました`,

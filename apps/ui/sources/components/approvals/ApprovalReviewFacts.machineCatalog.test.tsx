@@ -304,6 +304,9 @@ it.each([
     { name: 'a cloud computer the Home pays for', funding: { kind: 'home', size: 'standard' },
         label: () => t('managedMachines.receipt.newCloudComputer'),
         note: () => [t('managedMachines.receipt.cores', { count: 4 }), '8 GiB', `${t('managedMachines.receipt.paidBy')} · ${t('common.homeProductName')}`] },
+    { name: 'a cloud computer a Team’s hours pay for', funding: { kind: 'home', size: 'standard', teamId: 'team-research' },
+        label: () => t('managedMachines.receipt.newCloudComputer'),
+        note: () => [`${t('managedMachines.receipt.paidBy')} · ${t('cloudComputers.teamHours', { team: 'Research' })}`] },
     { name: 'a machine on a computer of one’s own', pluginId: 'happier.machine.lima', localId: 'lima', choices: {},
         label: () => t('newSession.managedMachine.title'), note: () => ['Lima'], unpaid: true },
 ])('says that agreeing makes $name, from which preset, before Details', async ({ pluginId, localId, choices, funding, label, note, unpaid }) => {
@@ -319,6 +322,8 @@ it.each([
             contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name: 'Cloud dev', ...(funding ? { funding } : {}),
                 ...(pluginId ? { launch: { provider: { pluginId, localId }, schemaVersion: 1, name: 'Guest', choices } } : {}) } },
         } }) });
+    harness.answer(serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [
+        { kind: 'team', teamId: 'team-research', name: 'Research' }] } });
     const actionId = 'session.spawn_new';
     const actionArgs = getActionSpec(actionId).inputSchema.parse({
         executionTarget: { serverId, machineId }, directory: { kind: 'managed' },

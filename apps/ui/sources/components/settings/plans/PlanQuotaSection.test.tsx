@@ -47,11 +47,22 @@ describe('PlanQuotaSection', () => {
 
   it('says that a running cloud computer holds hours, only while one runs', () => {
     const data = pro({ period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { connectedMachines: 1, concurrentAgents: 0,
-      workflowRuns: 0, activeVoiceSessions: 0, extraAlwaysOnServers: 0, sandboxAvailableMillicredits: 3_500 } });
+      workflowRuns: 0, activeVoiceSessions: 0, extraAlwaysOnServers: 0, sandboxAvailableMillicredits: 3_500, sandboxIncludedMillicredits: 3_500 } });
     const note = (cloudComputerRunning: boolean) => buildPlanQuotaGroups({ ...data, limits: { ...data.limits, cloudComputerHoursPerMonth: 5 } }, 'en', cloudComputerRunning)
       .flatMap(group => group.rows).find(row => row.id === 'cloudComputerHours')?.note;
     expect(note(true)).toBe(t('cloudComputers.heldWhileOn'));
     expect(note(false)).toBeUndefined();
+  });
+
+  it('keeps the hours a plan includes apart from those credited on top', async () => {
+    const data = pro({ period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { connectedMachines: 1, concurrentAgents: 0,
+      workflowRuns: 0, activeVoiceSessions: 0, sandboxAvailableMillicredits: 12_000, sandboxIncludedMillicredits: 10_000, sandboxPurchasedMillicredits: 10_000 } });
+    const groups = buildPlanQuotaGroups({ ...data, limits: { ...data.limits, cloudComputerHoursPerMonth: 30 } }, 'en');
+    const row = (id: string) => groups.flatMap(group => group.rows).find(candidate => candidate.id === id);
+    // 20 of the 30 included are used, whatever was credited.
+    expect(row('cloudComputerHours')).toMatchObject({ value: '10 of 30 h left', fillPct: expect.closeTo(66.7, 1) });
+    // A computer that is on holds 8 of the 10 added ones, as the machine picker says.
+    expect(row('addedCloudHours')).toMatchObject({ label: 'Added cloud hours', value: '2 h left', sub: 'Used after the included hours' });
   });
 
   it('reads an applied reset against the plan limit, with its mark and the plan-limit tick', async () => {
@@ -82,7 +93,7 @@ describe('PlanQuotaSection', () => {
       period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z',
       live: {
         connectedMachines: 2, concurrentAgents: 1, workflowRuns: 0, activeVoiceSessions: 0, extraAlwaysOnServers: 1,
-        sandboxAvailableMillicredits: 24_500, backupVaultBytesEstimate: 3_400_000_000, backupVaultMeasuredDay: '2026-12-05',
+        sandboxAvailableMillicredits: 24_500, sandboxIncludedMillicredits: 24_500, backupVaultBytesEstimate: 3_400_000_000, backupVaultMeasuredDay: '2026-12-05',
       },
       meters: [meter('hosted_ingress_events', 1_200, 25_000)],
     });
@@ -96,7 +107,7 @@ describe('PlanQuotaSection', () => {
     expect(text(screen, 'plan-quota-row-voiceAtOnce')).toContain('0 of 1');
     expect(text(screen, 'plan-quota-row-backupVault:sub')).toContain('Dec 5');
     expect(text(screen, 'plan-quota-row-extraManagedServers:sub')).toBe('Beyond the 3 in your plan');
-    expect(text(screen, 'plan-quota-row-cloudComputerHours')).toContain('24.5 h left');
+    expect(text(screen, 'plan-quota-row-cloudComputerHours')).toContain('24.5 of 30 h left');
     expect(text(screen, 'plan-quota-row-cloudComputerHours:sub')).toBe('Preview, may change');
     expect(screen.getTextContent()).toContain('Storage and add-ons');
     // Nothing is held, so no row offers a reset and no balance is listed.
@@ -196,10 +207,10 @@ describe('PlanQuotaSection', () => {
       const screen = await renderScreen(<PlanQuotaSection data={{
         ...data,
         limits: { ...data.limits, cloudComputerHoursPerMonth: 30 },
-        quota: { ...quota, live: { ...quota.live!, sandboxAvailableMillicredits: 24_500 } },
+        quota: { ...quota, live: { ...quota.live!, sandboxAvailableMillicredits: 24_500, sandboxIncludedMillicredits: 24_500 } },
       }} />);
 
-      expect(text(screen, 'plan-quota-row-cloudComputerHours')).toContain('24.5 h left');
+      expect(text(screen, 'plan-quota-row-cloudComputerHours')).toContain('24.5 of 30 h left');
       expect(text(screen, 'plan-quota-row-cloudComputerHours:sub')).toContain('0 h');
       expect(text(screen, 'plan-quota-row-cloudComputerHours:sub')).toContain('Feb 1');
     });

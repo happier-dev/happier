@@ -2011,9 +2011,6 @@ export const zhHans: TranslationStructure = {
             extraServers: '额外托管服务器',
             extraServersSub: ({ count }: { count: string }) => `计划内 ${count} 台之外`,
             extraServersSubNone: '已添加到你的计划',
-            sandbox: '沙盒分钟数',
-            sandboxSub: '托管沙盒额度',
-            minutesLeft: '分钟剩余',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `你已用完本月的${meter}`,

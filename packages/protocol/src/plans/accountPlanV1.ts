@@ -492,6 +492,10 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
     extraAlwaysOnServers: z.optional(z.int().check(z.minimum(0))),
     /** Time left for cloud computers the Home pays for; null where it isn't metered. */
     sandboxAvailableMillicredits: z.nullable(z.int().check(z.minimum(0))),
+    /** Of that, what the month still includes, without what running computers hold; null where it isn't metered. */
+    sandboxIncludedMillicredits: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+    /** Bought or credited on top: the billing balance, which a running computer lowers once it is settled. */
+    sandboxPurchasedMillicredits: z.optional(z.int().check(z.minimum(0))),
     /** Last measured B2 snapshot; display as an estimate, never as a live balance. */
     backupVaultBytesEstimate: z.optional(z.int().check(z.minimum(0))),
     backupVaultMeasuredDay: z.optional(z.string()),

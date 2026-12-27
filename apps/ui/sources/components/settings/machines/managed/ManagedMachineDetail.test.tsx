@@ -4735,7 +4735,7 @@ describe('managed Machine detail', () => {
                 accessClass: 'restricted' as const }]);
             setRuntimeFetch(async input => {
                 const path = new URL(String(input)).pathname;
-                if (path === '/v1/machines/managed/cloud-computers') return Response.json({ sizes: ['small'], sources: [{ includedMillicredits: 30_000, availableMillicredits: 24_500 }] });
+                if (path === '/v1/machines/managed/cloud-computers') return Response.json({ sizes: ['small'], sources: [{ includedMillicredits: 30_000, availableMillicredits: 34_500, purchasedMillicredits: 10_000 }] });
                 if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
                 return Response.json({ error: 'not_found' }, { status: 404 });
             });
@@ -4758,7 +4758,8 @@ describe('managed Machine detail', () => {
             }
             const screen = await renderScreen(<Page />);
             try {
-                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('cloudComputers.hoursLeftOf', { left: '24.5', total: '30' })));
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+                    `${t('cloudComputers.hoursLeftOf', { left: '24.5', total: '30' })} · ${t('cloudComputers.hoursAdded', { hours: '10' })}`));
                 expect(screen.getTextContent().includes(t('machineSignIn.fullAccessNotHere'))).toBe(mode === 'e2ee');
                 expect(screen.findByTestId('managed-machine.full-access.give')).toBeNull();
             } finally { await screen.unmount(); }

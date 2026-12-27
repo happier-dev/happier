@@ -62,6 +62,7 @@ import {
 import {
   homeBillingCancelTargets,
   homeBillingFacts,
+  homeBillingPlanCloudHours,
   homeBillingStorePayer,
 } from './homeBillingPresentation';
 import { showHomeBillingResetSheet } from './HomeBillingResetSheet';
@@ -232,15 +233,19 @@ export function HomeBillingPersonView(
     ],
   );
 
-  // This period's meters, then the balances the same read carries (sandbox minutes, the Vault's estimate): the rows
+  // This period's meters, then the balances the same read carries (cloud hours, the Vault's estimate): the rows
   // the person's own Plan page draws from it. Resets held are a row of the plan, not a limit.
   const quotaRows = React.useMemo(() => {
     const quota = person?.quota ?? null;
     return [
       ...buildQuotaMonthRows(quota, locale),
-      ...buildQuotaBalanceRows(quota, locale),
+      ...buildQuotaBalanceRows(
+        quota,
+        locale,
+        homeBillingPlanCloudHours(person?.effective.planId ?? null, plans),
+      ),
     ];
-  }, [locale, person?.quota]);
+  }, [locale, person?.effective.planId, person?.quota, plans]);
   const resets = person?.quota?.resets ?? NO_RESETS;
   const ledger = React.useMemo(
     () => history.rows.flatMap((entry) => {

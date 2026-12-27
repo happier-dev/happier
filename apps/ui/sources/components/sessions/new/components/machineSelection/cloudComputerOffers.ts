@@ -66,7 +66,7 @@ export function buildCloudComputerOffers(params: Readonly<{
         const preset = findCloudComputerPreset(params.presets, params.accountId, funding);
         const whose = only || source.team ? null : t('cloudComputers.yourHours');
         const left = source.availableMillicredits === null ? null
-            : t(params.compact ? 'cloudComputers.hoursLeftShort' : 'cloudComputers.hoursLeft', { hours: formatCloudComputerHours(source.availableMillicredits) });
+            : t(params.compact || source.purchasedMillicredits ? 'cloudComputers.hoursLeftShort' : 'cloudComputers.hoursLeft', { hours: formatCloudComputerHours(source.availableMillicredits) });
         const usedUp = cloudComputerHoursUsedUp(source);
         const stoppable = usedUp ? runningOn(source).map(computer => computer.managedId) : [];
         return [{ ...base, title: cloudComputerName(source, only),

@@ -2029,9 +2029,6 @@ export const pl: TranslationStructure = {
             extraServers: 'Dodatkowe serwery zarządzane',
             extraServersSub: ({ count }: { count: string }) => `Ponad ${count} w Twoim planie`,
             extraServersSubNone: 'Dodane do Twojego planu',
-            sandbox: 'Minuty sandboxa',
-            sandboxSub: 'Środki na hostowane sandboxy',
-            minutesLeft: 'min zostało',
         },
         reset: {
             titleAtLimit: ({ meter }: { meter: string }) => `Wykorzystano limit: ${meter} w tym miesiącu`,

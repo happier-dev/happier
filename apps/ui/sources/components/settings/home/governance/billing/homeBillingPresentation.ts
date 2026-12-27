@@ -74,6 +74,18 @@ export function homeBillingPlanChoices(
   ];
 }
 
+/** The cloud computer hours this Home gives each month with a plan; 0 while it hasn't said, or doesn't limit them. */
+export function homeBillingPlanCloudHours(
+  planId: string | null,
+  plans: HomePlans | null,
+): number {
+  const limits =
+    planId === null
+      ? plans?.baseLimits
+      : plans?.plans.find((plan) => plan.id === planId)?.limits;
+  return limits?.cloudComputerHoursPerMonth ?? 0;
+}
+
 /** This Home's order of a plan, Cloud Free lowest; a plan it does not sell sorts lowest too. */
 export function homeBillingPlanRank(
   planId: string | null,
@@ -269,28 +281,34 @@ export function formatHomeBillingResetAmount(
   return `+${NUMBER(amount, locale)}`;
 }
 
-/** A prepaid balance in minutes: "140 min". */
+/** Voice in minutes, cloud computers in hours: "140 min", "10 h". */
+function creditUnits(
+  meter: PrepaidCreditMeter,
+  amount: number,
+  locale: string | undefined,
+): string {
+  const count = NUMBER(prepaidCreditToDisplay(meter, amount), locale);
+  return meter === 'voice_seconds'
+    ? t('homeGovernance.billing.timeline.minutes', { count })
+    : t('cloudComputers.hours', { hours: count });
+}
+
+/** A prepaid balance: "140 min", "10 h". */
 export function formatHomeBillingCreditAmount(
   meter: PrepaidCreditMeter,
   amount: number,
   locale?: string,
 ): string {
-  return t('homeGovernance.billing.timeline.minutes', {
-    count: NUMBER(prepaidCreditToDisplay(meter, amount), locale),
-  });
+  return creditUnits(meter, amount, locale);
 }
 
-/** A credit correction as a signed figure: "+100 min", "−120 min". */
+/** A credit correction as a signed figure: "+100 min", "−2 h". */
 export function formatHomeBillingCreditChange(
   meter: PrepaidCreditMeter,
   amount: number,
   locale?: string,
 ): string {
-  const display = NUMBER(
-    Math.abs(prepaidCreditToDisplay(meter, amount)),
-    locale,
-  );
-  return `${amount < 0 ? '−' : '+'}${t('homeGovernance.billing.timeline.minutes', { count: display })}`;
+  return `${amount < 0 ? '−' : '+'}${creditUnits(meter, Math.abs(amount), locale)}`;
 }
 
 export function isPrepaidCreditMeter(

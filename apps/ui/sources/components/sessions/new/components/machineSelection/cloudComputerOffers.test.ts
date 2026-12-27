@@ -23,6 +23,8 @@ describe('cloud computer offers', () => {
         expect(build([])).toEqual([]);
         for (const source of [own, north]) expect(build([source]).map(offer => offer.title)).toEqual([t('cloudComputers.title')]);
         expect(build([own])[0]?.subtitle).toBe(t('cloudComputers.hoursLeft', { hours: '24.5' }));
+        // Added hours outlast the month.
+        expect(build([{ ...own, purchasedMillicredits: 10_000 }])[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
         // Hours nobody counts have no number to show.
         expect(build([north])[0]?.subtitle).toBeUndefined();
         expect(build([north])[0]?.sectionNote).not.toContain(t('cloudComputers.hoursNote'));

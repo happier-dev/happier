@@ -628,6 +628,6 @@ it('counts what is left of the month and what was bought on top', async () => {
         await recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: account.id, kind: 'adjustment', bucket: 'included', credits: -20_000 });
         await recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: account.id, kind: 'purchased', credits: 10_000 });
     });
-    expect(await offer()).toMatchObject({ sources: [{ includedMillicredits: 30_000, availableMillicredits: 20_000 }] });
+    expect(await offer()).toMatchObject({ sources: [{ includedMillicredits: 30_000, availableMillicredits: 20_000, purchasedMillicredits: 10_000 }] });
     expect((await getPlanQuotaSnapshot({ accountId: account.id, env: process.env }))?.live).toMatchObject({ sandboxAvailableMillicredits: 20_000 });
 }, 60_000);

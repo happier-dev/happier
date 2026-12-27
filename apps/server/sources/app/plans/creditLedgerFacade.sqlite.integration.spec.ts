@@ -5,6 +5,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, reconcileVoicePackOrdersInTx,
     reversePrepaidCreditsInTx } from './creditLedgerFacade';
+import { getPlanQuotaSnapshot } from './planQuotaSnapshot';
 
 let harness: LightSqliteHarness;
 beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'paid-credits-' }); }, 120_000);
@@ -34,6 +35,27 @@ it('adjusts and reverses only the paid voice and sandbox balances with idempoten
     expect(await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, select: { bucket: true } }))
         .toEqual([{ bucket: 'purchased' }, { bucket: 'purchased' }, { bucket: 'purchased' }]);
     expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(2);
+});
+
+it('shows included and purchased cloud hours apart, and the purchased ones as the billing balance before and after a credit', async () => {
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro', planSource: 'admin' } });
+    const now = new Date();
+    await db.sandboxCreditEntry.createMany({ data: [
+        { key: randomUUID(), accountId, kind: 'adjustment', bucket: 'included', credits: -20_000, createdAt: now },
+        { key: randomUUID(), accountId, kind: 'purchased', bucket: 'purchased', credits: 10_000, createdAt: now },
+    ] });
+    // A computer that is on holds some of both.
+    await db.hostedSandboxLease.create({ data: { accountId, managedMachineId: randomUUID(), provider: 'boat', resourceTier: 'large_4vcpu_8gb',
+        reservedCredits: 1000, includedReservedCredits: 400, fenceToken: randomUUID(), status: 'running', createdAt: now,
+        expiresAt: new Date(now.getTime() + 3_600_000) } });
+    const live = async () => (await getPlanQuotaSnapshot({ accountId, env: { ...process.env, HAPPIER_PLANS__CONFIG: 'cloud' }, now }))?.live;
+    expect(await live()).toMatchObject({ sandboxAvailableMillicredits: 19_000, sandboxIncludedMillicredits: 9_600, sandboxPurchasedMillicredits: 10_000 });
+    const balance = await inTx(async tx => {
+        await adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId, key: randomUUID(), amount: 5000 });
+        return await readPrepaidBalanceInTx(tx, { meter: 'sandbox_credits', accountId });
+    });
+    expect(balance).toBe(15_000);
+    expect(await live()).toMatchObject({ sandboxIncludedMillicredits: 9_600, sandboxPurchasedMillicredits: balance });
 });
 
 it('expires only unspent prepaid lots after their own purchase anniversaries', async () => {
