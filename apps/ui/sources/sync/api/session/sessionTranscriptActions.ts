@@ -16,8 +16,11 @@ function refuse(code: string): never { throw Object.assign(new Error(code), { co
 /** The Action's exact-Home reader uses current grants and committed rows, independently of the loaded UI window. */
 export async function readSessionTranscriptForAction(input: Input, scope: ServerAccountScope): Promise<SessionTranscriptGetResult> {
     if (input.projection) return failure('external_shareable_projection_unavailable');
-    const cursor = input.cursor == null ? undefined : Number(input.cursor);
-    if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 0 || String(cursor) !== input.cursor)) return failure('invalid_cursor');
+    const direction = input.direction ?? 'before';
+    // Reading forward starts at the beginning: without a position, Home answers with the newest rows.
+    const cursor = input.cursor != null ? Number(input.cursor)
+        : direction === 'after' && input.messageId === undefined ? 0 : undefined;
+    if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 0 || (input.cursor != null && String(cursor) !== input.cursor))) return failure('invalid_cursor');
     try {
         return await runWithServerAccountScopeRequestGuard({ scope, signal: input.signal,
             staleError: () => Object.assign(new Error('Session transcript scope retired'), { code: 'action_account_scope_changed' }),
@@ -34,7 +37,6 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
             const encryption = authority.context.encryption?.getSessionEncryption(input.sessionId) ?? null;
             const contentContext = session.encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, encryption };
             if (contentContext.mode === 'e2ee' && !encryption) return failure('session_encryption_not_found');
-            const direction = input.direction ?? 'before';
             const page = await fetchSessionMessagesPage({ sessionId: input.sessionId, scope: input.scope ?? 'main',
                 ...(input.sidechainId ? { sidechainId: input.sidechainId } : {}),
                 ...(input.messageId === undefined ? { limit: input.limit ?? SESSION_TRANSCRIPT_GET_MAX_LIMIT } : { messageId: input.messageId }),
