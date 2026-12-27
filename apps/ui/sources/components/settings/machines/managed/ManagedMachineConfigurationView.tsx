@@ -1380,10 +1380,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                         unavailableReason: !selectable || busy || !!preset && !props.presetOnly ? t('managedMachines.options.unavailable') : undefined }] : [];
                 }),
                 onChange: id => setDraft(current => current ? chooseDimension(current, 'duration', id) : current),
-                ...(provisioner.descriptor.nativeDurationInput ? { editor: nativeDurationField ? <ActionInputFields fields={[nativeDurationField]} input={fieldInput}
-                    editable={!!catalogProvisioner && catalogPlacementAvailable && !busy && (!preset || props.presetOnly === true)}
-                    busy={busy} resolveFieldOptions={fieldOptions.resolveOptions} resolveFieldTestID={field => `managed-config.field:${field.path}`}
-                    onPatch={patch => setDraft(current => current ? authorLaunch(current, { ...fieldInput, ...patch }) : current)} />
+                ...(provisioner.descriptor.nativeDurationInput ? { editor: nativeDurationField ? <ManagedNativeDurationField testID={`managed-config.field:${nativeDurationField.path}`}
+                    value={readInputPath(fieldInput, nativeDurationField.path)} unit={provisioner.descriptor.nativeDurationInput.unit}
+                    label={localized(provisioner.contribution.pluginId, nativeDurationField.title)}
+                    description={nativeDurationField.description ? localized(provisioner.contribution.pluginId, nativeDurationField.description) : undefined}
+                    disabled={!catalogProvisioner || !catalogPlacementAvailable || busy || !!preset && !props.presetOnly || nativeDurationField.disabled === true}
+                    onChange={value => setDraft(current => current ? authorLaunch(current, writeInputPath(fieldInput, nativeDurationField.path, value)) : current)} />
                     : <SurfaceStateCard kind="unavailable" size="line" title={t('managedMachines.options.unavailable')} /> } : {}),
             } } : {}),
             ...(nativeExpiry ? { nativeExpiry: t('managedRetention.nativeExpiry', { provider: title,

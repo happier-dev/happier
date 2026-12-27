@@ -14,6 +14,8 @@ export function ManagedNativeDurationField(props: Readonly<{
     testID: string;
     value: unknown;
     unit: 'seconds' | 'milliseconds';
+    /** The provider's own words for what ends; absent, "Running duration". */
+    label?: string;
     description?: string;
     disabled: boolean;
     onChange: (value: number) => void;
@@ -23,10 +25,10 @@ export function ManagedNativeDurationField(props: Readonly<{
     const current = typeof props.value === 'number' ? props.value : null;
     const milliseconds = current === null ? null : current * (props.unit === 'seconds' ? 1000 : 1);
     // The retention label speaks whole minutes. Preserve an exact odd-second or millisecond value instead of rounding.
-    const value = milliseconds === null ? t('managedMachines.options.unavailable')
+    const value = milliseconds === null ? t('common.choose')
         : milliseconds > 0 && milliseconds % 60_000 === 0 ? formatRetentionDuration(milliseconds) : formatPolicyDurationInput(milliseconds);
     const id = current === null ? null : String(current);
-    const label = t('managedRetention.runningDuration');
+    const label = props.label ?? t('managedRetention.runningDuration');
     return <HappierField label={label} description={props.description} theme={pluginTheme}>
         <PolicyValueSelect testID={props.testID} label={label} value={value}
             choices={id === null ? [] : [{ id, title: value }]} selectedId={id}

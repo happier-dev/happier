@@ -8,8 +8,8 @@ export const MODAL_CONFIGURATION_LABELS = {
     imageReference: 'Registry image',
     cpu: 'Physical CPU cores',
     memoryMb: 'Memory (MiB)',
-    timeoutMs: 'Native lifetime (ms)',
-    timeoutDescription: 'Whole seconds, from 1 second to 24 hours.',
+    timeoutMs: 'Sandbox ends after',
+    timeoutDescription: 'The sandbox stops by itself after this time, from 1 second to 24 hours.',
   },
 } as const;
 

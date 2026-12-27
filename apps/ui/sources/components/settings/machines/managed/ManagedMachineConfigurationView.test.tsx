@@ -8255,18 +8255,23 @@ describe('mounted managed configurator', () => {
           ).length
         : 0,
     ).toBe(1);
-    expect(
-      screen.tree.findAll(
+    const { PolicyValueSelect } = await import('@/components/machines/policy/PolicyValueSelect');
+    const duration = () => screen.tree.findAllByType(PolicyValueSelect).find(node => node.props.testID === timeoutField);
+    // The provider's own duration choice is not offered a second time beside the field.
+    const durationMenus = (root: typeof screen.tree) => root.findAll(
         (node) =>
           node.props.items?.some(
             (item: { id: string }) => item.id === String(launch.timeoutMs),
           ) && typeof node.props.onSelect === 'function',
-      ),
-    ).toHaveLength(0);
+      ).length;
+    expect(durationMenus(screen.tree)).toBe(durationMenus(duration()!));
     const updated = { ...launch, timeoutMs: 1_800_000 };
-    await act(async () =>
-      screen.changeTextByTestId(timeoutField, String(updated.timeoutMs)),
-    );
+    const { Modal } = await import('@/modal');
+    // The saved milliseconds read as a time a person knows, and what they type is stored as milliseconds again.
+    expect(duration()?.props.value).toBe('2 h');
+    expect(screen.getTextContent()).toContain('Sandbox ends after');
+    vi.mocked(Modal.prompt).mockResolvedValueOnce('30 min');
+    await act(async () => duration()!.props.onCustom());
     // A preset-only editor owns the saved launch declaration. Its local edit does not
     // re-run the creation-time options Action or replace the exact native facts.
     expect(capturedSelectors).toHaveLength(0);
@@ -8278,9 +8283,7 @@ describe('mounted managed configurator', () => {
           node.props.nativeDuration?.choices?.length > 0,
       ),
     ).toHaveLength(0);
-    expect(screen.findByTestId(timeoutField)?.props.value).toBe(
-      String(updated.timeoutMs),
-    );
+    expect(duration()?.props.value).toBe('30 min');
     // The declared form already reviewed this exact complete launch; its
     // singleton native facts do not require redundant size/image picks.
     await waitForHomeGovernance(() =>
