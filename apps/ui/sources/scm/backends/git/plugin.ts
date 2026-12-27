@@ -55,6 +55,7 @@ export const gitScmUiPlugin: ScmUiBackendPlugin = {
     inferRemoteTarget(snapshot) {
         return inferScmRemoteTarget({
             upstream: snapshot?.branch.upstream,
+            upstreamTarget: snapshot?.branch.upstreamTarget,
             head: snapshot?.branch.head,
             allowHeadFallback: true,
         });

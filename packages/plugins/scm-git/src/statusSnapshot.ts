@@ -96,6 +96,7 @@ export function buildGitSnapshot(input: {
     mainWorktreePath?: string | null;
     statusOutput: string;
     upstreamOid?: string;
+    upstreamTarget?: ScmWorkingSnapshot['branch']['upstreamTarget'];
     includedNumStatOutput: string;
     pendingNumStatOutput: string;
     includedNumStatSuccess?: boolean;
@@ -229,6 +230,7 @@ export function buildGitSnapshot(input: {
             ...(parsedStatus.branch.oid && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(parsedStatus.branch.oid) ? { headOid: parsedStatus.branch.oid } : {}),
             upstream: parsedStatus.branch.upstream ?? null,
             ...(input.upstreamOid ? { upstreamOid: input.upstreamOid } : {}),
+            ...(input.upstreamTarget ? { upstreamTarget: input.upstreamTarget } : {}),
             ahead: parsedStatus.branch.ahead ?? 0,
             behind: parsedStatus.branch.behind ?? 0,
             detached,

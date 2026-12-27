@@ -61,6 +61,15 @@ describe('inferRemoteTargetFromSnapshot', () => {
         });
     });
 
+    it('uses the remote and branch that Git has configured when a remote name contains a slash', () => {
+        const branch = { upstream: 'team/upstream/feature/x', upstreamOid: 'a'.repeat(40) };
+        for (const upstreamTarget of [{ remote: 'team/upstream', branch: 'feature/x' }, { remote: 'team', branch: 'upstream/feature/x' }]) {
+            const snapshot = makeSnapshot({ ...branch, upstreamTarget });
+            expect(inferRemoteTargetFromSnapshot(snapshot)).toEqual(upstreamTarget);
+            expect(resolveForceWithLeaseTarget(snapshot)).toMatchObject({ ...upstreamTarget, expectedRemoteOid: branch.upstreamOid });
+        }
+    });
+
     it('falls back to origin + head when upstream is missing', () => {
         expect(inferRemoteTargetFromSnapshot(makeSnapshot({ upstream: null, head: 'release/1.2' }))).toEqual({
             remote: 'origin',

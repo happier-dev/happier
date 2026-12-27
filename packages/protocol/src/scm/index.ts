@@ -819,13 +819,21 @@ export function parseScmUpstreamRef(upstream: string | null | undefined): ScmRem
   };
 }
 
+/** Prefers what Git has configured over the split `upstream` text. */
+export function readScmUpstreamTarget(branch: Readonly<{
+  upstream?: string | null; upstreamTarget?: Readonly<{ remote: string; branch: string }>;
+}> | null | undefined): ScmRemoteTarget | null {
+  return branch?.upstreamTarget ?? parseScmUpstreamRef(branch?.upstream);
+}
+
 export function inferScmRemoteTarget(input: {
   upstream: string | null | undefined;
+  upstreamTarget?: Readonly<{ remote: string; branch: string }>;
   head: string | null | undefined;
   defaultRemote?: string;
   allowHeadFallback?: boolean;
 }): ScmRemoteTarget {
-  const parsed = parseScmUpstreamRef(input.upstream);
+  const parsed = readScmUpstreamTarget(input);
   if (parsed) return parsed;
   return {
     remote: input.defaultRemote ?? 'origin',

@@ -297,6 +297,23 @@ describe('Git repository worktree status enrichment', () => {
         expect(command.mock.calls.filter(([input]) => input.args[0] === 'ls-files')).toHaveLength(0);
     });
 
+    it.each(['full', 'facts'] as const)('names the configured remote and branch of an upstream whose text is ambiguous (%s)', async (detail) => {
+        const repoRoot = await initRepoWithCommit('git-snap-slash-remote-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));
+        const head = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+        for (const remote of ['team', 'team/upstream']) {
+            await runGit(repoRoot, ['config', `remote.${remote}.url`, 'https://example.test/repo.git']);
+            await runGit(repoRoot, ['config', `remote.${remote}.fetch`, `+refs/heads/*:refs/remotes/${remote}/*`]);
+        }
+        await runGit(repoRoot, ['update-ref', 'refs/remotes/team/upstream/feature/x', head]);
+        for (const [remote, branch] of [['team/upstream', 'feature/x'], ['team', 'upstream/feature/x']] as const) {
+            await runGit(repoRoot, ['config', 'branch.main.remote', remote]);
+            await runGit(repoRoot, ['config', 'branch.main.merge', `refs/heads/${branch}`]);
+            const response = await readSnapshot({ context: buildContext(repoRoot), ...(detail === 'facts' ? { request: { detail } } : {}) });
+            expect(response.snapshot?.branch).toMatchObject({ upstream: 'team/upstream/feature/x', upstreamTarget: { remote, branch } });
+        }
+    });
+
     it('keeps included-only diffs empty for untracked files and reads both areas in an unborn repository', async () => {
         const repoRoot = await makeTempDir('git-diff-unborn-');
         cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));

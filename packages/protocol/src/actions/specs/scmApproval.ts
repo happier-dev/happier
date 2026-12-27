@@ -1,5 +1,5 @@
 import { readRecord } from '../../inputs/inputRecords.js';
-import { isDirectoryLikeScmPath, parseScmUpstreamRef, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, type ScmSnapshotDetail, type ScmWorkingSnapshot } from '../../scm/index.js';
+import { isDirectoryLikeScmPath, readScmUpstreamTarget, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, type ScmSnapshotDetail, type ScmWorkingSnapshot } from '../../scm/index.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 import type { ActionSpec } from './definition.js';
 import { checkoutName } from './filesystemApprovalPresentation.js';
@@ -99,7 +99,7 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
     return folder && read.errorCode !== SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY ? { input, repository: { name: folder, branch: null } } : null;
   }
   const { snapshot, name } = read;
-  const { head, upstream } = snapshot.branch;
+  const { head } = snapshot.branch;
   const changedFiles = counted === 'staged' ? snapshot.totals.includedFiles : counted ? snapshot.summary?.changedFiles : undefined;
   if (changedFiles === 0) {
     return refuse(SCM_OPERATION_ERROR_CODES.COMMIT_EMPTY, counted === 'staged' ? 'No changes are staged.' : 'There are no changes to commit.');
@@ -109,7 +109,7 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
 
   // Other callers keep the target that Git itself is configured with.
   if (!head) return refuse(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, 'No branch is checked out.');
-  const tracked = parseScmUpstreamRef(upstream);
+  const tracked = readScmUpstreamTarget(snapshot.branch);
   const { remotes } = snapshot.repo;
   const remote = operands.remote ?? tracked?.remote ?? (remotes.length === 1 ? remotes[0]!.name : undefined);
   if (!remote) {

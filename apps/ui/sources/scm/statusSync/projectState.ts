@@ -149,6 +149,7 @@ export function buildSnapshotSignature(snapshot: ScmWorkingSnapshot): string {
         snapshot.branch.headOid ?? '',
         snapshot.branch.upstream ?? '',
         snapshot.branch.upstreamOid ?? '',
+        snapshot.branch.upstreamTarget?.remote ?? '',
         String(snapshot.branch.ahead),
         String(snapshot.branch.behind),
         String(snapshot.branch.detached),

@@ -96,6 +96,7 @@ export function mapProtocolSnapshotToUiSnapshot(
             ...(snapshot.branch.headOid === undefined ? {} : { headOid: snapshot.branch.headOid }),
             upstream: snapshot.branch.upstream,
             ...(snapshot.branch.upstreamOid === undefined ? {} : { upstreamOid: snapshot.branch.upstreamOid }),
+            ...(snapshot.branch.upstreamTarget === undefined ? {} : { upstreamTarget: snapshot.branch.upstreamTarget }),
             ahead: snapshot.branch.ahead,
             behind: snapshot.branch.behind,
             detached: snapshot.branch.detached,

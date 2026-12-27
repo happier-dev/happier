@@ -1685,6 +1685,22 @@ describe('createActionExecutor (approvals)', () => {
     }
   });
 
+  it('reads a spoken push back with the remote and branch that Git has configured', async () => {
+    const snapshot = ScmWorkingSnapshotSchema.parse({ projectKey: 'work', fetchedAt: 1, capabilities: createScmCapabilities(), hasConflicts: false, entries: [],
+      repo: { isRepo: true, rootPath: '/work', backendId: 'git', mode: '.git', remotes: [{ name: 'team' }, { name: 'team/upstream' }] },
+      branch: { head: 'main', upstream: 'team/upstream/main', upstreamTarget: { remote: 'team/upstream', branch: 'main' }, ahead: 1, behind: 0, detached: false },
+      totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 } });
+    const asked: ApprovalRequest[] = [];
+    const executor = createExecutor({
+      approvalsCreate: async ({ request }) => { asked.push(request); return { artifactId: 'push' }; },
+      scmActionExecute: async () => ({ success: true, snapshot }),
+    });
+    expect(await executor.execute('scm.remote.push', { cwd: '/work' }, { surface: 'voice', authority: 'account_automation', defaultSessionId: 's1', serverId: 'server-1',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'scm.remote.push': { approvalRequiredSurfaces: ['voice'] } } }) }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked).toMatchObject([{ actionArgs: { remote: 'team/upstream', branch: 'main' } }]);
+  });
+
   it.each([
     ['names the request\u2019s own folder when the repository may not be read', { cwd: '/home/ada/field-guide' }, 'child_not_derived', { name: 'field-guide', branch: null }],
     ['names nothing when the request has no folder of its own', { cwd: '.' }, 'child_not_derived', undefined],

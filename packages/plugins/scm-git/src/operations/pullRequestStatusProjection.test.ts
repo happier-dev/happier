@@ -220,7 +220,10 @@ describe('pull request status projection', () => {
         expect(projected.totals).toBe(snapshot.totals);
     });
 
-    it('prefers the upstream remote hosting provider before origin in multi-remote repositories', () => {
+    it.each([
+        { name: 'upstream' },
+        { name: 'team/upstream', upstreamTarget: { remote: 'team/upstream', branch: 'feature/pr-cache' } },
+    ])('prefers the upstream remote hosting provider before origin in multi-remote repositories ($name)', ({ name, ...target }) => {
         const snapshot = createSnapshot();
         const projected = projectPullRequestStatus({
             snapshot: {
@@ -234,7 +237,7 @@ describe('pull request status projection', () => {
                             pushUrl: 'https://gitlab.com/happier-dev/fork.git',
                         },
                         {
-                            name: 'upstream',
+                            name,
                             fetchUrl: 'git@github.com:happier-dev/happier.git',
                             pushUrl: 'git@github.com:happier-dev/happier.git',
                         },
@@ -242,18 +245,19 @@ describe('pull request status projection', () => {
                 },
                 branch: {
                     ...snapshot.branch,
-                    upstream: 'upstream/feature/pr-cache',
+                    upstream: `${name}/feature/pr-cache`,
+                    ...target,
                 },
             },
             registry: {
                 detectRemote({ remoteName, remoteUrl }) {
-                    if (remoteName === 'upstream' && remoteUrl.includes('github.com')) {
+                    if (remoteName === name && remoteUrl.includes('github.com')) {
                         return {
                             kind: 'resolved' as const,
                             providerId: provider.id,
                             provider: {
                                 ...provider,
-                                remoteName: 'upstream',
+                                remoteName: name,
                             },
                         };
                     }
@@ -282,7 +286,7 @@ describe('pull request status projection', () => {
 
         expect(projected.hostingProvider).toMatchObject({
             kind: 'github',
-            remoteName: 'upstream',
+            remoteName: name,
         });
     });
 

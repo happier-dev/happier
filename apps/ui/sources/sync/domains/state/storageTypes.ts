@@ -552,6 +552,7 @@ export interface ScmWorkingSnapshot {
         headOid?: string;
         upstream: string | null;
         upstreamOid?: string;
+        upstreamTarget?: { remote: string; branch: string };
         ahead: number;
         behind: number;
         detached: boolean;

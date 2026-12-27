@@ -49,7 +49,7 @@ function selectHostingProvider(
     registry: PullRequestStatusProjectionRegistry,
 ): ScmHostingProviderRef | null {
     const remotes = snapshot.repo.remotes;
-    const upstreamRemoteName = extractUpstreamRemoteName(snapshot.branch.upstream);
+    const upstreamRemoteName = snapshot.branch.upstreamTarget?.remote ?? extractUpstreamRemoteName(snapshot.branch.upstream);
     const orderedRemotes = [
         ...remotes.filter((remote) => remote.name === upstreamRemoteName),
         ...remotes.filter((remote) => remote.name === 'origin' && remote.name !== upstreamRemoteName),
