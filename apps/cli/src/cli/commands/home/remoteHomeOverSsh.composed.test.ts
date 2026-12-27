@@ -162,12 +162,27 @@ case "$*" in
     fi ;;
 esac
 case "$*" in
-  *relocation-destination*status*) step='destination status' ;;
+  *relocation-destination*status*)
+    if [ -f '${join(otherHome, 'before-stage-interrupted')}' ]; then exit 255; fi
+    step='destination status' ;;
+  *relocation-destination*stage*--bundle-sha256*)
+    if [ -f '${join(otherHome, 'before-stage-interrupted')}' ]; then exit 255; fi ;;
   *relay*host*install*) step='destination install' ;;
   *) step='' ;;
 esac
 cd '${otherHome}'
 case "$*" in
+  *relocation-destination*cleanup-upload*|*relocation-destination*abort*)
+    if [ -f interrupt-upload-cleanup ]; then
+      case "$(cat interrupt-upload-cleanup)" in
+        disconnected) exit 255 ;;
+        attention)
+          [[ "$*" =~ --operation-id[^a-z0-9]*([a-z0-9-]+) ]] || exit 1
+          echo 'upload cleanup attention' >> '${eventLog}'
+          printf '{"kind":"personal_home_task_result","protocolVersion":1,"result":{"protocolVersion":1,"taskId":"cleanup","ok":true,"data":{"operationId":"%s","transferCleanupNeedsAttention":true}}}\\n' "\${BASH_REMATCH[1]}"
+          exit 0 ;;
+      esac
+    fi ;;
   *relocation-destination*commit*)
     if [ -f interrupt-relocation ] && [ "$(cat interrupt-relocation)" = published ]; then
       rm interrupt-relocation
@@ -183,7 +198,14 @@ exit $status
 `, { mode: 0o755 });
     await writeFile(join(commandsDir, 'scp'), `#!/bin/bash
 from="\${@: -2:1}"; to="\${@: -1}"
-exec cp "\${from#${target}:}" "\${to#${target}:}"
+cp "\${from#${target}:}" "\${to#${target}:}" || exit $?
+case "$to" in
+  '${target}:'*)
+    if [ -f '${join(otherHome, 'interrupt-before-stage')}' ]; then
+      : > '${join(otherHome, 'before-stage-interrupted')}'
+    fi
+    if [ -f '${join(otherHome, 'interrupt-after-copy')}' ]; then exit 1; fi ;;
+esac
 `, { mode: 0o755 });
     remote.installCli = async () => {
       await writeFile(join(otherHome, 'cli-installs'), 'install\n', { flag: 'a' });
@@ -505,6 +527,162 @@ it.skipIf(process.platform !== 'linux').each([
     expect(recoveryEvents.filter((line) => /^(destination install |source (?:start|restart|enable)$)/u.test(line))).toEqual([]);
     expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=inactive');
     expect(systemctl(otherHome, 'show', unit)).toContain('ActiveState=active');
+  });
+}, 240_000);
+
+it.skipIf(process.platform !== 'linux')('cleans SSH backup uploads beside an active move and preserves results when cleanup fails', async () => {
+  await withTwoComputers(async ({ sourceHome, otherHome, descriptor, events, systemctl, seedHome }) => {
+    const source = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: sourceHome });
+    const destination = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome });
+    const root = dirname(sourceHome);
+    const foreignArchive = join(root, 'foreign.tar');
+    const archive = join(root, 'original.tar');
+    const differentHomeId = 'srv_different_home';
+    await seedHome(sourceHome, differentHomeId);
+    await runHome(['backup', '--output', foreignArchive]);
+
+    const database = new DatabaseSync(join(source.dataDir, 'happier-server-light.sqlite'));
+    try {
+      database.prepare('UPDATE SimpleCache SET value = ? WHERE key = ?').run(homeId, 'server.identity.v1');
+    } finally {
+      database.close();
+    }
+    await writeFile(join(source.dataDir, 'files', 'photo.txt'), 'original data');
+    systemctl(sourceHome, 'enable', '--now', `${source.serviceName}.service`);
+    await runHome(['backup', '--output', archive]);
+    const originalArchiveDigest = createHash('sha256').update(await readFile(archive)).digest('hex');
+    const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
+    await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+    await expect(runHome(['relocate', '--target', target, '--yes'])).resolves.toMatchObject({ ok: true, data: { status: 'committed' } });
+
+    const markerPath = join(destination.dataDir, '.operations', 'relocation-destination.json');
+    const marker = await readFile(markerPath);
+    const uploads = join(root, 'tmp', 'happier-personal-home-relocation');
+    const photo = join(destination.dataDir, 'files', 'photo.txt');
+    const verify = () => runHome(['verify-backup', '--ssh', target, archive, '--yes']);
+    const restore = (path: string) => runHome(['restore', '--ssh', target, path, '--yes']);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const verified = await verify().catch((error: unknown) => error);
+      expect.soft(verified).toMatchObject({ ok: true, data: { personalHome: { identityMatchesCurrentHome: 'match' } } });
+      expect.soft(await readdir(uploads)).toEqual([]);
+      expect.soft(await readFile(markerPath)).toEqual(marker);
+
+      await writeFile(photo, 'changed after the backup');
+      const restored = await restore(archive).catch((error: unknown) => error);
+      expect.soft(restored).toMatchObject({ ok: true, data: { personalHome: { outcome: 'restored' } } });
+      expect.soft(await readFile(photo, 'utf8')).toBe('original data');
+      expect.soft(await readdir(uploads)).toEqual([]);
+      expect.soft(await readFile(markerPath)).toEqual(marker);
+      expect.soft(warning).not.toHaveBeenCalled();
+
+      for (const fault of ['disconnected', 'attention']) {
+        await writeFile(join(otherHome, 'interrupt-upload-cleanup'), fault);
+        const verification = await verify().catch((error: unknown) => error);
+        expect.soft(verification).toMatchObject({ ok: true, data: { personalHome: {
+          identityMatchesCurrentHome: 'match', transferCleanupNeedsAttention: true,
+        } } });
+        expect.soft(warning).toHaveBeenLastCalledWith(expect.stringContaining('transfer cleanup'));
+        warning.mockClear();
+
+        await writeFile(photo, 'changed after the backup');
+        const restoredWithWarning = await restore(archive).catch((error: unknown) => error);
+        expect.soft(restoredWithWarning).toMatchObject({ ok: true, data: { personalHome: {
+          outcome: 'restored', transferCleanupNeedsAttention: true,
+        } } });
+        expect.soft(await readFile(photo, 'utf8')).toBe('original data');
+        expect.soft(warning).toHaveBeenLastCalledWith(expect.stringContaining('transfer cleanup'));
+        warning.mockClear();
+
+        const refusal = await restore(foreignArchive).catch((error: unknown) => error);
+        expect.soft(refusal).toMatchObject({ code: 'identity_mismatch' });
+        expect.soft(warning).toHaveBeenLastCalledWith(expect.stringContaining('transfer cleanup'));
+        warning.mockClear();
+        expect.soft(await readFile(markerPath)).toEqual(marker);
+        expect.soft(await readFile(photo, 'utf8')).toBe('original data');
+      }
+      expect((await events()).filter((line) => line === 'upload cleanup attention')).toHaveLength(3);
+      expect(createHash('sha256').update(await readFile(archive)).digest('hex')).toBe(originalArchiveDigest);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+}, 240_000);
+
+it.skipIf(process.platform !== 'linux').each([
+  'explicit Return',
+  'automatic rollback',
+] as const)('moves again to the same computer after returning the first move and cleaning the next upload (%s)', async (recovery) => {
+  await withTwoComputers(async ({ sourceHome, otherHome, descriptor, events, systemctl, seedHome }) => {
+    const source = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: sourceHome });
+    const destination = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome });
+    const unit = `${source.serviceName}.service`;
+    await seedHome(sourceHome, homeId);
+    systemctl(sourceHome, 'enable', '--now', unit);
+    const { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile } = await import('@/server/serverProfiles');
+    await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+
+    const disableFailure = join(sourceHome, 'cannot-disable-service');
+    await writeFile(disableFailure, '');
+    try {
+      await expect(runHome(['relocate', '--target', target, '--yes'])).rejects.toThrow('Failed to quarantine the Home');
+    } finally {
+      await unlink(disableFailure);
+    }
+    const returned = await runHome(['relocate', '--target', target, '--recovery-action', 'return_to_source', '--yes']);
+    expect(returned).toMatchObject({ ok: true, data: { status: 'returned' } });
+    const { operationId } = returned.data as { operationId: string };
+    expect(operationId).toMatch(/^[a-z0-9-]+$/u);
+    const destinationCommand = (command: string) => {
+      const binary = join(otherHome, '.happier', 'cli', 'current', 'happier');
+      const result = spawnSync('ssh', [target, `'${binary}' home relocation-destination ${command} --operation-id ${operationId} --json --channel stable --mode user`], { encoding: 'utf8' });
+      expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+      return JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '') as unknown;
+    };
+    expect(destinationCommand('status')).toMatchObject({ result: { ok: true, data: { operationId, status: 'aborted' } } });
+
+    // A surviving, exact upload reservation holds the previous operation open for cleanup.
+    expect(destinationCommand('stage --prepare-upload')).toMatchObject({ result: { ok: true, data: { operationId } } });
+    const beforeBlockedMove = (await events()).length;
+    await expect(runHome(['relocate', '--target', target, '--yes'])).rejects.toThrow();
+    expect((await events()).slice(beforeBlockedMove)).toEqual(['destination status 1']);
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=active');
+    expect((await getActiveServerProfile()).homeConnectionDescriptor).toEqual(descriptor);
+    expect(destinationCommand('abort')).toMatchObject({ result: { ok: true, data: { operationId, status: 'aborted' } } });
+
+    const uploads = join(dirname(sourceHome), 'tmp', 'happier-personal-home-relocation');
+    const destinationMarker = join(destination.dataDir, '.operations', 'relocation-destination.json');
+    const firstDestinationMarker = await readFile(destinationMarker);
+    const fault = join(otherHome, recovery === 'explicit Return' ? 'interrupt-before-stage' : 'interrupt-after-copy');
+    await writeFile(fault, '');
+    const interruption = await runHome(['relocate', '--target', target, '--yes']).catch((error: unknown) => error);
+    await unlink(fault);
+    expect(interruption).toBeInstanceOf(Error);
+
+    if (recovery === 'explicit Return') {
+      const dropped = join(otherHome, 'before-stage-interrupted');
+      expect(existsSync(dropped), String(interruption)).toBe(true);
+      await unlink(dropped);
+      const reservations = await readdir(uploads);
+      expect(reservations).toHaveLength(1);
+      expect((await stat(join(uploads, reservations[0]!, 'bundle.tar'))).size).toBeGreaterThan(0);
+      expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=inactive');
+      const recoveryResult = await runHome(['relocate', '--target', target, '--recovery-action', 'return_to_source', '--yes']);
+      expect(recoveryResult).toMatchObject({ ok: true, data: { status: 'returned' } });
+      expect(recoveryResult.data).not.toMatchObject({ operationId });
+    }
+    expect(await readFile(destinationMarker)).toEqual(firstDestinationMarker);
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=active');
+    expect(await readdir(uploads)).toEqual([]);
+
+    const beforeSecondMove = (await events()).length;
+    const moved = await runHome(['relocate', '--target', target, '--yes']);
+    expect(moved).toMatchObject({ ok: true, data: { status: 'committed', publishedDescriptor: { homeServerIdentityId: homeId, revision: 5 } } });
+    expect(moved.data).not.toMatchObject({ operationId });
+    expect((await events()).slice(beforeSecondMove)).not.toContain('destination install 0');
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=inactive');
+    expect(systemctl(otherHome, 'show', unit)).toContain('ActiveState=active');
+    await expect(readFile(join(destination.dataDir, 'files', 'photo.txt'), 'utf8')).resolves.toBe(`${homeId}-file`);
   });
 }, 240_000);
 

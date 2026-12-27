@@ -239,7 +239,7 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
   mode: 'user' | 'system';
   args: readonly string[];
   input?: string;
-  resultContract?: 'create' | 'task';
+  resultContract?: 'create' | 'json' | 'task';
   timeoutMs?: number | null;
   signal?: AbortSignal;
 }>): Promise<SystemTaskJsonObject> {
@@ -269,14 +269,14 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
       });
     },
   });
-  if (params.resultContract === 'create') {
+  if (params.resultContract === 'create' || params.resultContract === 'json') {
     const envelope = await executor.runHappierJson(params.args, {
       signal: params.signal,
       timeoutMs: params.timeoutMs,
       ...(params.input === undefined ? {} : { input: params.input }),
     });
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
-      throw new Error('Remote Personal Home creation did not return an object result.');
+      throw new Error('Remote command did not return an object result.');
     }
     return envelope as SystemTaskJsonObject;
   }
@@ -316,13 +316,14 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
   const auth = resolveOpenSshAuth(ssh);
   return createRemoteSshPersonalHomeRelocationDestination({
     ...params,
-    runPersonalHomeCommand: async ({ args, signal }) => await runRemotePersonalHomeCommandDefault({
+    runPersonalHomeCommand: async ({ args, resultContract, signal }) => await runRemotePersonalHomeCommandDefault({
       ssh: params.ssh,
       auth: params.auth,
       knownHostsMode: params.knownHostsMode,
       channel: params.channel,
       mode: params.mode,
       args,
+      resultContract,
       ...(signal ? { signal } : {}),
     }),
     transferPersonalHomeArchive: async ({ direction, localPath, remotePath, signal }) => {

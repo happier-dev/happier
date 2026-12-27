@@ -688,7 +688,8 @@ describe('createRemoteSshManageHostTaskKind', () => {
       if (args.includes('--prepare-upload')) return { operationId: 'remote-restore-1', uploadLocator: '/tmp/reserved/bundle.tar' };
       if (args[1] === 'verify-backup') return { identityMatchesCurrentHome: 'match', archiveBytes: 100, manifest: { format: 'happier-personal-home-backup', version: 1, homeServerIdentityId: 'home-1' } };
       if (args[1] === 'restore') return { outcome: 'restored' };
-      return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-restore-1' };
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     const transferPersonalHomeArchive = vi.fn(async () => undefined);
     const prompt = vi.fn(async () => ({ confirmed: true }));
@@ -713,7 +714,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(restoreCall).not.toHaveProperty('signal');
     expect(restoreCall.timeoutMs).toBeNull();
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
-      args: expect.arrayContaining(['relocation-destination', 'abort']),
+      args: expect.arrayContaining(['relocation-destination', 'cleanup-upload']),
     }));
   });
 
@@ -748,7 +749,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     const runPersonalHomeCommand = vi.fn(async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => {
       if (args.includes('--prepare-upload')) return { operationId: 'remote-verify-1', uploadLocator: '/tmp/reserved/bundle.tar' };
       if (args[1] === 'verify-backup') throw new Error('archive verification failed');
-      if (args.includes('abort')) return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-verify-1' };
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     const kind = createRemoteSshManageHostTaskKind({
@@ -765,7 +766,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     })).rejects.toThrow('archive verification failed');
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
       args: [
-        'home', 'relocation-destination', 'abort', '--operation-id', 'remote-verify-1',
+        'home', 'relocation-destination', 'cleanup-upload', '--operation-id', 'remote-verify-1',
         '--json', '--channel', 'stable', '--mode', 'user',
       ],
     }));
@@ -775,7 +776,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     const controller = new AbortController();
     const runPersonalHomeCommand = vi.fn(async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => {
       if (args.includes('--prepare-upload')) return { operationId: 'remote-cancel-1', uploadLocator: '/tmp/reserved/bundle.tar' };
-      if (args.includes('abort')) return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-cancel-1' };
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     const kind = createRemoteSshManageHostTaskKind({
@@ -795,7 +796,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
       }, emit: () => undefined, prompt: async () => ({}), signal: controller.signal,
     })).rejects.toThrow('transfer cancelled');
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
-      args: expect.arrayContaining(['relocation-destination', 'abort']),
+      args: expect.arrayContaining(['relocation-destination', 'cleanup-upload']),
     }));
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).not.toHaveProperty('signal');
   });
@@ -873,7 +874,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
       if (args[1] === 'status') return inspection as SystemTaskJsonObject;
       if (args.includes('--prepare-upload')) return { operationId: 'remote-cancel-after-approval', uploadLocator: '/tmp/reserved/bundle.tar' };
       if (args[1] === 'verify-backup') return { identityMatchesCurrentHome: 'match', archiveBytes: 100, manifest: { format: 'happier-personal-home-backup', version: 1, homeServerIdentityId: 'home-1' } };
-      if (args.includes('abort')) return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-cancel-after-approval' };
       return { outcome: 'mutation-must-not-start' };
     });
     const kind = createRemoteSshManageHostTaskKind({

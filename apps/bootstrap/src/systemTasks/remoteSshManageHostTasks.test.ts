@@ -40,6 +40,12 @@ function successfulHomeTask(data: Record<string, unknown>): string {
   });
 }
 
+const runtimeNotInstalled = {
+  status: 0,
+  stdout: JSON.stringify({ ok: true, kind: 'relay_host_status', data: { installed: false, relayUrl: null } }),
+  stderr: '',
+};
+
 describe('runRemoteDaemonServiceCommandDefault', () => {
   it('uses the canonical background-service command surface for remote lifecycle actions', async () => {
     runRemoteTextSyncMock.mockReset();
@@ -173,6 +179,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-1/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-1', uploadLocator: remoteArchive }),
@@ -237,12 +244,12 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       remotePath: remoteArchive,
       signal: controller.signal,
     }));
-    const stageCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    const stageCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
     expect(stageCommand).toContain("HAPPIER_PUBLIC_RELEASE_CHANNEL='preview'");
     expect(stageCommand).toContain("'home' 'relocation-destination' 'stage'");
     expect(stageCommand).not.toContain('--upload-receipt');
     expect(stageCommand).toContain("'--channel' 'preview' '--mode' 'system'");
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
   });
 
   it('uses destination-owned upload preparation and cleanup for a Windows relocation target', async () => {
@@ -250,6 +257,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const uploadLocator = 'C:/Users/destination/AppData/Local/Temp/happier-personal-home-relocation/operation-windows.ABC123/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({
@@ -299,12 +307,12 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       localPath: '/local/verified-home.tar',
       remotePath: uploadLocator,
     }));
-    const prepareCommand = String(runRemoteTextSyncMock.mock.calls[0]?.[0]?.remoteCommand ?? '');
-    const consumeCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    const prepareCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    const consumeCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
     expect(prepareCommand).toContain("'home' 'relocation-destination' 'stage' '--operation-id' 'operation-windows' '--prepare-upload'");
     expect(consumeCommand).not.toContain('--upload-receipt');
     expect(consumeCommand).not.toContain(uploadLocator);
-    expect(runRemoteTextSyncMock.mock.calls).toHaveLength(2);
+    expect(runRemoteTextSyncMock.mock.calls).toHaveLength(3);
     expect(runRemoteTextSyncMock.mock.calls.some(([call]) => /(?:umask|mktemp|rm -f|rmdir)/u.test(String(call.remoteCommand)))).toBe(false);
   });
 
@@ -318,6 +326,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       throw new Error(`scp connection closed while writing ${uploadLocator}`);
     });
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({
@@ -356,10 +365,10 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     expect(JSON.stringify(failure)).not.toContain(uploadLocator);
     expect((failure as Error).message).not.toContain(uploadLocator);
 
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
-    expect(runRemoteTextSyncMock.mock.calls[0]?.[0]?.signal).toBe(controller.signal);
-    expect(runRemoteTextSyncMock.mock.calls[1]?.[0]?.signal).toBeUndefined();
-    const abortCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
+    expect(runRemoteTextSyncMock.mock.calls[1]?.[0]?.signal).toBe(controller.signal);
+    expect(runRemoteTextSyncMock.mock.calls[2]?.[0]?.signal).toBeUndefined();
+    const abortCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
     expect(abortCommand).toContain("'home' 'relocation-destination' 'abort'");
     expect(abortCommand).toContain("'--operation-id' 'operation-transfer-failed'");
     expect(runRemoteTextSyncMock.mock.calls.some(([call]) => String(call.remoteCommand).includes('--upload-receipt'))).toBe(false);
@@ -373,6 +382,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       throw new Error(`scp connection closed while writing ${uploadLocator}`);
     });
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({
@@ -411,16 +421,18 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     expect(JSON.stringify(failure)).not.toContain(uploadLocator);
     expect(String((failure as Error & { cause?: unknown }).cause ?? '')).not.toContain(uploadLocator);
 
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
-    expect(String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '')).toContain("'relocation-destination' 'abort'");
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
+    expect(String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '')).toContain("'relocation-destination' 'abort'");
   });
 
   it('does not abort when destination upload preparation itself fails', async () => {
     runRemoteTextSyncMock.mockReset();
     copyLocalDirectoryToRemoteSyncMock.mockReset();
-    runRemoteTextSyncMock.mockImplementationOnce(() => {
-      throw new Error('upload preparation failed');
-    });
+    runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
+      .mockImplementationOnce(() => {
+        throw new Error('upload preparation failed');
+      });
 
     const destination = createRemoteSshPersonalHomeRelocationDestinationDefault({
       ssh: { target: 'relocation@example.test', auth: 'agent' },
@@ -441,7 +453,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     })).rejects.toThrow('upload preparation failed');
 
     expect(copyLocalDirectoryToRemoteSyncMock).not.toHaveBeenCalled();
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(1);
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
   });
 
   it('rejects quarantined remote facts without private authentication attestation', async () => {
@@ -449,6 +461,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-3/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-3', uploadLocator: remoteArchive }),
@@ -492,6 +505,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-2/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-2', uploadLocator: remoteArchive }),
@@ -533,10 +547,10 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       sourceDescriptorRevision: 9,
     })).resolves.toMatchObject({ operationId: 'operation-2', status: 'quarantined' });
 
-    const statusCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
+    const statusCommand = String(runRemoteTextSyncMock.mock.calls[3]?.[0]?.remoteCommand ?? '');
     expect(statusCommand).toContain("'home' 'relocation-destination' 'status'");
     expect(statusCommand).toContain("'--operation-id' 'operation-2'");
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(4);
   });
 
   it('preserves successful staged authority when destination-owned transfer cleanup needs attention', async () => {
@@ -544,6 +558,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-cleanup/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-cleanup', uploadLocator: remoteArchive }),

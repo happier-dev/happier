@@ -401,6 +401,18 @@ function throwIfRelocationCancelled(params: PersonalHomeRelocationSourceCoordina
   if (params.signal?.aborted) throw new PersonalHomeRelocationCancelledError();
 }
 
+async function abortDestinationForSourceReturn(
+  params: PersonalHomeRelocationSourceCoordinatorParams,
+  marker: SourceMarker,
+): Promise<SourceMarker> {
+  const cleanup = await params.destination.abort(marker.operationId);
+  if (cleanup.transferCleanupNeedsAttention === true) {
+    return { ...marker, destinationTransferCleanupNeedsAttention: true };
+  }
+  const { destinationTransferCleanupNeedsAttention: _attention, ...cleanedMarker } = marker;
+  return cleanedMarker;
+}
+
 async function returnStagedRelocationToSource(
   params: PersonalHomeRelocationSourceCoordinatorParams,
   marker: SourceMarker,
@@ -415,13 +427,7 @@ async function returnStagedRelocationToSource(
   if (!current || !descriptorMatchesSource(current, marker.sourceDescriptor)) {
     return pendingRelocation(marker, 'finish_move');
   }
-  const cleanup = await params.destination.abort(params.operationId);
-  if (cleanup.transferCleanupNeedsAttention === true) {
-    marker = { ...marker, destinationTransferCleanupNeedsAttention: true };
-  } else {
-    const { destinationTransferCleanupNeedsAttention: _attention, ...cleanedMarker } = marker;
-    marker = cleanedMarker;
-  }
+  marker = await abortDestinationForSourceReturn(params, marker);
   params.progress?.('returning_to_source');
   await releaseReservationToSource(
     params,
@@ -586,6 +592,9 @@ export async function coordinatePersonalHomeRelocation(
       if (!current || !descriptorMatchesSource(current, marker.sourceDescriptor)) {
         return pendingRelocation(marker, 'return_to_source');
       }
+      if (destinationStatus.transferCleanupNeedsAttention === true) {
+        marker = await abortDestinationForSourceReturn(params, marker);
+      }
       await releaseReservationToSource(
         params,
         marker,
@@ -648,8 +657,11 @@ export async function coordinatePersonalHomeRelocation(
       }
       try {
         destinationStatus = await params.destination.status(params.operationId);
+        if (destinationStatus.status === 'absent' && destinationStatus.transferCleanupNeedsAttention === true) {
+          marker = await abortDestinationForSourceReturn(params, marker);
+        }
       } catch {
-        // The destination outcome is unknown. Keep the source stopped behind
+        // The destination outcome or upload cleanup is unknown. Keep the source stopped behind
         // its durable reservation until a later authoritative status read.
         throw error;
       }

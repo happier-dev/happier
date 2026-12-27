@@ -412,6 +412,7 @@ async function runTask(params: Readonly<{
   signal?: AbortSignal;
   sleep: (ms: number) => Promise<void>;
   onPrompt?: (prompt: Readonly<{ kind: string; data: SystemTaskJsonObject }>, message: string) => Promise<unknown>;
+  onEvent?: (event: SystemTaskEvent) => void;
   projectData?: (data: SystemTaskJsonValue) => SystemTaskJsonValue;
 }>): Promise<SystemTaskJsonValue> {
   const rawResult = await runSystemTaskToCompletion({
@@ -420,8 +421,10 @@ async function runTask(params: Readonly<{
     signal: params.signal,
     sleep: params.sleep,
     onPrompt: params.onPrompt,
-    onEvent: params.visible
+    onEvent: params.visible || params.onEvent
       ? async (event: SystemTaskEvent) => {
+          params.onEvent?.(event);
+          if (!params.visible) return;
           if (params.json) await writeJsonStdout(event);
           else if (event.type !== 'prompt' && (event.message || event.stepId)) console.log(event.message ?? event.stepId);
         }
@@ -1362,6 +1365,9 @@ export async function handleHomeCommand(
       visible: false,
       signal,
       sleep: deps.sleep,
+      onEvent: (event) => {
+        if (event.type === 'warning' && event.message) console.warn(event.message);
+      },
       onPrompt: async (prompt, message) => {
         // A pre-erase backup already bound this erase to the previous host
         // identity, so a replacement key ends the operation outright — not even
@@ -1619,14 +1625,26 @@ export async function handleHomeCommand(
       ));
       return;
     }
-    if (action === 'stage') {
+    if (action === 'stage' || action === 'cleanup-upload') {
       const archiveFlag = takeFlagValue(args, '--archive');
       const prepareUploadFlag = takeFlag(archiveFlag.rest, '--prepare-upload');
-      if (prepareUploadFlag.present) {
-        if (archiveFlag.value !== null || prepareUploadFlag.rest.length > 0) {
-          throw new Error('Relocation upload preparation accepts only --operation-id and --prepare-upload.');
+      if (action === 'cleanup-upload' || prepareUploadFlag.present) {
+        let data: SystemTaskJsonObject;
+        if (action === 'cleanup-upload') {
+          if (args.length > 0) throw new Error('Relocation upload cleanup accepts only --operation-id.');
+          try {
+            await (deps.cleanupRelocationUpload ?? DEFAULT_DEPS.cleanupRelocationUpload!)({ operationId });
+            data = { operationId };
+          } catch {
+            data = { operationId, transferCleanupNeedsAttention: true };
+          }
+        } else {
+          if (archiveFlag.value !== null || prepareUploadFlag.rest.length > 0) {
+            throw new Error('Relocation upload preparation accepts only --operation-id and --prepare-upload.');
+          }
+          const prepared = await (deps.prepareRelocationUpload ?? DEFAULT_DEPS.prepareRelocationUpload!)({ operationId });
+          data = { operationId: prepared.operationId, uploadLocator: prepared.uploadLocator };
         }
-        const prepared = await (deps.prepareRelocationUpload ?? DEFAULT_DEPS.prepareRelocationUpload!)({ operationId });
         await writeJsonStdout({
           kind: 'personal_home_task_result',
           protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
@@ -1634,7 +1652,7 @@ export async function handleHomeCommand(
             protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
             taskId: `relocation-upload:${operationId}`,
             ok: true,
-            data: { operationId: prepared.operationId, uploadLocator: prepared.uploadLocator },
+            data,
           },
         });
         return;

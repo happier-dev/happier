@@ -2008,6 +2008,7 @@ describe('handleHomeCommand', () => {
     } as const;
     const runPersonalHomeCommand = async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => {
       destinationArgs.push([...args]);
+      if (args[0] === 'relay') return { ok: true, kind: 'relay_host_status', data: { installed: false, relayUrl: null } };
       if (!args.includes('--prepare-upload')) return stagedFacts;
       const output = captureStdoutJsonOutput<{
         result: { data: SystemTaskJsonObject };

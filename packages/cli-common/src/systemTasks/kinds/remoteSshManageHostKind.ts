@@ -112,7 +112,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     mode: 'user' | 'system';
     args: readonly string[];
     input?: string;
-    resultContract?: 'create' | 'task';
+    resultContract?: 'create' | 'json' | 'task';
     timeoutMs?: number | null;
     signal?: AbortSignal;
   }>) => Promise<SystemTaskJsonObject>;
@@ -239,7 +239,27 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
       }
       input.signal?.throwIfAborted();
       if (!input.destinationStatus) {
-        await params.ensureRuntime({ kind: 'personal-home', canonicalServerUrl: input.expectedCanonicalServerUrl }, input.signal);
+        // Preflight already admitted this destination. Reuse its installed
+        // runtime at the same origin, including the empty Home left by Return.
+        const runtime = await params.runPersonalHomeCommand({
+          ssh: params.ssh,
+          auth: params.auth,
+          knownHostsMode: params.knownHostsMode,
+          channel: params.channel,
+          mode: params.mode,
+          args: ['relay', 'host', 'status', '--json', '--channel', params.channel, '--mode', params.mode],
+          resultContract: 'json',
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        const status = runtime.data;
+        if (runtime.ok !== true || runtime.kind !== 'relay_host_status'
+          || !status || typeof status !== 'object' || Array.isArray(status)
+          || !('installed' in status) || typeof status.installed !== 'boolean') {
+          throw new SystemTaskExecutionError('invalid_cli_response', 'Remote runtime status did not confirm whether the runtime is installed.');
+        }
+        if (!status.installed || !('relayUrl' in status) || status.relayUrl !== input.expectedCanonicalServerUrl) {
+          await params.ensureRuntime({ kind: 'personal-home', canonicalServerUrl: input.expectedCanonicalServerUrl }, input.signal);
+        }
       }
       input.signal?.throwIfAborted();
       const upload = parseRelocationUpload(await destinationCommand([
@@ -681,10 +701,10 @@ export function createRemoteSshManageHostTaskKind(
             ...(includeTaskSignal && ctx.signal ? { signal: ctx.signal } : {}),
           });
           const inspect = async () => parseRemotePersonalHomeStatus(await runRemoteTask(['home', 'status']));
-          const withStagedArchive = async <T>(
+          const withStagedArchive = async (
             localPath: string,
-            operation: (remotePath: string) => Promise<T>,
-          ): Promise<T> => {
+            operation: (remotePath: string) => Promise<SystemTaskJsonObject>,
+          ): Promise<SystemTaskJsonObject> => {
             if (!deps.transferPersonalHomeArchive) {
               throw new SystemTaskExecutionError('unsupported', 'Remote Personal Home archive transfer is unavailable.');
             }
@@ -692,8 +712,8 @@ export function createRemoteSshManageHostTaskKind(
             const prepared = parseRelocationUpload(await runRemoteTask([
               'home', 'relocation-destination', 'stage', '--operation-id', operationId, '--prepare-upload',
             ]), operationId);
-            let outcome: T | undefined;
-            let operationError: unknown;
+            let outcome: SystemTaskJsonObject;
+            let cleanupNeedsAttention = false;
             try {
               await deps.transferPersonalHomeArchive({
                 ssh: parsed.ssh,
@@ -705,22 +725,21 @@ export function createRemoteSshManageHostTaskKind(
                 ...(ctx.signal ? { signal: ctx.signal } : {}),
               });
               outcome = await operation(prepared.uploadLocator);
-            } catch (error) {
-              operationError = error;
+            } finally {
+              const settled = await runRemoteTask([
+                'home', 'relocation-destination', 'cleanup-upload', '--operation-id', operationId,
+              ], undefined, false).catch(() => null);
+              cleanupNeedsAttention = settled?.operationId !== operationId
+                || settled.transferCleanupNeedsAttention !== undefined;
+              if (cleanupNeedsAttention) {
+                ctx.emit({
+                  type: 'warning',
+                  stepId: 'personal_home.transfer_cleanup',
+                  message: 'Remote Personal Home transfer cleanup needs attention.',
+                });
+              }
             }
-            try {
-              await runRemoteTask(['home', 'relocation-destination', 'abort', '--operation-id', operationId], undefined, false);
-            } catch {
-              throw new SystemTaskExecutionError(
-                'transfer_cleanup_required',
-                operationError === undefined
-                  ? 'Remote Personal Home transfer cleanup failed.'
-                  : 'Remote Personal Home operation failed and its transfer cleanup also needs attention.',
-              );
-            }
-            if (operationError !== undefined) throw operationError;
-            if (outcome === undefined) throw new SystemTaskExecutionError('invalid_cli_response', 'Remote Personal Home operation returned no result.');
-            return outcome;
+            return cleanupNeedsAttention ? { ...outcome, transferCleanupNeedsAttention: true } : outcome;
           };
 
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
