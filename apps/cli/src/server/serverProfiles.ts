@@ -872,33 +872,38 @@ export async function setActiveServerProfileHomeConnectionDescriptor(
   return (await reconcileActiveServerProfileHomeConnectionDescriptor(descriptorInput)).profile;
 }
 
-/** A URL selection can retain the active credential scope through its exact Home binding. */
+/** A URL selection keeps the saved entry, and so its sign-in, of the Home that answers there. */
 export async function selectServerProfileByUrl(
   opts: Parameters<typeof upsertServerProfileByUrl>[0],
 ): Promise<ServerProfile> {
   const activeId = configuration.activeServerId;
   const servers = (await readSettings()).servers ?? {};
-  const active = coerceProfile(servers[activeId]);
   // An explicit local override has its own route, so the canonical URL alone cannot authorize
-  // reuse of the active credential there. The local address already saved for this Home can.
+  // reuse of a saved credential there. The local address already saved for this Home can.
   const localUrl = opts.localServerUrl && opts.localServerUrl !== opts.serverUrl ? opts.localServerUrl : null;
-  if (active?.homeConnectionDescriptor
-    && (!localUrl || (active.localServerUrl && urlsReferToSameServer(active.localServerUrl, localUrl)))) {
-    const homeId = resolveSavedServerProfileHomeIdentityId(servers, activeId);
-    const destination = createHomeCredentialDestinationV1(active.homeConnectionDescriptor);
+  const candidates = [activeId, ...Object.keys(servers).filter(id => id !== activeId)].flatMap(id => {
+    const profile = coerceProfile(servers[id]);
+    if (!profile?.homeConnectionDescriptor
+      || (localUrl && !(profile.localServerUrl && urlsReferToSameServer(profile.localServerUrl, localUrl)))) return [];
+    const descriptor = profile.homeConnectionDescriptor;
+    const homeId = resolveSavedServerProfileHomeIdentityId(servers, id);
     // The saved sign-in already goes to the entry's own addresses. A Home does not list an http one as an endpoint.
-    const isSavedAddress = opts.serverUrl === active.serverUrl || opts.serverUrl === active.localServerUrl;
-    if (homeId && (isSavedAddress || (destination.canonicalServerUrl === opts.serverUrl
-      && isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl: opts.serverUrl })))) {
-      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', opts.serverUrl);
-      const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
-      const snapshot = await observeServerFeaturesSnapshot({ serverUrl: localUrl ?? opts.serverUrl });
-      // No answer at a saved address says nothing about another Home, so the entry stays; the sign-in reports it.
-      if ((isSavedAddress && snapshot.status === 'error')
-        || areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot))) {
-        return opts.use ? await useServerProfile(activeId) : active;
-      }
-    }
+    const isSavedAddress = opts.serverUrl === profile.serverUrl || opts.serverUrl === profile.localServerUrl;
+    const isActiveDestination = () => {
+      if (id !== activeId) return false;
+      const destination = createHomeCredentialDestinationV1(descriptor);
+      return destination.canonicalServerUrl === opts.serverUrl && isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl: opts.serverUrl });
+    };
+    return homeId && (isSavedAddress || isActiveDestination()) ? [{ profile, homeId, isSavedAddress }] : [];
+  });
+  if (candidates.length > 0) {
+    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', opts.serverUrl);
+    const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+    const snapshot = await observeServerFeaturesSnapshot({ serverUrl: localUrl ?? opts.serverUrl });
+    // No answer at a saved address says nothing about another Home, so the entry stays; the sign-in reports it.
+    const saved = candidates.find(({ homeId, isSavedAddress }) => (isSavedAddress && snapshot.status === 'error')
+      || areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot)))?.profile;
+    if (saved) return opts.use ? await useServerProfile(saved.id) : saved;
   }
   return await upsertServerProfileByUrl(opts);
 }

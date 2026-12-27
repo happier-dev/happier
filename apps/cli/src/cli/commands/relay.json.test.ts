@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
 import { reloadConfiguration } from '@/configuration';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { addServerProfile, getActiveServerProfile, listServerProfiles, removeServerProfile, useServerProfile } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -286,6 +287,45 @@ describe('happier relay --json', () => {
                 ]),
             });
         } finally {
+            output.restore();
+            process.exitCode = previousExitCode;
+        }
+    });
+
+    it('uses the signed-in Home saved at an address, and another entry only when another Home answers there', async () => {
+        await seedTestServerProfile({ id: 'home-a', homeId: 'srv_a', serverUrl: 'https://gw.example.test/a' });
+        await seedTestServerProfile({ id: 'home-b', homeId: 'srv_b', serverUrl: 'https://gw.example.test/b' });
+        await useServerProfile('home-a');
+        reloadConfiguration();
+        let homeAtB: string | null = 'srv_b';
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url) => {
+            if (!homeAtB || !String(url).startsWith('https://gw.example.test/b/')) throw new TypeError('fetch failed');
+            return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeAtB } } });
+        }));
+        const output = captureConsoleLogAndMuteStdout();
+        const previousExitCode = process.exitCode;
+        const use = async (address: string) => {
+            resetServerFeaturesClientForTests();
+            output.logs.length = 0;
+            const args = ['relay', 'use', address, '--json'];
+            await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+            return JSON.parse(output.logs.join('\n').trim()).data;
+        };
+        const saved = async () => (await listServerProfiles()).filter((profile) => profile.serverUrl.startsWith('https://gw.example.test/'));
+        try {
+            expect(await use('https://gw.example.test/b')).toMatchObject({ serverId: 'home-b', changed: false, used: true });
+            // A Home that doesn't answer now stays the saved one.
+            homeAtB = null;
+            expect(await use('https://gw.example.test/a')).toMatchObject({ serverId: 'home-a', changed: false, used: true });
+            expect(await use('https://gw.example.test/b')).toMatchObject({ serverId: 'home-b', changed: false, used: true });
+            expect((await getActiveServerProfile()).id).toBe('home-b');
+            expect(await saved()).toHaveLength(2);
+
+            homeAtB = 'srv_set_up_again';
+            expect((await use('https://gw.example.test/b')).serverId).not.toBe('home-b');
+            expect(await saved()).toHaveLength(3);
+        } finally {
+            vi.unstubAllGlobals();
             output.restore();
             process.exitCode = previousExitCode;
         }

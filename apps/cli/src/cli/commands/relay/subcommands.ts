@@ -5,6 +5,7 @@ import type { RelayRuntimeTaskChannel } from '@happier-dev/cli-common/systemTask
 import {
   getActiveServerProfile,
   listServerProfiles,
+  selectServerProfileByUrl,
   upsertServerProfileByUrl,
   type ServerProfile,
 } from '@/server/serverProfiles';
@@ -253,8 +254,6 @@ async function cmdSet(args: string[], options: CmdSetOptions = {}): Promise<void
   // The first Home on this computer is saved here while none is active yet.
   const beforeActive = await getActiveServerProfile({ required: false });
   const beforeMatch = resolveProfileByComparableKey(beforeProfiles, comparableKey);
-  const beforeMatchId = beforeMatch?.id ?? null;
-  const beforeMatchActive = beforeMatchId != null && beforeActive?.id === beforeMatchId;
 
   const nameFromArgs = String(argvValue(resolvedArgs, '--name') ?? '').trim();
   const localServerUrlRaw = String(argvValue(resolvedArgs, '--local-server-url') ?? '').trim();
@@ -263,7 +262,9 @@ async function cmdSet(args: string[], options: CmdSetOptions = {}): Promise<void
   const webappUrl = webappUrlRaw ? normalizeUrlOrThrow(webappUrlRaw, 'webapp url') : defaultWebappUrlFromServerUrl(serverUrl);
 
   const name = nameFromArgs || (beforeMatch?.name ? beforeMatch.name : defaultNameFromUrl(serverUrl));
-  const upserted = await upsertServerProfileByUrl({
+  // An address alone chooses the Home already saved there; given details are saved.
+  const saveProfile = nameFromArgs || localServerUrl || webappUrlRaw ? upsertServerProfileByUrl : selectServerProfileByUrl;
+  const upserted = await saveProfile({
     name,
     serverUrl,
     ...(localServerUrl ? { localServerUrl } : {}),
@@ -272,12 +273,12 @@ async function cmdSet(args: string[], options: CmdSetOptions = {}): Promise<void
   });
   reloadConfiguration();
 
-  const changed = !beforeMatch ||
+  const changed = beforeMatch?.id !== upserted.id ||
     beforeMatch.name !== upserted.name ||
     beforeMatch.serverUrl !== upserted.serverUrl ||
     (beforeMatch.localServerUrl ?? '') !== (upserted.localServerUrl ?? '') ||
     beforeMatch.webappUrl !== upserted.webappUrl;
-  const used = shouldUse && !beforeMatchActive;
+  const used = shouldUse && beforeActive?.id !== upserted.id;
 
   const payload: RelaySetJsonResult = {
     serverId: upserted.id,

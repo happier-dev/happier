@@ -186,9 +186,10 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
   }
 
   if (statuses) {
+    const { configuration } = await import('@/configuration');
     for (const entry of statuses) {
       const state = entry.daemon.presence === 'unverified' ? 'unverified (authenticated control unavailable)' : entry.daemon.running ? `running (pid ${entry.daemon.pid ?? '—'})` : 'not running';
-      console.log(sectionTitle(`${entry.name} (${entry.serverId})`));
+      console.log(sectionTitle(`${entry.name} (${entry.serverId})${entry.serverId === configuration.activeServerId ? ' · active Home' : ''}`));
       if (entry.serverUrl) console.log(`  ${kv('Relay:', entry.serverUrl)}`);
       console.log(`  ${kv('Daemon:', state)}`);
       if (entry.daemon.staleStateFile) console.log(`  ${kv('Note:', `stale state file: ${entry.daemonStatePath}`)}`);
