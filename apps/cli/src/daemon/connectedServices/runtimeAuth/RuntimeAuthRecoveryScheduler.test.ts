@@ -1395,6 +1395,54 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     ]));
   });
 
+  it('retains the original pinned Retry-After across intake settlement and scheduled recovery', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    let nowMs = 1_000;
+    const result = { status: 'recovery_action_required',
+      action: { kind: 'profile_action_required', reason: 'usage_limit' } };
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => result,
+    });
+    const classification = usageLimitClassification({ groupId: null, retryAfterMs: 1_200_000 });
+    const sessionId = 'sess_pinned_retry_after';
+    try {
+      const intake = await scheduler.beginClassifiedFailure({ sessionId, classification });
+      nowMs = 6_000;
+      const settled = await scheduler.settleResultByKey({ sessionId, serviceId: classification.serviceId,
+        profileId: classification.profileId, groupId: classification.groupId, expectedAttemptId: intake.attemptId,
+        result, classificationFailureKind: classification.kind, classificationResetsAtMs: null });
+      expect(settled).toMatchObject({ status: 'waiting', nextRetryAtMs: 1_201_000 });
+      nowMs = 11_000;
+      await expect(scheduler.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'waiting' });
+      expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: 1_201_000 });
+    } finally { scheduler.dispose(); }
+  });
+
+  it('checks a pinned Session instead of resuming at a reset earlier than Retry-After', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
+    let nowMs = 1_000;
+    const result = { status: 'recovery_action_required',
+      action: { kind: 'profile_action_required', reason: 'usage_limit' } };
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => result,
+      continueAfterUsageLimitReset: async (_intent, { probeRequired }) =>
+        ({ status: probeRequired ? 'not_ready' : 'continuation_enqueued' }),
+    });
+    const classification = usageLimitClassification({ groupId: null, resetsAtMs: 400_000, retryAfterMs: 1_200_000 });
+    const sessionId = 'sess_pinned_early_reset';
+    try {
+      const intake = await scheduler.beginClassifiedFailure({ sessionId, classification, resumePromptMode: 'standard' });
+      await scheduler.settleResultByKey({ sessionId, serviceId: classification.serviceId,
+        profileId: classification.profileId, groupId: classification.groupId, expectedAttemptId: intake.attemptId,
+        result, classificationFailureKind: classification.kind, classificationResetsAtMs: classification.resetsAtMs });
+      nowMs = 500_000;
+      await expect(scheduler.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'waiting' });
+      expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: 1_201_000 });
+    } finally { scheduler.dispose(); }
+  });
+
   it('arms a durable wait for a native (not_group_selection) waitable limit failure with a known future reset', async () => {
     const { RuntimeAuthRecoveryScheduler } = await loadModule();
     const scheduler = new RuntimeAuthRecoveryScheduler({

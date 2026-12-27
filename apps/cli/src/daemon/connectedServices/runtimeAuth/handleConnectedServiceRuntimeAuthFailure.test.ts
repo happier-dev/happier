@@ -1,10 +1,63 @@
+import '@/testkit/async/mockNodeTimers';
 import { describe, expect, it, vi } from 'vitest';
 
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
-import { handleConnectedServiceRuntimeAuthFailure } from './handleConnectedServiceRuntimeAuthFailure';
+import { handleConnectedServiceRuntimeAuthFailure, recoverConnectedServiceRuntimeFailure } from './handleConnectedServiceRuntimeAuthFailure';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from './temporaryThrottleRetryScheduler';
 
 describe('handleConnectedServiceRuntimeAuthFailure', () => {
+    it('continues a pinned Run only when the original provider Retry-After has elapsed', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const intents = new Map<string, unknown>();
+        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            nowMs: Date.now,
+            store: {
+                read: key => intents.get(key) ?? null,
+                readAll: () => [...intents],
+                write: (key, intent) => { intents.set(key, intent); },
+                remove: key => { intents.delete(key); },
+            },
+            resume: async () => ({ status: 'continued' }),
+        });
+        const controller = new AbortController();
+        const onRecoveryWaiting = vi.fn();
+        const serviceId = 'happier.agent.codex/openai-codex';
+        let continuedAtMs: number | null = null;
+        const pending = recoverConnectedServiceRuntimeFailure({
+            scope: { kind: 'run', runId: 'pinned-quota-run' },
+            selection: { kind: 'profile', serviceId, profileId: 'primary' },
+            classification: {
+                kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+                serviceId, profileId: 'primary', groupId: null, resetsAtMs: null, retryAfterMs: 1_200_000,
+                planType: null, rateLimits: null, source: 'structured_provider_error',
+            },
+            temporaryThrottleScheduler: scheduler,
+            switchCoordinator: null,
+            continuation: { interruptedOriginId: 'turn', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' },
+            signal: controller.signal,
+            isCurrent: () => true,
+            nowMs: Date.now,
+            onRecoveryWaiting,
+        }).then(result => { continuedAtMs = Date.now(); return result; });
+        try {
+            vi.setSystemTime(6_000);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(onRecoveryWaiting).toHaveBeenCalledWith(expect.objectContaining({ status: 'waiting', nextCheckAtMs: 1_201_000 }));
+            await vi.advanceTimersByTimeAsync(1_200_999 - Date.now());
+            expect(continuedAtMs).toBeNull();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(continuedAtMs).toBe(1_201_000);
+            await expect(pending).resolves.toMatchObject({ status: 'continue', rematerialize: true });
+        } finally {
+            controller.abort();
+            await pending;
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
+    });
+
     it.each(['plan', 'usage_limit', 'rate_limit'] as const)('leaves model-scoped %s to model recovery', async kind => {
         expect(await handleConnectedServiceRuntimeAuthFailure({
             classification: { kind, serviceId: 'happier.agent.codex/openai-codex', profileId: 'primary',

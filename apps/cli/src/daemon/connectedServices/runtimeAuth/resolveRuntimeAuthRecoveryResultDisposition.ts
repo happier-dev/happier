@@ -63,9 +63,26 @@ function readExcludedMemberRetryAtMsCandidates(
     return switchResult.excluded.map(entry => isRecord(entry) ? readNonNegativeNumber(entry.retryAtMs) : null);
 }
 
+type ClassifiedProviderTiming = Readonly<{
+    classificationResetsAtMs: number | null;
+    classificationRetryAfterMs?: number | null;
+    classificationObservedAtMs?: number;
+}>;
+
+/** Reset and Retry-After constrain the same account. Both must have elapsed. */
+export function resolveRuntimeAuthRecoveryProviderFloorMs(input: ClassifiedProviderTiming): number | null {
+    const resetAtMs = readNonNegativeNumber(input.classificationResetsAtMs);
+    const retryAfterMs = readNonNegativeNumber(input.classificationRetryAfterMs);
+    const observedAtMs = readNonNegativeNumber(input.classificationObservedAtMs);
+    const relativeFloorMs = retryAfterMs !== null && retryAfterMs > 0 && observedAtMs !== null
+        ? readNonNegativeNumber(observedAtMs + retryAfterMs) : null;
+    if (relativeFloorMs === null) return resetAtMs;
+    return Math.max(resetAtMs ?? 0, relativeFloorMs);
+}
+
 function resolveActionRequiredWaitCandidateMs(input: Readonly<{
     switchResult: Readonly<Record<string, unknown>>;
-    classificationResetsAtMs: number | null;
+    providerRetryAtMs: number | null;
     nowMs: number;
 }>): number | null {
     if (input.switchResult.status !== 'recovery_action_required') return null;
@@ -74,14 +91,13 @@ function resolveActionRequiredWaitCandidateMs(input: Readonly<{
     const actionReason = readString(action?.reason);
     if (!actionKind || !WAITABLE_ACTION_REQUIRED_KINDS.has(actionKind)) return null;
     if (!actionReason || !WAITABLE_FAILURE_REASONS.has(actionReason)) return null;
-    return resolveEarliestFutureWaitCandidateMs([input.classificationResetsAtMs], input.nowMs)
+    return input.providerRetryAtMs
         ?? (actionReason === 'usage_limit' ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
 }
 
 /** Canonical wait/terminal decision shared by retry, intake, and projection. */
-export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
+export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedProviderTiming & Readonly<{
     result: unknown;
-    classificationResetsAtMs: number | null;
     classificationProfileId?: string | null;
     classificationFailureKind?: string | null;
     additionalWaitCandidatesMs?: ReadonlyArray<number | null>;
@@ -158,9 +174,10 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
                 ?? (input.classificationFailureKind === 'usage_limit' ? null : unknownQuotaRetryAtMs),
         };
     }
+    const providerRetryAtMs = resolveEarliestFutureWaitCandidateMs([resolveRuntimeAuthRecoveryProviderFloorMs(input)], input.nowMs);
     const actionRequiredCandidate = resolveActionRequiredWaitCandidateMs({
         switchResult,
-        classificationResetsAtMs: input.classificationResetsAtMs,
+        providerRetryAtMs,
         nowMs: input.nowMs,
     });
     if (actionRequiredCandidate !== null) {
@@ -175,10 +192,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
         && input.classificationFailureKind
         && WAITABLE_FAILURE_REASONS.has(input.classificationFailureKind)
     ) {
-        const resetAtMs = resolveEarliestFutureWaitCandidateMs([
-            input.classificationResetsAtMs,
-        ], input.nowMs);
-        const nextRetryAtMs = resetAtMs ?? (input.classificationFailureKind === 'usage_limit'
+        const nextRetryAtMs = providerRetryAtMs ?? (input.classificationFailureKind === 'usage_limit'
             ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
         if (nextRetryAtMs !== null) {
             return {

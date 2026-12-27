@@ -45,6 +45,20 @@ describe('runtime auth quota wait disposition', () => {
       });
     }
   });
+  it.each([
+    { resetsAtMs: null, nextRetryAtMs: 1_201_000 },
+    { resetsAtMs: 900_000, nextRetryAtMs: 1_201_000 },
+    { resetsAtMs: 1_500_000, nextRetryAtMs: 1_500_000 },
+  ])('keeps both provider floors across reevaluation (reset $resetsAtMs)', ({ resetsAtMs, nextRetryAtMs }) => {
+    for (const result of [{ status: 'not_group_selection' }, { status: 'recovery_action_required',
+      action: { kind: 'profile_action_required', reason: 'usage_limit' } }]) {
+      for (const nowMs of [1_000, 6_000]) {
+        const timing = { classificationRetryAfterMs: 1_200_000, classificationObservedAtMs: 1_000 };
+        expect(resolveRuntimeAuthRecoveryResultDisposition({ ...timing, result, classificationResetsAtMs: resetsAtMs,
+          classificationFailureKind: 'usage_limit', nowMs })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs });
+      }
+    }
+  });
   it('honors a provider reset without extending unknown rate limits', () => {
     expect(resolveRuntimeAuthRecoveryResultDisposition({ result: { status: 'not_group_selection' },
       classificationResetsAtMs: 5_000, classificationFailureKind: 'usage_limit', nowMs: 1_000 }))

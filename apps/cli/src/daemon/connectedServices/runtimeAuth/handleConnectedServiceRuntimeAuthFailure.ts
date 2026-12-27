@@ -402,6 +402,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     refreshCredential?: () => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
 }>): Promise<Readonly<{ status: 'continue'; input: string; rematerialize: boolean }> | Readonly<{ status: 'failed'; reason: string }>> {
     if (!input.isCurrent() || input.signal.aborted) return { status: 'failed', reason: 'runtime_recovery_stale' };
+    const classificationObservedAtMs = input.classification.replayedFailureObservedAtMs ?? input.nowMs();
     const selection = input.selection;
     const profileId = selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId ?? null;
     const schedulerInput = (timing: Readonly<{ issueFingerprint: string; retryAfterMs?: number | null; resetAtMs?: number | null }>) => ({
@@ -435,6 +436,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
             const disposition = resolveRuntimeAuthRecoveryResultDisposition({ result,
                 classificationProfileId: input.classification.profileId,
                 classificationFailureKind: input.classification.kind, classificationResetsAtMs: input.classification.resetsAtMs,
+                classificationRetryAfterMs: input.classification.retryAfterMs, classificationObservedAtMs,
                 nowMs: input.nowMs() });
             if (disposition?.kind === 'durable_wait') {
                 if (disposition.nextRetryAtMs === null) {

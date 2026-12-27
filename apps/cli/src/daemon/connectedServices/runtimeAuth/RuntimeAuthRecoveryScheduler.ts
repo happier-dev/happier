@@ -25,7 +25,12 @@ import {
   readRuntimeAuthRecoverySwitchResult,
   resolveRuntimeAuthRecoveryProof,
 } from './resolveRuntimeAuthRecoveryOutcome';
-import { DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS, resolveEarliestFutureWaitCandidateMs, resolveRuntimeAuthRecoveryResultDisposition } from './resolveRuntimeAuthRecoveryResultDisposition';
+import {
+  DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+  resolveEarliestFutureWaitCandidateMs,
+  resolveRuntimeAuthRecoveryProviderFloorMs,
+  resolveRuntimeAuthRecoveryResultDisposition,
+} from './resolveRuntimeAuthRecoveryResultDisposition';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -387,7 +392,7 @@ function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
     result: input.result,
     classificationFailureKind: input.intent.classification.kind,
     classificationProfileId: input.intent.classification.profileId,
-    classificationResetsAtMs: input.intent.classification.resetsAtMs ?? null,
+    ...readRuntimeAuthRecoveryTiming(input.intent),
     additionalWaitCandidatesMs: [input.intent.nextRetryAtMs],
     preservePoolWait: input.intent.classification.kind === 'usage_limit' && input.intent.groupId !== null,
     nowMs: input.nowMs,
@@ -815,6 +820,19 @@ export function readRuntimeAuthUsageLimitFailureAtMs(fingerprint: string | null 
   return Number.isSafeInteger(occurredAtMs) ? occurredAtMs : undefined;
 }
 
+function readRuntimeAuthRecoveryTiming(
+  intent: RuntimeAuthRecoveryIntent,
+  resetsAtMs = intent.classification.resetsAtMs ?? null,
+) {
+  const { kind, runtimeIssueFingerprint, retryAfterMs } = intent.classification;
+  return {
+    classificationResetsAtMs: resetsAtMs,
+    classificationRetryAfterMs: retryAfterMs,
+    classificationObservedAtMs: (kind === 'usage_limit' ? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint) : undefined)
+      ?? intent.armedAtMs,
+  };
+}
+
 function isPendingRuntimeAuthRecoveryStatus(status: RuntimeAuthRecoveryStatus): boolean {
   return status === 'waiting'
     || status === 'checking'
@@ -1157,14 +1175,20 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         const continueAfterReset = intent.classification.kind === 'usage_limit'
           && intent.classification.groupId === null
           && intent.classification.quotaScope === 'account' ? deps.continueAfterUsageLimitReset : undefined;
-        const resetAtMs = intent.classification.resetsAtMs ?? null;
-        const probeRequired = Boolean(continueAfterReset) && !(resetAtMs !== null && resetAtMs <= this.#nowMs());
-        const keepAccountWait = () => ({
-          status: 'wait' as const, lastError: intent.lastError,
-          nextRetryAtMs: resolveEarliestFutureWaitCandidateMs([intent.nextRetryAtMs, resetAtMs], this.#nowMs())
-            ?? this.#nowMs() + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
-          intent: { ...intent, status: 'waiting' as const, attemptCount: Math.max(0, intent.attemptCount - 1) },
-        });
+        const timing = readRuntimeAuthRecoveryTiming(intent);
+        const providerFloorMs = resolveRuntimeAuthRecoveryProviderFloorMs(timing);
+        const probeRequired = Boolean(continueAfterReset) && (timing.classificationResetsAtMs === null
+          || (providerFloorMs !== null && providerFloorMs > this.#nowMs()));
+        const keepAccountWait = () => {
+          const nowMs = this.#nowMs();
+          return {
+            status: 'wait' as const, lastError: intent.lastError,
+            nextRetryAtMs: resolveEarliestFutureWaitCandidateMs([providerFloorMs], nowMs)
+              ?? resolveEarliestFutureWaitCandidateMs([intent.nextRetryAtMs], nowMs)
+              ?? nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+            intent: { ...intent, status: 'waiting' as const, attemptCount: Math.max(0, intent.attemptCount - 1) },
+          };
+        };
         try {
           const continuingAfterReset = Boolean(continueAfterReset);
           const alreadyAwaitingContinuationProof = continuingAfterReset
@@ -1178,8 +1202,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                 sessionId: intent.sessionId,
                 classification: {
                   ...intent.classification,
-                  replayedFailureObservedAtMs: (intent.classification.kind === 'usage_limit'
-                    ? readRuntimeAuthUsageLimitFailureAtMs(intent.classification.runtimeIssueFingerprint) : undefined) ?? intent.armedAtMs,
+                  replayedFailureObservedAtMs: timing.classificationObservedAtMs,
                   ...(intent.classification.kind === 'usage_limit' && intent.groupId !== null ? {
                     usageLimitRecoveryStartedAtMs: intent.armedAtMs,
                     ...(context.reason === 'resume_pool' ? { allowUnprovenUsageLimitRetry: true } : {}),
@@ -2182,7 +2205,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           result: input.result,
           classificationFailureKind: input.classificationFailureKind,
           classificationProfileId: current.classification.profileId,
-          classificationResetsAtMs: input.classificationResetsAtMs,
+          ...readRuntimeAuthRecoveryTiming(current, input.classificationResetsAtMs),
           preservePoolWait: input.preservePoolWait,
           nowMs: this.#nowMs(),
         });
