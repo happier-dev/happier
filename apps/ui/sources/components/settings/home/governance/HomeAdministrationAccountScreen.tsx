@@ -589,7 +589,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             >
                 {detail.recentEvents.length === 0 ? (
                     <SurfaceStateCard testID="home-account-activity-empty" kind="empty" size="line" title={t('homeGovernance.person.noRecentActivity')} />
-                ) : detail.recentEvents.map((event) => <HomeActivityRow key={event.id} event={event} now={now} viewerAccountId={context.scope.accountId} />)}
+                ) : detail.recentEvents.map((event) => <HomeActivityRow key={event.id} event={event} now={now} scope={context.scope} />)}
             </ItemGroup>
 
             {accessActions.length === 0 ? null : accessActionsAllBlocked ? (

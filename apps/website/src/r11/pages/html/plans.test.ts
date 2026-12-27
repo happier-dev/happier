@@ -17,7 +17,7 @@ beforeAll(async () => {
     ...CATALOG.config,
     baseLimits: CATALOG.free.limits,
     teams: { ...teams, limits: seatPlan.limits },
-    addOns: CATALOG.addOns,
+    addOns: { ...CATALOG.addOns, extraManagedServer: { ...CATALOG.addOns.extraManagedServer, amountMinor: 417 } },
   });
   cloudPlans = await import('../../data/cloudPlans');
   plansPage = await import('./plans');
@@ -177,7 +177,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
       dollars(addOns.companySupporterPass.amountMinor),
     );
     expect(addOn('extra-server')).toContain(
-      dollars(addOns.extraManagedServer.amountMinor),
+      dollars(417),
     );
     expect(addOn('voice-pack')).toContain(
       dollars(addOns.voicePack.amountMinor),

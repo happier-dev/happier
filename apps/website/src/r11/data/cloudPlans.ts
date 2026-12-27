@@ -83,10 +83,11 @@ export function catalogWithPublicLimits(raw: unknown) {
   }
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
+  const extraManagedServer = publishedMonthlyPrices([liveAddOns?.extraManagedServer])[0];
   const voicePack = liveAddOns?.voicePack;
   const catalogVoicePack = BASE_CATALOG.addOns.voicePack;
   const publishedAddOns = {
-    extraManagedServer: record(liveAddOns?.extraManagedServer),
+    extraManagedServer: extraManagedServer !== undefined,
     extraServerMonitors: record(liveAddOns?.extraServerMonitors),
     voicePack: record(voicePack)
       && voicePack.minutes === catalogVoicePack.minutes
@@ -123,7 +124,11 @@ export function catalogWithPublicLimits(raw: unknown) {
     ...BASE_CATALOG,
     publishedAddOns,
     hostedVoiceAvailable,
-    addOns: { ...BASE_CATALOG.addOns, backupVault },
+    addOns: {
+      ...BASE_CATALOG.addOns,
+      extraManagedServer: { ...BASE_CATALOG.addOns.extraManagedServer, amountMinor: extraManagedServer?.amountMinor ?? BASE_CATALOG.addOns.extraManagedServer.amountMinor },
+      backupVault,
+    },
     free: { ...BASE_CATALOG.free, limits: base.data },
     config: {
       ...BASE_CATALOG.config,

@@ -95,6 +95,19 @@ it('shows the phrase in its dialog only, and goes away once the person says they
   } finally { await close(); }
 });
 
+it('retries an unavailable status on the same Machine and restores the recovery reminder', async () => {
+  let available = false;
+  const { screen, row, close } = await openRow('plain', () => available
+    ? { kind: 'status', phrase: 'notSaved', showable: false } : { kind: 'refused', reason: 'access_removed' });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('backups.vaultPhrase.retry')).not.toBeNull());
+    available = true;
+    await screen.pressByTestIdAsync('backups.vaultPhrase.retry');
+    await vi.waitFor(() => expect(row('vaultPhrase.command')).toBeDefined());
+    expect(screen.findByTestId('backups.vaultPhrase.retry')).toBeNull();
+  } finally { await close(); }
+});
+
 it('names the terminal command instead of the button where a Plain Account can not be shown the phrase', async () => {
   const { screen, calls, row, close } = await openRow('plain', () => ({ kind: 'status', phrase: 'notSaved', showable: false }));
   try {

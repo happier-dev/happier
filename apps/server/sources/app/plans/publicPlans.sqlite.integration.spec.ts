@@ -33,7 +33,7 @@ it('serves the configured Home prices and limits anonymously, then disappears wh
         ] });
         expect(enabled.body).not.toContain('polarProductId');
         expect(enabled.body).not.toContain('accountId');
-        delete process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_FEATURE_PLANS__ENABLED = '0';
         const disabled = await app.inject({ method: 'GET', url: '/v1/plans' });
         expect(disabled.statusCode).toBe(404);
     });
@@ -53,7 +53,7 @@ it('lists only configured paid plans and does not advertise unconfigured add-ons
     });
 });
 
-it('publishes the canonical monitor pack when the Home can sell it', async () => {
+it('publishes the configured managed price and the canonical monitor pack when the Home can sell it', async () => {
     harness.resetEnv();
     const { config } = HAPPIER_CLOUD_PLANS_CATALOG_V1;
     const configure = (amountMinor: number) => {
@@ -61,7 +61,7 @@ it('publishes the canonical monitor pack when the Home can sell it', async () =>
             ...config,
             alwaysOn: {
                 planId: 'pro',
-                managedServers: { polarProductId: '00000000-0000-4000-8000-000000000001', amountMinor: 400 },
+                managedServers: { polarProductId: '00000000-0000-4000-8000-000000000001', amountMinor: 417 },
                 serverMonitors: { polarProductId: '00000000-0000-4000-8000-000000000002', amountMinor },
             },
         });
@@ -75,6 +75,8 @@ it('publishes the canonical monitor pack when the Home can sell it', async () =>
             expect(response.statusCode).toBe(200);
             return response.json();
         };
+        expect((await getPlans()).addOns.extraManagedServer)
+            .toEqual({ amountMinor: 417, interval: 'month', currency: 'usd', unitsPerPack: 1 });
         expect((await getPlans()).addOns.extraServerMonitors)
             .toEqual({ amountMinor: 500, interval: 'month', currency: 'usd', unitsPerPack: 25 });
         configure(450);

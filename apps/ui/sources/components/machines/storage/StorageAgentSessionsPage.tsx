@@ -23,7 +23,7 @@ import { useLocalHistoryPage, type LocalHistoryQuery } from '@/sync/domains/mach
 import { t } from '@/text';
 
 import { AgentRetentionRow } from './AgentRetentionRow';
-import { StorageKeptReviewDate, type MachineStorageHistory } from './StorageAgentSessionsBlock';
+import { StorageDueReadNotice, StorageKeptReviewDate, type MachineStorageHistory } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
 import { formatLocalHistoryCount, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StoragePageHead } from './StoragePageHead';
@@ -116,12 +116,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                             {...describeStorageFailure(failure, { closedCopyOnly: true })}
                             action={{ label: t('machineStorage.tryAgain'), onPress: retry }} />
                     </ItemGroup> : null}
-                    {due.value?.incomplete ? (
-                        <ItemGroup header="none">
-                            <SurfaceStateCard kind="warning" title={t('machineStorage.localHistory.dueOfflineTitle')}
-                                action={{ label: t('machineStorage.tryAgain'), onPress: due.retry, testID: 'local-history-due-retry' }} />
-                        </ItemGroup>
-                    ) : null}
+                    <StorageDueReadNotice due={due} />
                     {dueRows?.length ? (
                         <ItemGroup header="none">
                             <Item testID="local-history-due-review" title={t('machineStorage.localHistory.dueCount', { count: dueRows.length })}
@@ -169,9 +164,9 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                 title={row.label} reason={t('machineStorage.localHistory.sourceUnavailable')} diagnosticCode={row.code} />)}
                         </ItemGroup>
                     ) : null}
-                    {rows.length ? (
+                    {rows.length || cursorHistory.length || list.value?.nextCursor ? (
                         <ItemGroup header="none">
-                            <SessionTableHead compact={layout.compact} />
+                            {rows.length > 0 ? <SessionTableHead compact={layout.compact} /> : null}
                             {rows.map((row, index) => {
                                 const source = sourcesByKey.get(localHistorySourceKey(row.source));
                                 return <AgentSessionRow key={localHistoryRowKey(row)} row={row}

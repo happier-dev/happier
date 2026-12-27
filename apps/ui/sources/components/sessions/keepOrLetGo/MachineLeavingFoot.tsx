@@ -21,7 +21,7 @@ export default function MachineLeavingFoot(props: Readonly<{
         review.current = null;
     }, [target.key]);
     if (!rows?.length) {
-        if (due.value?.incomplete) return props.render(null, machineName, undefined, due.retry);
+        if (due.failure || due.value?.incomplete) return props.render(null, machineName, undefined, due.retry);
         return target.offline && props.dueAt <= Date.now()
             ? props.render(null, machineName) : null;
     }

@@ -71,6 +71,7 @@ export type HomeAuditEventPresentation = Readonly<{
     actorAccount: Readonly<{ id: string; avatarUrl: string | null }> | null;
     verb: string;
     area: string | null;
+    subject?: string;
     changes: readonly HomeAuditChangeLine[];
 }>;
 
@@ -202,10 +203,18 @@ function actorName(event: HomeAdministrationEventV1, viewer: string | null): str
 
 type Described = Omit<HomeAuditEventPresentation, 'actor' | 'actorAccount'>;
 
-/** Names only the Home itself knows, read from its current projection by the page. */
-export type HomeAuditNames = Readonly<{ methodName: (id: string) => string }>;
+/** Names available from the viewer's existing projections. */
+export type HomeAuditNames = Readonly<{
+    methodName: (id: string) => string;
+    machineName?: (id: string) => string | undefined;
+    secretName?: (id: string) => string | undefined;
+}>;
 
 const ID_NAMES: HomeAuditNames = { methodName: (id) => id };
+
+function auditSubject(id: string, name: string | undefined): string {
+    return name && name !== id ? `${name} (${id})` : id;
+}
 
 function describe(event: HomeAdministrationEventV1, viewer: string | null, names: HomeAuditNames): Described {
     switch (event.action) {
@@ -268,14 +277,18 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
             return {
                 verb: t('homeGovernance.activity.hostedSecretUsed', { area: hostedSecretArea(event.summary.purpose) }),
                 area: t('homeGovernance.activity.areaSecrets'),
+                subject: auditSubject(event.summary.resourceId, names.secretName?.(event.summary.resourceId)),
                 changes: [],
             };
-        case 'machine.infrastructure_action':
+        case 'machine.infrastructure_action': {
+            const id = event.target?.kind === 'machine' ? event.target.id : undefined;
             return {
                 verb: t('homeGovernance.activity.infrastructureAction', { operation: event.summary.operation }),
                 area: t('homeGovernance.person.machines'),
+                ...(id ? { subject: auditSubject(id, names.machineName?.(id)) } : {}),
                 changes: [],
             };
+        }
         case 'account.role.set':
             return {
                 verb: t('homeGovernance.activity.changedRole', { target: targetName(event, viewer) }),
@@ -602,7 +615,7 @@ export function presentHomeAuditEvent(
     event: HomeAdministrationEventV1,
     /** The Account reading the list: named by the one viewer rule ("Your account" when unnamed). */
     viewerAccountId: string | null = null,
-    /** Sign-in method names from the Home's projection; ids where the page has none. */
+    /** Use the subject's identifier when its display name is unavailable. */
     names: HomeAuditNames = ID_NAMES,
 ): HomeAuditEventPresentation {
     return {

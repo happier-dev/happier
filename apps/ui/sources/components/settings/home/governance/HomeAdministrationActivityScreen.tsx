@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isActiveHomeAccountStatus, type HomeAdministrationEventV1 } from '@happier-dev/protocol/home/governance';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -16,6 +17,11 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { useHomeAuditList } from '@/hooks/home/useHomePagedList';
 import { t } from '@/text';
+import { readCurrentManagedMachineInventoryMachines } from '@/components/settings/machines/managed/managedMachineInventorySnapshotReader';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { readSavedSecretCatalogName } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { readManagedLaunchName } from '@/utils/sessions/machineDisplayNames';
 
 import { HomeAdministrationSection } from './HomeAdministrationSection';
 import { HomePagedReadFailure } from './HomePagedReadFailure';
@@ -26,15 +32,33 @@ import { presentHomeAuditEvent, type HomeAuditNames } from './homeAuditPresentat
 export const HomeActivityRow = React.memo(function HomeActivityRow(props: Readonly<{
     event: HomeAdministrationEventV1;
     now: number;
-    /** The Account reading the list, named "Your account" when it has no name. */
-    viewerAccountId: string;
-    /** Names only the Home knows (its sign-in methods), from the page's projection. */
-    names?: HomeAuditNames;
+    scope: ServerAccountScope;
+    methodName?: HomeAuditNames['methodName'];
 }>) {
     const { theme } = useUnistyles();
-    const row = presentHomeAuditEvent(props.event, props.viewerAccountId, props.names);
+    const { event, scope } = props;
+    const row = presentHomeAuditEvent(event, scope.accountId, {
+        methodName: props.methodName ?? (id => id),
+        machineName: (id) => {
+            const homeId = getServerProfileById(scope.serverId)?.serverIdentityId;
+            if (!homeId) return undefined;
+            const machines = readCurrentManagedMachineInventoryMachines(scope, homeId);
+            return readManagedLaunchName(machines?.find(machine => machine.id === id));
+        },
+        secretName: (id) => {
+            if (event.target?.kind !== 'account' || event.target.id !== scope.accountId) return undefined;
+            let ref: string;
+            try {
+                ref = formatSharedSavedSecretRefV1(id);
+            } catch {
+                return undefined;
+            }
+            return readSavedSecretCatalogName(scope, ref).name ?? undefined;
+        },
+    });
     const lines = [
         ...(row.area ? [row.area] : []),
+        ...(row.subject ? [row.subject] : []),
         ...row.changes.map((change) => `${change.label ? `${change.label}  ` : ''}${change.from} → ${change.to}`),
     ];
     return (
@@ -70,9 +94,9 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
     });
     const now = Date.now();
     const methods = context.projection.authenticationOptions.methods;
-    const names = React.useMemo<HomeAuditNames>(() => {
+    const methodName = React.useMemo<HomeAuditNames['methodName']>(() => {
         const byId = new Map(methods.map((method) => [method.id, method.displayName ?? method.id]));
-        return { methodName: (id) => byId.get(id) ?? id };
+        return (id) => byId.get(id) ?? id;
     }, [methods]);
 
     if (!canView) {
@@ -136,7 +160,7 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
         <>
             <ItemGroup surface="none" description={t('homeGovernance.activity.footnote')}>
                 <CollectionRows>
-                    {audit.rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} viewerAccountId={context.scope.accountId} names={names} />)}
+                    {audit.rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} scope={context.scope} methodName={methodName} />)}
                 </CollectionRows>
             </ItemGroup>
             {readFailure ?? (audit.hasMore ? (

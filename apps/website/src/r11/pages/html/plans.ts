@@ -227,7 +227,7 @@ export function renderPlans(
     /* ── Questions ── */
     const FAQ: ReadonlyArray<readonly [string, string]> = [
         [esc(copy.whatIsFreeAndWhat), esc(substitute(copy.happierDoesNotSellPermission, { teamSeats: teamSeatCopy }))],
-        [esc(copy.whatHappensWhenIReach), `${esc(copy.meteredFeaturesStopAtYour)} ${esc(copy.concurrentLimit)}${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors ? ' ' + esc(copy.availableAddOnsAreSeparate.trim()) : ''}`],
+        [esc(copy.whatHappensWhenIReach), `${esc(copy.meteredFeaturesStopAtYour)} ${esc(copy.concurrentLimit)}${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors || CATALOG.addOns.backupVault.length > 0 ? ' ' + esc(copy.availableAddOnsAreSeparate.trim()) : ''}`],
         [esc(copy.whatDoesTheSupporterPack), esc(copy.theSupporterPackIsA)],
         [esc(substitute(copy.whatHappensWhenASession, { retention: retention(free.sessionRetentionDays) })), esc(copy.theAppShowsEligibleSessions)],
         [esc(copy.whatHappensIfICancel), esc(substitute(copy.yourSubscriptionEndsAfterThe, { days: number.format(CATALOG.config.graceDays), pins: number.format(free.pinnedSessions ?? 0) }))],

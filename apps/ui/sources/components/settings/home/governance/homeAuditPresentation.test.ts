@@ -69,6 +69,7 @@ describe('hosted worker secret activity', () => {
         expect(presentHomeAuditEvent(event)).toMatchObject({
             verb,
             area: 'homeGovernance.activity.areaSecrets',
+            subject: 'secret-1',
             changes: [],
         });
     });
@@ -84,6 +85,7 @@ it('shows a confirmed Machine action as controller activity', () => {
         actor: 'homeGovernance.activity.machineController',
         verb: 'homeGovernance.activity.infrastructureAction',
         area: 'homeGovernance.person.machines',
+        subject: 'managed-1',
     });
 });
 

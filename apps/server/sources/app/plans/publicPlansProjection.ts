@@ -7,6 +7,7 @@ import { readPolarConfig } from '@/app/billing/polarClient';
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import type { resolveLimitTable } from './accountLimits';
 import { readBackupVaultCheckoutCatalog } from './backupVaultConfig';
+import { readAlwaysOnMonthlyOffer } from './plansConfig';
 import { selectTeamSeatPrice } from './teamSeatPrice';
 
 const PublicPackOfferSchema = z.object({
@@ -65,7 +66,10 @@ export function projectPublicPlansV1(
     const backupVault = vaultConfig.ok ? vaultConfig.config?.tiers.map(({ storageBytes, amountMinor, currency }) => ({
         storageGb: storageBytes / 1_000_000_000, amountMinor, currency, interval: 'month',
     })) ?? [] : [];
-    const extraManagedServer = limits.config?.alwaysOn ? catalogAddOns.extraManagedServer : null;
+    const alwaysOnOffer = readAlwaysOnMonthlyOffer(limits.config);
+    const extraManagedServer = alwaysOnOffer
+        ? { ...catalogAddOns.extraManagedServer, amountMinor: alwaysOnOffer.addOns.managedServers.amountMinor }
+        : null;
     const extraServerMonitors = polar?.webhookSecret
         && limits.config?.alwaysOn?.serverMonitors.amountMinor === catalogAddOns.extraServerMonitors.amountMinor
         ? catalogAddOns.extraServerMonitors : null;

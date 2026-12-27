@@ -77,7 +77,7 @@ export function PlanAddOns(props: Readonly<{
         ...(web ? [{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
             subtitle: vaultNotice ?? t('planSurface.addOnVaultBody'), wrapSubtitle: vaultNotice !== null,
-            onPress: () => router.push(SETTINGS_ROUTES.homeAdministration),
+            onPress: null,
         }] : []),
         ...(web ? props.backupVault?.map((offer): AddOnRow => ({
             id: offer.offerId,
@@ -129,7 +129,7 @@ function AddOnItem(props: Readonly<{ row: AddOnRow }>) {
             subtitle={row.subtitle}
             subtitleLines={row.wrapSubtitle ? 0 : undefined}
             {...(row.detail ? { detail: row.detail } : {})}
-            {...(row.onPress ? { onPress: row.onPress } : { showChevron: false })}
+            {...(row.onPress ? { onPress: row.onPress } : { mode: 'info' as const, showChevron: false })}
             {...(row.external ? { rightElement: <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} /> } : {})}
         />
     );

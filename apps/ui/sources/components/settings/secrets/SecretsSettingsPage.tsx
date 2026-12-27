@@ -455,12 +455,12 @@ function HostedSecretUseActivity({ scope }: Readonly<{ scope: ServerAccountScope
     const audit = useHomeAuditList({ scope, targetId: scope.accountId, enabled: true, lifetime: undefined });
     const rows = audit.rows.filter((event) => event.action === 'hosted_worker.secret_used');
     const now = React.useMemo(() => Date.now(), [rows[0]?.id]);
-    if (rows.length === 0 && audit.status === 'ready' && !audit.failure) return null;
+    if (rows.length === 0 && audit.status === 'ready' && !audit.failure && !audit.hasMore) return null;
     return (
         <ItemGroup title={t('homeGovernance.activity.areaSecrets')}>
-            {rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} viewerAccountId={scope.accountId} />)}
+            {rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} scope={scope} />)}
             {audit.failure ? <SectionButtonRow><RoundButton title={t('common.retry')} size="small" onPress={audit.reload} /></SectionButtonRow> : null}
-            {audit.hasMore ? <SectionButtonRow><RoundButton title={t('homeGovernance.activity.showOlder')} size="small" onPress={audit.loadMore} /></SectionButtonRow> : null}
+            {audit.hasMore ? <SectionButtonRow><RoundButton testID="hosted-secret-show-older" title={t('homeGovernance.activity.showOlder')} size="small" onPress={audit.loadMore} /></SectionButtonRow> : null}
         </ItemGroup>
     );
 }

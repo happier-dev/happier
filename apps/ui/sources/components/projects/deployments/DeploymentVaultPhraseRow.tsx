@@ -39,19 +39,40 @@ export function DeploymentVaultPhraseRow(props: Props) {
 function VaultPhraseRow(props: Props & Readonly<{ lifetime: ServerAccountScopeLifetime; machineId: string }>) {
   const { theme } = useUnistyles();
   const { facts, lifetime, machineId, machineName } = props;
-  const [status, setStatus] = React.useState<VaultStatus | null>(null);
+  const [read, setRead] = React.useState<Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    machineId: string;
+    result: VaultStatus | { kind: 'unavailable'; retry: () => void };
+  }> | null>(null);
+  const status = read?.lifetime === lifetime && read.machineId === machineId ? read.result : null;
   const [opening, setOpening] = React.useState(false);
   const reads = props.presented && facts?.status !== 'loading';
   const lastBackup = facts?.status === 'ready' ? facts.history?.lastSuccessfulBackup?.operationId : undefined;
   React.useEffect(() => {
     if (!reads) return;
     const abort = new AbortController();
-    // A Machine that can't answer leaves the row out: the page already says when its Machine is unreachable.
-    void requestVaultRecovery({ lifetime, machineId, intent: 'status' }, abort.signal).then(
-      result => { if (!abort.signal.aborted) setStatus(result.kind === 'status' ? result : null); },
-      () => { if (!abort.signal.aborted) setStatus(null); });
+    const settle = (result: DeploymentVaultRecoveryResultV1 | null) => {
+      if (!abort.signal.aborted) {
+        setRead({ lifetime, machineId, result: result?.kind === 'status' ? result : { kind: 'unavailable', retry } });
+      }
+    };
+    const requestStatus = () => {
+      void requestVaultRecovery({ lifetime, machineId, intent: 'status' }, abort.signal).then(settle, () => settle(null));
+    };
+    const retry = () => {
+      if (abort.signal.aborted) return;
+      setRead(null);
+      requestStatus();
+    };
+    requestStatus();
     return () => { abort.abort(); };
   }, [lastBackup, lifetime, machineId, reads]);
+  if (status?.kind === 'unavailable') {
+    return <Item testID={`${props.testID}.vaultPhrase.unavailable`} mode="info" subtitleLines={0}
+      title={t('projects.deployments.settingsSections.vaultPhraseTitle')}
+      subtitle={t('projects.deployments.settingsSections.vaultPhraseFailed', { machine: machineName })}
+      rightElement={<SectionActionButton testID={`${props.testID}.vaultPhrase.retry`} title={t('common.retry')} onPress={status.retry} />} />;
+  }
   if (status?.phrase !== 'notSaved') return null;
 
   const failed = (result: DeploymentVaultRecoveryResultV1 | null) => Modal.alert(t('common.error'),
@@ -61,7 +82,7 @@ function VaultPhraseRow(props: Props & Readonly<{ lifetime: ServerAccountScopeLi
       : t('projects.deployments.settingsSections.vaultPhraseFailed', { machine: machineName }));
   const markSaved = async () => {
     const result = await requestVaultRecovery({ lifetime, machineId, intent: 'saved' }).catch(() => null);
-    if (result?.kind === 'status') setStatus(result);
+    if (result?.kind === 'status') setRead({ lifetime, machineId, result });
     else failed(result);
   };
   const show = async () => {

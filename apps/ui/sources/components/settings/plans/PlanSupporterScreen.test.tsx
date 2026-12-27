@@ -672,6 +672,7 @@ describe('PlanSupporterScreen', () => {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
             const rowId = 'plan-add-on-backup_vault:vault_500gb';
             await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
+            expect(screen.findByTestId('plan-add-on-vault')?.props.onPress).toBeUndefined();
             expect(screen.findByTestId('plan-star-github')).toBeNull();
             expect(texts(screen.root)).toContain(`Your earlier Vault was deleted on ${formatPlanDate(Date.parse(previousDeletedAt))}. Renewing starts a new, empty Vault.`);
             expect(texts(screen.root)).toContain('Backblaze B2, eu-central-003');
@@ -844,7 +845,7 @@ describe('PlanSupporterScreen', () => {
         respond = () => Response.json(freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]));
         const web = await renderScreen(<PlanSupporterScreen plans supporter />);
         await flush();
-        expect(web.findAllByTestId('plan-add-on-vault').length).toBeGreaterThan(0);
+        expect(web.findAllByProps({ testID: 'plan-add-on-vault', mode: 'info' }).length).toBeGreaterThan(0);
         expect(web.findAllByTestId('plan-add-on-voice')).toHaveLength(0);
         await web.unmount();
 

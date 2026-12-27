@@ -124,14 +124,28 @@ async function renderPage(overrides: Partial<SecretsSettingsPageProps> = {}, acc
 it('shows hosted use of this Account’s secrets on the Secrets page', async () => {
     const accountId = 'secret-owner';
     const serverId = await homeHarness.addHome({ name: 'Secrets Home', serverUrl: 'https://secret-audit.test', accountId });
-    homeHarness.answer(serverId, '/v1/home/audit/list', { body: { items: [homeAdministrationEventFixture({
+    const scope = { serverId, accountId };
+    const entry = ownedEntry({ ref: 'happier:shared-secret:v1:secret-1', ownerAccountId: accountId, name: 'Deployment key' });
+    applySavedSecretCatalogPage({ scope, entries: [entry], observedAt: 1 });
+    const hostedUse = { body: { items: [homeAdministrationEventFixture({
         id: 'hosted-use-1', action: 'hosted_worker.secret_used',
         target: { kind: 'account', id: accountId, profile: null },
         summary: { resourceId: 'secret-1', service: 'telegram', purpose: 'send_message' },
-    })], nextCursor: null } });
+    })], nextCursor: null } };
+    homeHarness.answer(serverId, '/v1/home/audit/list', {
+        select: (input) => (input as { cursor?: string }).cursor ? hostedUse : { body: {
+            items: [homeAdministrationEventFixture({ id: 'recent-account-event', action: 'home.owner.claim', summary: {} })],
+            nextCursor: 'older-secret-activity',
+        } },
+    });
     const { screen } = await renderPage({ scope: { serverId, accountId } as never }, accountId);
-    await vi.waitFor(() => expect(screen.findByTestId('home-activity-row:hosted-use-1')).toBeTruthy());
-    expect(homeHarness.requestsFor('/v1/home/audit/list').at(-1)?.input).toEqual({ targetId: accountId });
+    await vi.waitFor(() => expect(screen.findByTestId('hosted-secret-show-older')).toBeTruthy());
+    await screen.pressByTestIdAsync('hosted-secret-show-older');
+    await vi.waitFor(() => {
+        const row = screen.findAllByType(Item).find(node => node.props.testID === 'home-activity-row:hosted-use-1');
+        expect(row?.props.subtitle ?? '').toContain('Deployment key (secret-1)');
+    });
+    expect(homeHarness.requestsFor('/v1/home/audit/list').at(-1)?.input).toMatchObject({ targetId: accountId, cursor: 'older-secret-activity' });
 });
 
 describe('SecretUsedBySection', () => {
