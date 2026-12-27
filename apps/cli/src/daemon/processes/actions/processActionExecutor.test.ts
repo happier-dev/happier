@@ -277,6 +277,19 @@ describe('process Actions through the canonical ownership and tree owners', () =
         expect(f.signals).toEqual([40]);
     });
 
+    it('ends a left-behind process for the policy that stops without a daemon', async () => {
+        const f = fixture();
+        f.roots[1] = { ...f.roots[1]!, live: false };
+        f.rows.delete(30);
+        const leftBehind = { ref: f.target(20).ref, expect: { level: 'left_behind', owner: f.owner } } as const;
+        expect(await f.executor.stopProcess({ ...leftBehind, policy: 'stop', caller: 'policy' }))
+            .toMatchObject({ outcomes: [{ outcome: 'ended' }] });
+        expect(f.signals).toEqual([20]);
+        f.setAvailable(false);
+        expect(await f.executor.stopProcess({ ...leftBehind, policy: 'stop', caller: 'policy' }))
+            .toMatchObject({ outcomes: [{ reasonCode: 'ownership_unavailable' }] });
+    });
+
     it('cleans only echoed confirmed refs and skips a member restarted after the first signal', async () => {
         const f = fixture({}, { beforeVerification: async () => {
             f.rows.set(21, { ...f.rows.get(21)!, start: { startTimeMs: 999, native: 'darwin-proc:21:0:999' } });

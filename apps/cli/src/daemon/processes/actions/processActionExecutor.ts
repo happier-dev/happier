@@ -441,9 +441,9 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
             if (!await isCurrent(execution)) return { status: 'refused', reasonCode: 'access_denied' };
             return await input.startOwner(root, execution);
         },
-        stopProcess(request: Readonly<{ ref: string; expect: MachineProcessTargetV1['expect']; policy: 'stop'; caller: 'policy' }>) {
+        async stopProcess(request: Readonly<{ ref: string; expect: MachineProcessTargetV1['expect']; policy: 'stop'; caller: 'policy' }>) {
             return kill({ machineId: 'policy', tree: false, targets: [{ ref: request.ref, expect: request.expect }] },
-                { accountId: 'policy', isCustodian: true }, {}, true);
+                { accountId: 'policy', isCustodian: true }, {}, await input.ownership.readOwners({ freshness: 'fresh' }));
         },
     };
 }
