@@ -255,6 +255,14 @@ it('makes no Home computer when a deployment daily limit cannot be read', async 
     expect(web.calls).toEqual([]);
 }, 60_000);
 
+it('makes no Home computer when the deployment setting for who may start one cannot be read', async () => {
+    const { web, press } = await openHome([entry('first')]);
+    vi.stubEnv('HAPPIER_COMPUTE_ACCESS', "{who: 'nobody'}");
+    expect(await press()).toMatchObject({ status: 409, body: { code: 'acquisition_disabled' } });
+    expect(await db.managedMachine.count()).toBe(0);
+    expect(web.calls).toEqual([]);
+}, 60_000);
+
 it('uses the next provider for the second computer when the first may only have one on', async () => {
     const { press, lease, signedIn } = await openHome([entry('first', { machinesAtOnce: 1 }), entry('second')]);
     for (const expected of ['first', 'second']) {
