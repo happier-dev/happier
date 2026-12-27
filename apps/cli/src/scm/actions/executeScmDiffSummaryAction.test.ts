@@ -282,7 +282,7 @@ describe('executeScmDiffSummaryAction', () => {
                 const finalized = await ScmDiffSummaryProfile.finalizeStartParams!({ cwd: fixture.rootPath, sessionId,
                     request: { ...start, ...early, instructions: roleGuidance + early.instructions },
                 });
-                const prepared = { ...early, ...finalized };
+                const prepared: typeof early = { ...early, ...finalized };
                 expect(prepared.intentInput).not.toHaveProperty('scmAnalysis');
                 expect(prepared?.instructions).toContain('Prose language: fr');
                 expect(prepared?.instructions).toContain('Pull request drafting evidence:');

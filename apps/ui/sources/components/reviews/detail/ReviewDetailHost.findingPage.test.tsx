@@ -626,7 +626,7 @@ it('loads three cursor pages for 450 findings while applying a pushed revision',
     expect(findTabs()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'all' })]));
     expect(findTabs().find((tab: { id: string }) => tab.id === 'all').count).toBeUndefined();
     await act(async () => publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
-      artifactKinds: ['review.v1'], feedPageConsumed: true, reviewCommentChanges: [{ reviewId, commentId: 'row-0', serverRevision: 2 }] }));
+      artifactKinds: ['review.v1'], feedPageConsumed: true, reviewCommentChanges: [{ reviewId, commentId: 'row-0', serverRevision: 2, state: 'open' }] }));
     await vi.waitFor(() => expect(targeted).toBe(1));
     third.resolve();
     await vi.waitFor(() => expect(findTabs()).toEqual(expect.arrayContaining([

@@ -170,7 +170,7 @@ it('uses the rendered patch budget across commit message excerpts', async () => 
       },
     });
 
-    const excerpts = prepared.instructions?.split('Diff excerpts (bounded):\n')[1]?.slice(0, -1) ?? '';
+    const excerpts = String(prepared?.instructions).split('Diff excerpts (bounded):\n')[1]?.slice(0, -1) ?? '';
     expect(excerpts).toContain('+distinctive small edit');
     const patchLengths = excerpts.split(/(?:^|\n\n)### .+\n/).slice(1).map(patch => patch.length);
     expect(patchLengths[0]).toBe(12_000);
