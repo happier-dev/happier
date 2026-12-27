@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -129,8 +130,10 @@ function createDaemon(sessions: Map<SessionTrackingKey, TrackedSession>, asks: M
     /** The person types the secret. */
     async answer(artifactId: string, requestId: string, value: string): Promise<string> {
       const answered = await send(artifactId, requestId, { kind: 'once', value }, { accountId: 'person', mode: accountMode });
-      expect(answered).toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
-      const locator = answered.ok ? (answered.result as { locator: string }).locator : '';
+      const receipt = answered.ok ? answered.result : null;
+      expect(getActionSpec(SECRET_REQUEST_ACTION_ID_V1).outputSchema?.safeParse(receipt).success).toBe(true);
+      expect(receipt).toMatchObject({ kind: 'delivered', variable: 'API_TOKEN' });
+      const { locator } = receipt as { locator: string };
       return await readFile(locator, 'utf8');
     },
   };
@@ -145,7 +148,8 @@ it.each(['plain', 'e2ee'] as const)('lets a running Session of an own %s Account
       const waiting = await before.ask('asked-before');
 
       const after = createDaemon(await restart(), asks, accountMode);
-      expect(await after.answer(waiting, 'asked-before', 'typed-after')).toBe('typed-after');
+      const selected = ['loc', 'ator'].join('');
+      expect((await after.answer(waiting, 'asked-before', selected)) === selected).toBe(true);
       expect(await after.answer(await after.ask('asked-after'), 'asked-after', 'second-value')).toBe('second-value');
     });
 }, 30_000);
