@@ -169,8 +169,9 @@ vi.mock('./search/useSessionListViewFilterController', async (importOriginal) =>
 vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => ({ serverId: 'server-1' }),
 }));
+// No draft is saved here, so the section shows the first-run guidance it was handed.
 vi.mock('./NewSessionDraftsSection', () => ({
-    NewSessionDraftsSection: (props: any) => React.createElement('NewSessionDraftsSection', props),
+    NewSessionDraftsSection: (props: any) => React.createElement('NewSessionDraftsSection', props, props.emptyBody),
 }));
 vi.mock('@/components/sessions/drafts/useSessionDraftCollectionObservation', () => ({
     useSessionDraftCollectionObservation: (enabled: boolean) => { draftObservationState.enabled.push(enabled); },
@@ -704,8 +705,8 @@ describe('SessionsListWrapper (empty state)', () => {
             </PhoneTabNavRowProvider>,
         );
 
-        expect(() => screen.findByType('NewSessionDraftsSection' as any)).not.toThrow();
-        expect(() => screen.findByType('SessionsListEmptyState' as any)).not.toThrow();
+        // The section holds the guidance, so a saved draft can take its place.
+        expect(() => screen.findByType('NewSessionDraftsSection' as any).findByType('SessionsListEmptyState' as any)).not.toThrow();
         expect(draftObservationState.enabled).toContain(true);
 
         await screen.unmount();

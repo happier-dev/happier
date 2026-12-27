@@ -217,6 +217,7 @@ describe('session list visible row store scopes', () => {
             { type: 'session', serverId: 'server-a', sessionId: 'action' },
             { type: 'session', serverId: 'server-a', sessionId: 'runtime-issue' },
             { type: 'session', serverId: 'server-a', sessionId: 'background' },
+            { type: 'session', serverId: 'server-a', sessionId: 'detached-turn' },
             { type: 'session', serverId: 'server-a', sessionId: 'unread-only' },
         ] satisfies ReadonlyArray<SessionListIndexItem>;
         const runtimePriorityKeys = buildSessionListRuntimePriorityRowKeys(items, {
@@ -229,6 +230,7 @@ describe('session list visible row store scopes', () => {
                     thinkingAt: nowMs - 1_000,
                 },
                 'in-progress': {
+                    active: true,
                     latestTurnStatus: 'in_progress',
                     latestTurnStatusObservedAt: nowMs - 1_000,
                 },
@@ -240,6 +242,11 @@ describe('session list visible row store scopes', () => {
                     runtimeActivityState: 'active',
                     runtimeActivityActiveCount: 1,
                     runtimeActivityRevision: 1,
+                },
+                // A turn whose runtime is gone no longer counts as work.
+                'detached-turn': {
+                    latestTurnStatus: 'in_progress',
+                    latestTurnStatusObservedAt: nowMs - 1_000,
                 },
                 'unread-only': { hasUnreadMessages: true, latestReadyEventSeq: 2 },
             },

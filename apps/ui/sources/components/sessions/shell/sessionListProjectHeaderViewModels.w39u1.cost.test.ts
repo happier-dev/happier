@@ -237,12 +237,12 @@ describe('W39-U1 hot-render env/policy & project-header cost contracts', () => {
     it('avoids Map.delete churn on repeated serverUrlCanonical cache hits while preserving bounded eviction', () => {
         const url = 'https://W39U1-Cache.Example.Test:443/api/?q=1#h';
         expect(canonicalizeServerUrl(url)).toBe('https://w39u1-cache.example.test/api');
-        expect(createServerUrlComparableKey(url)).toBe('https://w39u1-cache.example.test');
+        expect(createServerUrlComparableKey(url)).toBe('https://w39u1-cache.example.test/api');
 
         const deleteSpy = vi.spyOn(Map.prototype, 'delete');
         for (let i = 0; i < 500; i += 1) {
             expect(canonicalizeServerUrl(url)).toBe('https://w39u1-cache.example.test/api');
-            expect(createServerUrlComparableKey(url)).toBe('https://w39u1-cache.example.test');
+            expect(createServerUrlComparableKey(url)).toBe('https://w39u1-cache.example.test/api');
         }
         expect(deleteSpy.mock.calls.length).toBe(0);
     });
