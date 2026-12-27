@@ -175,7 +175,8 @@ describe('Session Follow context reconciler', () => {
       },
     } });
     const reconcile = createSessionFollowContextReconciler({ session, hydrateObservation: async () => null });
-    const input = { signal: new AbortController().signal, followDeliveries: [{ ...acceptance, delivery }] };
+    const controller = new AbortController();
+    const input = { signal: controller.signal, followDeliveries: [{ ...acceptance, delivery }] };
     const allowance = measureSessionFollowUtf8Bytes(renderRunFollowNotice(delivery) + '\n');
 
     expect(await reconcile({ ...input, maxFollowContextUtf8Bytes: 0 })).toBeNull();
@@ -184,11 +185,14 @@ describe('Session Follow context reconciler', () => {
 
     const prepared = await reconcile({ ...input, maxFollowContextUtf8Bytes: allowance });
     expect(prepared?.representedFollowLocalInputIds).toEqual([acceptance.localInputId]);
+    controller.abort();
     prepared!.acknowledgeAccepted(acceptance);
     await vi.waitFor(() => expect(acknowledgements).toEqual([{
       localInputId: acceptance.localInputId, expectedPublisherGeneration: '1', original, acceptance,
     }]));
-    expect(await reconcile({ ...input, maxFollowContextUtf8Bytes: allowance })).toBeNull();
+    const reopened = createSessionFollowContextReconciler({ session, hydrateObservation: async () => null });
+    expect(await reopened({ ...input, signal: new AbortController().signal, maxFollowContextUtf8Bytes: allowance })).toBeNull();
+    expect(acknowledgements).toHaveLength(1);
   });
 
   it('retains required-original Home failure classification while omitting optional context from the same unavailable source', async () => {
@@ -282,7 +286,7 @@ describe('Session Follow context reconciler', () => {
     } finally { f.dispose(); }
   });
 
-  it('does not ACK an original after abort or bind it to a different accepted input', async () => {
+  it('settles the exact accepted Session original after abort', async () => {
     const f = originalInputFixture(['Original']);
     try {
       const controller = new AbortController();
@@ -291,8 +295,10 @@ describe('Session Follow context reconciler', () => {
       prepared!.acknowledgeAccepted({ kind: 'admitted_input', localInputId: 'different-input', userMessageSeq: 100 });
       controller.abort();
       prepared!.acknowledgeAccepted({ kind: 'admitted_input', ...f.deliveries[0]! });
-      await Promise.resolve();
-      expect(f.acknowledgements).toEqual([]);
+      await vi.waitFor(() => expect(f.acknowledgements).toEqual([
+        expect.objectContaining({ localInputId: 'original-input-1',
+          acceptance: { kind: 'admitted_input', localInputId: 'original-input-1', userMessageSeq: 100 } }),
+      ]));
     } finally { f.dispose(); }
   });
 

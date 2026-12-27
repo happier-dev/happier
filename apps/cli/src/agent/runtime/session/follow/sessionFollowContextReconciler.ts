@@ -1048,7 +1048,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       },
       acknowledgeAccepted: (acceptance, pendingSettlement) => {
         sessions?.acknowledgeAccepted(acceptance, pendingSettlement);
-        if (acceptance.kind !== 'admitted_input' || options.signal.aborted) return;
+        if (acceptance.kind !== 'admitted_input') return;
         const entry = admitted.find(entry => entry.localInputId === acceptance.localInputId
           && entry.userMessageSeq === acceptance.userMessageSeq);
         if (!entry || !('source' in entry.delivery.original)) return;
