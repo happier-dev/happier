@@ -148,11 +148,16 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         beginExecutionRunTurn(controller, options.takeResultContract?.());
     };
     /** Reads the finished turn's answer in the form that was asked for; until then the turn counts as working. */
-    const settleTurnResult = (turnId: string, rawText: string, resultContract: ExecutionRunBackendController['turnResultContract']) => {
-        if (controller.lastInputTurn?.turnId !== turnId || !controller.lastInputTurn.awaitsResult) return;
+    const settleTurnResult = (event: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-complete' }>, rawText: string,
+        resultContract: ExecutionRunBackendController['turnResultContract']) => {
+        if (controller.lastInputTurn?.turnId !== event.turnId || !controller.lastInputTurn.awaitsResult) return;
         const { awaitsResult: _awaitsResult, ...turn } = controller.lastInputTurn;
         const answered = readExecutionRunTurnResult(rawText.trim(), resultContract);
-        controller.lastInputTurn = { ...turn, ...(answered.error ? { state: 'failed' as const } : {}), ...answered };
+        const notice = event.lengthStop && projectExecutionRunError(
+            createExecutionRunDiagnosticError(event.lengthStop, event.emittedAtMs, options.agentId), { runId },
+        );
+        controller.lastInputTurn = { ...turn, ...(notice ? { error: notice } : {}),
+            ...(answered.error ? { state: 'failed' as const } : {}), ...answered };
     };
     const settleDetachedReport = (event: ExecutionRunHostRuntimeEvent): void => {
         if (event.kind === 'turn-start' && event.startedBy === 'provider') {
@@ -260,7 +265,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                     ...controller.currentInputTurn,
                     state: event.kind === 'turn-complete' ? 'completed' : event.kind === 'turn-failed' ? 'failed' : 'cancelled',
                     ...(event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete
-                        && controller.turnResultContract ? { awaitsResult: true as const } : {}),
+                        && (controller.turnResultContract || event.lengthStop) ? { awaitsResult: true as const } : {}),
                     ...(event.kind === 'turn-failed' ? { error: projectExecutionRunError(
                         createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, options.agentId), { runId },
                     ) } : {}),
@@ -281,7 +286,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                 const publication = appendExecutionRunControllerHostBarrier(
                     controller, async () => {
                         const rawText = controller.buffer;
-                        settleTurnResult(completed.turnId, rawText, completed.resultContract);
+                        settleTurnResult(event, rawText, completed.resultContract);
                         await options.onTurnComplete!({ ...completed, rawText });
                     }, options.onInputTurnUpdated,
                 );

@@ -1173,6 +1173,10 @@ function createReadRetainedRunInteraction(capabilities: AgentSessionCapabilities
         runtime && 'inFlightSteerSupported' in runtime && runtime.inFlightSteerSupported === false ? withoutSteer : declared;
 }
 
+function keepsPartialExecutionRunResult(options: CreateCliExecutionRunBackendParams): boolean {
+    return options.start?.runClass !== 'bounded' && !options.workflowActionContext?.readRunId();
+}
+
 export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     runtime: AgentRuntime;
     /** The admitted Run overload of a Session-primary Agent. */
@@ -1977,7 +1981,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 } else {
                     opened.conversation = createNativeAgentRunConversation({
                         runId, runtime: opened.runtime, signal, supportsSteer,
-                        keepPartialTurnResult: () => !bounded && !params.options.workflowActionContext?.readRunId(),
+                        keepPartialTurnResult: () => keepsPartialExecutionRunResult(params.options),
                         ...(request.kind === 'resume' ? { providerConversationId: request.checkpointId } : {}),
                         publish: function publish(event, runtimeEndedDuringTurn = false) {
                             if (nativeRuntime !== opened) return;
@@ -2592,6 +2596,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     cwd: params.options.cwd,
                     context,
                     capabilities: params.sessionCapabilities,
+                    keepPartialTurnResult: () => keepsPartialExecutionRunResult(params.options),
                     ...(sessionContext.publications ? { publications: sessionContext.publications } : {}),
                     usagePublisher: resolveExecutionRunUsagePublisher({
                         start: params.options.start, lease: params.lease, generationSignal: params.generationSignal, sessionUsage: sessionContext.usagePublisher,

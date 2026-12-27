@@ -70,9 +70,9 @@ export function createNativeAgentRunConversation(params: Readonly<{
         session,
         expectedSessionId: runId,
         expectedProviderSessionId: params.providerConversationId,
+        keepPartialTurnResult: params.keepPartialTurnResult,
         conversation: {
             signal,
-            keepPartialTurnResult: params.keepPartialTurnResult,
             delivery: params.supportsSteer ? ['newTurn', 'steer'] : ['newTurn'],
             cancellation: cancel ? {
                 declared: true,

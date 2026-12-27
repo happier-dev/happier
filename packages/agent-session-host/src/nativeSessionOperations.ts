@@ -284,9 +284,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     initialConfiguration?: AgentSessionConfigurationSnapshot;
     abortSessionScope?: () => void;
     directFacets?: NativeAgentSessionDirectFacets;
+    keepPartialTurnResult?: () => boolean;
     conversation?: Readonly<{
         signal: AbortSignal;
-        keepPartialTurnResult?: () => boolean;
         delivery: AgentSessionCapabilities['delivery'];
         cancellation: NativeAgentSessionCancellation;
     }>;
@@ -311,7 +311,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
 }>): Readonly<{ operations: NativeSessionOperations; activeControlUnavailable: () => boolean }> {
     const {
         host, session, expectedSessionId, disposeRuntimeScope, expectedProviderSessionId, usagePublisher,
-        initialConfiguration, abortSessionScope, directFacets, conversation, publications, initialRollbackTurns = [],
+        initialConfiguration, abortSessionScope, directFacets, keepPartialTurnResult, conversation, publications, initialRollbackTurns = [],
         interactionLifecycle, sanitizeDisposeError, authorizeNewTurn, bindActiveTurnAdmissionWitnessReader,
         toolExecutionLifecycle, runtimeIncarnationId = randomUUID(),
     } = params;
@@ -931,7 +931,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 code: AGENT_TURN_OUTPUT_LIMIT,
                 message: AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
             };
-            runtimeEvent = conversation?.keepPartialTurnResult?.()
+            runtimeEvent = keepPartialTurnResult?.()
                 ? requestLimit ? completion : { ...completion, lengthStop: diagnostic }
                 : { ...completion, kind: 'turn-failed', diagnostic };
         }

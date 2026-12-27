@@ -469,7 +469,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       const consumedWorkflowImageCount = acceptedTurn?.consumedWorkflowImageCount;
       releaseTurnInteraction();
       if (localInputId) {
-        const error = observedTurn?.error ?? answered.error;
+        const error = (observedTurn?.state === 'failed' ? observedTurn.error : undefined) ?? answered.error;
         ctrl2.lastInputTurn = {
           ...observedTurn,
           turnId: completedTurnId,

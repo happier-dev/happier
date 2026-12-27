@@ -1589,6 +1589,7 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
 type NativeTranscriptSource = NonNullable<ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>>;
 
 type NativeAgentSessionDirectFacets = Omit<PortableSessionDirectFacets, 'createCloudTranscriptProjection'> & Readonly<{
+    keepPartialTurnResult?: () => boolean;
     cloudTranscriptProjection?: Omit<Parameters<typeof createCloudTranscriptObservation>[0],
         'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'>;
     readExecutionRunRolePolicy?: SessionRuntimeControls['readExecutionRunRolePolicy'];
@@ -1738,6 +1739,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
     expectedProviderSessionId?: string;
     usagePublisher?: NativeAgentSessionUsagePublisher;
     publications?: NativeAgentSessionPublications;
+    keepPartialTurnResult?: () => boolean;
 }>): PluginRuntimeHookOperations {
     const capabilities = params.capabilities;
     return createNativeAgentSessionOperations(
@@ -1753,6 +1755,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
             cwd: params.cwd,
             connectedAccounts: params.connectedAccounts ?? [],
             goals: resolveNativeAgentSessionGoals(params.session, capabilities),
+            keepPartialTurnResult: params.keepPartialTurnResult,
             capabilities,
             cancellation: resolveNativeAgentSessionCancellation(
                 params.context.agent.id,
@@ -1858,6 +1861,7 @@ export function createNativeAgentSessionOperations(
         bindActiveTurnAdmissionWitnessReader,
         toolExecutionLifecycle,
         runtimeIncarnationId,
+        keepPartialTurnResult: directFacets?.keepPartialTurnResult,
     });
     const placementControls: Pick<PluginRuntimeHookOperations, 'runScmCommand' | 'runScmCheckpointPhase'
         | 'managedProviderRunServices' | 'prepareRunTeamCredentialProviderBinding' | 'readExecutionRunRolePolicy'> = directFacets ? {
