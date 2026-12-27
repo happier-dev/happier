@@ -80,12 +80,16 @@ const sessionCommands = process.argv[2] === '--session-commands'
   ? { logPath: process.argv[3], usage: { input_tokens: Number(process.argv[4]), output_tokens: Number(process.argv[5]),
     total_tokens: Number(process.argv[4]) + Number(process.argv[5]) } } : null;
 
-async function runSessionCommand(text, mcpServers) {
+async function runSessionCommand(text, mcpServers, report) {
   let command;
   try { command = JSON.parse(text.trimEnd().split('\n').at(-1)); } catch { return; }
   if (typeof command?.id !== 'string' || typeof command.name !== 'string') return;
   const outcome = { type: 'session_mcp_tool_outcome', commandId: command.id, ts: Date.now() };
   const log = facts => appendFileSync(sessionCommands.logPath, `${JSON.stringify({ ...outcome, ...facts })}\n`);
+  // Agents report their MCP calls; the conversation has no row for a call that isn't reported.
+  const toolCallId = `stub-${command.id}`;
+  await report({ sessionUpdate: 'tool_call', toolCallId, title: `mcp__happier__${command.name}`, kind: 'other',
+    status: 'in_progress', rawInput: command.arguments ?? {} });
   let client;
   let phase = 'relay_config';
   try {
@@ -99,8 +103,13 @@ async function runSessionCommand(text, mcpServers) {
     await client.connect(new StdioClientTransport({ command: relay.command, args: relay.args ?? [],
       env: Object.fromEntries((relay.env ?? []).map(({ name, value }) => [name, value])), stderr: 'ignore' }));
     phase = 'tool_call';
-    log({ result: await client.callTool({ name: command.name, arguments: command.arguments }) });
+    const result = await client.callTool({ name: command.name, arguments: command.arguments,
+      _meta: { 'happier/tool-call-id': toolCallId } });
+    log({ result });
+    await report({ sessionUpdate: 'tool_call_update', toolCallId, status: result.isError ? 'failed' : 'completed',
+      content: result.content.map(content => ({ type: 'content', content })), rawOutput: result });
   } catch (error) {
+    await report({ sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' });
     log({ failure: { phase, ...(typeof error?.code === 'number' ? { code: error.code } : {}) } });
   } finally { await client?.close(); }
 }
@@ -209,7 +218,7 @@ class AcpStubAgent {
 
     const rawText = extractPromptText(params.prompt);
     if (sessionCommands) {
-      await runSessionCommand(rawText, state.mcpServers);
+      await runSessionCommand(rawText, state.mcpServers, update => this.connection.sessionUpdate({ sessionId, update }));
       await this.connection.sessionUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: 'ACP_STUB_COMMAND_DONE' } } });
       return { stopReason: 'end_turn', usage: sessionCommands.usage };
