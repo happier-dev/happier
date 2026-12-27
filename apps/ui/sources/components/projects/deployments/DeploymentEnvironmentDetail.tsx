@@ -402,6 +402,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const maintenanceOn = ownDomains.some((item) => item.content.maintenancePage === true);
     const maintenanceChange = useDeploymentChangePress(props.review, domains.retry);
     const buildChange = useDeploymentChangePress(props.review, environment.refresh);
+    const copyRestoreChange = useDeploymentChangePress(props.review, environment.refresh);
     const openRailpackSetup = useOpenDeploymentRailpackSetup();
     const settings = tab === 'settings';
     // The header still uses recent attempts for Roll back, Build logs, removal review and first-deploy placement.
@@ -1659,11 +1660,40 @@ export const DeploymentEnvironmentDetail = React.memo(
       }
     })();
 
+    const updateCopy = props.environmentActions?.updateEnvironment;
+    const copyController = props.controller;
+    const clearCopyRestores = updateCopy && copyController ? async (picks: NonNullable<typeof pendingCopyRestores>) => {
+      await copyRestoreChange.press(async () => {
+        const lease = copyController.acquireEnvironment(props.environmentId, props.demand);
+        try {
+          for (const [index, pick] of picks.entries()) {
+            // The Action returns the next revision. The next edit also needs the Artifact's new version.
+            if (index > 0) await lease.refresh({ supersede: true });
+            const snapshot = lease.getSnapshot();
+            if (snapshot.status !== 'ready' || !snapshot.value) {
+              return { ok: false, error: snapshot.failure?.code ?? 'deployment_unavailable' };
+            }
+            const updated = await updateCopy(snapshot.value.environment, {
+              completedCopyRestore: { service: pick.service, snapshotId: pick.source.snapshotId },
+            });
+            if (!updated.ok) return updated;
+          }
+          return { ok: true };
+        } finally { lease.release(); }
+      });
+    } : null;
+
     if (continuingCopyRestore && props.lifetime) {
       return <DeploymentCopyRestoreContinuation controller={props.controller} lifetime={props.lifetime}
         name={detail.content?.name ?? t('projects.deployments.newEnvironment')}
         environmentId={props.environmentId} projectSourceId={detail.environment.projectSourceId}
-        onApprovalRequested={props.review.request} onOpen={() => setContinuingCopyRestore(false)} />;
+        onApprovalRequested={props.review.request} onOpen={() => setContinuingCopyRestore(false)}
+        resume={{
+          machineName,
+          requiresReview: content => deploymentServiceNames(content).some(service =>
+            !detail.content?.template?.data?.some(database => database.service === service)),
+          onRestored: async pick => { await clearCopyRestores?.([pick]); },
+        }} />;
     }
 
     const detachReview = props.detachReview;
@@ -1716,8 +1746,12 @@ export const DeploymentEnvironmentDetail = React.memo(
               title={t('projects.deployments.copy.restorePending')}
               description={pendingCopyRestores.map(pick => pick.service).join(', ')}
               action={props.lifetime ? { label: t('common.continue'), onPress: () => setContinuingCopyRestore(true),
-                testID: 'project-deployments.environment.copyRestore.continue' } : null} />
+                disabled: copyRestoreChange.running, testID: 'project-deployments.environment.copyRestore.continue' } : null}
+              secondaryAction={manage && clearCopyRestores ? { label: t('common.skip'),
+                onPress: () => { void clearCopyRestores(pendingCopyRestores); },
+                disabled: copyRestoreChange.running, loading: copyRestoreChange.running } : null} />
           ) : null}
+          {copyRestoreChange.outcome ? <DeployOutcomeBanner controller={copyRestoreChange.banner} machine={machineLabel} copy="setting" /> : null}
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
           {maintenanceChange.outcome ? <DeployOutcomeBanner controller={maintenanceChange.banner} machine={machineLabel} copy="setting" /> : null}
@@ -2496,12 +2530,15 @@ const NO_COMPANION: readonly EnvironmentCompanionId[] = Object.freeze([]);
  * stays on the receipt); an image this deploy built has no reference, so its row says where it was built.
  */
 function deploymentServices(content: DeploymentContentV1): readonly DeploymentService[] {
-  const names = content.ownServer?.approvedInputBasis.services
-    ?? [...new Set(content.images.map((image) => image.service))];
-  return names.map((name) => {
+  return deploymentServiceNames(content).map((name) => {
     const reference = content.images.find((candidate) => candidate.service === name)?.registryReference;
     return { name, reference: reference ? reference.split('@')[0]!.split('/').pop()! : null };
   });
+}
+
+function deploymentServiceNames(content: DeploymentContentV1): readonly string[] {
+  return content.ownServer?.approvedInputBasis.services
+    ?? [...new Set(content.images.map((image) => image.service))];
 }
 
 /**

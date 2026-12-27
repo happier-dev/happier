@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { deploymentDataTargetOperands, type DeploymentReadControllerV1 } from '@happier-dev/deployments';
-import { readDeploymentBackupReceiptV1, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentBackupReceiptV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -26,9 +26,9 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import { readDeploymentActionError, readDeploymentActionResult } from './deploymentActionOutcome';
-import { readDeploymentRestorePreparation } from './deploymentRestore';
+import { readDeploymentRestorePreparation, type DeploymentRestoreOperands, type DeploymentRestorePreparation } from './deploymentRestore';
 import { useDeploymentAccountController } from './useDeploymentProject';
-import { useDeploymentAttemptHistory, useDeploymentChip, useDeploymentEnvironmentRecord } from './useDeploymentReads';
+import { useDeploymentAttemptHistory, useDeploymentChip, useDeploymentEnvironmentRecord, useReceiptRead } from './useDeploymentReads';
 
 type Restore = z.infer<typeof DeploymentEnvironmentCopyRestoreV1Schema>;
 type RestoreTarget = NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
@@ -119,6 +119,11 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
   onApprovalRequested(id: string): void;
   onOpen(): void;
   onOpenSource?(): void;
+  resume?: Readonly<{
+    machineName(machineId: string): string;
+    requiresReview(content: DeploymentContentV1): boolean;
+    onRestored(pick: Restore): Promise<void>;
+  }>;
 }>) {
   const { lifetime, environmentId, projectSourceId } = props;
   const accountController = useDeploymentAccountController(lifetime, !props.controller, DEMAND);
@@ -150,6 +155,12 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
   const latest = history.result.items[0];
   const inFlight = latest && IN_PROGRESS_STATES.includes(latest.state);
   const receipt = useDeploymentChip(controller, environmentId, deploymentId, DEMAND).snapshot;
+  const servingRelease = useReceiptRead(controller, environmentId, props.resume ? link?.activeDeploymentId ?? null : null, DEMAND);
+  const needsReview = useEventCallback(() => {
+    if (!props.resume) return false;
+    const content = servingRelease.snapshot.status === 'ready' ? servingRelease.snapshot.value?.content : null;
+    return content ? props.resume.requiresReview(content) : null;
+  });
   const actions = React.useMemo(() => createDeploymentActions(lifetime, projectSourceId), [lifetime, projectSourceId]);
   const refuse = (code: string) => setRefusal({ ok: false, errorCode: code, error: code });
   const mounted = React.useRef(false);
@@ -217,7 +228,8 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     if (retained?.kind === 'unsettled') { refuse('outcome_unknown'); return; }
     if (retained?.kind === 'blocked') { refuse(retained.code); return; }
     if (retained?.kind === 'prepared') {
-      await confirmRestore(pick, environment, retained.input, retained.preparation);
+      const { mode: _mode, ...operands } = retained.input;
+      await finishRestore(pick, environment, operands, retained.preparation.takenAtMs, retained.preparation);
       return;
     }
     if (!source || !original) { refuse('backup_required'); return; }
@@ -252,21 +264,47 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     }
     if (!lifetime.isCurrent() || !mounted.current) return;
     const { service, database } = capture.target;
-    setRestoring({ name: service, time: formatAsOfTime(Date.parse(capture.source.snapshot.time)) });
+    const takenAtMs = Date.parse(capture.source.snapshot.time);
+    setRestoring({ name: service, time: formatAsOfTime(takenAtMs) });
     const operands = { ...to, deploymentId: pick.deploymentId, source: { ...pick.source,
       ...(sameInstallation ? {} : { backup: normalizeStrictJsonValue({ ...backup, manifests: [manifest], restoreCaptures: [capture] }) }) },
       destination: { kind: 'database' as const, service, database } };
-    const checked = await actions.restore({ ...operands, mode: 'prepare' });
-    const preparation = readDeploymentRestorePreparation(checked);
-    if (!preparation) { refuse('restore_prepare_required'); return; }
-    await confirmRestore(pick, environment, operands, preparation);
+    await finishRestore(pick, environment, operands, takenAtMs);
   }
 
-  async function confirmRestore(pick: Restore, environment: DeploymentEnvironmentDetailV1['environment'],
-    operands: Omit<Extract<Parameters<typeof actions.restore>[0], { mode: 'prepare' }>, 'mode'>,
-    preparation: NonNullable<ReturnType<typeof readDeploymentRestorePreparation>>) {
+  async function finishRestore(pick: Restore, environment: DeploymentEnvironmentDetailV1['environment'],
+    operands: DeploymentRestoreOperands, takenAtMs: number | null, retained?: DeploymentRestorePreparation) {
     if (!lifetime.isCurrent() || !mounted.current) return;
-    // The new copy holds nothing yet, so a snapshot of the whole Machine first protects nothing.
+    const review = needsReview();
+    if (review === null) return;
+    if (review && props.resume) {
+      const destination = operands.destination;
+      if (destination?.kind !== 'database' || !destination.database || takenAtMs === null) {
+        refuse('backup_required');
+        return;
+      }
+      const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
+      if (!lifetime.isCurrent() || !mounted.current) return;
+      const resume = props.resume;
+      props.onOpen();
+      showDeploymentRestoreSheet({
+        serverId: lifetime.scope.serverId, name: props.name, machine: resume.machineName(operands.machineId),
+        backup: { deploymentId: pick.deploymentId, restoreBackupId: pick.source.snapshotId, takenAtMs,
+          service: destination.service, database: destination.database, versionLabel: null },
+        operands,
+        restore: async (input, operation) => {
+          const outcome = await actions.restore(input, operation);
+          if (outcome.kind === 'restored') await resume.onRestored(pick);
+          return outcome;
+        },
+        onApproval: props.onApprovalRequested,
+      });
+      return;
+    }
+    const preparation = retained ?? readDeploymentRestorePreparation(await actions.restore({ ...operands, mode: 'prepare' }));
+    if (!lifetime.isCurrent() || !mounted.current || needsReview() !== false) return;
+    if (!preparation) { refuse('restore_prepare_required'); return; }
+    // The Create review already authorizes restoring into the copy's database-only release.
     const outcome = await actions.restore({ ...operands, mode: 'confirm', prepareOperationId: preparation.prepareOperationId,
       ...(preparation.snapshot ? { snapshot: false, snapshotReview: preparation.snapshot } : {}),
       ...(preparation.earlierCopies ? { earlierCopies: preparation.earlierCopies } : {}) });
@@ -278,13 +316,16 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
   const serving = Boolean(link?.activeDeploymentId && (!deploymentId || link.activeDeploymentId === deploymentId));
   const failedAttempt = !serving && latest?.id !== retriedAttempt
     && (latest?.state === 'failed' || latest?.state === 'outcome_unknown') ? latest : null;
+  const missingRelease = serving && props.resume && servingRelease.snapshot.status === 'ready' && !servingRelease.snapshot.value?.content;
   const readFailure = current.snapshot.failure?.code ?? history.snapshot.failure?.code
-    ?? receipt.failure?.code ?? (failedAttempt?.state === 'outcome_unknown' ? 'outcome_unknown'
+    ?? servingRelease.snapshot.failure?.code ?? receipt.failure?.code
+    ?? (missingRelease ? 'deployment_unavailable' : failedAttempt?.state === 'outcome_unknown' ? 'outcome_unknown'
       : failedAttempt || receipt.value?.failed ? 'deployment_failed' : null);
   const failure = refusal ?? (readFailure ? { ok: false as const, errorCode: readFailure, error: readFailure } : null);
   const sourceChanged = !attached && refusal?.errorCode === 'source_changed';
   const next = !selected || !detail || !target || current.snapshot.status !== 'ready' || restored.includes(selected.service) ? null
-    : serving ? (source || sourceRead.snapshot.status === 'ready' || sourceRead.snapshot.failure)
+    : serving ? (!props.resume || servingRelease.snapshot.status === 'ready')
+      && (source || sourceRead.snapshot.status === 'ready' || sourceRead.snapshot.failure)
       ? () => restoreBackup(selected, target, detail.environment) : null
     : !deploymentId && !inFlight && history.snapshot.status === 'ready'
       && (attached || reattachedRevision === undefined && (source || sourceRead.snapshot.status === 'ready' || sourceRead.snapshot.failure)) ? provision : null;
@@ -311,6 +352,7 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
           if (current.snapshot.failure) void current.refresh();
           if (history.snapshot.failure || failedAttempt?.state === 'outcome_unknown') void history.refresh();
           if (sourceRead.snapshot.failure) void sourceRead.refresh();
+          if (servingRelease.snapshot.failure || missingRelease) void servingRelease.refresh();
           setStopped(false);
           setRefusal(null);
         } }} />

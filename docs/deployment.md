@@ -3086,16 +3086,18 @@ configure attachments that were not attempted.
 
 For a native PostgreSQL service, Duplicate can carry a selected verified backup
 in the same Project. Create saves each selected service and backup in the copy's
-Environment content before starting the database deployment. The person's Create
-on that review is the only question: the page reattaches the selected data services through
-`deployments.templates.instantiate`, starts them through the ordinary
-service-scoped Deploy Action, and prepares and confirms each Restore without a
-safety backup, because the copy holds no data yet. Each confirmed Restore
-clears its own selection. The Environment names any remaining databases from
-any device and offers Continue, which checks the existing Restore Action
-Operation on the deployment host before submitting a fresh Restore. The person
-then launches the dependent app. The review names the services whose folders or
-volumes start empty. When an encrypted backup credential
+Environment content before starting the database deployment. The Create review
+authorizes reattaching the selected data services through
+`deployments.templates.instantiate`, starting them through the ordinary
+service-scoped Deploy Action, and preparing and confirming each Restore without a
+safety backup. Each confirmed Restore clears its own selection. The Environment
+names any remaining databases from any device. Skip clears those selections
+through the existing Environment Update operand. Continue checks the existing
+Restore Action Operation on the deployment host. If the serving release contains
+only database services, Continue resumes the restore automatically. If that
+release includes app services, Continue opens the existing Restore sheet with
+the selected backup and destination database. The Create review also names the
+services whose folders or volumes start empty. When an encrypted backup credential
 must reach another installation, `deployments.bindings.set` uses its existing
 `copyRestoreSeal` operation. The restore owner verifies the original repository,
 capture and current destination before replacing data.
