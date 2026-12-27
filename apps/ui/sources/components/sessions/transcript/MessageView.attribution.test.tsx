@@ -995,7 +995,7 @@ describe('MessageView Account attribution', () => {
     });
 
     it.each([
-        { reason: 'payload_too_large', label: 'session.pendingMessages.discarded.failedTitle · session.pendingMessages.deliveryBlockedReasons.payloadTooLarge' },
+        { reason: 'payload_too_large', label: 'message.discarded · session.pendingMessages.deliveryBlockedReasons.payloadTooLarge' },
         // It went on in another Session, so nothing failed.
         { reason: 'moved_to_new_session', label: 'session.sourceContext.movedAway' },
     ])('says what became of a message taken back before its Agent took it ($reason)', async ({ reason, label }) => {

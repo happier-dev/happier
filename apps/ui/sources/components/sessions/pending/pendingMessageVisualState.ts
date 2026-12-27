@@ -340,7 +340,7 @@ export function presentNotDeliveredMessage(message: Pick<UserTextMessage, 'id' |
     const blocked = blockedReason ? getPendingDeliveryBlockedReasonPresentation({ id: message.id, localId: message.localId,
         pendingDeliveryBlockedReason: blockedReason, pendingDeliveryRuntimeIssue: facts.runtimeIssueV1 }) : null;
     const cause = inputFailure ? t(inputFailure) : blocked && (blocked.message ?? t(blocked.labelKey));
-    return [t('session.pendingMessages.discarded.failedTitle'), cause].filter(Boolean).join(' · ');
+    return [t('message.discarded'), cause].filter(Boolean).join(' · ');
 }
 
 function getDeliveryMutationPolicy(
