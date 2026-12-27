@@ -21518,7 +21518,7 @@ const french: TeamsTranslationRoot = {
                 directIncomplete: 'L’usage direct a lieu hors de Happier et peut ne pas être inclus.',
                 costIncomplete: 'Le coût est indisponible pour certains modèles sur cette période.',
                 tokenIncomplete: 'Le total de jetons est incomplet pour cette période.',
-                tokenUnavailable: 'Aucune utilisation de jetons n’a été observée pour cette période.',
+                tokenUnavailable: 'Aucun usage de jetons relevé sur la période.',
                 costUnavailable: 'Aucune utilisation tarifée n’a été observée pour cette période.',
                 costUnknown: 'Indisponible',
                 tokenPartialShort: "Incomplet pour cette période",

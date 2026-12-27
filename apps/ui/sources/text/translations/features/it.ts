@@ -21445,7 +21445,7 @@ const italian: TeamsTranslationRoot = {
                 directIncomplete: 'L’uso diretto avviene fuori da Happier e potrebbe non essere incluso.',
                 costIncomplete: 'Il costo non è disponibile per alcuni modelli in questo periodo.',
                 tokenIncomplete: 'Il totale dei token è incompleto per questo periodo.',
-                tokenUnavailable: 'Non è stato osservato alcun uso di token in questo periodo.',
+                tokenUnavailable: 'Nessun uso di token rilevato nel periodo.',
                 costUnavailable: 'Non è stato osservato alcun uso con prezzo in questo periodo.',
                 costUnknown: 'Non disponibile',
                 tokenPartialShort: "Incompleto per questo periodo",

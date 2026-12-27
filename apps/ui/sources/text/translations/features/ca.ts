@@ -21458,7 +21458,7 @@ const catalan: TeamsTranslationRoot = {
                 directIncomplete: 'L’ús directe passa fora de Happier i pot no estar inclòs.',
                 costIncomplete: 'El cost no està disponible per a alguns models en aquest període.',
                 tokenIncomplete: 'El total de tokens és incomplet per a aquest període.',
-                tokenUnavailable: 'No s’ha observat cap ús de tokens en aquest període.',
+                tokenUnavailable: 'Cap ús de tokens observat en el període.',
                 costUnavailable: 'No s’ha observat cap ús amb preu en aquest període.',
                 costUnknown: 'No disponible',
                 tokenPartialShort: "Incomplet per a aquest període",

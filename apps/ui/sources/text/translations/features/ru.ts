@@ -21484,7 +21484,7 @@ const russian: TeamsTranslationRoot = {
                 directIncomplete: 'Прямое использование происходит вне Happier и может не учитываться.',
                 costIncomplete: 'Для части моделей стоимость за этот период недоступна.',
                 tokenIncomplete: 'Сумма токенов за этот период неполна.',
-                tokenUnavailable: 'За этот период использование токенов не наблюдалось.',
+                tokenUnavailable: 'За этот период токены не учтены.',
                 costUnavailable: 'За этот период не наблюдалось использования с известной ценой.',
                 costUnknown: 'Недоступно',
                 tokenPartialShort: "Неполные данные за этот период",

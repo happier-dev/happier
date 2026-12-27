@@ -21251,7 +21251,7 @@ const german: TeamsTranslationRoot = {
                 directIncomplete: 'Direkte Nutzung passiert außerhalb von Happier und ist womöglich nicht enthalten.',
                 costIncomplete: 'Für einige Modelle sind in diesem Zeitraum keine Kosten verfügbar.',
                 tokenIncomplete: 'Die Token-Summe ist für diesen Zeitraum unvollständig.',
-                tokenUnavailable: 'Für diesen Zeitraum wurde keine Token-Nutzung beobachtet.',
+                tokenUnavailable: 'Keine Token-Nutzung für den Zeitraum erfasst.',
                 costUnavailable: 'Für diesen Zeitraum wurde keine Nutzung mit Preis beobachtet.',
                 costUnknown: 'Nicht verfügbar',
                 tokenPartialShort: "Für diesen Zeitraum unvollständig",
