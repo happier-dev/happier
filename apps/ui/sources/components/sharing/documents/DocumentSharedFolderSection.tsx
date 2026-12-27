@@ -109,15 +109,12 @@ export function useDocumentSharedFolderSections(
         if (!undoing) {
           const preview = await previewArtifactSharedFolderPlacement(scope, artifactId, targetFolderId);
           if (!preview.ok) {
-            if (preview.code !== 'unavailable') {
-              setErrorMessage(presentSharedFolderFailure(preview.code).message);
-              return;
-            }
-          } else {
-            gained = preview.value.accessGained ?? [];
-            lost = preview.value.accessLost;
-            if (!await confirmSharedFolderAccessChange(currentFolder?.name, preview.value)) return;
+            setErrorMessage(presentSharedFolderFailure(preview.code).message);
+            return;
           }
+          gained = preview.value.accessGained ?? [];
+          lost = preview.value.accessLost;
+          if (!await confirmSharedFolderAccessChange(currentFolder?.name, preview.value)) return;
         }
         const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId,
           { shownAccountIds: undoing ? undoing.restores : gained.map((person) => person.accountId) });

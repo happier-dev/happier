@@ -215,8 +215,18 @@ describe('Document shared-folder Actions through the real folder route and SQLit
       try {
         await vi.waitFor(() => expect(screen.findByTestId(`document-shared-folder.option.${folder.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`document-shared-folder.option.${folder.id}`);
+        await vi.waitFor(() => {
+          expect(unavailablePreviews).toBe(1);
+          expect(screen.findByTestId('document-shared-folder.error')
+            ?? screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull();
+        });
+        expect(placements).toHaveLength(0);
+        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBeNull();
+        expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull();
+
+        previewUnavailable = false;
+        await screen.pressByTestIdAsync(`document-shared-folder.option.${folder.id}`);
         await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull());
-        expect(unavailablePreviews).toBe(1);
         expect(placements).toHaveLength(1);
         expect(placements[0]).toMatchObject({ accountId: requester.id, status: 200 });
         expect(ArtifactSharedFolderPlaceArtifactResponseV1Schema.parse(placements[0]!.body)).toMatchObject({ folder: { id: folder.id } });
@@ -227,7 +237,6 @@ describe('Document shared-folder Actions through the real folder route and SQLit
         expect(placements[1]).toMatchObject({ accountId: requester.id, status: 200 });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBeNull();
 
-        previewUnavailable = false;
         await vi.waitFor(() => {
             const option = screen.findByTestId(`document-shared-folder.option.${folder.id}`);
             expect(option).not.toBeNull();
