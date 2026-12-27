@@ -174,6 +174,18 @@ describe('MachinePickerScreen (iOS presentation)', () => {
         }
     });
 
+    it('opens the Presets page from the picker\'s Presets', async () => {
+        const { useMachinePickerScreenModel } = await import('@/components/sessions/new/hooks/machines/useMachinePickerScreenModel');
+        const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
+        const picker = await renderHook(() => useMachinePickerScreenModel());
+        const { content } = picker.getCurrent();
+        if (!React.isValidElement<React.ComponentProps<typeof NewSessionMachineSelectionContent>>(content)) {
+            throw new Error('Expected the Machine picker content');
+        }
+        await act(async () => { content.props.onOpenManagedPresets?.(); });
+        expect(routerMock.push).toHaveBeenCalledExactlyOnceWith('/machines/presets');
+    });
+
     it('provides an explicit header Cancel on iOS', async () => {
         const MachinePickerScreen = (await import('@/app/(app)/new/pick/machine')).default;
         await renderScreen(React.createElement(MachinePickerScreen));

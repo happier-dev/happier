@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { machineFleetPageHref } from '@/components/machines/page/machinePageHref';
 import { useMachinePickerRouteOptions } from '@/components/sessions/new/navigation/machinePickerRouteOptions';
 
 import { useAllSessionListRenderables, useSetting, useActiveMachineFacts } from '@/sync/domains/state/storage';
@@ -311,9 +312,9 @@ export function useMachinePickerScreenModel() {
     const handleOpenPoolSettings = React.useCallback((target: Readonly<{ serverId: string; poolId: string }>) => {
         router.push(`/(app)/settings/machines/pools/${encodeURIComponent(target.poolId)}?serverId=${encodeURIComponent(target.serverId)}`);
     }, [router]);
-    // Presets live in the Machines collection (its "Presets" group).
+    // Presets have a page of their own beside the Machines list.
     const handleOpenManagedPresets = React.useCallback(() => {
-        router.push('/(app)/settings/machines');
+        router.push(machineFleetPageHref('presets'));
     }, [router]);
     const handleRefreshPress = React.useCallback(() => {
         fireAndForget(handleRefresh(true), { tag: 'MachinePickerScreen.refreshMachinesAndCapabilities' });

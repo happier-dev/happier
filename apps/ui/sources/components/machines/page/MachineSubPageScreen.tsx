@@ -92,7 +92,7 @@ export function MachineSubPageScreen() {
         [handleRefresh, isRefreshing],
     );
     if (!isMachineSubPageId(page)) {
-        // A page that moved into a tab (Security, Network, Sharing, Tools) opens its place there; anything else opens the machine.
+        // A page that moved into a tab (Security, Network, Sharing, Isolation, Tools) opens its place there; anything else opens the machine.
         const movedTo = machineSubPageMovedToTab(page);
         const href = movedTo && target.machineId
             ? machinePageHref({ door, target: { machineId: target.machineId, serverId: target.serverId || undefined }, tab: movedTo })

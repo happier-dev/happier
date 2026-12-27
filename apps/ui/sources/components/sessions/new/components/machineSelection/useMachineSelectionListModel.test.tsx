@@ -2052,6 +2052,19 @@ describe('useMachineSelectionListModel · Run on order (lab m-pick)', () => {
         await rendered.unmount();
     });
 
+    it('counts no presets where none are listed: a cloud computer stands in its own group', async () => {
+        const rendered = await renderHook(() => useMachineSelectionListModel({
+            ...buildParams(createFixture(), makeHandlers()),
+            managedMachines: [{ id: 'managed-machine:server-a:cloud', homeId: 'server-a', kind: 'cloud', title: 'Cloud computer', onSelect: vi.fn() }],
+            onOpenManagedPresets: vi.fn(),
+        }));
+        const presets = rendered.getCurrent().rootStep.sections.find((section) => section.id === 'managed-machines');
+        if (presets?.kind !== 'static') throw new Error('expected the Presets section');
+        expect(presets).toMatchObject({ options: [], action: { label: 'machinePresets.manage' } });
+        expect(presets.count).toBeUndefined();
+        await rendered.unmount();
+    });
+
     it('says a Presets read that failed in one row inside Presets, with Retry (machine-pick-1204 p-error)', async () => {
         const fixture = createFixture();
         const retry = vi.fn();

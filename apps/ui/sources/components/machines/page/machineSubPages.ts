@@ -22,14 +22,15 @@ export function isMachineSubPageId(value: unknown): value is MachineSubPageId {
 }
 
 /**
- * Pages that moved into a tab (MACH-COMPOSE D1): Security is a tab, and Network and Sharing are pages it pushes; Tools is
+ * Pages that moved into a tab (MACH-COMPOSE D1): Security is a tab, and Network, Sharing and Isolation are pages it pushes; Tools is
  * a page the Setup tab pushes. An
- * older link to one of them (`/machines/<id>/network`) opens its place in the tab; anything else is not moved.
+ * link to one of them (`/machines/<id>/network`) opens its place in the tab; anything else is not moved.
  */
 const MOVED_TO_TAB: Readonly<Record<string, MachinePageTabParams>> = {
     security: { id: 'security' },
     network: { id: 'security', page: 'network' },
     sharing: { id: 'security', page: 'sharing' },
+    isolation: { id: 'security', page: 'isolation' },
     installables: { id: 'setup', page: 'tools' },
 };
 

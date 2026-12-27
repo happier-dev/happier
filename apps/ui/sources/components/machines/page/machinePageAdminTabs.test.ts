@@ -54,7 +54,7 @@ describe('the Machine admin surfaces live in the tab bar', () => {
     expect(MACHINE_THIS_MACHINE_PAGES).not.toContain('installables');
   });
 
-  it('leads an older Security, Network or Sharing page link to its place in the Security tab', () => {
+  it('leads a Security, Network, Sharing or Isolation page link to its place in the Security tab', () => {
     expect(machineSubPageMovedToTab('security')).toEqual({ id: 'security' });
     expect(machineSubPageMovedToTab('network')).toEqual({
       id: 'security',
@@ -64,6 +64,7 @@ describe('the Machine admin surfaces live in the tab bar', () => {
       id: 'security',
       page: 'sharing',
     });
+    expect(machineSubPageMovedToTab('isolation')).toEqual({ id: 'security', page: 'isolation' });
     expect(machineSubPageMovedToTab('installables')).toEqual({ id: 'setup', page: 'tools' });
     expect(machineSubPageMovedToTab('doctor')).toBeNull();
     expect(machineSubPageMovedToTab(undefined)).toBeNull();

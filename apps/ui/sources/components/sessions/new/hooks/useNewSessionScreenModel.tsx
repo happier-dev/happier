@@ -426,7 +426,7 @@ import {
     type AgentSessionCloudLaunchV1,
 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { machineFleetPageHref, machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { buildCloudEnvironmentSelection, readCloudCredential, readCloudEnvironmentCredentialRef, readCloudEnvironmentDefaults, readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
@@ -3515,9 +3515,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const onOpenMachinePoolSettings = React.useCallback((target: Readonly<{ serverId: string; poolId: string }>) => {
         router.push(`/(app)/settings/machines/pools/${encodeURIComponent(target.poolId)}?serverId=${encodeURIComponent(target.serverId)}`);
     }, [router]);
-    // Presets live in the Machines collection (its "Presets" group).
+    // Presets have a page of their own beside the Machines list.
     const onOpenMachinePresets = React.useCallback(() => {
-        router.push('/(app)/settings/machines');
+        router.push(machineFleetPageHref('presets'));
     }, [router]);
     // "Connect a machine…" opens the Add a machine flow sheet over the composer; the machine that joins comes back
     // through the one exact-target commit. Create one uses the picker's one-off owner in that same sheet.

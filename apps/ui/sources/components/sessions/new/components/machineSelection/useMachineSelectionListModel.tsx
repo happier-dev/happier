@@ -1051,7 +1051,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             kind: 'static',
             id: 'managed-machines',
             title: t('machinePresets.short'),
-            ...(presetsFailureOption ? {} : { count: presetOffers.length }),
+            ...(presetsFailureOption || presetOffers.length === 0 ? {} : { count: presetOffers.length }),
             ...(hasOpenManagedPresets ? { action: {
                 label: t('machinePresets.manage'), onPress: openManagedPresets,
                 testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
