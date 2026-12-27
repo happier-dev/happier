@@ -47,7 +47,7 @@ export async function prepareEnvironmentMaintenance(
     const page = DeploymentDomainListResultV1Schema.parse(result.result);
     if (!page.ok) return { ok: false, errorCode: page.error, error: page.error, details: page };
     domains.push(...page.domains.filter(hasDeploymentArtifactContentV1)
-      .filter(domain => !domain.provider && domain.deletedAtMs === undefined && links.has(domain.targetLinkId)));
+      .filter(domain => !domain.provider && domain.deletedAtMs === undefined && domain.state !== 'removing' && links.has(domain.targetLinkId)));
     cursor = page.nextCursor;
   } while (cursor);
 

@@ -29,8 +29,9 @@ it('settles two native Domains independently and never retries a CAS refusal', a
     source: { kind: 'host' as const, id: 'own-server' }, targetKind: 'ownServer', machines: ['machine'],
     members: [{ machineId: 'machine', installationId: 'installation', state: 'active' as const }], ...content,
     createdByAccountId: owner, createdAtMs: 1, updatedAtMs: 1 };
-  const domains = ['a', 'b', 'provider'].map(id => ({ v: 1 as const, id, environmentId,
-    targetLinkId: link.id, revision: 2, state: 'active' as const, ...content, contentArtifactId: id + '-body',
+  const domains = ['a', 'b', 'provider', 'removing'].map(id => ({ v: 1 as const, id, environmentId,
+    targetLinkId: link.id, revision: 2, state: id === 'removing' ? 'removing' as const : 'active' as const,
+    ...content, contentArtifactId: id + '-body',
     ...(id === 'provider' ? { provider: true as const } : {}), createdByAccountId: owner, createdAtMs: 1, updatedAtMs: 1 }));
   const writes: unknown[] = [];
   const childRequestIds: (string | undefined)[] = [];
