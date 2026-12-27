@@ -772,7 +772,7 @@ export async function resolveMachinePool(params: Readonly<{
         return { ok: true, value: { kind: "unavailable", poolId, reason: "empty" } };
     }
     const computers = [
-        ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, presetId: undefined })),
+        ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, deleting: false, presetId: undefined })),
         ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
             .map(started => ({ ...started, presetId, priorityTier, enabled }))),
         // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.

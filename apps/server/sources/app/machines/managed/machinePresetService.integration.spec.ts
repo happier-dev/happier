@@ -1846,7 +1846,7 @@ describe("Machine preset relational owner", () => {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = await seedCurrentProvisioner(accountId, homeId);
         await db.machine.update({ where: { id: controller.machineId },
-            data: { installationPublicKey: tweetnacl.sign.keyPair().publicKey } });
+            data: { installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
         const poolId = randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId, name: storedPlainPrivateLabel('Kept sandbox pool'),
             members: { create: { machineId: controller.machineId, priorityTier: 0 } } } });
