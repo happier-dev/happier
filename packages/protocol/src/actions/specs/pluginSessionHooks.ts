@@ -52,14 +52,13 @@ export const PluginSessionHookMutationPluginInputV1Schema = lazyZodSchema(() => 
   installationId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
 }));
 
-export function bindPluginSessionHookAgent(
+function bindPluginSessionHookAgent(
   value: unknown,
   context: ActionSurfaceBindingContext,
 ): unknown {
   const caller = requirePluginBindingCaller(context);
-  const input = z.looseObject({
-    agent: z.optional(PluginSessionHookAgentPluginInputSchema),
-  }).parse(value);
+  // Both plugin invocation and approval binding supply the parsed surface operand.
+  const input = value as Readonly<{ agent?: z.infer<typeof PluginSessionHookAgentPluginInputSchema> }>;
   return {
     ...input,
     ...(input.agent
