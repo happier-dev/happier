@@ -104,6 +104,8 @@ export type ActiveServerSnapshot = Readonly<{
     activeShareableServerUrl?: string | null;
     activeShareableServerUrlValidatedAgainstServerUrl?: string | null;
     activeLocalRelayUrl?: string | null;
+    /** Selected address when it differs from the canonical URL, independent of the applied lease. */
+    selectedConnectionAddress?: string;
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
     connectionDescriptorRevision?: number;
@@ -1730,11 +1732,15 @@ function buildActiveSnapshotFromState(
             ? activeRuntimeOriginLease
             : null;
         const connectionDescriptor = selected.homeConnectionDescriptor && resolveHomeCarrierDescriptor(selected);
+        const canonicalUrl = selected.canonicalServerUrl ?? selected.serverUrl;
+        const selectedAddress = projectHomeRuntimeOrigin(selected, entryOrigin);
+        const connectionAddress = selectedAddress.runtimeOrigin ?? canonicalUrl;
         const provesAddress = connectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true
             || reachesSavedIdentityOverPlainHttp(selected, entryOrigin);
         return {
             serverId: resolveServerProfileScopeId(selected),
-            serverUrl: selected.canonicalServerUrl ?? selected.serverUrl,
+            serverUrl: canonicalUrl,
+            ...(connectionAddress !== canonicalUrl ? { selectedConnectionAddress: connectionAddress } : {}),
             activeShareableServerUrl: selected.shareableServerUrl ?? null,
             activeShareableServerUrlValidatedAgainstServerUrl: selected.shareableServerUrlValidatedAgainstServerUrl ?? null,
             activeLocalRelayUrl: sameOriginUrl && comparableUrlKey(sameOriginUrl) !== comparableUrlKey(selected.serverUrl)
@@ -1748,10 +1754,10 @@ function buildActiveSnapshotFromState(
             // An address is only a candidate for a Home that declares Iroh, or that was saved with its
             // identity and is reached over plain HTTP: its carrier policy checks the Home there first,
             // then publishes it through the lease.
-            ...(entryOrigin && !provesAddress ? { runtimeOrigin: entryOrigin, carrier: 'https' as const } : runtimeLease ? {
+            ...(!provesAddress && (entryOrigin || !runtimeLease) ? selectedAddress : runtimeLease ? {
                 ...(runtimeLease.runtimeOrigin ? { runtimeOrigin: runtimeLease.runtimeOrigin } : {}),
                 carrier: runtimeLease.carrier,
-            } : provesAddress ? {} : projectHomeRuntimeOrigin(selected, null)),
+            } : {}),
             generation: activeServerGeneration,
         };
     }
@@ -1930,6 +1936,7 @@ function getStableActiveServerSnapshot(next: ActiveServerSnapshot): ActiveServer
         cached
         && cached.serverId === next.serverId
         && cached.serverUrl === next.serverUrl
+        && cached.selectedConnectionAddress === next.selectedConnectionAddress
         && (cached.activeShareableServerUrl ?? null) === (next.activeShareableServerUrl ?? null)
         && (cached.activeShareableServerUrlValidatedAgainstServerUrl ?? null) === (next.activeShareableServerUrlValidatedAgainstServerUrl ?? null)
         && (cached.activeLocalRelayUrl ?? null) === (next.activeLocalRelayUrl ?? null)
@@ -1964,6 +1971,7 @@ function emitActiveServerChanged(
         && (
             previous.serverId !== next.serverId
             || previous.serverUrl !== next.serverUrl
+            || previous.selectedConnectionAddress !== next.selectedConnectionAddress
             || endpointsChanged
         )
     );
@@ -2060,13 +2068,16 @@ function readWebServerEntryAddress(
     profile: Pick<ServerProfile, 'id' | 'serverUrl'> & Partial<ServerProfile>,
     supplied = readWebServerUrlOverrideFromLocation(),
 ): string | null {
-    if (supplied) {
-        if (!serverProfileMatchesUrlKey(profile, comparableUrlKey(supplied.serverUrl), true)) return null;
-        // A saved answer to the address question names the origin whichever alias the link carries.
-        const choice = readHomeAddressSelection(profile);
-        return choice ? (choice.useCanonical ? choice.canonicalServerUrl : choice.enteredUrl) : supplied.serverUrl;
-    }
-    return admittedWebServerEntry?.profileId === profile.id ? admittedWebServerEntry.serverUrl : null;
+    const entryAddress = supplied?.serverUrl
+        ?? (admittedWebServerEntry?.profileId === profile.id ? admittedWebServerEntry.serverUrl : null);
+    if (!entryAddress) return null;
+    const matchesProfile = serverProfileMatchesUrlKey(profile, comparableUrlKey(entryAddress), true);
+    if (supplied && !matchesProfile) return null;
+    // An admitted link follows the saved choice. Without one, the address must
+    // still name this Home after its profile changes.
+    const choice = readHomeAddressSelection(profile);
+    if (choice) return choice.useCanonical ? choice.canonicalServerUrl : choice.enteredUrl;
+    return matchesProfile ? entryAddress : null;
 }
 
 function resolveWebServerEntryOrigin(

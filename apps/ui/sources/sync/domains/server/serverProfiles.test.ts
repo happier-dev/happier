@@ -204,6 +204,45 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
     });
 
+    it.each(['canonical move', 'saved alternate'] as const)('follows a %s from another tab after consuming a Home link', async (move) => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const runtime = stubWebRuntime('https://ui.example.test');
+        const firstAddress = 'https://first-home.example.test';
+        const nextAddress = 'https://next-home.example.test';
+        const serverIdentityId = 'srv_open_entry_moved';
+        const firstDescriptor = { v: 1 as const, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: firstAddress, revision: 1, endpoints: [{ kind: 'https' as const, url: firstAddress }] };
+        const home = await profiles.adoptHomeProfile({ descriptor: firstDescriptor, source: 'manual' });
+        const otherTab = await importSeparateInstance();
+        await otherTab.setActiveServerId(home.id, { scope: 'device' });
+        Object.assign(window.location, { href: `https://ui.example.test/?server=${encodeURIComponent(firstAddress)}` });
+        Object.assign(window, { history: { state: null,
+            replaceState: (_state: unknown, _title: string, relativeUrl: string) => {
+                Object.assign(window.location, { href: new URL(relativeUrl, window.location.href).href });
+            } } });
+        otherTab.consumeWebServerUrlOverrideFromLocation({ serverUrl: firstAddress, retainSelection: true });
+        expect(otherTab.readWebServerEntry()).toEqual({ serverUrl: firstAddress, isAdmitted: true });
+        const before = otherTab.captureActiveServerRuntimeTarget();
+        const listener = vi.fn<Parameters<typeof otherTab.subscribeActiveServer>[0]>();
+        const unsubscribe = otherTab.subscribeActiveServer(listener);
+        try {
+            await profiles.adoptHomeProfile(move === 'canonical move' ? {
+                descriptor: { ...firstDescriptor, canonicalServerUrl: nextAddress, revision: 2,
+                    endpoints: [{ kind: 'https', url: nextAddress }] },
+                source: 'manual', descriptorAuthority: 'current_connection_observation',
+            } : {
+                descriptor: firstDescriptor, source: 'manual',
+                addressSelection: { serverIdentityId, enteredUrl: nextAddress, canonicalServerUrl: firstAddress, useCanonical: false },
+            });
+            runtime.emitStorage(`${scopedStorageId('server-profiles', scope)}:server-state-v1`);
+            expect(otherTab.getSavedHomeConnectionAddress({ serverIdentityId,
+                canonicalServerUrl: move === 'canonical move' ? nextAddress : firstAddress })).toBe(nextAddress);
+            expect(otherTab.captureActiveServerRuntimeTarget()).toEqual({ serverId: before.serverId, generation: before.generation + 1 });
+            expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ serverId: before.serverId }), { followsOtherTab: false });
+        } finally { unsubscribe(); }
+    });
+
     it('withholds a supplied entry address of an Iroh Home until its carrier publishes it, and still names it as the entry', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         stubWebRuntime('https://ui.example.test');
