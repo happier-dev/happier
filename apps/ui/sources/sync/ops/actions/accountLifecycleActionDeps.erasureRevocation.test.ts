@@ -25,7 +25,8 @@ const connectedAccount = (accountId: string, extra: Record<string, unknown> = {}
 // The Home profile and the Machine daemon are the system boundaries; the Account
 // deletion lifecycle and its revocation decision stay real.
 async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown, machineIds: readonly string[] = ['m-1'],
-  preview: Record<string, unknown> = {}, progress: () => unknown = () => ({ pending: () => {}, update: () => {}, close: () => {} })) {
+  preview: Record<string, unknown> = {}, progress: () => unknown = () => ({ pending: () => {}, update: () => {}, close: () => {} }),
+  confirmation: Record<string, unknown> = {}) {
   const previous = storage.getState().machineListByServerId;
   storage.setState({ machineListByServerId: { ...previous, [SERVER]: machineIds.map(id => ({ id })) as never } });
   // Device credential store boundary: deletion records native erasure under the Home's stored keys, which this
@@ -55,7 +56,7 @@ async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown,
         : new Response('{}', { status: 404 }),
     } as never, async () => {});
     const result = await action({ actionId: 'account.delete' as never, input: { serverId: SERVER, accountId: ACCOUNT } as never,
-      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: SERVER, expectedAccountId: ACCOUNT } as never });
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: SERVER, expectedAccountId: ACCOUNT, ...confirmation } as never });
     return { result, daemon };
   } finally {
     storage.setState({ machineListByServerId: previous });
@@ -91,6 +92,24 @@ describe('Account deletion upstream revocation notice', () => {
       account => ({ ...outcome, account }), outcome ? ['m-1'] : []);
     expect(result).toMatchObject({ ok: true, result: { status: 'deleted', manualRevokeNotice: expect.any(String) } });
   });
+
+  it.each([{ reviewed: false }, { reviewed: true }])(
+    'revokes a grant beside a store subscription only after the person reviewed it (reviewed: $reviewed)', async ({ reviewed }) => {
+      const storeCancellations = [{ store: 'app_store', url: 'https://apps.apple.com/account/subscriptions' }];
+      const erased = eraseWith([connectedAccount('grant', { kind: 'oauth' })],
+        account => ({ status: 'remoteOnly', remoteStatus: 'remoteRevoked', account }), ['m-1'], { storeCancellations }, undefined,
+        reviewed ? { presentUserConfirmation: { actionId: 'account.delete', accountErasureStoreCancellationReviewed: true } } : {});
+      // The Home refuses a deletion whose store subscription nobody has reviewed.
+      vi.mocked(deleteCurrentAccountModule.deleteCurrentAccount).mockImplementation(async (_credentials, options) => {
+        if (!options?.storeCancellationAcknowledged) throw new Error('account_erasure_store_cancellation_review_required');
+        return { status: 'deleted', unconfirmedExternalSteps: [] };
+      });
+      const outcome = await erased.then(({ result }) => result, (error: unknown) => error);
+
+      expect(connectedAccountDaemonModule.runConnectedAccountControlCommand).toHaveBeenCalledTimes(reviewed ? 1 : 0);
+      if (reviewed) expect(outcome).toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
+      else expect(outcome).toMatchObject({ message: 'account_erasure_store_cancellation_review_required' });
+    });
 });
 
 describe('Account deletion questions', () => {

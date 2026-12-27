@@ -119,8 +119,11 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             readManagedResourcePreview: async () => {
                 const response = await account.request(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, { signal: context.signal });
                 const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
-                return preview && preview.success && preview.data.managedResources && preview.data.erasureBlocked !== undefined
-                    ? { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked } : null;
+                if (!preview || !preview.success || !preview.data.managedResources || preview.data.erasureBlocked === undefined) return null;
+                // The Home refuses an unreviewed store subscription, so nothing may be revoked before that refusal.
+                const storeReviewMissing = Boolean(preview.data.storeCancellations?.length)
+                    && !context.presentUserConfirmation?.accountErasureStoreCancellationReviewed;
+                return { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked || storeReviewMissing };
             },
             revokeOauthConnectedAccounts: async () => {
                 const response = await account.request('/v1/account/profile', {
