@@ -12,6 +12,7 @@ import {
   accountSettingsParse,
   createActionExecutor,
   ApprovalRequestV2Schema,
+  ActionsSettingsV1Schema,
   decodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import { McpServerCatalogV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -362,7 +363,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     const firstApprovalReached = createDeferred();
     const releaseFirstApproval = createDeferred();
     cleanups.push(() => releaseFirstApproval.resolve());
-    const pendingDecisions: Array<'approve' | 'reject' | 'cancel'> = ['approve', 'reject', 'approve', 'cancel'];
+    const pendingDecisions: Array<'approve' | 'reject' | 'cancel'> = ['approve', 'reject', 'approve', 'reject', 'cancel'];
     const approvalIds: string[] = [];
     const readApproval = (artifactId: string) => {
       const content = decodePlainArtifactStoredContent(artifacts.read(artifactId)!.body);
@@ -388,8 +389,10 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       serverId: 'server-1', serverIdentityId: 'server-1', serverApiUrl: serverHttpBaseUrl,
       machineId: 'machine-1',
       onApprovalRequested: async artifactId => {
+        const approval = readApproval(artifactId);
+        expect(approval.status).toBe('open');
+        if (approval.actionId !== SESSION_TOOLS_CALL_ACTION_ID_V1) return;
         approvalIds.push(artifactId);
-        expect(readApproval(artifactId).status).toBe('open');
         if (approvalIds.length === 1) {
           firstApprovalReached.resolve();
           await releaseFirstApproval.promise;
@@ -451,16 +454,26 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
           isAcceptedAuthorizationCurrent,
         });
     const approvalStates: Array<'waiting_for_approval' | 'running'> = [];
+    const heldAction = Promise.withResolvers<string>();
     const openConnection = () => createWorkflowCodeModeConnection({
       executor: actionExecutor,
-      context: buildWorkflowActionContext({
+      context: { ...buildWorkflowActionContext({
         runId: 'wf-run-1',
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         origin: { kind: 'direct', authenticatedStarterV1: {
           requestRef: 'wf-start-1', requester: { accountId: 'acct-installed', serverId: 'server-1' },
         } },
         workspace: { machineId: 'machine-1' },
-      }),
+      }), actionRequestId: randomUUID(), actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'scm.remote.push': { approvalRequiredSurfaces: ['agent'] },
+      } }) },
+      observeApproval: ({ artifactId, actionRequestId, actionId, signal }) => {
+        heldAction.resolve(artifactId);
+        return actionExecutor.observeRecordedApprovalExecution({ artifactId, signal,
+          expectedOrigin: { actionId, requestId: actionRequestId, accountId: 'acct-installed',
+            serverIdentityId: 'server-1', machineId: 'machine-1' },
+        });
+      },
       onApprovalStateChange: async (state) => {
         if (state === 'waiting_for_approval') expect(readApproval(latestArtifactId).status).toBe('open');
         approvalStates.push(state);
@@ -573,14 +586,37 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect(approvalIds).toHaveLength(3);
     expect(toolCalls).toBe(1);
 
-    // Canceling the sole waiting Code invocation retires the stored request.
     activeCallController = controller;
+    const overlap = openConnection();
+    cleanups.push(() => overlap.close?.());
+    const projectionStart = approvalStates.length;
+    const runAction = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => overlap.execute(
+      'call', { source: 'happier', tool: 'scm.remote.push', args: { cwd: directory } }, controller.signal));
+    const actionArtifactId = await Promise.race([heldAction.promise, runAction.then(result => {
+      throw new Error(`Action settled before asking: ${JSON.stringify(result)}`);
+    })]);
+    expect(readApproval(actionArtifactId).status).toBe('open');
+    await expect(runWithServerHttpBaseUrl(serverHttpBaseUrl, () => overlap.execute(
+      'call', { source: 'fixture', tool: 'echo', args: { text: 'overlapping call' } }, controller.signal)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    const whileActionOpen = approvalStates.slice(projectionStart);
+    expect(readApproval(actionArtifactId).status).toBe('open');
+    await expect(runWithServerHttpBaseUrl(serverHttpBaseUrl, () => actionExecutor.execute(
+      'approval.request.decide', { artifactId: actionArtifactId, decision: 'reject' }, {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        actionRequestId: randomUUID(), signal: decisionController.signal,
+      }))).resolves.toMatchObject({ ok: true });
+    await expect(runAction).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    expect(whileActionOpen.at(-1)).toBe('waiting_for_approval');
+    expect(approvalStates.slice(projectionStart)).toEqual(['waiting_for_approval', 'running']);
+
+    // Canceling the sole waiting Code invocation retires the stored request.
     const canceled = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => nextConnection.execute(
       'call', { source: 'fixture', tool: 'echo', args: { text: 'canceled' } }, controller.signal));
     expect(canceled).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
-    expect(readApproval(approvalIds[3]).status).toBe('canceled');
+    expect(readApproval(approvalIds[4]).status).toBe('canceled');
     const answerCanceled = await actionExecutor.execute('approval.request.decide', {
-      artifactId: approvalIds[3], decision: 'approve',
+      artifactId: approvalIds[4], decision: 'approve',
     }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
     expect(answerCanceled).toMatchObject({ ok: false, errorCode: 'approval_not_open' });
     for (const result of await Promise.all(decisionResults)) {

@@ -34,7 +34,7 @@ import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-de
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
+import { buildInactiveSessionResumeSnapshot } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { stopDaemonSession } from '@/daemon/controlClient';
@@ -486,9 +486,9 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       const capabilities = described.success ? described.data.projection.agentsById[agentId]?.capabilities?.sessions : undefined;
       if (!capabilities?.delivery.includes('newTurn')) return evidence;
       const canContinueConversation = target.rawSession.active === true
-        || (capabilities.open.includes('resume') && Boolean(buildInactiveSessionResumeSpawnOptions({
+        || (capabilities.open.includes('resume') && Boolean(buildInactiveSessionResumeSnapshot({
           sessionId: execution.sessionId, rawSession: target.rawSession, metadata,
-        })?.resume));
+        })?.snapshot.vendorResumeId));
       return { ...evidence, canContinueConversation };
     } catch {
       // Losing capability inspection does not erase exact settled-input proof.

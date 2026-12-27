@@ -19,7 +19,11 @@ import {
 
 import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
-import { resolveSessionRuntimeSnapshot, SessionRuntimeDescriptorSelectionError } from './resolveSessionRuntimeSnapshot';
+import {
+  resolveSessionRuntimeSnapshot,
+  SessionRuntimeDescriptorSelectionError,
+  type ResolveSessionRuntimeSnapshotResult,
+} from './resolveSessionRuntimeSnapshot';
 
 /** Launch controls only: persisted Session identity and workspace stay authoritative. */
 export type InactiveSessionResumeRuntimeOptions = Partial<Pick<SpawnSessionOptions,
@@ -148,10 +152,16 @@ export function resolveSessionPersistedRuntimeIdentity(metadata: Record<string, 
   };
 }
 
-/** Canonical provider-neutral inactive-session snapshot composition. */
 export function buildInactiveSessionResumeSpawnOptions(
   params: BuildInactiveSessionResumeSpawnOptionsParams,
 ): SpawnSessionOptions | null {
+  return buildInactiveSessionResumeSnapshot(params)?.spawnOptions ?? null;
+}
+
+/** Canonical provider-neutral inactive-session snapshot composition. */
+export function buildInactiveSessionResumeSnapshot(
+  params: BuildInactiveSessionResumeSpawnOptionsParams,
+): Pick<ResolveSessionRuntimeSnapshotResult, 'snapshot' | 'spawnOptions'> | null {
   const rawSession = params.rawSession && typeof params.rawSession === 'object' && !Array.isArray(params.rawSession)
     ? params.rawSession as Record<string, unknown>
     : {};
@@ -200,7 +210,7 @@ export function buildInactiveSessionResumeSpawnOptions(
     ? 'managed'
     : params.selectedWorkspaceDirectory ? 'path' : readSessionDirectoryKind(params.metadata);
 
-  let resolved: SpawnSessionOptions;
+  let resolved: ResolveSessionRuntimeSnapshotResult;
   try {
     resolved = resolveSessionRuntimeSnapshot({
       incomingOptions: {
@@ -232,7 +242,7 @@ export function buildInactiveSessionResumeSpawnOptions(
         ...params.incomingOptions,
       },
       persistedMetadata: params.metadata,
-    }).spawnOptions;
+    });
   } catch (error) {
     if (error instanceof SessionRuntimeDescriptorSelectionError) return null;
     throw error;
@@ -241,15 +251,18 @@ export function buildInactiveSessionResumeSpawnOptions(
   // Snapshot resolution intentionally excludes request-scoped controls from
   // durable tracked state. Reattach only this invocation's fresh controls.
   return {
-    ...resolved,
-    ...(params.selectedWorkspaceDirectory ? { directoryKind, approvedNewDirectoryCreation: false,
-      attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
-    ...(firstManagedBirth ? { freshSessionCreation: true } : {}),
-    ...(typeof params.initialTranscriptAfterSeq === 'number'
-      && Number.isSafeInteger(params.initialTranscriptAfterSeq)
-      && params.initialTranscriptAfterSeq >= 0
-      ? { initialTranscriptAfterSeq: params.initialTranscriptAfterSeq }
-      : {}),
-    ...(params.executionAuthorization ? { executionAuthorization: params.executionAuthorization } : {}),
+    snapshot: resolved.snapshot,
+    spawnOptions: {
+      ...resolved.spawnOptions,
+      ...(params.selectedWorkspaceDirectory ? { directoryKind, approvedNewDirectoryCreation: false,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
+      ...(firstManagedBirth ? { freshSessionCreation: true } : {}),
+      ...(typeof params.initialTranscriptAfterSeq === 'number'
+        && Number.isSafeInteger(params.initialTranscriptAfterSeq)
+        && params.initialTranscriptAfterSeq >= 0
+        ? { initialTranscriptAfterSeq: params.initialTranscriptAfterSeq }
+        : {}),
+      ...(params.executionAuthorization ? { executionAuthorization: params.executionAuthorization } : {}),
+    },
   };
 }

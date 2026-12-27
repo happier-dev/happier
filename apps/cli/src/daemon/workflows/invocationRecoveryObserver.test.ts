@@ -324,22 +324,36 @@ describe('exact Workflow recovery observation', () => {
       sessionId: 'c111111111111111111111111', localInputId: 'input-1' } },
       terminalParent: cancelled, cancellationRequested: cancelled })).toEqual({ kind: 'unresolved', code: 'session_not_found' });
   });
-  it.each(['local', 'remote', 'mapped', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
+  it.each(['local', 'remote', 'mapped', 'inactive', 'inactive-no-thread', 'inactive-no-resume', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
   ('recovers Session continuation only from its retained Machine and selected Agent projection (%s)', async scenario => {
     const sessionId = 'c111111111111111111111111';
     const selectedMachineId = scenario === 'local' ? 'machine-1' : 'participant-machine';
-    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
+    const inactive = scenario.startsWith('inactive');
+    const authorized = inactive || scenario === 'local' || scenario === 'remote' || scenario === 'mapped';
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: !inactive,
       metadata: JSON.stringify({ ...(scenario === 'missing-machine' ? {} : {
         machineId: scenario === 'wrong-machine' ? 'machine-1' : selectedMachineId,
       }), path: scenario === 'mapped' ? 'stack-state/agent-qa-fin2/workspace' : '/repo',
         ...(scenario === 'mapped' ? { sessionWorkspaceLocationV1: { v: 1, machineId: selectedMachineId,
-          agentPath: 'stack-state/agent-qa-fin2/workspace', machinePath: '/repo' } } : {}), flavor: 'codex' }) });
+          agentPath: 'stack-state/agent-qa-fin2/workspace', machinePath: '/repo' } } : {}), flavor: 'codex',
+        ...(inactive && scenario !== 'inactive-no-thread' ? { codexSessionId: 'native-thread' } : {}),
+      }) });
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+      if (inactive && path.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (inactive && path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
+        id: 'input', localId: 'input-1', seq: 7, createdAt: 7, updatedAt: 7,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+      } } };
+      if (inactive && path.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
+        turnId: 'turn', status: 'cancelled', startedAt: 7, updatedAt: 12, terminalAt: 12,
+        transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], startSeqInclusive: 7, endSeqInclusive: 12, finalAssistantMessageSeq: null },
+      }] } };
+      if (inactive && path.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [] } };
       if (path.includes('/messages/by-local-id/')) throw Object.assign(new Error('Message not found'), {
         isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
       });
@@ -351,7 +365,7 @@ describe('exact Workflow recovery observation', () => {
     })).toMatchObject({ directory: '/repo' });
     const roster = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
       projection: { v: 2, generation: 1, agentsById: { codex: { id: 'codex', capabilities: {
-        sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true },
+        sessions: { open: scenario === 'inactive-no-resume' ? ['create'] : ['resume'], delivery: ['newTurn'], cancel: true },
       } } } } });
     const replacementAware = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('An accepted participant cannot follow a replacement'));
     const exact = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async (request) => {
@@ -371,10 +385,10 @@ describe('exact Workflow recovery observation', () => {
         machineId: selectedMachineId, directory: '/repo', checkoutRootPath: '/repo',
       } } }), execution: { kind: 'session', sessionId, localInputId: 'input-1' } },
       getRun: async () => { throw new Error('No invented Run'); },
-    })).toEqual({ activity: 'unknown', canReattach: scenario === 'local' || scenario === 'remote' || scenario === 'mapped',
-      canContinueConversation: scenario === 'local' || scenario === 'remote' || scenario === 'mapped' });
+    })).toEqual({ activity: inactive ? 'not_active' : 'unknown', canReattach: authorized,
+      canContinueConversation: authorized && (!inactive || scenario === 'inactive') });
     expect(replacementAware).not.toHaveBeenCalled();
-    if (scenario !== 'local' && scenario !== 'remote' && scenario !== 'mapped') expect(exact).not.toHaveBeenCalled();
+    if (!authorized) expect(exact).not.toHaveBeenCalled();
   });
   it.each([
     ['Session', 'usage_limit', false], ['Session', 'agent_session_error', true],
