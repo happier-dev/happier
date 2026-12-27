@@ -49,6 +49,7 @@ function createObservation(lifetime: ServerAccountScopeLifetime, remove: () => v
     }, { serverIds: [lifetime.scope.serverId], reconnect: { readNotCurrent: () => failed || settings === undefined } });
     const retirement = lifetime.onRetire(() => abort?.abort());
     return {
+        refresh,
         subscribe(keys: readonly (keyof Settings)[], listener: Listener) {
             consumers.set(listener, keys);
             const unsubscribeKeys = subscribeAccountSettingsPersistenceMutations(() => {
@@ -80,4 +81,8 @@ export function subscribeScopedAccountSettings(binding: ServerAccountScopeLifeti
         observations.set(lifetime, observation);
     }
     return observation.subscribe(keys, listener);
+}
+
+export function refreshScopedAccountSettings(binding: ServerAccountScopeLifetime): void {
+    observations.get(readServerAccountScopeOwnerLifetime(binding))?.refresh(true);
 }
