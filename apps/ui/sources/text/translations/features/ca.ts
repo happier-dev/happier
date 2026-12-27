@@ -5677,6 +5677,7 @@ const committedMessageActionTranslations = { "ca": {
             "moreReactions": "Més reaccions",
             "reactionsAll": "Totes",
             "removeOwnReaction": "Prem la teva reacció per treure-la",
+            "removeOwnReactionTap": "Toca la teva reacció per treure-la",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `Canvia la reacció ${reaction}`,
             "reactionFailed": "No s’ha pogut desar la reacció. Torna-ho a provar.",
             "reactionRemoved": "Reacció eliminada",

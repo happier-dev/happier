@@ -5636,6 +5636,7 @@ const committedMessageActionTranslations = { "ja": {
             "moreReactions": "ほかのリアクション",
             "reactionsAll": "すべて",
             "removeOwnReaction": "自分のリアクションを押すと取り消せます",
+            "removeOwnReactionTap": "自分のリアクションをタップすると取り消せます",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `リアクション ${reaction} を変更`,
             "reactionFailed": "リアクションを保存できませんでした。もう一度お試しください。",
             "reactionRemoved": "リアクションを削除しました",

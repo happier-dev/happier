@@ -142,6 +142,8 @@ export function BaseModal({
     const isBottomSheet = placement === 'bottom';
     const sheetDismiss = isBottomSheet && closeOnBackdrop && onClose ? onClose : null;
     const webContentShellRef = React.useRef<HTMLDivElement | null>(null);
+    /** Whether the press behind the next click began in this dialog, and not on what opened it (a long press). */
+    const pressBeganHereRef = React.useRef(false);
     const nativeScrollRef = React.useRef<ScrollView | null>(null);
     // The page behind a modal is never what a list inside it scrolls: its content follows the modal's own overlay
     // scroller, or none when the content owns its scrolling (the card body can still register its own).
@@ -369,10 +371,18 @@ export function BaseModal({
                         aria-label={modalAccessibilityLabel}
                         tabIndex={-1}
                         style={{ ...contentStyle, display: suspended ? 'none' : contentStyle.display, pointerEvents: presented ? 'auto' : 'none' }}
-                        onPointerDown={stopPropagation}
+                        onPointerDown={(e) => {
+                            e.stopPropagation();
+                            pressBeganHereRef.current = true;
+                        }}
                         onTouchStart={stopPropagation}
                         onClick={(e) => {
                             e.stopPropagation();
+                            // The finger whose long press opened this dialog clicks it on lifting; that is no press beside it.
+                            // A click without a pointer (`detail` 0) has no press to ask about.
+                            const pressBeganElsewhere = e.detail > 0 && !pressBeganHereRef.current;
+                            pressBeganHereRef.current = false;
+                            if (pressBeganElsewhere) return;
                             if (!closeOnBackdrop || !onClose) return;
                             // Close when the click lands outside the modal card boundary.
                             // The dialog content spans the viewport, so clicks on that shell are treated as backdrop clicks.

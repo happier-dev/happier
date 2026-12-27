@@ -5576,6 +5576,7 @@ const committedMessageActionTranslations = { "zh-Hans": {
             "moreReactions": "更多回应",
             "reactionsAll": "全部",
             "removeOwnReaction": "点按你的回应即可移除",
+            "removeOwnReactionTap": "轻点你的回应即可移除",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `更改回应 ${reaction}`,
             "reactionFailed": "无法保存你的回应，请重试。",
             "reactionRemoved": "回应已移除",

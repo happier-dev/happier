@@ -64,6 +64,8 @@ const draftState = vi.hoisted(() => ({
     purgeSourcePresentation: async () => undefined,
 }));
 
+// Who reacted is a sheet on a phone; the web dialog under it needs a DOM this renderer lacks.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('@/sync/api/discussions/discussionActions', () => ({
     createDiscussionClient: () => network.client,

@@ -256,10 +256,15 @@ export function MessageReactorListPopover(
       placement="bottom"
       gap={theme.space.s4}
       maxWidthCap={REACTOR_LIST_WIDTH_PX}
+      // On a phone, the reaction picker's own sheet: the message stays in view, and the tabs lead it.
+      phonePresentation="sheet"
+      sheetBackdrop="none"
+      sheetHeader="none"
+      accessibilityLabel={t('committedMessageActions.reactions')}
       onRequestClose={props.onClose}
       portal={REACTOR_LIST_PORTAL_OPTIONS}
     >
-      {({ maxHeight }) => (
+      {({ maxHeight, presentation }) => (
         <FloatingOverlay
           surfaceChrome="theme"
           maxHeight={maxHeight}
@@ -314,7 +319,7 @@ export function MessageReactorListPopover(
                     </Text>
                     {you && props.onToggle ? (
                       <Text variant="meta" style={styles.hint}>
-                        {t('committedMessageActions.removeOwnReaction')}
+                        {t(presentation === 'sheet' ? 'committedMessageActions.removeOwnReactionTap' : 'committedMessageActions.removeOwnReaction')}
                       </Text>
                     ) : null}
                   </View>
@@ -325,7 +330,7 @@ export function MessageReactorListPopover(
                           <HappierPressable
                             testID={`${props.testID}:remove:${pill.key}`}
                             accessibilityRole="button"
-                            accessibilityLabel={t('committedMessageActions.removeOwnReaction')}
+                            accessibilityLabel={t(presentation === 'sheet' ? 'committedMessageActions.removeOwnReactionTap' : 'committedMessageActions.removeOwnReaction')}
                             onPress={() => props.onToggle?.(pill.reaction)}
                             style={styles.ownGlyph}
                           >

@@ -5711,6 +5711,7 @@ const committedMessageActionTranslations = { "ru": {
             "moreReactions": "Другие реакции",
             "reactionsAll": "Все",
             "removeOwnReaction": "Нажмите свою реакцию, чтобы убрать её",
+            "removeOwnReactionTap": "Коснитесь своей реакции, чтобы убрать её",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `Изменить реакцию ${reaction}`,
             "reactionFailed": "Не удалось сохранить реакцию. Попробуйте ещё раз.",
             "reactionRemoved": "Реакция удалена",

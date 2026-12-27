@@ -143,6 +143,33 @@ it.each([
   }
 });
 
+it('shows who reacted in the bottom sheet the reaction picker uses on a phone', async () => {
+  const onClose = vi.fn();
+  const onToggle = vi.fn();
+  const screen = await renderAt({ width: 390, height: 844 }, { x: 60, y: 520 }, (anchorRef) => (
+    <MessageReactorListPopover
+      testID="reactors"
+      open
+      anchorRef={anchorRef}
+      initialKey={null}
+      viewerAccountId="alice"
+      pills={[{ key: 'unicode:👍', reaction: { kind: 'unicode', emoji: '👍' }, count: 1, actorIds: ['alice'], mine: true, viewerToken: null }]}
+      resolveActor={(accountId) => ({ label: accountId, avatar: { id: accountId, imageUrl: null } })}
+      onToggle={onToggle}
+      onClose={onClose}
+    />
+  ));
+  try {
+    const sheet = document.querySelector<HTMLElement>('[data-testid="popover-phone-sheet"]');
+    expect(sheet?.querySelector('[data-testid="reactors:tab:unicode:👍"]')).toBeTruthy();
+    await act(async () => { sheet!.querySelector<HTMLElement>('[data-testid="reactors:remove:unicode:👍"]')!.click(); });
+    expect(onToggle).toHaveBeenCalledWith({ kind: 'unicode', emoji: '👍' });
+    expect(sheet?.closest('[role="dialog"]')?.getAttribute('aria-label')).toBeTruthy();
+  } finally {
+    await screen.unmount();
+  }
+});
+
 it('hangs who reacted from the near edge of a pill on the right', async () => {
   const screen = await renderAt({ width: 1440, height: 900 }, { x: 1100, y: 196 }, (anchorRef) => (
     <MessageReactorListPopover

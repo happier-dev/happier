@@ -81,6 +81,27 @@ describe('BaseModal (web focus)', () => {
             trigger.remove(); container.remove();
         }
     });
+    it('stays open when the finger whose long press opened it lifts, and closes on the next tap beside it', async () => {
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const close = vi.fn();
+        try {
+            await act(async () => root.render(<BaseModal visible placement="bottom" motion="none" showBackdrop={false} onClose={close}>
+                <button>Reactions</button></BaseModal>));
+            const shell = document.querySelector<HTMLElement>('[role="dialog"]')!;
+            // The browser sends the lifted finger's click to what is under it now: this dialog, which never saw the press.
+            await act(async () => { shell.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })); });
+            expect(close).not.toHaveBeenCalled();
+            await act(async () => {
+                shell.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+                shell.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+            });
+            expect(close).toHaveBeenCalledOnce();
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
     it('steps back on Escape when the sheet pushed a view inside itself, without closing it', async () => {
         const container = document.createElement('div');
         document.body.appendChild(container);

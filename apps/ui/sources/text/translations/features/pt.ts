@@ -5671,6 +5671,7 @@ const committedMessageActionTranslations = { "pt": {
             "moreReactions": "Mais reações",
             "reactionsAll": "Todas",
             "removeOwnReaction": "Toque na sua reação para removê-la",
+            "removeOwnReactionTap": "Toque na sua reação para removê-la",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `Alterar a reação ${reaction}`,
             "reactionFailed": "Não foi possível salvar sua reação. Tente novamente.",
             "reactionRemoved": "Reação removida",

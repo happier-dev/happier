@@ -35,6 +35,7 @@ export const committedMessageActionTranslationsEnglish = { "en": {
             "moreReactions": "More reactions",
             "reactionsAll": "All",
             "removeOwnReaction": "Press your reaction to remove it",
+            "removeOwnReactionTap": "Tap your reaction to remove it",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `Change reaction ${reaction}`,
             "reactionFailed": "Your reaction couldn’t be saved. Try again.",
             "reactionRemoved": "Reaction removed",
