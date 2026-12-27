@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import {
     openWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -156,7 +156,7 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
         await db.accountIdentity.create({ data: { accountId: f.owner.id, provider: "email",
             providerUserId: `${randomUUID()}@example.test`, profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: f.owner.id, credential: {
-            v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("workflow fixture password")),
+            v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("workflow fixture password")) },
         } } });
         const authentication = { env: {
             HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1", HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",

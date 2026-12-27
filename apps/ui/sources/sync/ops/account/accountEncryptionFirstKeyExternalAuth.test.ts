@@ -1,3 +1,4 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Linking, Platform } from 'react-native';
@@ -9,7 +10,7 @@ import {
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
-import { encodePasswordCredentialFieldV1, type PlainAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, encodePasswordCredentialFieldV1, type PlainAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -244,6 +245,7 @@ function legacyOauthFeatures() {
 }
 
 beforeEach(async ({ onTestFinished }) => {
+    installPasswordKdfWorkerBoundary();
     const account = await activateStorageAccountScope({ serverId: 'server-a', accountId: 'account-1' });
     onTestFinished(() => account.dispose());
     vi.clearAllMocks();
@@ -319,14 +321,14 @@ describe('Plain password enrollment external auth', () => {
 
     const targetCredential = {
         v: 1,
-        kind: 'plain_password_hash',
-        hash: {
+        kind: 'password_verifier',
+        kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
             v: 1,
             algorithm: 'scrypt',
             parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
             salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)),
             digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-        },
+        } },
     } as const satisfies PlainAccountPasswordCredentialV1;
     const normalizedNativeEmail = 'person@example.test';
     const requestDigest = createPasswordCredentialMutationDigestV1({
@@ -531,16 +533,13 @@ describe('Plain password enrollment external auth', () => {
             '/v1/auth/password/mutation/challenge',
             expect.objectContaining({
                 method: 'POST',
-                body: JSON.stringify({
-                    v: 1,
-                    action: 'connect',
-                    expectedCredentialRevision: null,
-                    normalizedNativeEmail,
-                    newPlainPassword: 'correct horse battery staple',
-                }),
             }),
             expect.objectContaining({ retry: 'none' }),
         ]);
+        expect(JSON.parse(String(mocks.serverFetch.mock.calls[0]?.[1]?.body))).toEqual({
+            v: 1, action: 'connect', expectedCredentialRevision: null, normalizedNativeEmail,
+            newPasswordKey: { authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) },
+        });
         const [, init] = mocks.serverFetch.mock.calls[1]!;
         const url = String(mocks.serverFetch.mock.calls[1]![0]);
         const digest = new URL(url, target.serverUrl).searchParams.get('requestDigest');
@@ -631,10 +630,13 @@ describe('Plain password enrollment external auth', () => {
     it('replaces a retired attempt with a freshly prepared salted credential', async () => {
         const freshTargetCredential = {
             ...targetCredential,
-            hash: {
-                ...targetCredential.hash,
-                salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(7)),
-                digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(9)),
+            authVerifier: {
+                ...targetCredential.authVerifier,
+                hash: {
+                    ...targetCredential.authVerifier.hash,
+                    salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(7)),
+                    digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(9)),
+                },
             },
         } satisfies PlainAccountPasswordCredentialV1;
         mocks.serverFetch
@@ -672,7 +674,7 @@ describe('Plain password enrollment external auth', () => {
                 pending: 'second-server-pending',
             },
         });
-        expect(freshTargetCredential.hash.salt).not.toBe(targetCredential.hash.salt);
+        expect(freshTargetCredential.authVerifier.hash.salt).not.toBe(targetCredential.authVerifier.hash.salt);
     });
 
     it('retires process-local custody at the authoritative pending expiry', async () => {
@@ -1393,7 +1395,7 @@ describe('first Account key external auth', () => {
         const result = await startAccountEncryptionFirstKeyExternalAuth({
             ...fixture,
             linkedProviderIds: [],
-            nativePassword: 'current password with spaces',
+            nativeAuthKey: 'A'.repeat(43),
             returnTo: '/settings/account/security',
         });
 
@@ -1409,7 +1411,7 @@ describe('first Account key external auth', () => {
         expect(path).toBe('/v1/auth/email/step-up');
         expect(JSON.parse(init.body)).toEqual({
             v: 1,
-            password: 'current password with spaces',
+            authKey: 'A'.repeat(43),
             purpose: 'account_encryption_first_key',
             requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
                 request: fixture.request,

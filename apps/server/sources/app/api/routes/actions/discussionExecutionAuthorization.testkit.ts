@@ -6,7 +6,7 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { expect } from 'vitest';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, encodePasswordCredentialFieldV1,
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, encodePasswordCredentialFieldV1,
     API_TOKEN_FULL_GRANT_V1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
@@ -62,11 +62,11 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
         configureApp?: (app: HomeTestApp) => void;
         dispatch?: NonNullable<Parameters<typeof registerExternalActionRoutes>[1]>['dispatch'] }>) {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const credential: AccountPasswordCredentialV1 = { v: 1, kind: 'plain_password_hash', hash: {
+    const credential: AccountPasswordCredentialV1 = { v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
         v: 1, algorithm: 'scrypt', parameters: { n: 16_384, r: 8, p: 5, keyLength: 32 },
         salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)),
         digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-    } };
+    } } };
     await db.accountIdentity.create({ data: { accountId: account.id, provider: 'email',
         providerUserId: `${account.id}@discussion-auth.test`, profile: {} } });
     await db.accountPasswordCredential.create({ data: { accountId: account.id, credential } });

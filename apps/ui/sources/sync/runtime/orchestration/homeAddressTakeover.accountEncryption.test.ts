@@ -16,10 +16,10 @@ describe('Account encryption at a saved plain-HTTP Home', () => {
     beforeEach(takeover.prepare);
     afterEach(takeover.dispose);
 
-    it.each(ANSWERS)('checks the Home before Account encryption sends the sign-in and password (%s answers)', async (answers) => {
+    it.each(ANSWERS)('checks the Home before Account encryption sends the sign-in and derived key (%s answers)', async (answers) => {
         const { address, machine } = await takeover.saveHome(answers);
         const outcome = await startAccountEncryptionFirstKeyExternalAuth({
-            ...await createAccountEncryptionFirstKeyFixture(), linkedProviderIds: [], nativePassword: 'synthetic-password',
+            ...await createAccountEncryptionFirstKeyFixture(), linkedProviderIds: [], nativeAuthKey: 'A'.repeat(43),
             returnTo: '/settings/account/security', target: { serverId: HOME, serverUrl: address },
         }).catch((error: unknown) => error);
         if (answers === 'the Home') {
@@ -27,7 +27,7 @@ describe('Account encryption at a saved plain-HTTP Home', () => {
             return;
         }
         expect([...new Set(machine.requestedPaths())]).toEqual(['/v1/features']);
-        expect(machine.received.some((request) => request.includes('synthetic-password'))).toBe(false);
+        expect(machine.received.some((request) => request.includes('A'.repeat(43)))).toBe(false);
         expect(outcome).toMatchObject({ code: 'identity_mismatch' });
     });
 
@@ -64,12 +64,12 @@ describe('Account encryption at a saved plain-HTTP Home', () => {
                 return response;
             });
             await startAccountEncryptionFirstKeyExternalAuth({
-                ...await createAccountEncryptionFirstKeyFixture(), linkedProviderIds: [], nativePassword: 'synthetic-password',
+                ...await createAccountEncryptionFirstKeyFixture(), linkedProviderIds: [], nativeAuthKey: 'A'.repeat(43),
                 returnTo: '/settings/account/security', target: { serverId: HOME, serverUrl: address },
             }).catch(() => undefined);
             expect(machine.signedPaths()).toContain('/v1/auth/email/step-up');
             expect(other.signedPaths()).toEqual([]);
-            expect(other.received.some((request) => request.includes('synthetic-password'))).toBe(false);
+            expect(other.received.some((request) => request.includes('A'.repeat(43)))).toBe(false);
         } finally { await other.close(); }
     });
 });

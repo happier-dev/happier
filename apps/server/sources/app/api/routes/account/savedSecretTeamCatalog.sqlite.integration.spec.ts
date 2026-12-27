@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { formatSharedSavedSecretRefV1, SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, formatSharedSavedSecretRefV1, SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -134,7 +134,7 @@ describe('Saved Secret selected-Team catalog HTTP (SQLite integration)', () => {
         const hash = await hashPasswordMaterial(new TextEncoder().encode('fixture-password'));
         for (const accountId of [custodian.id, viewer.id]) {
             await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: `${accountId}@example.test`, profile: {} } });
-            await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'plain_password_hash', hash } } });
+            await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash } } } });
         }
         const team = await db.team.create({ data: { name: 'Open Team' } });
         const guestTeam = await db.team.create({ data: { name: 'Guest Team' } });
@@ -209,7 +209,7 @@ describe('Saved Secret selected-Team catalog HTTP (SQLite integration)', () => {
         for (const accountId of [owner.id, viewer.id]) {
             await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: `${accountId}@example.test`, profile: {} } });
             await db.accountPasswordCredential.create({ data: { accountId,
-                credential: { v: 1, kind: 'plain_password_hash', hash } } });
+                credential: { v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash } } } });
         }
         const authentication = { env: process.env, authenticationAuthority: 'present_user' as const,
             authenticationEvidence: [EMAIL_PASSWORD] };

@@ -1,3 +1,4 @@
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -8,6 +9,7 @@ import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     createNativeAuthOneTimeOperationKeyV1,
     createPasswordCredentialTargetDigestV1,
     createPasswordMutationChallengeSigningInputV1,
@@ -294,8 +296,8 @@ describe("native password public-owner provider contract", () => {
         createdAccountIds.add(account.id);
         const email = `${randomUUID()}@password-snapshot.example.test`;
         const password = "password mutation snapshot fixture";
-        const credential = { v: 1, kind: "plain_password_hash",
-            hash: await hashPasswordMaterial(new TextEncoder().encode(password)) } as const;
+        const credential = { v: 1, kind: "password_verifier",
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } } as const;
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const app = createApp();
         await app.ready();
@@ -324,7 +326,7 @@ describe("native password public-owner provider contract", () => {
             issuedProofKeys.add(createNativeAuthOneTimeOperationKeyV1("reset_plain_password", resetProof.rawBearer));
             const reset = await captureSqlTelemetry(() => app.inject({
                 method: "POST", url: "/v1/auth/password/reset/submit",
-                payload: { v: 1, token: resetProof.rawBearer, password },
+                payload: { v: 1, token: resetProof.rawBearer, ...passwordSignInFixture(password) },
             }));
             expect(reset.result.statusCode, reset.result.body).toBe(400);
             expect(reset.result.json()).toEqual({ error: "invalid_reset" });
@@ -355,7 +357,7 @@ describe("native password public-owner provider contract", () => {
                     v: 1,
                     email: originalEmail,
                     admission: { kind: "native_email_verification", token: proof.rawBearer },
-                    account: { mode: "plain", password },
+                    account: { mode: "plain", ...passwordSignInFixture(password) },
                 },
             });
             expect(provisioned.statusCode, provisioned.body).toBe(200);
@@ -365,7 +367,7 @@ describe("native password public-owner provider contract", () => {
             const initialLogin = await app.inject({
                 method: "POST",
                 url: "/v1/auth/email/login",
-                payload: { v: 1, email: originalEmail, password },
+                payload: { v: 1, email: originalEmail, authKey: passwordSignInFixture(password).authKey },
             });
             expect(initialLogin.statusCode, initialLogin.body).toBe(200);
 
@@ -392,13 +394,13 @@ describe("native password public-owner provider contract", () => {
             const changedLogin = await app.inject({
                 method: "POST",
                 url: "/v1/auth/email/login",
-                payload: { v: 1, email: changedEmail, password },
+                payload: { v: 1, email: changedEmail, authKey: passwordSignInFixture(password).authKey },
             });
             expect(changedLogin.statusCode, changedLogin.body).toBe(200);
             expect((await app.inject({
                 method: "POST",
                 url: "/v1/auth/email/login",
-                payload: { v: 1, email: originalEmail, password },
+                payload: { v: 1, email: originalEmail, authKey: passwordSignInFixture(password).authKey },
             })).statusCode).toBe(401);
 
             const collisionProof = await issueFreshAccountProof(changedEmail);
@@ -410,7 +412,7 @@ describe("native password public-owner provider contract", () => {
                     v: 1,
                     email: changedEmail.toUpperCase(),
                     admission: { kind: "native_email_verification", token: collisionProof.rawBearer },
-                    account: { mode: "plain", password: `${password} collision` },
+                    account: { mode: "plain", ...passwordSignInFixture(`${password} collision`) },
                 },
             });
             expect(collision.statusCode, collision.body).toBe(401);
@@ -427,7 +429,7 @@ describe("native password public-owner provider contract", () => {
             directoryEnv.setMany({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: "self", HAPPIER_CANONICAL_SERVER_URL: "https://home.example.test" });
             try {
                 const directoryLogin = await app.inject({ method: "POST", url: "/v1/auth/email/login",
-                    payload: { v: 1, email: changedEmail, password, credentialTarget: "account_directory" } });
+                    payload: { v: 1, email: changedEmail, authKey: passwordSignInFixture(password).authKey, credentialTarget: "account_directory" } });
                 expect(directoryLogin.statusCode, directoryLogin.body).toBe(200);
                 expect(await auth.verifyToken(directoryLogin.json<{ token: string }>().token))
                     .toMatchObject({ userId: provisionedBody.accountId, authTokenKind: "account_directory" });
@@ -497,7 +499,7 @@ describe("native password public-owner provider contract", () => {
             envelope: { v: 1, accountSigningPublicKey: encodePasswordCredentialFieldV1(new Uint8Array(signing.publicKey)),
                 kdf: { algorithm: "argon2id13", salt: field(16), opsLimit: 3, memLimitBytes: 67108864, outputBytes: 32 },
                 cipher: { algorithm: "aes256gcm", nonce: field(12), ciphertext: field(48) } },
-        } : { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) };
+        } : { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } };
         await db.accountPasswordCredential.create({ data: { accountId: account.id, credential } });
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const { seq: signedInSeq } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
@@ -536,10 +538,10 @@ describe("native password public-owner provider contract", () => {
                 : change === "unlock" ? "/v1/auth/email/unlock" : "/v1/auth/email/step-up",
             headers: { authorization: `Bearer ${token}` },
             payload: change === "unlock" ? { v: 1, email: identity.providerUserId, authKey: encodePasswordCredentialFieldV1(authKey) }
-                : change === "first-key-step-up" ? { v: 1, password, purpose: "account_encryption_first_key", requestDigest: `aemrb1_${"A".repeat(43)}` }
-                : change === "directory-login" ? { v: 1, email: identity.providerUserId, password, credentialTarget: "account_directory" }
+                : change === "first-key-step-up" ? { v: 1, authKey: passwordSignInFixture(password).authKey, purpose: "account_encryption_first_key", requestDigest: `aemrb1_${"A".repeat(43)}` }
+                : change === "directory-login" ? { v: 1, email: identity.providerUserId, authKey: passwordSignInFixture(password).authKey, credentialTarget: "account_directory" }
                 : verification ? { v: 1, verificationToken: verification.rawBearer }
-                : { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password, newPassword },
+                : { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(password).authKey, newPasswordKey: passwordSignInFixture(newPassword) },
         }).then(response => response);
         try {
             await expect.poll(async () => {
@@ -768,7 +770,7 @@ describe("native password public-owner provider contract", () => {
             v: 1,
             email: invitedEmail,
             admission: { kind: "team_invitation" as const, token: invitation.value.token },
-            account: { mode: "plain" as const, password },
+            account: { mode: "plain" as const, ...passwordSignInFixture(password) },
         };
         const removeFault = await installTargetedMembershipFailureTrigger(
             provider,

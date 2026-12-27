@@ -1,7 +1,8 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
-import { PlainAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, PlainAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -93,12 +94,12 @@ async function prepareStepUp(gatewayHomeId: string, gatewayFeaturesRedirect?: tr
     homes.answer(id, passwordPreparationPath, { body: {
         targetCredential: PlainAccountPasswordCredentialV1Schema.parse({
             v: 1,
-            kind: 'plain_password_hash',
-            hash: {
+            kind: 'password_verifier',
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
                 v: 1, algorithm: 'scrypt', parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
                 salt: encodePasswordCredentialFieldV1(new Uint8Array(16)),
                 digest: encodePasswordCredentialFieldV1(new Uint8Array(32)),
-            },
+            } },
         }),
     } });
     homes.answer(id, migratePath, { body: { success: true, mode: 'e2ee', accountVersion: 9, settingsVersion: 4 } });
@@ -214,6 +215,7 @@ describe('Account certificate step-up carrier', () => {
     });
 
     it('prepares password enrollment over Iroh and requests its evidence at the approved HTTPS gateway', async () => {
+        installPasswordKdfWorkerBoundary();
         const context = await prepareStepUp(serverIdentityId);
         const { fixture, target } = context;
         const started = startAccountPasswordEnrollmentExternalAuth({

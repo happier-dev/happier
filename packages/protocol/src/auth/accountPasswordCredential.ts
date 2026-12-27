@@ -10,7 +10,7 @@ import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../feat
  * Lane 02 native password credential codecs.
  *
  * One module owns the password *text* contract, the byte-oriented hash record
- * shared by Plain password hashes and E2EE derived-authentication verifiers,
+ * used by both Account modes to verify a derived authentication key,
  * the password envelope around the existing 32-byte recovery secret, and the
  * closed mode-qualified credential union persisted in
  * `AccountPasswordCredential.credential`.
@@ -39,8 +39,8 @@ export type PasswordTextAcceptanceV1 =
     | Readonly<{ accepted: false; reason: PasswordTextRejectionReasonV1 }>;
 
 /**
- * Convert entered password text to the exact bytes every platform must feed to
- * scrypt or Argon2id.
+ * Convert entered password text to the exact bytes every platform feeds to
+ * the password KDF.
  *
  * The sequence is preserved exactly as entered: no trim, case fold, NFC, NFD,
  * NFKC or NFKD. Changing normalization later would make existing envelopes
@@ -141,10 +141,7 @@ export function passwordScryptFootprintBytesV1(parameters: PasswordScryptParamet
 }
 
 /**
- * The one byte-oriented hash record. The Plain branch hashes accepted password
- * UTF-8; the E2EE branch hashes the already-derived fixed-length `authKey`.
- * Both go through the same server verifier module, so there is exactly one
- * password-hash format in the system.
+ * The Home hashes the fixed-length, client-derived authentication key.
  */
 export const PasswordMaterialHashV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
@@ -154,10 +151,6 @@ export const PasswordMaterialHashV1Schema = lazyZodSchema(() => z.strictObject({
     digest: base64UrlOfExactBytes(PASSWORD_SCRYPT_KEY_BYTES_V1),
 }));
 export type PasswordMaterialHashV1 = z.infer<typeof PasswordMaterialHashV1Schema>;
-
-/** 02.04 §2 vocabulary for the Plain branch of the same record. */
-export const PlainPasswordHashV1Schema = PasswordMaterialHashV1Schema;
-export type PlainPasswordHashV1 = PasswordMaterialHashV1;
 
 /** 02.05 §3 vocabulary for the derived-key branch of the same record. */
 export const PasswordAuthenticationMaterialHashV1Schema = PasswordMaterialHashV1Schema;
@@ -169,6 +162,8 @@ export type PasswordAuthenticationMaterialHashV1 = PasswordMaterialHashV1;
 
 /** The domain-separated `authKey` the client proves at the unlock boundary. */
 export const PASSWORD_DERIVED_AUTH_KEY_BYTES_V1 = 32;
+export const PasswordDerivedAuthenticationKeyV1Schema = lazyZodSchema(() =>
+    base64UrlOfExactBytes(PASSWORD_DERIVED_AUTH_KEY_BYTES_V1));
 
 export const PasswordDerivedAuthenticationVerifierV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
@@ -211,8 +206,7 @@ export const PASSWORD_ENVELOPE_MAX_MEM_LIMIT_BYTES_V1 = Math.max(
 );
 
 /**
- * The bounded KDF facts. Public prelogin returns exactly this and nothing else
- * for the E2EE branch: no ciphertext, signing key, verifier or Account ID.
+ * The bounded KDF parameters public prelogin returns for both Account modes.
  */
 export const PasswordEnvelopeKdfV1Schema = lazyZodSchema(() => z.strictObject({
     algorithm: z.literal('argon2id13'),
@@ -227,6 +221,12 @@ export const PasswordEnvelopeKdfV1Schema = lazyZodSchema(() => z.strictObject({
             && profile.memLimitBytes === memLimitBytes
             && profile.outputBytes === outputBytes), { message: 'unsupported password-envelope writer profile' })));
 export type PasswordEnvelopeKdfV1 = z.infer<typeof PasswordEnvelopeKdfV1Schema>;
+
+export const PasswordSignInKeyMaterialV1Schema = lazyZodSchema(() => z.strictObject({
+    kdf: PasswordEnvelopeKdfV1Schema,
+    authKey: PasswordDerivedAuthenticationKeyV1Schema,
+}));
+export type PasswordSignInKeyMaterialV1 = z.infer<typeof PasswordSignInKeyMaterialV1Schema>;
 
 /**
  * The profiles a current Happier client may write. There is exactly one today:
@@ -345,8 +345,9 @@ export function createPasswordEnvelopeAadV2(
 
 export const PlainAccountPasswordCredentialV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
-    kind: z.literal('plain_password_hash'),
-    hash: PlainPasswordHashV1Schema,
+    kind: z.literal('password_verifier'),
+    kdf: PasswordEnvelopeKdfV1Schema,
+    authVerifier: PasswordDerivedAuthenticationVerifierV1Schema,
 }));
 export type PlainAccountPasswordCredentialV1 = z.infer<typeof PlainAccountPasswordCredentialV1Schema>;
 
@@ -370,7 +371,7 @@ export type AccountPasswordCredentialParseV1 =
     | Readonly<{ ok: false; reason: 'malformed' | 'mode_mismatch' }>;
 
 const CREDENTIAL_KIND_FOR_MODE: Record<AccountEncryptionMode, AccountPasswordCredentialV1['kind']> = {
-    plain: 'plain_password_hash',
+    plain: 'password_verifier',
     e2ee: 'e2ee_password_envelope',
 };
 
@@ -391,7 +392,7 @@ export function parseAccountPasswordCredentialV1(
     if (parsed.data.kind !== CREDENTIAL_KIND_FOR_MODE[parsedMode.data]) {
         return { ok: false, reason: 'mode_mismatch' };
     }
-    return parsed.data.kind === 'plain_password_hash'
+    return parsed.data.kind === 'password_verifier'
         ? { ok: true, mode: 'plain', credential: parsed.data }
         : { ok: true, mode: 'e2ee', credential: parsed.data };
 }

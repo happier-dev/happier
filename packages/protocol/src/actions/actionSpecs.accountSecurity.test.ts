@@ -101,7 +101,7 @@ describe('Account Security Action admission', () => {
   it('asks no second question after the form that removes the password, and still asks for every other caller', () => {
     const actionId = 'account.password.remove';
     const spec = getActionSpec(actionId);
-    const input = { v: 1, kind: 'plain', expectedCredentialRevision: 7, currentPassword: 'current highly secret password' };
+    const input = { v: 1, kind: 'plain', expectedCredentialRevision: 7, currentAuthKey: 'A'.repeat(43) };
     const settings = normalizeActionsSettingsV1({ v: 1 });
     const route = (context: Parameters<typeof resolveActionApprovalRouting>[0]['context']) =>
       resolveActionApprovalRouting({ actionId, spec, input, settings, context });
@@ -119,12 +119,12 @@ describe('Account Security Action admission', () => {
       v: 1,
       kind: 'plain',
       expectedCredentialRevision: 7,
-      currentPassword: 'current highly secret password',
-      newPassword: 'replacement highly secret password',
+      currentAuthKey: 'A'.repeat(43),
+      newPasswordKey: { authKey: 'B'.repeat(42) + 'A' },
     };
     const projected = spec.projectObservationInput?.(input);
     expect(projected).toEqual({ v: 1, kind: 'plain', expectedCredentialRevision: 7 });
-    expect(JSON.stringify(projected)).not.toContain('secret');
+    expect(JSON.stringify(projected)).not.toContain('AuthKey');
   });
 
   it('carries a refused certificate disconnect back through the Home Action', () => {

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     encodePasswordCredentialFieldV1,
     signAccountContentKeyBindingV1,
     type AccountPasswordCredentialV1,
@@ -22,12 +23,12 @@ import { deriveAccountEncryptionMigrationKeyFingerprints } from "./accountEncryp
 const ACCOUNT_ID = "account-transition-password";
 
 const PLAIN_CREDENTIAL = {
-    v: 1, kind: "plain_password_hash",
-    hash: {
+    v: 1, kind: "password_verifier",
+    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
         v: 1, algorithm: "scrypt", parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
         salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(4)),
         digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(8)),
-    },
+    } },
 } satisfies AccountPasswordCredentialV1;
 
 function requireFingerprint(value: string | null): string {
@@ -49,7 +50,7 @@ function e2eeCredential(signingPublicKey: Uint8Array): AccountPasswordCredential
                 ciphertext: encodePasswordCredentialFieldV1(new Uint8Array(48).fill(1)),
             },
         },
-        authVerifier: { v: 1, hash: PLAIN_CREDENTIAL.hash },
+        authVerifier: { v: 1, hash: PLAIN_CREDENTIAL.authVerifier.hash },
     };
 }
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 import { createSavedSecretWriteRecipient } from '@/testkit/savedSecretWriteRecipient';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
@@ -65,7 +65,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             const hash = await hashPasswordMaterial(new TextEncoder().encode('synthetic-password'));
             for (const accountId of [owner.id, viewer.id]) {
                 await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: `${accountId}@example.test`, profile: {} } });
-                await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'plain_password_hash', hash } } });
+                await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash } } } });
             }
             const team = await db.team.create({ data: { name: 'Restricted',
                 authenticationPolicy: { v: 1, mode: 'restricted', accepted: [emailPassword] } } });

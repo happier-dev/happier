@@ -8,6 +8,8 @@ const CREDENTIAL_KEY_VARIANTS = [
     'set-cookie',
     'password',
     'passwd',
+    'authkey',
+    'currentauthkey',
     'token',
     'secret',
     'apikey',
@@ -39,7 +41,7 @@ const CREDENTIAL_KEY = new RegExp(`^(?:${CREDENTIAL_KEY_VARIANTS.join('|')})$`, 
 function isCredentialKey(key: string): boolean {
     const len = key.length;
     if (len < 5 || len > 36) return false;
-    if (len > 13 && len !== 17 && len !== 18 && len !== 36) return false;
+    if (len > 14 && len !== 17 && len !== 18 && len !== 36) return false;
     const c0 = key.charCodeAt(0);
     if (c0 < 128) {
         // Every credential key starts with a, b, c, p, r, s, t, or x (case-insensitive).

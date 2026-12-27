@@ -137,17 +137,15 @@ export function registerNativeAuthEmailOperationRoutes(
                 });
                 if (!identity || identity.account.status !== "active" || !identity.account.AccountPasswordCredential) return null;
                 if (identity.account.encryptionMode !== "plain" && identity.account.encryptionMode !== "e2ee") return null;
-                const parsed = parseAccountPasswordCredentialV1(
-                    identity.account.encryptionMode,
-                    identity.account.AccountPasswordCredential.credential,
-                );
-                if (!parsed.ok) return null;
+                if (identity.account.encryptionMode === "e2ee"
+                    && !parseAccountPasswordCredentialV1("e2ee", identity.account.AccountPasswordCredential.credential).ok) return null;
+                // Plain reset replaces the credential after mailbox proof, even if the old credential cannot be read.
                 return {
                     accountId: identity.account.id,
                     identity: identity.providerUserId,
                     nativeIdentityId: identity.id,
                     revision: identity.account.AccountPasswordCredential.revision,
-                    mode: parsed.mode,
+                    mode: identity.account.encryptionMode,
                 } as const;
             });
             if (eligible?.mode === "plain") {

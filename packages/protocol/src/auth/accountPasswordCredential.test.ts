@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { encodeBase64 } from '../crypto/base64.js';
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     acceptPasswordTextV1,
     AccountPasswordCredentialV1Schema,
     createPasswordEnvelopeAadV1,
@@ -184,7 +185,7 @@ describe('password envelope', () => {
 });
 
 describe('parseAccountPasswordCredentialV1', () => {
-    const plainCredential = { v: 1 as const, kind: 'plain_password_hash' as const, hash: validHash };
+    const plainCredential = { v: 1 as const, kind: 'password_verifier' as const, kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: validHash } };
     const e2eeCredential = {
         v: 1 as const,
         kind: 'e2ee_password_envelope' as const,
@@ -212,7 +213,7 @@ describe('parseAccountPasswordCredentialV1', () => {
     });
 
     it('fails closed on malformed, unknown-kind and extended records', () => {
-        for (const value of [null, undefined, 'plain_password_hash', {}, { v: 1, kind: 'opaque' }]) {
+        for (const value of [null, undefined, 'password_verifier', {}, { v: 1, kind: 'opaque' }]) {
             expect(parseAccountPasswordCredentialV1('plain', value)).toEqual({ ok: false, reason: 'malformed' });
         }
         expect(parseAccountPasswordCredentialV1('plain', { ...plainCredential, legacy: true })).toEqual({
@@ -226,7 +227,7 @@ describe('parseAccountPasswordCredentialV1', () => {
 
     it('keeps the union closed', () => {
         expect(AccountPasswordCredentialV1Schema.safeParse({
-            v: 1, kind: 'plain_password_hash', hash: validHash, envelope: validEnvelope,
+            v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: validHash }, envelope: validEnvelope,
         }).success).toBe(false);
     });
 });

@@ -1,3 +1,4 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { describe, expect, it } from 'vitest';
 import {
     NATIVE_AUTH_EMAIL_LOGIN_PATH_V1,
@@ -51,7 +52,7 @@ function offerPlainPasswordSignIn() {
     const requests = countTransportRequests(async (url: RequestInfo | URL) => {
         const path = new URL(String(url)).pathname;
         if (path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1) {
-            return Response.json(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' }));
+            return Response.json(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
         }
         if (path === NATIVE_AUTH_EMAIL_LOGIN_PATH_V1) {
             return Response.json(NativeEmailPasswordLoginResponseV1Schema.parse({ token: 'plain-test-token' }));
@@ -115,12 +116,14 @@ describe('plain password prelogin custody', () => {
         { signInTarget: target, identity: 'the saved identity' },
         { signInTarget: claimedTarget, identity: 'a different identity at the saved address' },
     ])('allows plain sign-in with historical keys and $identity', async ({ signInTarget }) => {
+        installPasswordKdfWorkerBoundary();
         await saveHomeWithKeys(target.endpointUrl, target.serverIdentityId, 'historical');
         offerPlainPasswordSignIn();
         await expect(loginEmailPassword({ ...input, target: signInTarget })).resolves.toEqual({ token: 'plain-test-token' });
     });
 
     it('allows first sign-in when a saved Home at a different address has active keys', async () => {
+        installPasswordKdfWorkerBoundary();
         await saveHomeWithKeys('https://other-home.example.test', 'srv_other_home');
         offerPlainPasswordSignIn();
         await expect(loginEmailPassword(input)).resolves.toEqual({ token: 'plain-test-token' });

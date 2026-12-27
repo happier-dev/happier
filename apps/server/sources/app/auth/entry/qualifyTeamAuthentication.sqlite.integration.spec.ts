@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -117,8 +118,8 @@ describe('qualifyTeamAuthenticationInTx', () => {
                 accountId: account.id,
                 credential: {
                     v: 1,
-                    kind: 'plain_password_hash',
-                    hash: await hashPasswordMaterial(new TextEncoder().encode('member password factor')),
+                    kind: 'password_verifier',
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode('member password factor')) },
                 },
             },
         });

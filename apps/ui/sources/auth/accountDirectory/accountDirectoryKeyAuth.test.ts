@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -114,7 +116,7 @@ describe('supplied Account key operation', () => {
         const { service } = fixture;
         const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
         boundary.request.mockImplementation(async (endpoint, path, init) => {
-            if (path.endsWith('/prelogin')) return json({ v: 1, kind: 'plain_password' });
+            if (path.endsWith('/prelogin')) return json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
             if (path === '/v1/auth/email/login') {
                 expect(JSON.parse(String(init?.body))).toMatchObject({ credentialTarget: 'account_directory' });
                 return json({ token: 'directory-password-token' });
@@ -122,6 +124,7 @@ describe('supplied Account key operation', () => {
             return await fixture.request(endpoint, path, init);
         });
 
+        installPasswordKdfWorkerBoundary();
         const outcome = await authenticateSelectedAccountServiceWithPassword({
             service, email: 'person@example.test', password: 'correct horse battery staple',
         });

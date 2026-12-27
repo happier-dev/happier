@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { NativeEmailPasswordPreloginResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
@@ -25,6 +27,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 let restore: () => void;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
+    installPasswordKdfWorkerBoundary();
     restore = installLocalStorageMock().restore;
     boundary.request.mockReset();
     setRuntimeFetch(boundary.request);
@@ -127,7 +130,7 @@ it('keeps the entered address and focuses the password when the Home rejects the
     await rendered.pressByTestIdAsync('home-auth-email_password-login-either');
     boundary.request.mockImplementation(async (url: string) => (
         url.endsWith('/prelogin')
-            ? new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' })))
+            ? new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } })))
             : new Response(JSON.stringify({ error: 'authentication_failed' }), { status: 401 })
     ));
 
@@ -169,8 +172,8 @@ it('keeps an addressed invitation and the password draft while the person correc
     await rendered.pressByTestIdAsync('email-password-create');
     const provisionRequests = boundary.request.mock.calls.filter(([url]) => String(url).endsWith('/v1/auth/email/provision'));
     expect(provisionRequests.map(([, init]) => JSON.parse(init.body))).toEqual([
-        { v: 1, email: 'different@example.test', admission, account: { mode: 'plain', password } },
-        { v: 1, email: 'INVITED@EXAMPLE.TEST', admission, account: { mode: 'plain', password } },
+        { v: 1, email: 'different@example.test', admission, account: { mode: 'plain', authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) } },
+        { v: 1, email: 'INVITED@EXAMPLE.TEST', admission, account: { mode: 'plain', authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) } },
     ]);
     expect(rendered.findByTestId('email-password-email-error')).toBeNull();
     expect(rendered.findByTestId('email-password-password-error')).not.toBeNull();

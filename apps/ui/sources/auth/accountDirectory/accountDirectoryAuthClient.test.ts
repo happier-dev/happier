@@ -1,3 +1,4 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeAbortController, NativeAbortSignal } from '@/dev/testkit/fixtures/reactNativeFetchPrimitives';
@@ -7,7 +8,7 @@ import { installLocalStorageMock, installWebLockManagerMock, type LocalStorageMo
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { encodeBase64 } from '@/encryption/base64';
-import { createPasswordEnvelopeAadV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, createPasswordEnvelopeAadV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -176,6 +177,7 @@ describe('accountDirectoryAuthClient', () => {
     ));
 
     beforeEach(() => {
+        installPasswordKdfWorkerBoundary();
         stubBrowserWindow();
         storage = installLocalStorageMock();
         restoreLocks = installWebLockManagerMock().restore;
@@ -726,10 +728,10 @@ describe('accountDirectoryAuthClient', () => {
         installNativeAbortSignals();
         const controller = new AbortController();
         const { service } = directory;
-        network.routes.set('/v1/auth/email/prelogin', () => json({ v: 1, kind: 'plain_password' }));
+        network.routes.set('/v1/auth/email/prelogin', () => json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
         network.routes.set('/v1/auth/email/login', (_endpoint, _path, init) => {
             expect(JSON.parse(String(init?.body))).toEqual({
-                v: 1, email: 'person@example.test', password: 'exact native password', credentialTarget: 'account_directory',
+                v: 1, email: 'person@example.test', authKey: expect.any(String), credentialTarget: 'account_directory',
             });
             return json({ token: 'password-directory-token' });
         });

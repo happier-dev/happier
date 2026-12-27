@@ -1,3 +1,4 @@
+import { passwordSignInFixture } from "@/testkit/passwordSignInFixture";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -113,7 +114,7 @@ describe("native fresh Account admission through the registered method", () => {
             const missing = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "missing-terms@example.test",
                 admission: { kind: "native_email_verification", token: missingProof.rawBearer },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(missing.statusCode).toBe(403);
             expect(missing.json()).toEqual({ error: "terms_acceptance_required" });
@@ -123,7 +124,7 @@ describe("native fresh Account admission through the registered method", () => {
             const accepted = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "accepted-terms@example.test",
                 admission: { kind: "native_email_verification", token: acceptedProof.rawBearer },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
                 termsAcceptance: { version: "2026-12-06" },
             } });
             expect(accepted.statusCode, accepted.body).toBe(200);
@@ -146,7 +147,7 @@ describe("native fresh Account admission through the registered method", () => {
                 v: 1, email: " SIGNUP@EXAMPLE.TEST ",
                 admission: { kind: "native_email_verification", token: issued.rawBearer },
                 credentialKind: "terminal",
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             };
             const result = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload });
             expect(result.statusCode, result.statusCode >= 400 ? result.body : undefined).toBe(200);
@@ -156,8 +157,8 @@ describe("native fresh Account admission through the registered method", () => {
             expect(await auth.verifyToken(result.json().token)).toMatchObject({ userId: account.id, authTokenKind: "terminal" });
             expect(await db.accountIdentity.findFirst()).toMatchObject({ accountId: account.id, provider: "email", providerUserId: "signup@example.test" });
             expect(await db.accountEmail.findFirst()).toMatchObject({ accountId: account.id, normalizedEmail: "signup@example.test" });
-            expect(await db.accountPasswordCredential.findFirst()).toMatchObject({ accountId: account.id, revision: 1, credential: { kind: "plain_password_hash" } });
-            const login = await server.inject({ method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email: "signup@example.test", password } });
+            expect(await db.accountPasswordCredential.findFirst()).toMatchObject({ accountId: account.id, revision: 1, credential: { kind: "password_verifier" } });
+            const login = await server.inject({ method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email: "signup@example.test", authKey: passwordSignInFixture(password).authKey } });
             expect(login.statusCode).toBe(200);
             expect(await inTx((tx) => readNativeAuthOneTimeOperation(tx, { purpose: "verify_native_email", token: issued.rawBearer }))).toBeNull();
             expect((await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload })).statusCode).toBe(401);
@@ -179,7 +180,7 @@ describe("native fresh Account admission through the registered method", () => {
         const replacementEmail = "continuity-replacement@example.test";
         const replacementPassword = "replacement password with spaces";
         const login = (address: string, value: string) => server.inject({
-            method: "POST", url: NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, payload: { v: 1, email: address, password: value },
+            method: "POST", url: NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, payload: { v: 1, email: address, authKey: passwordSignInFixture(value).authKey },
         });
         try {
             const requested = await server.inject({ method: "POST", url: NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
@@ -189,14 +190,14 @@ describe("native fresh Account admission through the registered method", () => {
             const signupToken = new URL(deliveredVerificationUrls[0]!).pathname.split("/").at(-1)!;
             const created = await server.inject({ method: "POST", url: NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, payload: {
                 v: 1, email, admission: { kind: "native_email_verification", token: signupToken },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(created.statusCode).toBe(200);
             const { accountId, token } = created.json<{ accountId: string; token: string }>();
             const headers = { authorization: `Bearer ${token}` };
 
             const changedPassword = await server.inject({ method: "POST", url: ACCOUNT_PASSWORD_CHANGE_PATH_V1, headers,
-                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password, newPassword: replacementPassword } });
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(password).authKey, newPasswordKey: passwordSignInFixture(replacementPassword) } });
             expect(changedPassword.statusCode).toBe(200);
             expect((await login(email, password)).statusCode).toBe(401);
             const afterPassword = await login(email, replacementPassword);
@@ -240,7 +241,7 @@ describe("native fresh Account admission through the registered method", () => {
             const created = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "directory-signup@example.test",
                 admission: { kind: "native_email_verification", token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
                 credentialTarget: "account_directory",
                 credentialKind: "terminal",
             } });
@@ -267,14 +268,14 @@ describe("native fresh Account admission through the registered method", () => {
             const created = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "returning@example.test",
                 admission: { kind: "native_email_verification", token: issued.rawBearer },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(created.statusCode, created.body).toBe(200);
             const accountId = created.json().accountId as string;
             expect(await db.accountHomeDirectoryEntry.count({ where: { accountId } })).toBe(0);
 
             const login = await server.inject({ method: "POST", url: "/v1/auth/email/login", payload: {
-                v: 1, email: "returning@example.test", password, credentialTarget: "account_directory",
+                v: 1, email: "returning@example.test", authKey: passwordSignInFixture(password).authKey, credentialTarget: "account_directory",
             } });
             expect(login.statusCode, login.body).toBe(200);
             expect(await auth.verifyToken(login.json().token)).toMatchObject({
@@ -304,7 +305,7 @@ describe("native fresh Account admission through the registered method", () => {
             const created = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "new-service@example.test",
                 admission: { kind: "native_email_verification", token: issued.rawBearer },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
                 credentialTarget: "account_directory",
             } });
             expect(created.statusCode, created.body).toBe(200);
@@ -374,7 +375,7 @@ describe("native fresh Account admission through the registered method", () => {
         try {
             const result = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "signup@example.test",
-                admission: { kind: "native_email_verification", token: issued.rawBearer }, account: { mode: "plain", password },
+                admission: { kind: "native_email_verification", token: issued.rawBearer }, account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(result.statusCode).toBe(500);
             expect(await db.account.count()).toBe(0);
@@ -396,13 +397,13 @@ describe("native fresh Account admission through the registered method", () => {
                 v: 1,
                 email: "signup@example.test",
                 admission: { kind: "native_email_verification", token: "z".repeat(43) },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(unknownProof.statusCode).toBe(401);
             expect(unknownProof.json()).toEqual({ error: "authentication_failed" });
             const result = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "signup@example.test", admission: { kind: "native_email_verification", token: issued.rawBearer },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(result.statusCode).toBe(403);
             expect(result.json()).toEqual({ error: "method_not_available" });
@@ -421,7 +422,7 @@ describe("native fresh Account admission through the registered method", () => {
                 payload: {
                     v: 1, email: "signup@example.test",
                     admission: { kind: "native_email_verification", token: issued.rawBearer },
-                    account: { mode: "plain", password },
+                    account: { mode: "plain", ...passwordSignInFixture(password) },
                 },
             });
             expect(denied.statusCode, denied.body).toBe(403);
@@ -439,7 +440,7 @@ describe("native fresh Account admission through the registered method", () => {
                 payload: {
                     v: 1, email: "invited@example.test",
                     admission: { kind: "team_invitation", token: invited.token },
-                    account: { mode: "plain", password },
+                    account: { mode: "plain", ...passwordSignInFixture(password) },
                 },
             });
             expect(admitted.statusCode, admitted.body).toBe(200);
@@ -464,7 +465,7 @@ describe("native fresh Account admission through the registered method", () => {
             expect(entry.json().actions).toEqual(expect.arrayContaining([expect.objectContaining({ methodId: "email_password", action: "provision" })]));
             const result = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: " INVITED@EXAMPLE.TEST ", admission: { kind: "team_invitation", token: invited.token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(result.statusCode, result.statusCode >= 400 ? result.body : undefined).toBe(200);
             expect(result.json().teamId).toBe(invited.team.id);
@@ -486,7 +487,7 @@ describe("native fresh Account admission through the registered method", () => {
                 v: 1,
                 email: "invited@example.test",
                 admission: { kind: "team_invitation", token: invited.token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(result.statusCode, result.body).toBe(403);
             expect(result.json()).toEqual({ error: "method_not_available" });
@@ -516,7 +517,7 @@ describe("native fresh Account admission through the registered method", () => {
         try {
             const result = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 v: 1, email: "invited@example.test", admission: { kind: "team_invitation", token: invited.token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(result.statusCode, result.statusCode >= 400 ? result.body : undefined).toBe(200);
             expect(result.json()).toEqual({ token: expect.any(String), accountId: expect.any(String), teamId: null });
@@ -544,7 +545,7 @@ describe("native fresh Account admission through the registered method", () => {
                 v: 1,
                 email: "invited@example.test",
                 admission: { kind: "team_invitation", token: invited.token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(result.statusCode, result.body).toBe(200);
             const accountId = result.json().accountId as string;
@@ -568,7 +569,7 @@ describe("native fresh Account admission through the registered method", () => {
                 v: 1,
                 email: "different@example.test",
                 admission: { kind: "team_invitation", token: "z".repeat(43) },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(unknown.statusCode).toBe(401);
             expect(unknown.json()).toEqual({ error: "authentication_failed" });
@@ -576,7 +577,7 @@ describe("native fresh Account admission through the registered method", () => {
                 v: 1,
                 email: " DIFFERENT@EXAMPLE.TEST ",
                 admission: { kind: "team_invitation", token: invited.token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(result.statusCode).toBe(403);
             expect(result.json()).toEqual({ error: "email_mismatch" });
@@ -593,7 +594,7 @@ describe("native fresh Account admission through the registered method", () => {
                 v: 1,
                 email: " INVITED@EXAMPLE.TEST ",
                 admission: { kind: "team_invitation", token: invited.token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             } });
             expect(retried.statusCode, retried.body).toBe(200);
             const accountId = retried.json().accountId;
@@ -616,7 +617,7 @@ describe("native fresh Account admission through the registered method", () => {
         try {
             const payload = {
                 v: 1, email: "signup@example.test", admission: { kind: "team_invitation", token: invited.token },
-                account: { mode: "plain", password },
+                account: { mode: "plain", ...passwordSignInFixture(password) },
             };
             expect((await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload })).statusCode).toBe(401);
             expect(await db.account.count()).toBe(1);
@@ -693,7 +694,7 @@ describe("native fresh Account admission through the registered method", () => {
                         v: 1,
                         email: "new-member@example.test",
                         admission: { kind: "native_email_verification", token: verificationToken },
-                        account: { mode: "plain", password },
+                        account: { mode: "plain", ...passwordSignInFixture(password) },
                     },
                 });
                 expect(featureDenied.statusCode, featureDenied.body).toBe(403);
@@ -718,7 +719,7 @@ describe("native fresh Account admission through the registered method", () => {
                     v: 1,
                     email: "new-member@example.test",
                     admission: { kind: "native_email_verification", token: verificationToken },
-                    account: { mode: "plain", password },
+                    account: { mode: "plain", ...passwordSignInFixture(password) },
                 },
             });
             expect(provisioned.statusCode, provisioned.statusCode >= 400 ? provisioned.body : undefined).toBe(200);
@@ -913,7 +914,7 @@ describe("native fresh Account admission through the registered method", () => {
                         v: 1,
                         email: "existing-account@example.test",
                         admission: { kind: "native_email_verification", token: issued.rawBearer },
-                        account: { mode: "plain", password },
+                        account: { mode: "plain", ...passwordSignInFixture(password) },
                     },
                 });
                 expect(result.statusCode).toBe(401);
@@ -939,7 +940,7 @@ describe("native fresh Account admission through the registered method", () => {
                             token: invited.token,
                             emailVerificationToken: issued.rawBearer,
                         },
-                        account: { mode: "plain", password },
+                        account: { mode: "plain", ...passwordSignInFixture(password) },
                     },
                 });
                 expect(invitationWrappedResult.statusCode).toBe(401);
@@ -963,7 +964,7 @@ describe("native fresh Account admission through the registered method", () => {
         const server = app();
         const payload = {
             v: 1, email: "invited@example.test", admission: { kind: "team_invitation", token: invited.token },
-            account: { mode: "plain", password },
+            account: { mode: "plain", ...passwordSignInFixture(password) },
         };
         await db.$executeRawUnsafe(`CREATE TRIGGER fail_native_membership_insert BEFORE INSERT ON TeamMembership BEGIN SELECT RAISE(ABORT, 'membership persistence unavailable'); END`);
         try {

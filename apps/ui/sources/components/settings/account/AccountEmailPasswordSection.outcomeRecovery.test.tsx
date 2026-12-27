@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -41,11 +43,12 @@ const copy = nativePasswordTranslations.en;
 function projection(revision = 4) {
     return AccountSecurityGetResponseV1Schema.parse({
         v: 1, encryptionMode: 'plain', nativeEmail: 'person@example.test',
-        password: { status: 'enrolled', revision },
+        password: { status: 'enrolled', revision, kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } },
     });
 }
 
 beforeEach(async () => {
+    installPasswordKdfWorkerBoundary();
     resetAccountSecurityProjectionStoreForTests();
     restoreStorage = installLocalStorageMock().restore;
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1; });
@@ -106,7 +109,7 @@ it('completes the approved password change through the existing Account Security
     await screen!.pressByTestIdAsync('settings-account-change-password-submit');
     await vi.waitFor(() => expect(onComplete).toHaveBeenCalledWith('updated'));
     expect(homes.requestsFor(ACCOUNT_PASSWORD_CHANGE_PATH_V1).map(row => AccountPasswordChangeRequestV1Schema.parse(row.input)))
-        .toMatchObject([{ kind: 'plain', expectedCredentialRevision: 4, newPassword: 'a-long-enough-new-password' }]);
+        .toMatchObject([{ kind: 'plain', expectedCredentialRevision: 4, newPasswordKey: { authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) } }]);
 });
 
 it('reports an unconfirmed outcome instead of blaming the credential when the dispatched change loses its verdict', async () => {

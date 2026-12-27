@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { loginEmailPassword, type EmailPasswordLoginTarget } from './loginEmailPassword';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { createPasswordEnvelopeAadV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, createPasswordEnvelopeAadV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { deriveKey } from '@/encryption/deriveKey';
 import { sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
@@ -47,6 +48,8 @@ function json(body: unknown, status = 200) {
 }
 
 afterEach(() => { runtimeFetch.mockReset(); vi.unstubAllGlobals(); });
+
+beforeEach(installPasswordKdfWorkerBoundary);
 
 describe('native password login', () => {
     it.each(['incumbent', 'rotated', 'rotated with a mismatched capsule'] as const)(
@@ -180,10 +183,10 @@ describe('native password login', () => {
             expect(new Headers(init.headers).has('Authorization')).toBe(false);
             if (url.endsWith('/prelogin')) {
                 expect(JSON.parse(String(init.body))).toEqual({ v: 1, email: 'person@example.test' });
-                return json({ v: 1, kind: 'plain_password' });
+                return json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
             }
             expect(url).toBe(`${target.endpointUrl}/v1/auth/email/login`);
-            expect(JSON.parse(String(init.body))).toEqual({ v: 1, email: 'person@example.test', password });
+            expect(JSON.parse(String(init.body))).toEqual({ v: 1, email: 'person@example.test', authKey: expect.any(String) });
             return json({ token: 'plain-token' });
         });
         await expect(loginEmailPassword({ target, email: 'person@example.test', password })).resolves.toEqual({ token: 'plain-token' });
@@ -191,10 +194,10 @@ describe('native password login', () => {
 
     it('asks the password route for an Account Directory credential when signing in to an account service', async () => {
         runtimeFetch.mockImplementation(async (url: string, init: RequestInit) => {
-            if (url.endsWith('/prelogin')) return json({ v: 1, kind: 'plain_password' });
+            if (url.endsWith('/prelogin')) return json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
             expect(url).toBe(`${target.endpointUrl}/v1/auth/email/login`);
             expect(JSON.parse(String(init.body))).toEqual({
-                v: 1, email: 'person@example.test', password, credentialTarget: 'account_directory',
+                v: 1, email: 'person@example.test', authKey: expect.any(String), credentialTarget: 'account_directory',
             });
             return json({ token: 'directory-token' });
         });
@@ -269,7 +272,7 @@ describe('native password login', () => {
         let current = true;
         runtimeFetch.mockImplementation(async () => {
             current = false;
-            return json({ v: 1, kind: 'plain_password' });
+            return json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
         });
         await expect(loginEmailPassword({ target, email: 'person@example.test', password, isCurrent: () => current }))
             .rejects.toMatchObject({ name: 'AbortError' });
@@ -277,7 +280,7 @@ describe('native password login', () => {
     });
 
     it('rejects malformed prelogin without disclosing password to another route', async () => {
-        runtimeFetch.mockResolvedValue(json({ v: 1, kind: 'plain_password', expectedAccountId: 'leaked' }));
+        runtimeFetch.mockResolvedValue(json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, expectedAccountId: 'leaked' }));
         // The strict prelogin schema refuses the unknown field before any password route is chosen.
         await expect(loginEmailPassword({ target, email: 'person@example.test', password })).rejects.toMatchObject({
             issues: expect.arrayContaining([expect.objectContaining({ code: 'unrecognized_keys', keys: ['expectedAccountId'] })]),
@@ -286,7 +289,7 @@ describe('native password login', () => {
     });
 
     it('keeps typed post-factor account disablement without returning credentials', async () => {
-        runtimeFetch.mockResolvedValueOnce(json({ v: 1, kind: 'plain_password' }))
+        runtimeFetch.mockResolvedValueOnce(json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }))
             .mockResolvedValueOnce(json({ error: 'account-disabled' }, 403));
         await expect(loginEmailPassword({ target, email: 'person@example.test', password }))
             .rejects.toMatchObject({ code: 'account-disabled', status: 403 });

@@ -18,7 +18,18 @@ import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
-import { prepareE2eeAccountPasswordChange, submitAccountPasswordChange } from "../../../../../../ui/sources/sync/api/auth/accountSecurity";
+import { fetchAccountSecurity, prepareE2eeAccountPasswordChange, submitAccountPasswordChange } from "../../../../../../ui/sources/sync/api/auth/accountSecurity";
+import { authRoutes } from "./authRoutes";
+import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
+import { deriveNativeEmailPasswordAuthenticationKey } from "../../../../../../cli/src/auth/nativeEmailPasswordCrypto";
+import { loginEmailPassword } from "../../../../../../ui/sources/auth/password/loginEmailPassword";
+import { provisionEmailPasswordAccount } from "../../../../../../ui/sources/auth/password/provisionEmailPasswordAccount";
+import { derivePasswordAuthenticationKey, preparePasswordSignInKey } from "../../../../../../ui/sources/auth/password/preparePasswordCredential";
+import { authenticatePlainPassword, preloginEmailPassword, unlockEmailPassword } from "../../../../../../ui/sources/sync/api/auth/emailPassword";
+import { requestNativeEmailVerification, requestNativePasswordReset, submitNativePasswordReset } from "../../../../../../ui/sources/sync/api/auth/nativeAuthEmail";
+import { requestAccountEncryptionFirstKeyPasswordProof } from "../../../../../../ui/sources/sync/ops/account/accountEncryptionFirstKeyExternalAuth";
+import type { ServerFetch } from "../../../../../../ui/sources/sync/http/client";
+import { installProductionPasswordKdfWorkerBoundary } from "../../../../../../ui/sources/dev/testkit/mocks/passwordKdfWorker";
 
 // Use the UI's Node adapters at genuine platform boundaries; client request
 // preparation, password envelopes, signing and canonical binding remain real.
@@ -31,10 +42,137 @@ describe("Account Security real client proof → registered HTTP consumer", () =
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "account-security-client-proof-", initAuth: true,
-            env: { HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "true", AUTH_REQUIRED_LOGIN_PROVIDERS: "",
+            env: {
+                HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "true",
+                HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED: "true",
+                HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "true",
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "true",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+                AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_SERVER_IDENTITY_ID: "srv_security_home" } });
     }, 120_000);
     afterAll(async () => { await harness.close(); });
+
+    it.each(["plain", "e2ee"] as const)("uses only derived keys from new App and CLI sign-ins for a %s Account", async (mode) => {
+        const original = "\ufefffirst password with spaces 🗝";
+        const changed = "changed password with spaces";
+        const reset = "reset password with spaces";
+        const email = `password-client-${mode}@example.test`;
+        const sentBodies: string[] = [];
+        const mailLinks: string[] = [];
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        featuresRoutes(app);
+        authRoutes(app, {
+            authEmailDelivery: {
+                isReady: async () => true,
+                deliver: async message => {
+                    if (message.kind === "native_email_verification") mailLinks.push(message.verifyUrl);
+                    if (message.kind === "plain_password_reset") mailLinks.push(message.resetUrl);
+                    return { status: "sent" };
+                },
+            },
+            isEmailDeliveryReady: () => true,
+            resolveApplicationLinkTarget: async () => ({
+                applicationOrigin: "https://app.example.test", homeTarget: "opaque-home-target", serverId: "home",
+            }),
+        });
+        await app.ready();
+        await installProductionPasswordKdfWorkerBoundary();
+        const origin = "https://home.example.test";
+        const request: ServerFetch = async (path, init) => {
+            const headers = new Headers(init?.headers);
+            const body = typeof init?.body === "string" ? init.body : undefined;
+            if (body !== undefined) sentBodies.push(body);
+            const response = await app.inject({
+                method: init?.method === "POST" ? "POST" : "GET",
+                url: new URL(path, origin).pathname,
+                headers: Object.fromEntries(headers),
+                ...(body !== undefined ? { payload: body } : {}),
+            });
+            return new Response(response.body, {
+                status: response.statusCode, headers: { "content-type": "application/json" },
+            });
+        };
+        const target = {
+            endpointUrl: origin, canonicalServerUrl: origin, addressAnchorUrl: origin, serverId: "home",
+            serverIdentityId: "srv_security_home",
+            homeCarrier: {
+                endpointId: "test-home", readObservedPath: () => "relay" as const, request,
+                createWebSocket: () => { throw new Error("unexpected WebSocket"); },
+            },
+        };
+        const withToken = (token: string): ServerFetch => (path, init) => {
+            const headers = new Headers(init?.headers);
+            headers.set("Authorization", `Bearer ${token}`);
+            return request(path, { ...init, headers });
+        };
+        const lastMailToken = () => {
+            const link = mailLinks.at(-1);
+            if (!link) throw new Error("authentication mail missing");
+            return new URL(link).pathname.split("/").at(-1)!;
+        };
+        const assertSignIn = async (password: string, accountId: string) => {
+            const result = await loginEmailPassword({ target, email, password });
+            expect(await auth.verifyToken(result.token)).toMatchObject({ userId: accountId });
+            const { kdf } = await preloginEmailPassword(request, email);
+            const authKey = await deriveNativeEmailPasswordAuthenticationKey({ password, kdf });
+            if (mode === "plain") {
+                const cli = await authenticatePlainPassword(request, { v: 1, email, authKey });
+                expect(await auth.verifyToken(cli.token)).toMatchObject({ userId: accountId });
+            } else {
+                const unlocked = await unlockEmailPassword(request, { v: 1, email, authKey });
+                expect(unlocked.expectedAccountId).toBe(accountId);
+            }
+            return result.token;
+        };
+        try {
+            await requestNativeEmailVerification(request, { email });
+            const provisioned = await provisionEmailPasswordAccount({
+                target, email, password: original, accountMode: mode,
+                admission: { kind: "native_email_verification", token: lastMailToken() },
+            });
+            if (mode === "plain") {
+                const token = await assertSignIn(original, provisioned.accountId);
+                const authenticated = withToken(token);
+                const security = await fetchAccountSecurity(authenticated);
+                if (!security.password.kdf || !security.password.revision) throw new Error("password projection missing");
+                const currentAuthKey = await derivePasswordAuthenticationKey(original, security.password.kdf);
+                const proof = await requestAccountEncryptionFirstKeyPasswordProof({
+                    request, token, authKey: currentAuthKey,
+                    requestDigest: `aemrb1_${encodePasswordCredentialFieldV1(new Uint8Array(32).fill(3))}`,
+                });
+                expect(proof.provider).toBe("email_password");
+                await submitAccountPasswordChange(authenticated, {
+                    v: 1, kind: "plain", expectedCredentialRevision: security.password.revision, currentAuthKey,
+                    newPasswordKey: await preparePasswordSignInKey(changed),
+                });
+                await assertSignIn(changed, provisioned.accountId);
+                await db.accountPasswordCredential.update({
+                    where: { accountId: provisioned.accountId },
+                    data: { credential: {
+                        v: 1, kind: "plain_password_hash",
+                        hash: await hashPasswordMaterial(new TextEncoder().encode(changed)),
+                    } },
+                });
+                await expect(loginEmailPassword({ target, email, password: changed })).rejects.toMatchObject({
+                    status: 401, code: "authentication_failed",
+                });
+                await requestNativePasswordReset(request, email);
+                expect(mailLinks).toHaveLength(2);
+                await submitNativePasswordReset(request, { token: lastMailToken(), password: reset });
+                await assertSignIn(reset, provisioned.accountId);
+            } else {
+                await assertSignIn(original, provisioned.accountId);
+            }
+            provisioned.recoverySecret?.fill(0);
+            expect(sentBodies.some(body => [original, changed, reset].some(password => body.includes(password)))).toBe(false);
+        } finally {
+            vi.unstubAllGlobals();
+            await app.close();
+        }
+    }, 60_000);
 
     it.each(["change", "recover"] as const)("accepts the real client %s proof, refuses substitution and replay, and preserves Account keys", async (action) => {
         // Both public keys contain URL-safe alphabet characters, so this test

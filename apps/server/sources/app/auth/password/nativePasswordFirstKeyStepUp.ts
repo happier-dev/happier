@@ -6,11 +6,11 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/ac
 import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { findNativePasswordAccount } from "./nativePasswordAuthentication";
 import { performDummyPasswordWork } from "./passwordMaterialVerifier";
-import { verifyPlainAccountPasswordCredentialV1 } from "./accountPasswordCredentialPreparation";
+import { verifyAccountPasswordAuthenticationKey } from "./accountPasswordCredentialPreparation";
 
 /** Verify outside locks, then mint the existing first-key pending proof against current Account facts. */
 export async function createNativePasswordFirstKeyStepUp(params: Readonly<{
-    accountId: string; password: string; requestDigest: AccountEncryptionMigrateExternalAuthBindingDigestV1;
+    accountId: string; authKey: Uint8Array; requestDigest: AccountEncryptionMigrateExternalAuthBindingDigestV1;
 }>) {
     const identity = await db.accountIdentity.findFirst({ where: { accountId: params.accountId, provider: "email" }, select: { providerUserId: true } });
     const candidate = identity ? await findNativePasswordAccount(identity.providerUserId) : null;
@@ -18,7 +18,7 @@ export async function createNativePasswordFirstKeyStepUp(params: Readonly<{
         await performDummyPasswordWork();
         return null;
     }
-    if (!await verifyPlainAccountPasswordCredentialV1(candidate.parsed.credential, params.password)) return null;
+    if (!await verifyAccountPasswordAuthenticationKey(candidate.parsed.credential, params.authKey)) return null;
     return await inTx(async tx => {
         // Credential and Home authentication-policy writers take conflicting
         // exclusive Account admission; reread the exact lifetime after waiting.

@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -96,7 +97,7 @@ describe('Task routes: restricted Team sign-in', () => {
     await db.accountIdentity.create({ data: { accountId: member.id, provider: 'email',
       providerUserId: `task-member-${member.id}@example.test`, profile: {} } });
     await db.accountPasswordCredential.create({ data: { accountId: member.id, credential: {
-      v: 1, kind: 'plain_password_hash', hash: await hashPasswordMaterial(new TextEncoder().encode('task test password factor')),
+      v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode('task test password factor')) },
     } } });
     const taskId = crypto.randomUUID();
     const row = await storeTask(owner.id, taskId, 'Team task');

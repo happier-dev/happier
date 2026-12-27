@@ -31,7 +31,7 @@ import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
-import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { migrateLegacyAiLaunchProfilesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -365,8 +365,8 @@ describe('Account Profile rows (SQLite)', () => {
         const evidence = [{ kind: 'home_method' as const, methodId: 'email_password' }];
         const [owner, member] = await Promise.all([1, 2].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
         await db.accountIdentity.create({ data: { accountId: member!.id, provider: 'email', providerUserId: `${member!.id}@example.test`, profile: {} } });
-        await db.accountPasswordCredential.create({ data: { accountId: member!.id, credential: { v: 1, kind: 'plain_password_hash',
-            hash: await hashPasswordMaterial(new TextEncoder().encode(`profile rows fixture ${member!.id}`)) } } });
+        await db.accountPasswordCredential.create({ data: { accountId: member!.id, credential: { v: 1, kind: 'password_verifier',
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode(`profile rows fixture ${member!.id}`)) } } } });
         const team = await db.team.create({ data: { name: 'Restricted preset team', authenticationPolicy: { v: 1, mode: 'restricted', accepted: evidence } } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: member!.id, role: 'member' } });
         const id = 'restricted-preset', artifactId = randomUUID(), resourceId = randomUUID(), ref = formatSharedSavedSecretRefV1(resourceId);

@@ -29,7 +29,7 @@ import {
     computeAccountEncryptionMigrateKeyFingerprintV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import {
-    encodePasswordCredentialFieldV1} from '@happier-dev/protocol/auth/accountPasswordCredential';
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1, encodePasswordCredentialFieldV1} from '@happier-dev/protocol/auth/accountPasswordCredential';
 import {
     sealSessionOwnerMetadataEnvelopeV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -959,7 +959,7 @@ async function mountCurrentEncryptionHome(params: Readonly<{
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } });
             if (path === '/v1/account/security') return Response.json({ v: 1, encryptionMode: mode,
                 nativeEmail: params.password ? 'person@example.test' : null,
-                password: params.password ? { status: 'enrolled', revision: 5 } : { status: 'not_enrolled', revision: null } });
+                password: params.password ? { status: 'enrolled', revision: 5, ...(mode === 'plain' ? { kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'A'.repeat(22) } } : {}) } : { status: 'not_enrolled', revision: null } });
             if (path === '/v1/auth/entry' && method === 'POST') return Response.json({ v: 1, state: 'ready', scope: { kind: 'home' },
                 actions: [{ kind: 'authenticate', methodId: params.provider, action: 'login', mode: 'keyless', origin: 'home',
                     presentation: { displayName: params.provider } }], autoRedirect: null });
@@ -1191,7 +1191,7 @@ describe('Account encryption current Home authority', () => {
             expect(migration.keyProof).not.toHaveProperty('challenge');
             const { externalAuthProof: _proof, ...boundRequest } = migration;
             expect(home.requests.filter(row => row.path === '/v1/auth/email/step-up').map(row => row.body)).toEqual([{
-                v: 1, password: 'current plain password', purpose: 'account_encryption_first_key',
+                v: 1, authKey: expect.any(String), purpose: 'account_encryption_first_key',
                 requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({ request: boundRequest, accountId: 'account-a', sourceMode: 'plain' }),
             }]);
             expect(home.mode).toBe('e2ee');

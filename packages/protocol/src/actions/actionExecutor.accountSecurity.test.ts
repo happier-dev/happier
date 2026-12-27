@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../auth/accountPasswordCredential.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -204,8 +205,8 @@ describe('createActionExecutor (Account Security)', () => {
       v: 1 as const,
       kind: 'plain' as const,
       expectedCredentialRevision: 7,
-      currentPassword: 'current highly secret password',
-      newPassword: 'replacement highly secret password',
+      currentAuthKey: Buffer.alloc(32, 1).toString('base64url'),
+      newPasswordKey: { authKey: Buffer.alloc(32, 2).toString('base64url'), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString('base64url') } },
     };
     const context = {
       surface: 'cli' as const,
@@ -222,7 +223,8 @@ describe('createActionExecutor (Account Security)', () => {
       actionId: 'account.password.change',
       input: { v: 1, kind: 'plain', expectedCredentialRevision: 7 },
     }));
-    expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain('highly secret');
+    expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain(input.currentAuthKey);
+    expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain(input.newPasswordKey.authKey);
 
     // Defaults are per surface, never caller detection: a CLI call follows the CLI surface default.
     await executor.execute('account.password.change', input, { ...context, authority: 'account_automation' });
@@ -257,8 +259,8 @@ describe('createActionExecutor (Account Security)', () => {
       v: 1 as const,
       kind: 'plain' as const,
       expectedCredentialRevision: 7,
-      currentPassword: 'current highly secret password',
-      newPassword: 'replacement highly secret password',
+      currentAuthKey: Buffer.alloc(32, 1).toString('base64url'),
+      newPasswordKey: { authKey: Buffer.alloc(32, 2).toString('base64url'), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString('base64url') } },
     };
 
     await expect(executor.execute('account.password.change', input, {
@@ -277,7 +279,8 @@ describe('createActionExecutor (Account Security)', () => {
     const created = persisted.at(0);
     expect(created?.approval).toEqual({ flow: 'blocking', result: 'required' });
     expect(created?.actionArgs).toEqual({ v: 1, kind: 'plain', expectedCredentialRevision: 7 });
-    expect(JSON.stringify(persisted)).not.toContain('highly secret');
+    expect(JSON.stringify(persisted)).not.toContain(input.currentAuthKey);
+    expect(JSON.stringify(persisted)).not.toContain(input.newPasswordKey.authKey);
   });
 
   it('refuses a durable approval request for a live-only credential input', async () => {
@@ -293,8 +296,8 @@ describe('createActionExecutor (Account Security)', () => {
         v: 1,
         kind: 'plain',
         expectedCredentialRevision: 7,
-        currentPassword: 'current highly secret password',
-        newPassword: 'replacement highly secret password',
+        currentAuthKey: Buffer.alloc(32, 1).toString('base64url'),
+        newPasswordKey: { authKey: Buffer.alloc(32, 2).toString('base64url'), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString('base64url') } },
       },
       summary: 'Change password',
       createdBy: { surface: 'system' },
@@ -390,8 +393,8 @@ describe('createActionExecutor (Account Security)', () => {
         v: 1,
         kind: 'plain',
         expectedCredentialRevision: 7,
-        currentPassword: 'current highly secret password',
-        newPassword: 'replacement highly secret password',
+        currentAuthKey: Buffer.alloc(32, 1).toString('base64url'),
+        newPasswordKey: { authKey: Buffer.alloc(32, 2).toString('base64url'), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString('base64url') } },
       },
       summary: 'Change password',
       executionOriginV1: {

@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -88,7 +90,7 @@ function answerAsHome(claimed: string) {
             case '/health': case '/v1/auth/ping': return Response.json({ ok: true });
             case '/v2/auth/account/request': return Response.json({ state: 'requested' });
             case '/v1/auth/challenge': return Response.json(createKeyChallengeIssueFixture(claimed, IDENTITY));
-            case '/v1/auth/email/prelogin': return Response.json({ v: 1, kind: 'plain_password' });
+            case '/v1/auth/email/prelogin': return Response.json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
             case '/v1/auth/entry': return Response.json({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: null,
                 actions: [{ ...authenticate, action: 'login', passwordReset: 'email' }, { ...authenticate, action: 'provision' }] });
             case '/v1/auth/email/provision': return Response.json({ token: createAccountTokenForTests('service-account'), accountId: 'service-account', teamId: null });
@@ -196,6 +198,7 @@ const WAYS: Readonly<Record<string, Way>> = {
 };
 
 beforeEach(() => {
+    installPasswordKdfWorkerBoundary();
     restoreStorage = installLocalStorageMock().restore;
     resetServerFeaturesClientForTests();
     asked = [];

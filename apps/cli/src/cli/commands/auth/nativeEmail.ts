@@ -19,7 +19,7 @@ import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-d
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
-import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { acceptPasswordTextV1, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1, PASSWORD_MIN_SCALARS_V1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
 
@@ -37,7 +37,9 @@ import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_M
 import { CliReloginRequiredError, clearDeliberateHomeSignOut, readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
+  deriveNativeEmailPasswordAuthenticationKey,
   deriveNativeEmailPasswordKeys,
+  prepareNativeEmailPasswordSignInKey,
   openNativeEmailPasswordEnvelope,
   openRotatedNativeEmailPasswordEnvelope,
   passwordEnvelopeKdfsEqual,
@@ -88,6 +90,19 @@ class NativeEmailCommandError extends Error {
     };
     super(message ?? messages[code] ?? code);
   }
+}
+
+function assertNewPasswordAccepted(password: string): void {
+  const accepted = acceptPasswordTextV1(password);
+  if (accepted.accepted) {
+    accepted.utf8.fill(0);
+    return;
+  }
+  throw new NativeEmailCommandError('invalid_arguments', accepted.reason === 'too_few_scalars'
+    ? `Choose a password with at least ${PASSWORD_MIN_SCALARS_V1} characters.`
+    : accepted.reason === 'too_many_bytes'
+      ? 'This password is too long. Choose a shorter one.'
+      : 'This password contains characters that can\u2019t be used. Choose another one.');
 }
 
 function throwNativeResponseFailure(data: unknown, fallback = 'authentication_failed', status?: number): never {
@@ -701,9 +716,10 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         secret?.fill(0);
       }
     }
-    if (routing.kind !== 'plain_password') throw new NativeEmailCommandError('unsupported');
     await admitPlainPasswordSignIn(captured.serverId);
-    const loginRequest = NativeEmailPasswordLoginRequestV1Schema.parse({ v: 1, email: emailFlag, password });
+    const authKey = await deriveNativeEmailPasswordAuthenticationKey({ password, kdf: routing.kdf, ...(signal ? { signal } : {}) });
+    assertStillCaptured(captured);
+    const loginRequest = NativeEmailPasswordLoginRequestV1Schema.parse({ v: 1, email: emailFlag, authKey });
     const login = await postNative({
       path: NATIVE_AUTH_EMAIL_LOGIN_PATH_V1,
       body: loginRequest,
@@ -749,11 +765,8 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
 }
 
 /**
- * The Home's prelogin answer chooses the flow, so a Home claiming `plain_password`
- * is a Home-reported plain mode. Prelogin names no Account, so this computer
- * cannot tell whether its stored keys belong to the Account signing in; while
- * this Home's stored credential pins active keys, it refuses before the raw
- * password leaves the process. A computer without active keys is unaffected.
+ * Prelogin names no Account. Active keys for this Home pin the local custody
+ * and must be reconciled before the Home can issue a token-only sign-in.
  */
 async function admitPlainPasswordSignIn(serverId: string): Promise<void> {
   const stored = await readStoredCredentialCustodyForServerId(serverId);
@@ -764,7 +777,7 @@ async function admitPlainPasswordSignIn(serverId: string): Promise<void> {
     if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
     throw new NativeEmailCommandError(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
       'The Home asks for an unencrypted password sign-in, but this computer holds active encryption keys for an Account on this Home. '
-      + 'Your password was not sent. If you switched this Account to unencrypted on another device, run `happier auth keep-encryption-keys` first; '
+      + 'If you switched this Account to unencrypted on another device, run `happier auth keep-encryption-keys` first; '
       + 'to sign in to a different Account, run `happier auth logout` first.');
   }
 }
@@ -842,6 +855,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       throw new NativeEmailCommandError('terms_acceptance_required');
     }
     const password = await readSecretFlagOrPrompt(args, '--password', 'Choose a password: ', wantsJson(args));
+    assertNewPasswordAccepted(password);
     // Strict must-create provision: the shared Account-insert owner never
     // reuses a pre-existing Account, public key, or identity. Email-bound
     // admission proves only the exact invited mailbox; transferable admission
@@ -857,11 +871,12 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (!captured.invitationToken && !verificationToken) throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
     let provisionRequest: ReturnType<typeof NativeEmailPasswordProvisionRequestV1Schema.parse>;
     if (mode === 'plain') {
+      const passwordKey = await prepareNativeEmailPasswordSignInKey(password, signal);
       provisionRequest = NativeEmailPasswordProvisionRequestV1Schema.parse({
         v: 1,
         email: emailFlag,
         admission,
-        account: { mode: 'plain', password },
+        account: { mode: 'plain', ...passwordKey },
         ...(cloudTermsAcceptance ? { termsAcceptance: cloudTermsAcceptance } : {}),
       });
     } else {
@@ -917,6 +932,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
         signingKeyPair.secretKey.fill(0);
       }
     }
+    assertStillCaptured(captured);
     const provision = await postNative({
       path: NATIVE_AUTH_EMAIL_PROVISION_PATH_V1,
       body: provisionRequest,
@@ -1075,18 +1091,22 @@ async function handleResetSubmit(args: string[], signal?: AbortSignal): Promise<
     });
     const token = await readSecretFlagOrPrompt(args, '--token', 'Password reset token: ', wantsJson(args));
     const newPassword = await readSecretFlagOrPrompt(args, '--new-password', 'New password: ', wantsJson(args));
+    assertNewPasswordAccepted(newPassword);
     const serverApiUrl = resolveServerHttpBaseUrl();
     const serverId = configuration.activeServerId;
+    const passwordKey = await prepareNativeEmailPasswordSignInKey(newPassword, signal);
+    if (configuration.activeServerId !== serverId || resolveServerHttpBaseUrl() !== serverApiUrl) {
+      throw new NativeEmailCommandError('authentication_failed');
+    }
     const response = await postNative({
       path: NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1,
-      body: PlainPasswordResetSubmitRequestV1Schema.parse({ v: 1, token, password: newPassword }),
+      body: PlainPasswordResetSubmitRequestV1Schema.parse({ v: 1, token, ...passwordKey }),
       serverApiUrl,
       ...(signal ? { signal } : {}),
     });
     if (response.status === 404 || response.status === 501) throw new NativeEmailCommandError('unsupported');
     if (response.status < 200 || response.status >= 300) throwAccountSecurityResponseFailure(response.data);
     const data = PlainPasswordResetSubmitResponseV1Schema.parse(response.data);
-    void serverId;
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
     else await writeJsonStdout(data, { pretty: true });
   } catch (error) {

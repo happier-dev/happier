@@ -1,6 +1,31 @@
 import { vi } from 'vitest';
 import type { PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 
+let handleProductionWorkerMessage: ((event: MessageEvent) => Promise<void>) | undefined;
+
+/** Use the production derivation when another process consumes the resulting password credential. */
+export async function installProductionPasswordKdfWorkerBoundary(): Promise<void> {
+    let reply: ((event: MessageEvent) => void) | null = null;
+    vi.stubGlobal('postMessage', (data: unknown) => reply?.({ data: structuredClone(data) } as MessageEvent));
+    if (!handleProductionWorkerMessage) {
+        vi.stubGlobal('onmessage', null);
+        await import('../../../auth/password/passwordKdf.worker');
+        const workerPort = globalThis as unknown as { onmessage: (event: MessageEvent) => Promise<void> };
+        handleProductionWorkerMessage = workerPort.onmessage;
+    }
+
+    vi.stubGlobal('Worker', class {
+        onmessage: ((event: MessageEvent) => void) | null = null;
+
+        postMessage(data: unknown): void {
+            reply = this.onmessage;
+            void handleProductionWorkerMessage?.({ data: structuredClone(data) } as MessageEvent);
+        }
+
+        terminate(): void { reply = null; }
+    });
+}
+
 /** Worker IO stand-in; password validation, cancellation and envelope crypto remain real. */
 export function installPasswordKdfWorkerBoundary(): void {
     vi.stubGlobal('Worker', class {

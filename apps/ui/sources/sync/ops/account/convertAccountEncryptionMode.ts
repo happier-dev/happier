@@ -22,6 +22,7 @@ import { sync } from '@/sync/sync';
 import { storage } from '@/sync/domains/state/storage';
 import { getMachineDisplayName, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { HappyError } from '@/utils/errors/errors';
+import { derivePasswordAuthenticationKey } from '@/auth/password/preparePasswordCredential';
 import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -320,6 +321,13 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             : null;
         requireCurrentScope();
         if (accountSecurity.password.status === 'enrolled' && transitionPassword === null) return null;
+        let nativeAuthKey: string | undefined;
+        if (nextMode === 'e2ee' && transitionPassword !== null) {
+            const kdf = accountSecurity.password.status === 'enrolled' ? accountSecurity.password.kdf : undefined;
+            if (!kdf) throw new HappyError('Account password credential is unavailable', false, { code: 'credential_inconsistent' });
+            nativeAuthKey = await derivePasswordAuthenticationKey(transitionPassword, kdf, params.signal);
+            requireCurrentScope();
+        }
         const transitionCredentialRevision = accountSecurity.password.status === 'enrolled'
             ? accountSecurity.password.revision
             : null;
@@ -777,12 +785,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         // A retained-key Plain Account with a password proves the
         // current password for this exact request (L02-R22); the
         // keyless first-key journey below obtains the same proof.
-        if (transitionPassword !== null && nextMode === 'e2ee'
-            && !preparedE2eeKey!.requiresExternalAuthProof) {
+        if (nativeAuthKey !== undefined && !preparedE2eeKey!.requiresExternalAuthProof) {
             const externalAuthProof = await requestAccountEncryptionFirstKeyPasswordProof({
                 request: homeRequest,
                 token: credentials.token,
-                password: transitionPassword,
+                authKey: nativeAuthKey,
                 requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
                     request,
                     accountId,
@@ -840,8 +847,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                                 '/settings/account/security',
                             ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
                             target,
-                            ...(transitionPassword !== null
-                                ? { nativePassword: transitionPassword }
+                            ...(nativeAuthKey !== undefined
+                                ? { nativeAuthKey }
                                 : {}),
                         });
                     if (

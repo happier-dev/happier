@@ -4,6 +4,7 @@ import tweetnacl from 'tweetnacl';
 import { Server, type Socket } from 'socket.io';
 
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     DIRECT_ROUTE_GRANT_TTL_MS,
     ProviderConnectionIdSchema,
     type ProviderBrokerOpenRequestV1,
@@ -4400,8 +4401,8 @@ describe('Team credential Provider broker admission', () => {
         } });
         await db.accountPasswordCredential.create({ data: { accountId: fixture.custodian.id, credential: {
             v: 1,
-            kind: 'plain_password_hash',
-            hash: await hashPasswordMaterial(new TextEncoder().encode('custodian password factor')),
+            kind: 'password_verifier',
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode('custodian password factor')) },
         } } });
         // The requester's password-authenticated credential, and the evidence
         // the Home verified on it.

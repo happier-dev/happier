@@ -1,3 +1,5 @@
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -24,7 +26,7 @@ describe("native current-password first-key authority", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: "stepup@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) } } });
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } } } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -32,11 +34,11 @@ describe("native current-password first-key authority", () => {
         enableAuthentication(app); emailPasswordAuthMethodModule.registerRoutes(app); await app.ready();
         const requestDigest = `aemrb1_${"A".repeat(43)}`;
         const stepUp = (candidate = password) => app.inject({ method: "POST", url: "/v1/auth/email/step-up",
-            headers: { authorization: `Bearer ${token}` }, payload: { v: 1, password: candidate, purpose: "account_encryption_first_key", requestDigest } });
+            headers: { authorization: `Bearer ${token}` }, payload: { v: 1, authKey: passwordSignInFixture(candidate).authKey, purpose: "account_encryption_first_key", requestDigest } });
         try {
             const invalidBearer = await app.inject({ method: "POST", url: "/v1/auth/email/step-up",
                 headers: { authorization: "Bearer invalid-token" },
-                payload: { v: 1, password, purpose: "account_encryption_first_key", requestDigest } });
+                payload: { v: 1, authKey: passwordSignInFixture(password).authKey, purpose: "account_encryption_first_key", requestDigest } });
             expect(invalidBearer.statusCode).toBe(401);
             const wrongPassword = await stepUp("incorrect password");
             expect(wrongPassword.statusCode).toBe(403);
@@ -51,12 +53,12 @@ describe("native current-password first-key authority", () => {
             expect((await app.inject({ method: "POST", url: "/v1/auth/email/step-up", headers: {
                 authorization: `Bearer ${automationToken}`, [AUTHORITY_CEILING_HEADER_V1]: "account_automation",
             },
-                payload: { v: 1, password, purpose: "account_encryption_first_key", requestDigest } })).statusCode).toBe(200);
+                payload: { v: 1, authKey: passwordSignInFixture(password).authKey, purpose: "account_encryption_first_key", requestDigest } })).statusCode).toBe(200);
             const apiToken = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
                 label: plainPrivateLabel("Step-up scoped credential") });
             const scopedCredential = await app.inject({ method: "POST", url: "/v1/auth/email/step-up",
                 headers: { authorization: `Bearer ${apiToken.token}` },
-                payload: { v: 1, password, purpose: "account_encryption_first_key", requestDigest } });
+                payload: { v: 1, authKey: passwordSignInFixture(password).authKey, purpose: "account_encryption_first_key", requestDigest } });
             expect(scopedCredential.statusCode).toBe(403);
             expect(scopedCredential.json()).toEqual({ error: "present_user_required" });
             const persisted = await db.repeatKey.findUniqueOrThrow({ where: { key: externalAuthProof.pending } });

@@ -15,7 +15,7 @@ import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachab
 import { HappyError } from '@/utils/errors/errors';
 
 import type { EmailPasswordLoginTarget } from './loginEmailPassword';
-import { preparePasswordCredentialMaterialV1 } from './preparePasswordCredential';
+import { preparePasswordCredentialMaterialV1, preparePasswordSignInKey } from './preparePasswordCredential';
 
 export type EmailPasswordProvisionInput = Readonly<{
     target: EmailPasswordLoginTarget;
@@ -98,12 +98,13 @@ export async function provisionEmailPasswordAccount(
     };
 
     if (input.accountMode === 'plain') {
+        const passwordKey = await preparePasswordSignInKey(input.password, input.signal);
         const created = await postProvision(request, {
             v: 1,
             email: input.email,
             admission: input.admission,
             ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
-            account: { mode: 'plain', password: input.password },
+            account: { mode: 'plain', ...passwordKey },
             ...(input.credentialTarget ? { credentialTarget: input.credentialTarget } : {}),
         });
         return {

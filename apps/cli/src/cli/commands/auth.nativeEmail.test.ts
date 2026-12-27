@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { readFile } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
   decodeBase64,
   deriveAccountMachineKeyFromRecoverySecret,
@@ -447,9 +448,10 @@ describe('native email and recovery CLI commands', () => {
     reloadConfiguration();
     const app = fastify();
     const password = '  exact password with surrounding spaces  ';
-    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
     app.post('/v1/auth/email/login', async (request) => {
-      expect(request.body).toEqual({ v: 1, email: 'person@example.test', password });
+      expect(request.body).toEqual({ v: 1, email: 'person@example.test', authKey: expect.any(String) });
+      expect(JSON.stringify(request.body).includes(password)).toBe(false);
       return { token: terminalBearer };
     });
     const restore = installNativeAuthTransport(app);
@@ -471,11 +473,11 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
-  it('refuses a Home-chosen plain_password sign-in before the password leaves a computer holding active keys', async () => {
+  it('refuses a Home-chosen readable password sign-in before sending proof from a computer holding active keys', async () => {
     const app = fastify();
     const password = 'secret password that must stay local';
     let loginReached = false;
-    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
     app.post('/v1/auth/email/login', async () => {
       loginReached = true;
       return { token: terminalBearer };
@@ -500,14 +502,14 @@ describe('native email and recovery CLI commands', () => {
 
   it('accepts a reinstalled plain http Home when the person signs in there by email', async () => {
     const app = fastify();
-    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
     app.post('/v1/auth/email/login', async () => ({ token: terminalBearer }));
     const restore = installNativeAuthTransport(app);
     const saved = { serverId: configuration.activeServerId, serverUrl: 'http://account.test' };
     await saveHttpHomeIdentityId({ ...saved, homeServerIdentityId: 'srv_before_reinstall' });
     const output = captureConsoleJsonOutput<unknown>();
     try {
-      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'pw', '--json']);
+      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'valid test password', '--json']);
       expect(output.json()).toMatchObject({ ok: true, data: { accountId: 'account-1' } });
       expect(readSavedHttpHomeIdentityId(saved.serverId, saved.serverUrl)).toBe('srv_home');
     } finally {
@@ -517,9 +519,9 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
-  it('signs in with plain_password after the person kept this computer’s keys as history', async () => {
+  it('signs in with a readable password after the person kept this computer’s keys as history', async () => {
     const app = fastify();
-    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
     app.post('/v1/auth/email/login', async () => ({ token: terminalBearer }));
     const restore = installNativeAuthTransport(app);
     const secret = new Uint8Array(32).fill(5);
@@ -529,7 +531,7 @@ describe('native email and recovery CLI commands', () => {
     expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, previous, 'historical')).toBe(true);
     const output = captureConsoleJsonOutput<unknown>();
     try {
-      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'pw', '--json']);
+      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'valid test password', '--json']);
       expect(output.json()).toMatchObject({ ok: true, data: { accountId: 'account-1' } });
       expect(await readStoredCredentials()).toMatchObject({
         token: terminalBearer, encryption: { type: 'legacy', secret }, accountE2eeCustody: 'historical',
@@ -549,7 +551,7 @@ describe('native email and recovery CLI commands', () => {
     const renewedToken = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'signin-1', exp: Math.floor(Date.now() / 1000) + 86400,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
     })).toString('base64url')}.signature`;
-    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
     app.post('/v1/auth/email/login', async () => ({ token: initialToken }));
     const restore = installNativeAuthTransport(app);
     const featureFetch = globalThis.fetch;
@@ -564,7 +566,7 @@ describe('native email and recovery CLI commands', () => {
     }));
     const output = captureConsoleJsonOutput<unknown>();
     try {
-      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'pw', '--json']);
+      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'valid test password', '--json']);
       expect(output.json()).toMatchObject({ ok: true });
       expect(await readStoredCredentials()).toMatchObject({ token: renewedToken, refreshCredential: 'hpr1.signin-1.first' });
     } finally {
@@ -980,7 +982,8 @@ describe('native email and recovery CLI commands', () => {
     const password = '  replacement password bytes  ';
     const resetToken = 'R'.repeat(43);
     app.post('/v1/auth/password/reset/submit', async (request, reply) => {
-      expect(request.body).toEqual({ v: 1, token: resetToken, password });
+      expect(request.body).toMatchObject({ v: 1, token: resetToken, authKey: expect.any(String), kdf: PASSWORD_ENVELOPE_WRITER_PROFILE_V1 });
+      expect(JSON.stringify(request.body).includes(password)).toBe(false);
       return reply.code(400).send({ error: 'invalid_reset' });
     });
     const restore = installNativeAuthTransport(app);
@@ -995,6 +998,26 @@ describe('native email and recovery CLI commands', () => {
       expect(envelope).toMatchObject({ ok: false, kind: 'auth_password_reset_submit', error: { code: 'invalid_reset' } });
       expect(output.text()).not.toContain(password);
       expect(output.text()).not.toContain(resetToken);
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('names the reason when a new password is too short and sends nothing', async () => {
+    const app = fastify();
+    let requests = 0;
+    app.post('/v1/auth/password/reset/submit', async () => { requests += 1; return {}; });
+    const restore = installNativeAuthTransport(app);
+    const output = captureConsoleText();
+    try {
+      await handleAuthCommand(await expandAuthSecretsFromStdin(
+        ['email', 'reset-submit', '--json', '--secrets-json-stdin'],
+        Readable.from([JSON.stringify({ v: 1, secrets: { resetToken: 'R'.repeat(43), newPassword: 'too short' } })]),
+      ));
+      expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'invalid_arguments', message: expect.stringContaining('15') } });
+      expect(requests).toBe(0);
     } finally {
       output.restore();
       restore();

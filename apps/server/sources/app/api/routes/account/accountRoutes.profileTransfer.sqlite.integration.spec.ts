@@ -6,7 +6,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { buildProfilePhysicalKey, encodeAccountScopedKvJson, PROFILE_TRANSFER_ACCOUNT_KV_KEY, PROFILE_ACCOUNT_KV_PREFIX } from '@/app/kv/accountScopedKv';
 import * as privacyKit from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, formatSharedSavedSecretRefV1,
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, formatSharedSavedSecretRefV1,
     promotePersonalSavedSecretReference, buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import {
     type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol';
@@ -379,8 +379,8 @@ describe('Account Profile transfer (SQLite)', () => {
         // Genuine current Home credentials; only the verified network evidence is substituted by the incumbent testkit.
         for (const accountId of [owner.id, member.id]) {
             await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: `${accountId}@example.test`, profile: {} } });
-            await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'plain_password_hash',
-                hash: await hashPasswordMaterial(new TextEncoder().encode(`profile transfer fixture ${accountId}`)) } } });
+            await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'password_verifier',
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode(`profile transfer fixture ${accountId}`)) } } } });
         }
         const resourceId = crypto.randomUUID();
         expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId, displayName: 'Team token',

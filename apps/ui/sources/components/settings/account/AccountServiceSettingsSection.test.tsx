@@ -1,3 +1,6 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { derivePasswordAuthenticationKey } from '@/auth/password/preparePasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { JSDOM } from 'jsdom';
@@ -65,6 +68,7 @@ describe('Account Service settings continuation composition', () => {
     let restore: () => void;
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     beforeEach(async () => {
+        installPasswordKdfWorkerBoundary();
         restore = installLocalStorageMock().restore;
         fixture = createDirectoryHttpFixture();
         accountCredentialTokenDigest = await digestAccountDirectoryCredentialToken(fixture.directoryToken);
@@ -124,6 +128,7 @@ describe('Account Service settings continuation composition', () => {
         } finally {
             delete runtime.__HAPPIER_WEB_RUNTIME_CONFIG__;
             vi.unstubAllGlobals();
+            installPasswordKdfWorkerBoundary();
         }
     });
 
@@ -508,9 +513,9 @@ describe('Account Service settings continuation composition', () => {
             if (path.startsWith('/v1/auth/email/') || path.startsWith('/v1/auth/password/')) {
                 const body = init?.body ? JSON.parse(String(init.body)) : null;
                 passwordRequests.push({ path, body });
-                if (path === '/v1/auth/email/prelogin') return json({ v: 1, kind: 'plain_password' });
+                if (path === '/v1/auth/email/prelogin') return json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
                 if (path === '/v1/auth/email/login') {
-                    return body?.password === 'correct password with spaces'
+                    return body?.authKey === await derivePasswordAuthenticationKey('correct password with spaces', { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" })
                         ? json({ token: fixture.directoryToken })
                         : json({ error: 'authentication_failed' }, 401);
                 }

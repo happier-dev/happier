@@ -1,3 +1,4 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 import React from 'react';
@@ -8,6 +9,7 @@ import { admitAccountWritePolicy,
     openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     encodePasswordCredentialFieldV1,
     type PlainAccountPasswordCredentialV1} from '@happier-dev/protocol/auth/accountPasswordCredential';
 import {
@@ -68,7 +70,10 @@ const initialState = getStorage().getState();
 const tokenWithPayload = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`;
 const enrolledSecuritySummary = {
     v: 1, encryptionMode: 'plain', nativeEmail: 'person@example.test',
-    password: { status: 'enrolled', revision: 4 },
+    password: {
+        status: 'enrolled', revision: 4,
+        kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'AAAAAAAAAAAAAAAAAAAAAA' },
+    },
 } satisfies AccountSecurityGetResponseV1;
 
 describe('default Account Security Action transport', () => {
@@ -87,6 +92,7 @@ describe('default Account Security Action transport', () => {
     const requests: Array<{ path: string; method: string; body: unknown }> = [];
 
     beforeEach(async () => {
+        installPasswordKdfWorkerBoundary();
         webLocks = installWebLockManagerMock();
         const vault = createDesktopSecureStorageBoundary();
         const credentialKeys = new Set<string>();
@@ -457,14 +463,14 @@ describe('default Account Security Action transport', () => {
         const execute = createDefaultActionExecutor().execute;
         const targetCredential = {
             v: 1,
-            kind: 'plain_password_hash',
-            hash: {
+            kind: 'password_verifier',
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
                 v: 1,
                 algorithm: 'scrypt',
                 parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
                 salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)),
                 digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-            },
+            } },
         } as const satisfies PlainAccountPasswordCredentialV1;
         const reauthentication = {
             provider: 'github',
@@ -483,10 +489,10 @@ describe('default Account Security Action transport', () => {
         }, { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true })).resolves.toMatchObject({ ok: true });
         await expect(execute('account.password.change', {
             v: 1, kind: 'plain', expectedCredentialRevision: 4,
-            currentPassword: 'a sufficiently long password', newPassword: 'a different sufficiently long password',
+            currentAuthKey: 'A'.repeat(43), newPasswordKey: { kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authKey: 'A'.repeat(43) },
         }, { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true })).resolves.toMatchObject({ ok: true });
         await expect(execute('account.password.remove', {
-            v: 1, kind: 'plain', expectedCredentialRevision: 4, currentPassword: 'a sufficiently long password',
+            v: 1, kind: 'plain', expectedCredentialRevision: 4, currentAuthKey: 'A'.repeat(43),
         }, { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true })).resolves.toMatchObject({ ok: true });
         await expect(execute('account.email.change.request', { v: 1, email: 'next@example.test' }, {
             serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true,
@@ -507,7 +513,7 @@ describe('default Account Security Action transport', () => {
         expect(enrollRequest?.body).not.toHaveProperty('password');
         expect(enrollRequest?.body).not.toHaveProperty('requestDigest');
         await expect(execute('account.password.remove', {
-            v: 1, kind: 'plain', expectedCredentialRevision: 4, currentPassword: 'a sufficiently long password',
+            v: 1, kind: 'plain', expectedCredentialRevision: 4, currentAuthKey: 'A'.repeat(43),
         }, { serverId, surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } })).resolves.toMatchObject({
             ok: false,
         });
@@ -534,6 +540,7 @@ describe('default Account Security Action transport', () => {
         const client = createAccountSecurityActionClient({ resolveServerId: () => serverId });
         const changePassword = () => client.changePlainPassword({
             expectedCredentialRevision: 4,
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" },
             currentPassword: 'current password',
             newPassword: 'replacement password',
         });
@@ -577,7 +584,7 @@ describe('default Account Security Action transport', () => {
             resolveServerId: () => serverId,
         });
         await expect(client.changePlainPassword({
-            expectedCredentialRevision: 4, currentPassword: 'current password', newPassword: 'replacement password',
+            expectedCredentialRevision: 4, kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, currentPassword: 'current password', newPassword: 'replacement password',
         }, controller.signal)).rejects.toMatchObject({ code: 'outcome_unknown' });
         expect(writesIssued).toBe(1);
     }, 180_000);
@@ -607,7 +614,7 @@ describe('default Account Security Action transport', () => {
             resolveServerId: () => serverId,
         });
         const error = await client.changePlainPassword({
-            expectedCredentialRevision: 4, currentPassword: 'current password', newPassword: 'replacement password',
+            expectedCredentialRevision: 4, kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, currentPassword: 'current password', newPassword: 'replacement password',
         }).then(() => null, (failure: unknown) => failure);
         expect(error).toMatchObject({ code });
         expect(describeEmailPasswordFailure(error)).toMatchObject({ field: 'form', messageKey });

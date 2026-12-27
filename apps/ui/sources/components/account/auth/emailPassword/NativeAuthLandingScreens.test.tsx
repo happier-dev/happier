@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import * as React from 'react';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { act } from 'react-test-renderer';
@@ -153,6 +155,7 @@ function expectSecurity(verificationToken?: string) {
     expect(router.replace).toHaveBeenCalledWith({ pathname: '/settings/account/security', params: { serverId: savedHomeProfileId, ...(verificationToken ? { verificationToken } : {}) } });
 }
 beforeEach(async () => {
+    installPasswordKdfWorkerBoundary();
     restorePortal = installReactDomPortalBoundaryForTests().restore;
     browser.activate();
     local = installLocalStorageMock();
@@ -173,7 +176,7 @@ beforeEach(async () => {
     homes.answer(savedHomeProfileId, RESET_PREVIEW, { body: NativePasswordResetPreviewResponseV1Schema.parse({ v: 1, valid: true }) });
     homes.answer(savedHomeProfileId, RESET_SUBMIT, { body: PlainPasswordResetSubmitResponseV1Schema.parse({ v: 1, status: 'password_reset' }) });
     homes.answer(savedHomeProfileId, EMAIL_CHANGE, { body: AccountPasswordMutationResponseV1Schema.parse({ v: 1, status: 'updated' }) });
-    homes.answer(savedHomeProfileId, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' }) });
+    homes.answer(savedHomeProfileId, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }) });
     homes.answer(savedHomeProfileId, LOGIN, { body: NativeEmailPasswordLoginResponseV1Schema.parse({ token }) });
     router.replace.mockClear();
 });
@@ -351,7 +354,7 @@ it('shows a specific update-required landing when the exact Home lacks the publi
 });
 it('signs in to the exact carried Home after a successful reset instead of falling back to the focused Home', async () => {
     await mountReset(); await openResetLogin(); await submitLogin();
-    expect(PlainPasswordResetSubmitRequestV1Schema.parse(homes.requestsFor(RESET_SUBMIT)[0]?.input)).toEqual({ v: 1, token: RESET, password: PASSWORD });
+    expect(PlainPasswordResetSubmitRequestV1Schema.parse(homes.requestsFor(RESET_SUBMIT)[0]?.input)).toEqual({ v: 1, token: RESET, authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) });
     expect(homes.requestsFor(LOGIN)[0]?.serverId).toBe(savedHomeProfileId);
     expect(await TokenStorage.getCredentialsForServerUrl(SAVED_HOME_URL, { serverId: savedHomeProfileId })).toEqual({ token });
 });

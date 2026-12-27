@@ -16,7 +16,7 @@ import {
     AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountSecurityServerErrorV1Schema,
     PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountSecurity';
-import { PlainAccountPasswordCredentialV1Schema, E2eeAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, PlainAccountPasswordCredentialV1Schema, E2eeAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1, PasswordMutationChallengeV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { nativePasswordTranslations } from '@/text/translations/nativePasswordTranslations';
 
@@ -70,7 +70,7 @@ const password = 'correct horse battery staple';
 function projection(mode: 'plain' | 'e2ee' = 'plain', enrolled = true, nativeEmail: string | null = enrolled ? 'person@example.test' : null) {
     return AccountSecurityGetResponseV1Schema.parse({
         v: 1, encryptionMode: mode, nativeEmail,
-        password: enrolled ? { status: 'enrolled', revision: 4 } : { status: 'not_enrolled', revision: null },
+        password: enrolled ? { status: 'enrolled', revision: 4, ...(mode === 'plain' ? { kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } } : {}) } : { status: 'not_enrolled', revision: null },
     });
 }
 
@@ -170,10 +170,10 @@ async function fillPasswords(current = true, email = false) {
 }
 
 function answerPlainPreparation() {
-    const targetCredential = PlainAccountPasswordCredentialV1Schema.parse({ v: 1, kind: 'plain_password_hash', hash: {
+    const targetCredential = PlainAccountPasswordCredentialV1Schema.parse({ v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
         v: 1, algorithm: 'scrypt', parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
         salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)), digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-    } });
+    } } });
     homes.answer(homeId, 'POST /v1/auth/entry', { body: AuthEntryProjectionV1Schema.parse({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions: [{ kind: 'authenticate', methodId: 'github',
             action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'GitHub' } }],
@@ -507,7 +507,7 @@ it('confirms a completed Plain password change and clears its confirmation when 
     await vi.waitFor(() => expect(screen?.getTextContent()).toContain(copy.passwordChanged));
     expect(screen?.findByTestId('settings-account-change-password-form')).toBeNull();
     expect(AccountPasswordChangeRequestV1Schema.parse(homes.requestsFor(ACCOUNT_PASSWORD_CHANGE_PATH_V1)[0]?.input))
-        .toMatchObject({ kind: 'plain', expectedCredentialRevision: 4, currentPassword: 'previous horse battery staple', newPassword: password });
+        .toMatchObject({ kind: 'plain', expectedCredentialRevision: 4, currentAuthKey: expect.any(String), newPasswordKey: { authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) } });
     await screen!.pressByTestIdAsync('settings-account-password');
     expect(screen?.findByTestId('settings-account-password-outcome')).toBeNull();
 });

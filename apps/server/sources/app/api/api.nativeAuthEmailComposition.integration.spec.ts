@@ -1,12 +1,13 @@
+import { passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     NATIVE_AUTH_EMAIL_VERIFY_PREVIEW_PATH_V1,
     NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
     NATIVE_AUTH_PASSWORD_RESET_PREVIEW_PATH_V1,
     NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1,
-    acceptPasswordTextV1,
 } from "@happier-dev/protocol";
 
 import type { AuthEmailDelivery, AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
@@ -104,8 +105,6 @@ describe("native auth email production composition", () => {
     });
 
     it("delivers a Plain reset operation while unknown recipients remain neutral", async () => {
-        const accepted = acceptPasswordTextV1("original password with spaces");
-        if (!accepted.accepted) throw new Error("invalid fixture password");
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         await db.accountIdentity.create({ data: {
             accountId: account.id,
@@ -117,7 +116,7 @@ describe("native auth email production composition", () => {
         } });
         await db.accountPasswordCredential.create({ data: {
             accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes("original password with spaces")) } },
         } });
         const server = app();
         try {

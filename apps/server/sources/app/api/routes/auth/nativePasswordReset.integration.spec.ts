@@ -1,7 +1,8 @@
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { acceptPasswordTextV1, parseAccountPasswordCredentialV1, createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from "@happier-dev/protocol";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, parseAccountPasswordCredentialV1, createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from "@happier-dev/protocol";
 import { createHash } from "node:crypto";
 import { createMtlsClaimCode } from "@/app/auth/providers/mtls/mtlsClaimCode";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
@@ -20,11 +21,6 @@ describe("native Plain password reset", () => {
     let harness: LightSqliteHarness;
     const original = "original password with spaces";
     const replacement = "replacement password with spaces";
-    const bytes = (password: string) => {
-        const accepted = acceptPasswordTextV1(password);
-        if (!accepted.accepted) throw new Error("invalid fixture password");
-        return accepted.utf8;
-    };
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-password-reset-", initAuth: true,
             env: { HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "true", AUTH_REQUIRED_LOGIN_PROVIDERS: "" } });
@@ -49,12 +45,12 @@ describe("native Plain password reset", () => {
             const issued = await prepared.issue();
             const token = await auth.createToken(prepared.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user", authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
             const post = (url: string, payload: Record<string, unknown>) => prepared.app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
-            const changed = await post("/v1/account/password/change", { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: original, newPassword: changedPassword });
+            const changed = await post("/v1/account/password/change", { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(original).authKey, newPasswordKey: passwordSignInFixture(changedPassword) });
             expect(changed.statusCode, changed.body).toBe(200);
             expect((await prepared.submit(issued.rawBearer)).statusCode).toBe(400);
-            const removed = await post("/v1/account/password/remove", { v: 1, kind: "plain", expectedCredentialRevision: 2, currentPassword: changedPassword });
+            const removed = await post("/v1/account/password/remove", { v: 1, kind: "plain", expectedCredentialRevision: 2, currentAuthKey: passwordSignInFixture(changedPassword).authKey });
             expect(removed.statusCode, removed.body).toBe(200);
-            const target = await post("/v1/auth/password/mutation/challenge", { v: 1, action: "connect", expectedCredentialRevision: null, normalizedNativeEmail: email, newPlainPassword: reenrolledPassword });
+            const target = await post("/v1/auth/password/mutation/challenge", { v: 1, action: "connect", expectedCredentialRevision: null, normalizedNativeEmail: email, newPasswordKey: passwordSignInFixture(reenrolledPassword) });
             expect(target.statusCode, target.body).toBe(200);
             const targetCredential = target.json().targetCredential;
             const requestDigest = createPasswordCredentialMutationDigestV1({ v: 1, action: "connect", accountId: prepared.account.id, expectedCredentialRevision: null, normalizedNativeEmail: email, newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential) });
@@ -71,8 +67,8 @@ describe("native Plain password reset", () => {
             const current = await db.accountPasswordCredential.findUniqueOrThrow({ where: { accountId: prepared.account.id } });
             const parsed = parseAccountPasswordCredentialV1("plain", current.credential);
             if (!parsed.ok || parsed.mode !== "plain") throw new Error("invalid fixture credential");
-            expect(await verifyPasswordMaterial(parsed.credential.hash, bytes(reenrolledPassword))).toBe(true);
-            expect(await verifyPasswordMaterial(parsed.credential.hash, bytes(replacement))).toBe(false);
+            expect(await verifyPasswordMaterial(parsed.credential.authVerifier.hash, passwordSignInFixtureBytes(reenrolledPassword))).toBe(true);
+            expect(await verifyPasswordMaterial(parsed.credential.authVerifier.hash, passwordSignInFixtureBytes(replacement))).toBe(false);
         } finally {
             vi.unstubAllEnvs();
             await prepared.app.close();
@@ -124,7 +120,7 @@ describe("native Plain password reset", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const identity = await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: email, profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(bytes(original)) } } });
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(original)) } } } });
         const issue = () => inTx((tx) => issueNativeAuthOneTimeOperationInTx(tx, {
             v: 1, purpose: "reset_plain_password", accountId: account.id, credentialRevision: 1, nativeIdentityId: identity.id, expectedNativeIdentity: email,
         }));
@@ -136,9 +132,27 @@ describe("native Plain password reset", () => {
         emailPasswordAuthMethodModule.registerRoutes(app, routeContext);
         await app.ready();
         const submit = (token: string) => app.inject({ method: "POST", url: "/v1/auth/password/reset/submit",
-            payload: { v: 1, token, password: replacement } });
+            payload: { v: 1, token, ...passwordSignInFixture(replacement) } });
         return { account, issue, app, submit, disconnectAccountSockets };
     }
+
+    it("allows a verified mailbox to replace an unreadable Plain credential and consumes the reset once", async () => {
+        const prepared = await fixture("unreadable-password-reset@example.test");
+        try {
+            const issued = await prepared.issue();
+            await db.accountPasswordCredential.update({
+                where: { accountId: prepared.account.id },
+                data: { credential: { v: 1, kind: "unreadable" } },
+            });
+            const first = await prepared.submit(issued.rawBearer);
+            expect(first.statusCode, first.body).toBe(200);
+            const replay = await prepared.submit(issued.rawBearer);
+            expect(replay.statusCode).toBe(400);
+            expect(replay.json()).toEqual({ error: "invalid_reset" });
+        } finally {
+            await prepared.app.close();
+        }
+    });
 
     it("keeps reset requests neutral and creates no operation or mail when password login is disabled", async () => {
         const deliver = vi.fn(async () => ({ status: "sent" as const }));
@@ -228,7 +242,7 @@ describe("native Plain password reset", () => {
             expect(credential.revision).toBe(2);
             const stored = parseAccountPasswordCredentialV1("plain", credential.credential);
             if (!stored.ok || stored.mode !== "plain") throw new Error("invalid stored credential");
-            expect(await verifyPasswordMaterial(stored.credential.hash, bytes(replacement))).toBe(true);
+            expect(await verifyPasswordMaterial(stored.credential.authVerifier.hash, passwordSignInFixtureBytes(replacement))).toBe(true);
             expect(await auth.verifyToken(session)).toBeNull();
             expect(await auth.verifyPat(pat.token)).toMatchObject({ ok: true });
             expect(await db.accountChange.count({

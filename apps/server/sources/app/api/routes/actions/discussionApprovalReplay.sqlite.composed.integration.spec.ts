@@ -22,7 +22,7 @@ import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/a
 import { DiscussionAttachmentUploadRequestV1Schema, readDiscussionAttachmentAgentPublicationV1, signDiscussionAttachmentAgentUploadV1,
     verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import { accountSettingsParse, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, accountSettingsParse, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createResourceDataKey } from '../../../../../../cli/src/api/encryption/resourceDataKey';
@@ -133,9 +133,9 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             select: { accountScopedWriteV2At: true } })).accountScopedWriteV2At?.getTime() ?? null;
         const ownerBinding = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id)?.recipient;
         await db.accountIdentity.create({ data: { accountId: account.id, provider: 'email', providerUserId: `${account.id}@review.test`, profile: {} } });
-        await db.accountPasswordCredential.create({ data: { accountId: account.id, credential: { v: 1, kind: 'plain_password_hash', hash: {
+        await db.accountPasswordCredential.create({ data: { accountId: account.id, credential: { v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
             v: 1, algorithm: 'scrypt', parameters: { n: 16_384, r: 8, p: 5, keyLength: 32 },
-            salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)), digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)) } } } });
+            salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)), digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)) } } } } });
         const installation = await readOrCreateInstallationIdentity();
         const machineKey = e2eeMcp ? createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: contentKeys.secretKey },
             dataKeyPublicKey: contentKeys.publicKey, randomBytes: tweetnacl.randomBytes }) : null;

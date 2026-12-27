@@ -1,8 +1,10 @@
+import { deriveNativeEmailPasswordAuthenticationKey, prepareNativeEmailPasswordSignInKey } from '../../../../apps/cli/src/auth/nativeEmailPasswordCrypto';
+import { NativeEmailPasswordPreloginResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Agent as UndiciAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { installPasswordKdfWorkerBoundary } from '../../../../apps/ui/sources/dev/testkit/mocks/passwordKdfWorker';
+import { installPasswordKdfWorkerBoundary, installProductionPasswordKdfWorkerBoundary } from '../../../../apps/ui/sources/dev/testkit/mocks/passwordKdfWorker';
 
 import { createPqEnrolledTestAccount, createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
@@ -11,6 +13,7 @@ import { startLoopbackAuthEmailSmtp } from '../../src/testkit/network/loopbackAu
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createEphemeralTlsServerFixture, type EphemeralTlsServerFixture } from '../../src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
@@ -123,13 +126,14 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         expect(request.status).toBe(200);
         const bearer = await readVerificationMailToken(email);
         const password = 'Bridge password with spaces 42';
+        const passwordKey = await prepareNativeEmailPasswordSignInKey(password);
         const provisioned = await fetchJson<{ token?: string; accountId?: string; error?: string }>(`${baseUrl}/v1/auth/email/provision`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 v: 1, email,
                 admission: { kind: 'native_email_verification', token: bearer },
-                account: { mode: 'plain', password },
+                account: { mode: 'plain', ...passwordKey },
                 ...(credentialTarget ? { credentialTarget } : {}),
             }),
         });
@@ -139,10 +143,18 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
     }
 
     async function loginWithPassword(email: string, password: string, credentialTarget?: 'account_directory') {
+        const prelogin = await fetchJson<unknown>(`${baseUrl}/v1/auth/email/prelogin`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ v: 1, email }),
+        });
+        expect(prelogin.status).toBe(200);
+        const { kdf } = NativeEmailPasswordPreloginResponseV1Schema.parse(prelogin.data);
+        const authKey = await deriveNativeEmailPasswordAuthenticationKey({ password, kdf });
         const result = await fetchJson<{ token?: string; error?: string }>(`${baseUrl}/v1/auth/email/login`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ v: 1, email, password, ...(credentialTarget ? { credentialTarget } : {}) }),
+            body: JSON.stringify({ v: 1, email, authKey, ...(credentialTarget ? { credentialTarget } : {}) }),
         });
         expect(result.status, result.data.error).toBe(200);
         expect(result.data.token).toEqual(expect.any(String));
@@ -233,7 +245,10 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
             readFile(tlsFixture.leafCertificatePath),
             readFile(tlsFixture.caCertificatePath),
         ]);
-        ingress = await startHttpRequestRecordingProxy({ targetBaseUrl: internalUrl, tls: { key, cert } });
+        ingress = await startHttpRequestRecordingProxy({
+            targetBaseUrl: internalUrl, tls: { key, cert },
+            captureRequestBody: request => request.path.startsWith('/v1/auth/'),
+        });
         baseUrl = ingress.baseUrl;
         const oauth = await startFakeGitHubOAuthServer();
         stopOAuth = oauth.stop;
@@ -448,6 +463,55 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         const sessionId = await createExistingSession(homeToken, 'plain');
         await savePlainSettings(homeToken);
         await enterFromFreshClient(created.token, sessionId);
+    }, 180_000);
+
+    it.each(['plain', 'e2ee'] as const)('signs in with the CLI from a fresh computer after the App creates a %s password Account', async (accountMode) => {
+        if (!tlsFixture || !ingress) throw new Error('Home is unavailable');
+        const email = `bridge-cli-${randomUUID()}@example.test`;
+        const password = 'Bridge password for a fresh computer 42';
+        ingress.clear();
+        const requested = await fetchJson(`${baseUrl}/v1/auth/email/verify/request`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ v: 1, email, purpose: 'account_service' }),
+        });
+        expect(requested.status).toBe(200);
+        const verificationToken = await readVerificationMailToken(email);
+        try {
+            await installProductionPasswordKdfWorkerBoundary();
+            const { provisionEmailPasswordAccount } = await import('@/auth/password/provisionEmailPasswordAccount');
+            const account = await provisionEmailPasswordAccount({
+                target: { endpointUrl: baseUrl, canonicalServerUrl: baseUrl, addressAnchorUrl: baseUrl,
+                    serverId: homeIdentity, serverIdentityId: homeIdentity },
+                email, password, accountMode,
+                admission: { kind: 'native_email_verification', token: verificationToken },
+            });
+            account.recoverySecret?.fill(0);
+            const requestOffset = ingress.entries().length;
+            const signedIn = await runCliJson({
+                testDir: run.testDir(`password-cli-${accountMode}`),
+                cliHomeDir: run.testDir(`fresh-computer-${accountMode}`),
+                serverUrl: baseUrl, webappUrl: baseUrl, label: 'password-sign-in',
+                env: { ...process.env, NODE_EXTRA_CA_CERTS: tlsFixture.caCertificatePath },
+                launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+                args: ['auth', 'email', 'login', '--email', email, '--secrets-json-stdin', '--json'],
+                stdin: JSON.stringify({ v: 1, secrets: { password } }),
+                acceptedExitCodes: [1],
+            });
+            const failureCode = signedIn.error && typeof signedIn.error === 'object' && 'code' in signedIn.error
+                ? signedIn.error.code
+                : undefined;
+            const cliRequests = ingress.entries().slice(requestOffset);
+            const observedRoutes = cliRequests.map(request => `${request.method} ${request.path.split('?')[0]} ${request.statusCode}`).join(', ');
+            expect(signedIn.ok, `CLI sign-in: ${typeof failureCode === 'string' ? failureCode : 'no error code'}. ${observedRoutes}`).toBe(true);
+            expect(signedIn.data).toMatchObject({ accountId: account.accountId, machineId: expect.any(String) });
+            const authRequests = ingress.entries().filter(request => request.method === 'POST' && request.path.startsWith('/v1/auth/'));
+            expect(authRequests.some(request => request.path === '/v1/auth/email/provision')).toBe(true);
+            expect(authRequests.some(request => request.path === (accountMode === 'plain' ? '/v1/auth/email/login' : '/v1/auth/email/unlock'))).toBe(true);
+            expect(authRequests.every(request => request.body?.complete && !request.body.truncated && !request.body.text.includes(password))).toBe(true);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     }, 180_000);
 
     describe('independent Account Service and external Home recovery', () => {

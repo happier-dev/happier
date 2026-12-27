@@ -968,6 +968,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 await dispatchMutation(signal, () => client.changePlainPassword({
                     expectedCredentialRevision: revision,
                     currentPassword: draft.currentPassword,
+                    kdf: projection.password.status === 'enrolled' ? projection.password.kdf : undefined,
                     newPassword: validated.password,
                 }, signal));
             }
@@ -1005,6 +1006,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 await dispatchMutation(signal, () => client.removePlainPassword({
                     expectedCredentialRevision: revision,
                     currentPassword: draft.currentPassword,
+                    kdf: projection.password.status === 'enrolled' ? projection.password.kdf : undefined,
                 }, signal));
             }
         }

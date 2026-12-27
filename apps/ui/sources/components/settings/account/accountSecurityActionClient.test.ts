@@ -1,5 +1,6 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { encodePasswordCredentialFieldV1, PlainAccountPasswordCredentialV1Schema } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, encodePasswordCredentialFieldV1, PlainAccountPasswordCredentialV1Schema } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { AccountPasswordEnrollRequestV1Schema, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
@@ -14,11 +15,11 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await import('@/sync/ops/actions/defaultActionExecutor');
 const plainCredential = PlainAccountPasswordCredentialV1Schema.parse({
-    v: 1, kind: 'plain_password_hash', hash: {
+    v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
         v: 1, algorithm: 'scrypt', parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
         salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)),
         digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-    },
+    } },
 });
 const enrollment = AccountPasswordEnrollRequestV1Schema.parse({
     v: 1, kind: 'plain', email: 'person@example.test', targetCredential: plainCredential,
@@ -28,6 +29,7 @@ if (enrollment.kind !== 'plain') throw new Error('Expected Plain enrollment fixt
 let serverId: string;
 let client: ReturnType<typeof createAccountSecurityActionClient>;
 beforeEach(async () => {
+    installPasswordKdfWorkerBoundary();
     await homes.reset();
     confirmNative.mockReset().mockResolvedValue(true);
     serverId = await homes.addHome({ name: 'Security Home', serverUrl: 'https://security-client.test', accountId: 'account', active: true });
@@ -55,16 +57,16 @@ describe('accountSecurityActionClient', () => {
         homes.answer(serverId, '/v1/account/password/enroll', { body: { v: 1, status: 'enrolled' } });
         homes.answer(serverId, '/v1/account/password/remove', { body: { v: 1, status: 'removed' } });
         homes.answer(serverId, '/v1/account/email/change/request', { body: { v: 1, status: 'verification_sent' } });
-        const change = { expectedCredentialRevision: 3, currentPassword: 'old password that is long enough', newPassword: 'new password that is long enough' };
+        const change = { expectedCredentialRevision: 3, kdf: plainCredential.kdf, currentPassword: 'old password that is long enough', newPassword: 'new password that is long enough' };
         await expect(client.read()).resolves.toEqual(summary);
         await expect(client.changePlainPassword(change)).resolves.toEqual({ v: 1, status: 'updated' });
         await expect(client.enrollPlainPassword(enrollment)).resolves.toEqual({ v: 1, status: 'enrolled' });
-        await expect(client.removePlainPassword({ expectedCredentialRevision: 3, currentPassword: change.currentPassword }))
+        await expect(client.removePlainPassword({ expectedCredentialRevision: 3, kdf: plainCredential.kdf, currentPassword: change.currentPassword }))
             .resolves.toEqual({ v: 1, status: 'removed' });
         await expect(client.requestEmailChange({ email: 'next@example.test' })).resolves.toEqual({ v: 1, status: 'verification_sent' });
         // Each form names what it does and takes the proof, so its own button is the only question.
         expect(confirmNative).not.toHaveBeenCalled();
-        expect(homes.requestsFor('/v1/account/password/change')[0]?.input).toEqual({ v: 1, kind: 'plain', ...change });
+        expect(homes.requestsFor('/v1/account/password/change')[0]?.input).toEqual({ v: 1, kind: 'plain', expectedCredentialRevision: 3, currentAuthKey: expect.any(String), newPasswordKey: { authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) } });
         expect(homes.requestsFor('/v1/account/password/enroll')[0]?.input).toEqual(enrollment);
         expect(homes.requestsFor('/v1/account/email/change/request')[0]?.input).toEqual({ v: 1, email: 'next@example.test' });
     });
@@ -79,7 +81,7 @@ describe('accountSecurityActionClient', () => {
     it('preserves a native approval rejection without issuing the destructive request', async () => {
         await homes.requireUiApproval(serverId, 'account.password.remove');
         confirmNative.mockResolvedValue(false);
-        await expect(client.removePlainPassword({ expectedCredentialRevision: 2, currentPassword: 'current password is long enough' }))
+        await expect(client.removePlainPassword({ expectedCredentialRevision: 2, kdf: plainCredential.kdf, currentPassword: 'current password is long enough' }))
             .rejects.toMatchObject({ code: 'approval_canceled' });
         expect(homes.requestsFor('/v1/account/password/remove')).toHaveLength(0);
     });

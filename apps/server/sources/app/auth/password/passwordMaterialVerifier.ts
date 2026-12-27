@@ -5,10 +5,9 @@ import { createPasswordHashAdmission, type PasswordHashAdmission } from './passw
 /**
  * The one byte-oriented password primitive.
  *
- * Both password-backed credentials go through this module: the Plain branch
- * hashes accepted password UTF-8, the E2EE branch hashes the already-derived
- * 32-byte `authKey`. Neither branch knows the algorithm, so there is exactly
- * one password-hash writer and one verifier in the system.
+ * Both Account modes hash the 32-byte `authKey` the client derived, through this
+ * module. Neither knows the algorithm, so there is exactly one password-hash
+ * writer and one verifier in the system.
  *
  * This module is deliberately ignorant of Accounts, routes, modes and HTTP. It
  * takes bytes and a strict hash record and answers whether they correspond.

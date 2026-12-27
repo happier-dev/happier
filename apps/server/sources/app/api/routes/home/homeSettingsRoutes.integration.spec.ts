@@ -42,6 +42,7 @@ import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditor
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { HomeAuditListResultV1Schema, HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 const sqliteStatements: string[] = [];
@@ -376,7 +377,9 @@ describe("Home settings routes", () => {
                     { provider: "mtls", ...readForwardedIdentity("member@example.test"), eligibilityStatus: "eligible" },
                 ] },
                 AccountPasswordCredential: { create: { credential: {
-                    v: 1, kind: "plain_password_hash", hash: "test-only",
+                    v: 1, kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" },
+                    authVerifier: { v: 1, hash: "test-only" },
                 } } },
             } });
             const running = app();

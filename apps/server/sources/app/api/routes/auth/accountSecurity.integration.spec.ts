@@ -1,3 +1,4 @@
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -6,7 +7,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { hashPasswordMaterial, passwordHashAdmission, verifyPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
-import { parseAccountPasswordCredentialV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, parseAccountPasswordCredentialV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { inTx } from "@/storage/inTx";
@@ -49,7 +50,9 @@ describe("Account Security native password lifecycle", () => {
             homeRole: "member", encryptionMode: "plain",
             AccountIdentity: { create: { provider: "email", providerUserId: "keep-password@example.test", profile: {} } },
             AccountPasswordCredential: { create: { credential: {
-                v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)),
+                v: 1, kind: "password_verifier",
+                kdf: passwordSignInFixture(password).kdf,
+                authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) },
             } } },
         } });
         const token = await auth.createToken(account.id, undefined, {
@@ -65,7 +68,7 @@ describe("Account Security native password lifecycle", () => {
                 const response = await app.inject({
                     method: "POST", url: "/v1/account/password/remove",
                     headers: { authorization: `Bearer ${token}` },
-                    payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password },
+                    payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(password).authKey },
                 });
                 expect(response.statusCode, response.body).toBe(409);
                 expect(response.json()).toEqual({ error: "last_login_method" });
@@ -124,7 +127,7 @@ describe("Account Security native password lifecycle", () => {
             const response = await app.inject({ method: "POST", url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
                 headers: { authorization: `Bearer ${token}` }, payload: {
                     v: 1, action: "change", expectedCredentialRevision: 1,
-                    normalizedNativeEmail: "alice@example.test", newPlainPassword: "replacement password value",
+                    normalizedNativeEmail: "alice@example.test", newPasswordKey: passwordSignInFixture("replacement password value"),
                 } });
             expect(response.statusCode, response.body).toBe(503);
             expect(response.json()).toEqual({ error: "password_hash_overloaded" });
@@ -146,7 +149,7 @@ describe("Account Security native password lifecycle", () => {
         db.$transaction = (async () => { throw new Error("database is locked"); }) as typeof db.$transaction;
         try {
             const response = await app.inject({ method: "POST", url: NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1,
-                payload: { v: 1, token: "A".repeat(43), password: "replacement password value" } });
+                payload: { v: 1, token: "A".repeat(43), ...passwordSignInFixture("replacement password value") } });
             expect(response.statusCode, response.body).toBe(500);
             expect(response.json()).not.toMatchObject({ error: "invalid_reset" });
         } finally {
@@ -332,8 +335,8 @@ describe("Account Security native password lifecycle", () => {
         }));
         const targetCredential = {
             v: 1 as const,
-            kind: "plain_password_hash" as const,
-            hash: await hashPasswordMaterial(new TextEncoder().encode("newly enrolled password value")),
+            kind: "password_verifier" as const,
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes("newly enrolled password value")) },
         };
         const requestDigest = createPasswordCredentialMutationDigestV1({
             v: 1,
@@ -385,27 +388,15 @@ describe("Account Security native password lifecycle", () => {
             expect(await db.accountPasswordCredential.count({ where: { accountId: account.id } })).toBe(0);
 
             const substitutedCredentials = [
-                {
+                { ...targetCredential, kdf: { ...targetCredential.kdf, salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(5)) } },
+                ...[
+                    { salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(6)) },
+                    { digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(7)) },
+                    { parameters: { n: 2 ** 15, r: 8 as const, p: 3, keyLength: 32 as const } },
+                ].map(changes => ({
                     ...targetCredential,
-                    hash: {
-                        ...targetCredential.hash,
-                        salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(6)),
-                    },
-                },
-                {
-                    ...targetCredential,
-                    hash: {
-                        ...targetCredential.hash,
-                        digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(7)),
-                    },
-                },
-                {
-                    ...targetCredential,
-                    hash: {
-                        ...targetCredential.hash,
-                        parameters: { n: 2 ** 15, r: 8 as const, p: 3, keyLength: 32 as const },
-                    },
-                },
+                    authVerifier: { ...targetCredential.authVerifier, hash: { ...targetCredential.authVerifier.hash, ...changes } },
+                })),
             ];
             for (const substitutedCredential of substitutedCredentials) {
                 const substitutedCredentialResponse = await enroll(email, substitutedCredential);
@@ -692,7 +683,7 @@ describe("Account Security native password lifecycle", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const identity = await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: previousEmail, profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("current long password value")) } } });
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes("current long password value")) } } } });
         const issued = await inTx(tx => issueNativeAuthOneTimeOperationInTx(tx, {
             v: 1, purpose: "verify_native_email", normalizedEmail: replacementEmail,
             consumer: { kind: "sign_in_email_change", accountId: account.id, nativeIdentityId: identity.id, expectedNativeIdentity: previousEmail },
@@ -744,7 +735,7 @@ describe("Account Security native password lifecycle", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: "security@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) } } });
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } } } });
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -755,26 +746,26 @@ describe("Account Security native password lifecycle", () => {
             const read = await app.inject({ method: "GET", url: "/v1/account/security", headers });
             expect(read.statusCode, read.body).toBe(200);
             expect(read.json()).toMatchObject({ v: 1, encryptionMode: "plain", nativeEmail: "security@example.test",
-                password: { status: "enrolled", revision: 1 } });
-            expect(read.body).not.toMatch(/plain_password_hash|salt|digest|envelope|authVerifier/);
+                password: { status: "enrolled", revision: 1, kdf: passwordSignInFixture(password).kdf } });
+            expect(read.body).not.toMatch(/password_verifier|digest|envelope|authVerifier/);
             const change = (currentPassword: string, revision = 1) => app.inject({ method: "POST", url: "/v1/account/password/change", headers,
-                payload: { v: 1, kind: "plain", expectedCredentialRevision: revision, currentPassword, newPassword: replacement } });
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: revision, currentAuthKey: passwordSignInFixture(currentPassword).authKey, newPasswordKey: passwordSignInFixture(replacement) } });
             const invalidBearer = await app.inject({ method: "POST", url: "/v1/account/password/change",
                 headers: { authorization: "Bearer invalid-token" },
-                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password, newPassword: replacement } });
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(password).authKey, newPasswordKey: passwordSignInFixture(replacement) } });
             expect(invalidBearer.statusCode).toBe(401);
             expect(invalidBearer.json()).toEqual({ error: "invalid_token" });
             const wrongPassword = await change("incorrect password value");
             expect(wrongPassword.statusCode).toBe(403);
             expect(wrongPassword.json()).toEqual({ error: "authentication_failed" });
             const wrongRemovalPassword = await app.inject({ method: "POST", url: "/v1/account/password/remove", headers,
-                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: "incorrect password value" } });
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture("incorrect password value").authKey } });
             expect(wrongRemovalPassword.statusCode).toBe(403);
             expect(wrongRemovalPassword.json()).toEqual({ error: "authentication_failed" });
             expect(await auth.verifyToken(token)).toMatchObject({ userId: account.id });
             expect((await app.inject({ method: "GET", url: "/v1/account/security", headers })).statusCode).toBe(200);
             const rejected = await app.inject({ method: "POST", url: "/v1/account/password/change", headers,
-                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password, newPassword: "too short" } });
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(password).authKey, newPasswordKey: { ...passwordSignInFixture("invalid key"), authKey: "too short" } } });
             expect(rejected.statusCode).toBe(400);
             expect(await db.accountPasswordCredential.findUniqueOrThrow({ where: { accountId: account.id } })).toMatchObject({ revision: 1 });
             const raced = await Promise.all([change(password), change(password)]);
@@ -785,10 +776,10 @@ describe("Account Security native password lifecycle", () => {
             expect(stored.revision).toBe(2);
             const credential = parseAccountPasswordCredentialV1("plain", stored.credential);
             if (!credential.ok || credential.mode !== "plain") throw new Error("invalid credential");
-            expect(await verifyPasswordMaterial(credential.credential.hash, new TextEncoder().encode(replacement))).toBe(true);
+            expect(await verifyPasswordMaterial(credential.credential.authVerifier.hash, passwordSignInFixtureBytes(replacement))).toBe(true);
             const remove = (requestHeaders: Readonly<Record<string, string>>) => app.inject({
                 method: "POST", url: "/v1/account/password/remove", headers: requestHeaders,
-                payload: { v: 1, kind: "plain", expectedCredentialRevision: 2, currentPassword: replacement },
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 2, currentAuthKey: passwordSignInFixture(replacement).authKey },
             });
             const terminalToken = await auth.createToken(account.id, undefined, {
                 signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation",
@@ -828,8 +819,8 @@ describe("Account Security native password lifecycle", () => {
             accountId: account.id,
             credential: {
                 v: 1,
-                kind: "plain_password_hash",
-                hash: await hashPasswordMaterial(new TextEncoder().encode(password)),
+                kind: "password_verifier",
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) },
             },
         } });
         const otherAccount = await createEnrolledE2eeFixtureAccount();
@@ -869,9 +860,9 @@ describe("Account Security native password lifecycle", () => {
                 v: 1,
                 encryptionMode: "plain",
                 nativeEmail: "automation-security@example.test",
-                password: { status: "enrolled", revision: 1 },
+                password: { status: "enrolled", revision: 1, kdf: passwordSignInFixture(password).kdf },
             });
-            expect(response.body).not.toMatch(/plain_password_hash|hash|salt|digest|envelope|authVerifier|authenticationEvidence|repeatKey|operation/i);
+            expect(response.body).not.toMatch(/password_verifier|hash|digest|envelope|authVerifier|authenticationEvidence|repeatKey|operation/i);
 
             const otherResponse = await read(otherPat.token);
             expect(otherResponse.statusCode, otherResponse.body).toBe(200);
@@ -897,7 +888,7 @@ describe("Account Security native password lifecycle", () => {
                         v: 1,
                         kind: "plain",
                         email: "automation-enrollment@example.test",
-                        password: "automation must not enroll this password",
+                        ...passwordSignInFixture("automation must not enroll this password"),
                         reauthentication: {
                             requestDigest: "A".repeat(43),
                             externalAuthProof: { provider: "mtls", pending: "pending-proof", proof: "proof" },
@@ -912,15 +903,15 @@ describe("Account Security native password lifecycle", () => {
                         v: 1,
                         kind: "plain",
                         expectedCredentialRevision: 1,
-                        currentPassword: password,
-                        newPassword: "replacement automation must not install",
+                        currentAuthKey: passwordSignInFixture(password).authKey,
+                        newPasswordKey: passwordSignInFixture("replacement automation must not install"),
                     },
                 }),
                 app.inject({
                     method: "POST",
                     url: "/v1/account/password/remove",
                     headers: { authorization: `Bearer ${pat.token}` },
-                    payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password },
+                    payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(password).authKey },
                 }),
                 app.inject({
                     method: "POST",
@@ -985,7 +976,7 @@ describe("Account Security native password lifecycle", () => {
             profile: {},
         } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("delivery current password")) } } });
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes("delivery current password")) } } } });
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();

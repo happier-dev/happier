@@ -1,7 +1,9 @@
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     computeCanonicalDomainSeparatedDigest,
     createCanonicalJsonSigningInput,
     createPasswordCredentialMutationDigestV1,
@@ -39,8 +41,8 @@ describe("password mutation preparation for Account conversion", () => {
         const binding = createSignedAccountContentBinding();
         const nativeEmail = "plain-conversion@example.test";
         const existingCredential = {
-            v: 1, kind: "plain_password_hash",
-            hash: await hashPasswordMaterial(new TextEncoder().encode("existing plain conversion password")),
+            v: 1, kind: "password_verifier",
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes("existing plain conversion password")) },
         };
         const account = await db.account.create({ data: {
             encryptionMode: "plain", publicKey: null,
@@ -146,14 +148,14 @@ describe("password mutation preparation for Account conversion", () => {
                 headers: { authorization: `Bearer ${token}` },
                 payload: {
                     v: 1, action: "change", expectedCredentialRevision: 4,
-                    normalizedNativeEmail: nativeEmail, newPlainPassword, transitionRequestDigest,
+                    normalizedNativeEmail: nativeEmail, newPasswordKey: passwordSignInFixture(newPlainPassword), transitionRequestDigest,
                 },
             });
             expect(response.statusCode, response.body).toBe(200);
             const body = response.json();
             const targetCredential = PlainAccountPasswordCredentialV1Schema.parse(body.targetCredential);
             const challenge = PasswordMutationChallengeV1Schema.parse(body.challenge);
-            expect(await verifyPasswordMaterial(targetCredential.hash, new TextEncoder().encode(newPlainPassword))).toBe(true);
+            expect(await verifyPasswordMaterial(targetCredential.authVerifier.hash, passwordSignInFixtureBytes(newPlainPassword))).toBe(true);
             expect(response.body).not.toContain(existingCredential.authVerifier.hash.digest);
             expect(response.body).not.toContain(newPlainPassword);
             const newCredentialDigest = computeCanonicalDomainSeparatedDigest("happier.account-encryption-password-target.v1", [

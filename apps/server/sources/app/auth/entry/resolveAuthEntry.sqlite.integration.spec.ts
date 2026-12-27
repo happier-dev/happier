@@ -1,4 +1,4 @@
-import { AuthEntryRequestV1Schema, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AuthEntryRequestV1Schema, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import Fastify from 'fastify';
@@ -779,8 +779,8 @@ describe('resolveAuthEntry', () => {
                 accountId: otherAccount.id,
                 credential: {
                     v: 1,
-                    kind: 'plain_password_hash',
-                    hash: await hashPasswordMaterial(new TextEncoder().encode('other Account password factor')),
+                    kind: 'password_verifier',
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode('other Account password factor')) },
                 },
             },
         });
@@ -818,8 +818,8 @@ describe('resolveAuthEntry', () => {
                 accountId: account.id,
                 credential: {
                     v: 1,
-                    kind: 'plain_password_hash',
-                    hash: await hashPasswordMaterial(new TextEncoder().encode('member password factor')),
+                    kind: 'password_verifier',
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode('member password factor')) },
                 },
             },
         });

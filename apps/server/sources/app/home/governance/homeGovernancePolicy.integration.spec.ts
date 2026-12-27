@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { AccountStatusV1, HomeRoleV1, HomeTeamProviderPolicyV1 } from "@happier-dev/protocol";
 
@@ -667,7 +668,7 @@ describe("Home governance policy singleton", () => {
                 },
                 AccountPasswordCredential: {
                     create: {
-                        credential: { v: 1, kind: "plain_password_hash", hash: "test-only" },
+                        credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: "test-only" } },
                     },
                 },
             },
@@ -743,8 +744,8 @@ describe("Home governance policy singleton", () => {
                 accountId: member.id,
                 credential: {
                     v: 1,
-                    kind: "plain_password_hash",
-                    hash: await hashPasswordMaterial(new TextEncoder().encode("member backup password")),
+                    kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("member backup password")) },
                 },
             } });
         } else {
@@ -817,7 +818,9 @@ describe("Home governance policy singleton", () => {
                         { provider: "email", providerUserId: "member@example.test", eligibilityStatus: "eligible" },
                     ] },
                     AccountPasswordCredential: { create: { credential: {
-                        v: 1, kind: "plain_password_hash", hash: "test-only",
+                        v: 1, kind: "password_verifier",
+                        kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" },
+                        authVerifier: { v: 1, hash: "test-only" },
                     } } },
                 } });
                 expect(await certificateAvailable()).toBe(!pendingAddition);
@@ -912,7 +915,7 @@ describe("Home governance policy singleton", () => {
                 },
                 AccountPasswordCredential: {
                     create: {
-                        credential: { v: 1, kind: "plain_password_hash", hash: "test-only" },
+                        credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: "test-only" } },
                     },
                 },
             },
@@ -956,7 +959,7 @@ describe("Home governance policy singleton", () => {
                 },
                 AccountPasswordCredential: {
                     create: {
-                        credential: { v: 1, kind: "plain_password_hash", hash: "test-only" },
+                        credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: "test-only" } },
                     },
                 },
             },

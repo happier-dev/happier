@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../auth/accountPasswordCredential.js';
 import { ActionIdSchema } from './actionIds.js';
 import { createScmCapabilities, ScmWorkingSnapshotSchema } from '../scm/index.js';
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
@@ -3079,7 +3080,8 @@ describe('createActionExecutor (approvals)', () => {
   it('keeps an automated secret-input request on its live waiter until authenticated human replay', async () => {
     const coordinator = createBlockingApprovalCoordinator();
     const passwordInput = { v: 1 as const, kind: 'plain' as const, expectedCredentialRevision: 1,
-      currentPassword: 'current password secret', newPassword: 'replacement password secret' };
+      currentAuthKey: Buffer.alloc(32, 1).toString('base64url'),
+      newPasswordKey: { authKey: Buffer.alloc(32, 2).toString('base64url'), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString('base64url') } } };
     let request: ApprovalRequest | null = null;
     let performed: unknown = null;
     let waiterReady: (() => void) | undefined;
@@ -3110,8 +3112,8 @@ describe('createActionExecutor (approvals)', () => {
     ]);
     expect(admission).toEqual({ kind: 'waiting' });
     expect(performed).toBeNull();
-    expect(JSON.stringify(request)).not.toContain(passwordInput.currentPassword);
-    expect(JSON.stringify(request)).not.toContain(passwordInput.newPassword);
+    expect(JSON.stringify(request)).not.toContain(passwordInput.currentAuthKey);
+    expect(JSON.stringify(request)).not.toContain(passwordInput.newPasswordKey.authKey);
     if (admission.kind !== 'waiting' || !request) return;
     const pendingRequest = ApprovalRequestV2Schema.parse(request);
     const decision = { kind: 'approve' as const, decidedAtMs: Date.now() };
@@ -3125,8 +3127,8 @@ describe('createActionExecutor (approvals)', () => {
       .toMatchObject({ ok: true });
     expect(await pending).toMatchObject({ ok: true, result: { status: 'updated' } });
     expect(performed).toEqual({ input: passwordInput, authority: 'present_user' });
-    expect(JSON.stringify(request)).not.toContain(passwordInput.currentPassword);
-    expect(JSON.stringify(request)).not.toContain(passwordInput.newPassword);
+    expect(JSON.stringify(request)).not.toContain(passwordInput.currentAuthKey);
+    expect(JSON.stringify(request)).not.toContain(passwordInput.newPasswordKey.authKey);
     coordinator.dispose();
   });
   it.each(['agent', 'mcp', 'cli'] as const)('defaults %s trigger removal to approval and executes a waived write without promoting authority', async surface => {

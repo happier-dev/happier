@@ -6,6 +6,7 @@ import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/s
 import {
     buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     encodePasswordCredentialFieldV1} from '@happier-dev/protocol/auth/accountPasswordCredential';
 import {
     type AcpCatalogSettingsV1} from '@happier-dev/protocol/acp/catalog/settingsV1';
@@ -958,14 +959,14 @@ describe('createActionApprovalContinuation', () => {
             email: 'person@example.test',
             targetCredential: {
                 v: 1 as const,
-                kind: 'plain_password_hash' as const,
-                hash: {
+                kind: 'password_verifier' as const,
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
                     v: 1 as const,
                     algorithm: 'scrypt' as const,
                     parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
                     salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)),
                     digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-                },
+                } },
             },
             verificationToken: 'A'.repeat(43),
             reauthentication: { provider: 'github', pending: 'pending-1', proof: 'proof-1' },

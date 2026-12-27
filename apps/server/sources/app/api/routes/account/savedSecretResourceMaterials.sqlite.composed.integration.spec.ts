@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     AIBackendProfileSchema,
     ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
     DEFAULT_PROVIDER_SETTINGS_V1,
@@ -324,8 +325,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
         ] });
         for (const accountId of [owner.id, member.id]) {
             await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: `${accountId}@example.test`, profile: {} } });
-            await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'plain_password_hash',
-                hash: await hashPasswordMaterial(new TextEncoder().encode(`${accountId} password factor`)) } } });
+            await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'password_verifier',
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode(`${accountId} password factor`)) } } } });
         }
         expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: owner.id, resourceId: 'managed-target', displayName: 'managed-target', kind: 'password', encryptionMode: 'plain',
@@ -1128,8 +1129,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 accountId: owner.id,
                 credential: {
                     v: 1,
-                    kind: "plain_password_hash",
-                    hash: await hashPasswordMaterial(new TextEncoder().encode("promote password factor")),
+                    kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("promote password factor")) },
                 },
             },
         });

@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { buildAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -65,7 +66,7 @@ describe("Account linked-identity management", () => {
         await db.accountPasswordCredential.create({
             data: {
                 accountId: account.id,
-                credential: { v: 1, kind: "plain_password_hash", hash: "test-only-hash" },
+                credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: "test-only-hash" } },
             },
         });
 

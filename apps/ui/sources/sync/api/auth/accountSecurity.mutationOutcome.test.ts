@@ -1,10 +1,11 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { describe, expect, it } from 'vitest';
 
 import type { ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 import { submitAccountPasswordChange, changeAccountSignInEmail, fetchAccountSecurity } from './accountSecurity';
 
-const input = { v: 1, kind: 'plain', expectedCredentialRevision: 4, currentPassword: 'current password', newPassword: 'replacement password' } as const;
+const input = { v: 1, kind: 'plain', expectedCredentialRevision: 4, currentAuthKey: 'A'.repeat(43), newPasswordKey: { kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authKey: 'A'.repeat(43) } } as const;
 
 describe('Account Security mutation transport settlement', () => {
     it.each([false, true])('classifies transport loss from the canonical issued witness: %s', async (issued) => {

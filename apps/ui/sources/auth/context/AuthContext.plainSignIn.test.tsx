@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -114,6 +116,7 @@ it('retains active keys as history when a certificate-protected Plain password s
     nativeBoundary.protectedOrigin = home.endpointUrl;
     const email = 'person@example.test';
     const password = 'a valid test password';
+    installPasswordKdfWorkerBoundary();
     const newToken = createAccountTokenForTests(parseToken(fixture.token), { currentAccount: true, signInId: 'password-sign-in' });
     const ordinaryHome = boundary.request.getMockImplementation()!;
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
@@ -125,11 +128,11 @@ it('retains active keys as history when a certificate-protected Plain password s
             if (path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1) {
                 expect(init?.method).toBe('POST');
                 expect(JSON.parse(String(init?.body))).toEqual({ v: 1, email });
-                return Response.json({ v: 1, kind: 'plain_password' });
+                return Response.json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
             }
             if (path === NATIVE_AUTH_EMAIL_LOGIN_PATH_V1) {
                 expect(init?.method).toBe('POST');
-                expect(JSON.parse(String(init?.body))).toEqual({ v: 1, email, password });
+                expect(JSON.parse(String(init?.body))).toEqual({ v: 1, email, authKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) });
                 // A concurrent recovery can restore active keys while the admitted password POST is in flight.
                 expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, {
                     token: fixture.token, secret: key,

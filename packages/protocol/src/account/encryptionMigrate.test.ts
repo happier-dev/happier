@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "../auth/accountPasswordCredential.js";
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
@@ -1587,14 +1588,14 @@ describe('account/encryptionMigrate', () => {
       expectedRevision: 3,
       credential: {
         v: 1 as const,
-        kind: 'plain_password_hash' as const,
-        hash: {
+        kind: 'password_verifier' as const,
+        kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
           v: 1 as const,
           algorithm: 'scrypt' as const,
           parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
           salt: encodeBase64(new Uint8Array(16).fill(1), 'base64url'),
           digest: encodeBase64(new Uint8Array(32).fill(2), 'base64url'),
-        },
+        } },
       },
     };
 

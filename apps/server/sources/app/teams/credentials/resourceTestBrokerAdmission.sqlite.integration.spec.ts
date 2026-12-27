@@ -7,6 +7,7 @@ import {
     type TeamCredentialResourceTestAdmissionV1,
 } from '@happier-dev/protocol/teams';
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     encodePasswordCredentialFieldV1,
     type AccountPasswordCredentialV1,
     type ProviderBrokerResourceTestRelayBindingV1,
@@ -227,14 +228,14 @@ describe('Team credential resource-test broker admission', () => {
                 revision: 1,
                 credential: {
                     v: 1,
-                    kind: 'plain_password_hash',
-                    hash: {
+                    kind: 'password_verifier',
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
                         v: 1,
                         algorithm: 'scrypt',
                         parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
                         salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(4)),
                         digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(8)),
-                    },
+                    } },
                 } satisfies AccountPasswordCredentialV1,
             },
         });

@@ -1,3 +1,4 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import {
@@ -32,7 +33,7 @@ import { createAccountEncryptionFirstKeyFixture } from '@/dev/testkit/fixtures/a
 import { ExternalOAuthFinalizeAuthSuccessResponseSchema, ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { PasswordMutationPreparationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
-import { PlainAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, PlainAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { startAccountPasswordEnrollmentExternalAuth, readAccountPasswordEnrollmentExternalAuthProof } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -56,6 +57,7 @@ afterEach(async () => {
 });
 
 async function startPasswordEnrollment() {
+    installPasswordKdfWorkerBoundary();
     const credentials = { token: createAccountTokenForTests('account-1') };
     setActiveServerSnapshot({ serverId: 'srv_home-a', serverUrl: 'https://home-a.example.test' });
     setAuthState({ isAuthenticated: true, credentials });
@@ -63,11 +65,11 @@ async function startPasswordEnrollment() {
     const snapshot = getActiveServerSnapshot();
     const target = { serverId: snapshot.serverId, serverUrl: snapshot.serverUrl };
     const targetCredential = PlainAccountPasswordCredentialV1Schema.parse({
-        v: 1, kind: 'plain_password_hash', hash: {
+        v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
             v: 1, algorithm: 'scrypt', parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
             salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)),
             digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-        },
+        } },
     });
     setRuntimeFetch(async (input) => {
         const url = new URL(String(input));

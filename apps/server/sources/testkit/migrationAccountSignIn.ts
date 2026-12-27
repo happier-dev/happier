@@ -1,10 +1,10 @@
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 import {
-    acceptPasswordTextV1,
     openEncryptedDataKeyEnvelopeV1,
     openSessionDataKeyBundle,
     sealEncryptedDataKeyEnvelopeV1,
@@ -74,14 +74,12 @@ async function main() {
         const encryptedMessageId = 'migrated-encrypted-message';
         const githubProfile = { id: 123, login: 'migration-fixture', avatar_url: '', name: 'Migration fixture' };
         if (provider === 'pglite') {
-            const accepted = acceptPasswordTextV1(password);
-            if (!accepted.accepted) throw new Error('Invalid migration fixture password');
             await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
             await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email } });
             await db.accountEmail.create({ data: { accountId, address: email, normalizedEmail: email } });
             await db.accountPasswordCredential.create({ data: {
                 accountId,
-                credential: { v: 1, kind: 'plain_password_hash', hash: await hashPasswordMaterial(accepted.utf8) },
+                credential: { v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } },
             } });
             await db.account.create({ data: { id: oauthAccountId, encryptionMode: 'plain' } });
             await db.accountIdentity.create({ data: {
@@ -101,7 +99,7 @@ async function main() {
         registerSessionMessageRoutes(app);
 
         const passwordSignIn = await request({
-            method: 'POST', url: '/v1/auth/email/login', payload: { v: 1, email, password },
+            method: 'POST', url: '/v1/auth/email/login', payload: { v: 1, email, authKey: passwordSignInFixture(password).authKey },
         });
         const seed = new Uint8Array(32).fill(7);
         const key = tweetnacl.sign.keyPair.fromSeed(seed);

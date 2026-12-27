@@ -1,3 +1,4 @@
+import { prepareNativeEmailPasswordSignInKey } from '../../../../apps/cli/src/auth/nativeEmailPasswordCrypto';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -235,10 +236,11 @@ async function startPasswordAccountFixture(appOrigin = origin) {
       await receiveVerificationLink(email);
       const verification = mailbox.findVerificationToken(email);
       if (!verification) throw new Error('The password Account verification mail omitted its token');
+      const passwordKey = await prepareNativeEmailPasswordSignInKey(password);
       const provisioned = await post(NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, {
         v: 1, email,
         admission: { kind: 'native_email_verification', token: verification },
-        account: { mode: 'plain', password },
+        account: { mode: 'plain', ...passwordKey },
       });
       expect(provisioned.status).toBe(200);
       const { accountId } = NativeEmailPasswordProvisionResponseV1Schema.parse(provisioned.data);

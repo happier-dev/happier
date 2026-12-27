@@ -18,21 +18,26 @@ import {
   createPasswordMutationChallengeSigningInputV1,
   createPasswordMutationChallengeSigningInputV3,
 } from './passwordMutationChallenge.js';
-import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
+
+const passwordKey = {
+  kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'A'.repeat(22) },
+  authKey: 'A'.repeat(43),
+};
 
 describe('Account Security request schemas', () => {
   it('binds Plain enrollment to one prepared credential without a caller-selected digest', () => {
     const field = (bytes: number) => encodePasswordCredentialFieldV1(new Uint8Array(bytes));
     const targetCredential = {
       v: 1 as const,
-      kind: 'plain_password_hash' as const,
-      hash: {
+      kind: 'password_verifier' as const,
+      kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
         v: 1 as const,
         algorithm: 'scrypt' as const,
         parameters: { n: 2 ** 14, r: 8 as const, p: 5, keyLength: 32 as const },
         salt: field(16),
         digest: field(32),
-      },
+      } },
     };
     const input = {
       v: 1 as const,
@@ -62,14 +67,14 @@ describe('Account Security request schemas', () => {
       v: 1,
       kind: 'plain',
       expectedCredentialRevision: 1,
-      currentPassword: 'current password value',
-      newPassword: 'replacement password value',
+      currentAuthKey: passwordKey.authKey,
+      newPasswordKey: passwordKey,
     } as const;
     expect(AccountPasswordChangeRequestV1Schema.safeParse(valid).success).toBe(true);
     expect(AccountPasswordChangeRequestV1Schema.safeParse({ ...valid, accountId: 'caller-selected' }).success).toBe(false);
     expect(AccountPasswordChangeRequestV1Schema.safeParse({
       ...valid,
-      newPassword: '\u{1f600}'.repeat(400),
+      newPassword: 'typed password must stay on the client',
     }).success).toBe(false);
 
     const field = (bytes: number) => encodePasswordCredentialFieldV1(new Uint8Array(bytes));
@@ -109,7 +114,7 @@ describe('Account Security request schemas', () => {
       action: 'change',
       expectedCredentialRevision: 1,
       normalizedNativeEmail: 'alice@example.test',
-      newPlainPassword: 'replacement password value',
+      newPasswordKey: passwordKey,
     } as const;
     expect(PasswordMutationPreparationRequestV1Schema.safeParse(base).success).toBe(true);
     expect(PasswordMutationPreparationRequestV1Schema.safeParse({

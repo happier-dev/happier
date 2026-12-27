@@ -3,7 +3,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { encodePasswordCredentialFieldV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, encodePasswordCredentialFieldV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
 import * as privacyKit from "privacy-kit";
 import { applyAccountEncryptionTransitionInTx } from "./accountEncryptionTransition";
 
@@ -16,11 +16,11 @@ describe("Account password credential mode transition", () => {
     afterEach(async () => { await db.account.deleteMany(); });
 
     const sourceCredential = {
-        v: 1, kind: "plain_password_hash", hash: {
+        v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
             v: 1, algorithm: "scrypt", parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
             salt: encodePasswordCredentialFieldV1(new Uint8Array(16)),
             digest: encodePasswordCredentialFieldV1(new Uint8Array(32)),
-        },
+        } },
     } as const;
 
     function targetCredential(publicKey: string): E2eeAccountPasswordCredentialV1 {
@@ -33,7 +33,7 @@ describe("Account password credential mode transition", () => {
                 kdf: { algorithm: "argon2id13", salt: encodePasswordCredentialFieldV1(new Uint8Array(16)), opsLimit: 3, memLimitBytes: 64 * 1024 * 1024, outputBytes: 32 },
                 cipher: { algorithm: "aes256gcm", nonce: encodePasswordCredentialFieldV1(new Uint8Array(12)), ciphertext: encodePasswordCredentialFieldV1(new Uint8Array(48)) },
             },
-            authVerifier: { v: 1, hash: sourceCredential.hash },
+            authVerifier: { v: 1, hash: sourceCredential.authVerifier.hash },
         };
     }
 

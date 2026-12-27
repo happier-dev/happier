@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { emailPasswordHomeLoginEntryFixture } from '@/dev/testkit/fixtures/authEntryFixtures';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { NativeEmailPasswordPreloginResponseV1Schema, NativeEmailPasswordLoginResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
@@ -36,6 +38,7 @@ const { HomeAuthenticationFlow } = await import('./HomeAuthenticationFlow');
 let restore: () => void;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
+    installPasswordKdfWorkerBoundary();
     restore = installLocalStorageMock().restore;
     boundary.request.mockReset();
     boundary.request.mockResolvedValue(new Response('{}', { status: 404 }));
@@ -65,7 +68,7 @@ it('keeps Back operable while a password submission is still in flight', async (
     // A real unlock spends seconds in the KDF and the login round trip. The
     // person must be able to leave that wait, so the login never settles here.
     boundary.request.mockImplementation(async (url: string) => {
-        if (url.endsWith('/prelogin')) return new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' })));
+        if (url.endsWith('/prelogin')) return new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } })));
         return await new Promise<Response>(() => {});
     });
     screen = await renderScreen(<AuthProvider initialCredentials={null}>
@@ -100,9 +103,11 @@ it('stores keyless credentials at the captured Home before completing the passwo
     const password = '  exact e\u0301 password \ud83d\udd11  ';
     boundary.request.mockImplementation(async (url: string, init: RequestInit) => {
         expect(url.startsWith(fixture.home.canonicalServerUrl)).toBe(true);
-        if (url.endsWith('/prelogin')) return new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' })));
+        if (url.endsWith('/prelogin')) return new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } })));
         expect(url).toBe(`${fixture.home.canonicalServerUrl}/v1/auth/email/login`);
-        expect(JSON.parse(String(init.body))).toEqual({ v: 1, email: 'person@example.test', password });
+        expect(JSON.parse(String(init.body))).toEqual({
+            v: 1, email: 'person@example.test', authKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+        });
         return new Response(JSON.stringify(NativeEmailPasswordLoginResponseV1Schema.parse(credentials)));
     });
     let completed = false;
@@ -134,7 +139,7 @@ it('keeps a completed Connect login on a retryable arrival when its exact Home c
             origin: 'home', presentation: { displayName: 'Email and password' } }],
     }));
     boundary.request.mockImplementation(async (url: string) => {
-        if (url.endsWith('/prelogin')) return new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' })));
+        if (url.endsWith('/prelogin')) return new Response(JSON.stringify(NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } })));
         return new Response(JSON.stringify({ token: fixture.token }));
     });
     // Activation genuinely fails: the credential is already stored on this Home,

@@ -4,6 +4,7 @@ import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/aut
 import { maskEmailForNativeAuthPreview } from '@happier-dev/protocol/auth/nativeAuthOneTimeOperation';
 import { z } from 'zod/mini';
 
+import { preparePasswordSignInKey } from '@/auth/password/preparePasswordCredential';
 import type { ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -148,11 +149,12 @@ export async function previewNativePasswordReset(
 /** Consume the reset bearer and replace the Plain password credential. */
 export async function submitNativePasswordReset(
     request: ServerFetch,
-    input: Readonly<{ token: string; password: string }>,
+    input: Readonly<{ token: string; password: string; signal?: AbortSignal }>,
 ): Promise<void> {
+    const passwordKey = await preparePasswordSignInKey(input.password, input.signal);
     PlainPasswordResetSubmitResponseV1Schema.parse(await post(
         request,
         NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1,
-        PlainPasswordResetSubmitRequestV1Schema.parse({ v: 1, ...input }),
+        PlainPasswordResetSubmitRequestV1Schema.parse({ v: 1, token: input.token, ...passwordKey }),
     ));
 }

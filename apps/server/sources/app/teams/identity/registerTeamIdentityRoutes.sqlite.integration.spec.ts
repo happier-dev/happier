@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import type { WorkOS } from "@workos-inc/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -286,7 +287,7 @@ describe("Team identity WorkOS routes", () => {
         } });
         await db.accountPasswordCredential.create({ data: {
             accountId: linkedAccount.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: "test-only-hash" },
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: "test-only-hash" } },
         } });
         const provider = await db.identityProviderInstance.create({ data: {
             ownerTeamId: team.id,

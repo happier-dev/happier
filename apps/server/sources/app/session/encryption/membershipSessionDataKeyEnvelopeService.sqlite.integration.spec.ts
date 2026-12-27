@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64, encodeBase64 as encodeBase64Bytes } from "privacy-kit";
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
     openEncryptedDataKeyEnvelopeV1,
     sealEncryptedDataKeyEnvelopeV1,
@@ -744,8 +745,8 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                 accountId: manager.id,
                 credential: {
                     v: 1,
-                    kind: "plain_password_hash",
-                    hash: await hashPasswordMaterial(new TextEncoder().encode("manager password factor")),
+                    kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("manager password factor")) },
                 },
             },
         });

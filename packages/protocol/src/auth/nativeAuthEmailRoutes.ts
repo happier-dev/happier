@@ -6,7 +6,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { NativeAuthOneTimeBearerV1Schema } from './nativeAuthOneTimeOperation.js';
 import { normalizeVerifiedEmail, VERIFIED_EMAIL_MAX_SCALARS } from './verifiedEmail.js';
-import { PASSWORD_MAX_UTF8_BYTES_V1, PasswordEnvelopeKdfV1Schema, PasswordWrappedRecoverySecretSchema, PasswordWrappedRecoverySecretV1Schema, decodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
+import { PasswordDerivedAuthenticationKeyV1Schema, PasswordEnvelopeKdfV1Schema, PasswordSignInKeyMaterialV1Schema, PasswordWrappedRecoverySecretSchema, PasswordWrappedRecoverySecretV1Schema } from './accountPasswordCredential.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
 
 /**
@@ -39,15 +39,14 @@ export const NativeEmailPasswordPreloginRequestV1Schema = z.strictObject({
 });
 export type NativeEmailPasswordPreloginRequestV1 = z.infer<typeof NativeEmailPasswordPreloginRequestV1Schema>;
 export const NativeEmailPasswordPreloginResponseV1Schema = z.discriminatedUnion('kind', [
-    z.strictObject({ v: z.literal(1), kind: z.literal('plain_password') }),
+    z.strictObject({ v: z.literal(1), kind: z.literal('password_sign_in'), kdf: PasswordEnvelopeKdfV1Schema }),
     z.strictObject({ v: z.literal(1), kind: z.literal('e2ee_password_unlock'), kdf: PasswordEnvelopeKdfV1Schema }),
 ]);
 export type NativeEmailPasswordPreloginResponseV1 = z.infer<typeof NativeEmailPasswordPreloginResponseV1Schema>;
 
 export const NativeEmailPasswordLoginRequestV1Schema = z.strictObject({
     v: z.literal(1), email: RequestedEmailSchema,
-    // The shared acceptance owner validates exact scalar/UTF-8 semantics.
-    password: z.string().check(z.maxLength(PASSWORD_MAX_UTF8_BYTES_V1)),
+    authKey: PasswordDerivedAuthenticationKeyV1Schema,
     /**
      * Ask for the restricted Account Directory credential an account service
      * issues, instead of an ordinary Home credential. Refused on a server that
@@ -63,9 +62,7 @@ export type NativeEmailPasswordLoginResponseV1 = z.infer<typeof NativeEmailPassw
 
 export const NativeEmailPasswordUnlockRequestV1Schema = z.strictObject({
     v: z.literal(1), email: RequestedEmailSchema,
-    authKey: z.string().check(z.length(43), z.refine((value) => {
-        try { return decodePasswordCredentialFieldV1(value).byteLength === 32; } catch { return false; }
-    })),
+    authKey: PasswordDerivedAuthenticationKeyV1Schema,
 });
 export type NativeEmailPasswordUnlockRequestV1 = z.infer<typeof NativeEmailPasswordUnlockRequestV1Schema>;
 /**
@@ -121,13 +118,11 @@ export function createNativeEmailProvisionContinuationV1(input: Readonly<{
 const NativeEmailPasswordProvisionAccountV1Schema = z.discriminatedUnion('mode', [
     z.strictObject({
         mode: z.literal('plain'),
-        password: z.string().check(z.maxLength(PASSWORD_MAX_UTF8_BYTES_V1)),
+        ...PasswordSignInKeyMaterialV1Schema.shape,
     }),
     z.strictObject({
         mode: z.literal('e2ee'),
-        authKey: z.string().check(z.length(43), z.refine((value) => {
-            try { return decodePasswordCredentialFieldV1(value).byteLength === 32; } catch { return false; }
-        })),
+        authKey: PasswordDerivedAuthenticationKeyV1Schema,
         envelope: PasswordWrappedRecoverySecretV1Schema,
         proof: NativeEmailPasswordProvisionProofV1Schema,
     }),

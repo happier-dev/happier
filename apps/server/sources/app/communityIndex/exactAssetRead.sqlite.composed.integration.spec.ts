@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -277,8 +278,8 @@ describe('exact pack assets through the server API', () => {
             // The Team asks for a certain sign-in: being a member alone no longer opens the picture.
             const evidence = [{ kind: 'home_method' as const, methodId: 'email_password' }];
             await db.accountIdentity.create({ data: { accountId: reader.id, provider: 'email', providerUserId: `${reader.id}@example.test`, profile: {} } });
-            await db.accountPasswordCredential.create({ data: { accountId: reader.id, credential: { v: 1, kind: 'plain_password_hash',
-                hash: await hashPasswordMaterial(new TextEncoder().encode(`asset fixture ${reader.id}`)) } } });
+            await db.accountPasswordCredential.create({ data: { accountId: reader.id, credential: { v: 1, kind: 'password_verifier',
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode(`asset fixture ${reader.id}`)) } } } });
             await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted: evidence } } });
             const signedIn = bearer(await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new', authenticationEvidence: evidence }));
             expectUnavailable(await app.inject({ url, headers: readerHeaders }));

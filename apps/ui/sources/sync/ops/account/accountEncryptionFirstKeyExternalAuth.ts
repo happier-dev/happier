@@ -541,13 +541,12 @@ function invalidExternalAuth(): never {
  * present Account's current Plain password and mints the transition-bound
  * `email_password` variant of the existing first-key proof for this exact
  * migration request digest. Keyless first-key enrollment and a retained-key
- * password-bearing conversion both obtain it here; the raw password only
- * travels in this one request.
+ * password-bearing conversion both prove possession of the locally derived sign-in key.
  */
 export async function requestAccountEncryptionFirstKeyPasswordProof(params: Readonly<{
     request: ServerFetch;
     token: string;
-    password: string;
+    authKey: string;
     requestDigest: string;
 }>): Promise<AccountEncryptionMigrateExternalAuthProof> {
     const response = await params.request('/v1/auth/email/step-up', {
@@ -558,7 +557,7 @@ export async function requestAccountEncryptionFirstKeyPasswordProof(params: Read
         },
         body: JSON.stringify({
             v: 1,
-            password: params.password,
+            authKey: params.authKey,
             purpose: FIRST_KEY_PURPOSE,
             requestDigest: params.requestDigest,
         }),
@@ -938,7 +937,7 @@ async function requestCertificateStepUp(input: Readonly<{
 export async function startAccountEncryptionFirstKeyExternalAuth(
     params: FirstKeyMigrationInput & Readonly<{
         linkedProviderIds: readonly string[];
-        nativePassword?: string;
+        nativeAuthKey?: string;
         sharedReadersAwaitingEncryption?: true;
         returnTo: string;
         target?: FirstKeyHomeTarget;
@@ -981,11 +980,11 @@ export async function startAccountEncryptionFirstKeyExternalAuth(
             expiresAt: createdAt + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS,
             ...(pending ? { pending } : {}),
         });
-        if (params.nativePassword !== undefined) {
+        if (params.nativeAuthKey !== undefined) {
             const externalAuthProof = await requestAccountEncryptionFirstKeyPasswordProof({
                 request: requestAtTarget,
                 token: params.currentCredentials.token,
-                password: params.nativePassword,
+                authKey: params.nativeAuthKey,
                 requestDigest,
             });
             const stored = await TokenStorage.setPendingExternalAuth({

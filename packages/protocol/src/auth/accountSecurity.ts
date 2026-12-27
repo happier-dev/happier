@@ -8,11 +8,12 @@ import {
   VERIFIED_EMAIL_MAX_SCALARS,
 } from './verifiedEmail.js';
 import {
-  acceptPasswordTextV1,
   AccountPasswordCredentialV1Schema,
   E2eeAccountPasswordCredentialV1Schema,
   PlainAccountPasswordCredentialV1Schema,
-  PASSWORD_MAX_UTF8_BYTES_V1,
+  PasswordDerivedAuthenticationKeyV1Schema,
+  PasswordEnvelopeKdfV1Schema,
+  PasswordSignInKeyMaterialV1Schema,
 } from './accountPasswordCredential.js';
 import {
   PasswordMutationChallengeProofV1Schema,
@@ -63,14 +64,6 @@ export const ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1 =
   '/v1/account/email/change/request' as const;
 export const ACCOUNT_EMAIL_CHANGE_PATH_V1 = '/v1/account/email/change' as const;
 
-const PasswordTextWireV1Schema = lazyZodSchema(() =>
-  z.string().check(
-    z.maxLength(PASSWORD_MAX_UTF8_BYTES_V1),
-    z.refine((value) => acceptPasswordTextV1(value).accepted, {
-      message: 'invalid password text',
-    }),
-  ),
-);
 const CredentialRevisionV1Schema = lazyZodSchema(() =>
   z.number().check(z.int(), z.minimum(1), z.maximum(2_147_483_647)),
 );
@@ -141,12 +134,14 @@ export const AccountSecurityGetResponseV1Schema = lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     recoveryKeyRotation: z.optional(z.literal('available')),
-        encryptionMode: z.enum(['plain', 'e2ee']),
+    encryptionMode: z.enum(['plain', 'e2ee']),
     nativeEmail: z.nullable(z.string()),
     password: z.discriminatedUnion('status', [
       z.strictObject({
         status: z.literal('enrolled'),
         revision: CredentialRevisionV1Schema,
+        // Present for Plain Accounts, whose current password is proven with the derived key.
+        kdf: z.optional(PasswordEnvelopeKdfV1Schema),
       }),
       z.strictObject({ status: z.literal('not_enrolled'), revision: z.null() }),
     ]),
@@ -183,8 +178,8 @@ export const AccountPasswordChangeRequestV1Schema = lazyZodSchema(() =>
       v: z.literal(1),
       kind: z.literal('plain'),
       expectedCredentialRevision: CredentialRevisionV1Schema,
-      currentPassword: PasswordTextWireV1Schema,
-      newPassword: PasswordTextWireV1Schema,
+      currentAuthKey: PasswordDerivedAuthenticationKeyV1Schema,
+      newPasswordKey: PasswordSignInKeyMaterialV1Schema,
     }),
     z.strictObject({
       v: z.literal(1),
@@ -203,7 +198,7 @@ export const AccountPasswordRemoveRequestV1Schema = lazyZodSchema(() =>
       v: z.literal(1),
       kind: z.literal('plain'),
       expectedCredentialRevision: CredentialRevisionV1Schema,
-      currentPassword: PasswordTextWireV1Schema,
+      currentAuthKey: PasswordDerivedAuthenticationKeyV1Schema,
     }),
     z.strictObject({
       v: z.literal(1),
@@ -239,7 +234,7 @@ export const PlainPasswordResetSubmitRequestV1Schema = lazyZodSchema(() =>
   z.strictObject({
     v: z.literal(1),
     token: NativeAuthOneTimeBearerV1Schema,
-    password: PasswordTextWireV1Schema,
+    ...PasswordSignInKeyMaterialV1Schema.shape,
   }),
 );
 
@@ -263,7 +258,7 @@ export const PasswordMutationPreparationRequestV1Schema = lazyZodSchema(() =>
       action: z.enum(['connect', 'change', 'recover']),
       expectedCredentialRevision: z.nullable(CredentialRevisionV1Schema),
       normalizedNativeEmail: z.nullable(NormalizedEmailWireV1Schema),
-      newPlainPassword: PasswordTextWireV1Schema,
+      newPasswordKey: PasswordSignInKeyMaterialV1Schema,
       transitionRequestDigest: z.optional(TransitionRequestDigestWireV1Schema),
     }),
     z.strictObject({
@@ -273,7 +268,7 @@ export const PasswordMutationPreparationRequestV1Schema = lazyZodSchema(() =>
       normalizedNativeEmail: z.nullable(NormalizedEmailWireV1Schema),
       newE2eePassword: z.strictObject({
         envelope: E2eeAccountPasswordCredentialV1Schema.shape.envelope,
-        authKey: z.string().check(z.length(43)),
+        authKey: PasswordDerivedAuthenticationKeyV1Schema,
       }),
       transitionRequestDigest: z.optional(TransitionRequestDigestWireV1Schema),
     }),

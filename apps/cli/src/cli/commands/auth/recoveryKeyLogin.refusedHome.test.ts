@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
@@ -75,7 +76,7 @@ function serveHome(canonicalServerUrl: string, endpointId: string) {
       signInActive = true;
       return reply(200, { success: true, token });
     }
-    if (path === '/v1/auth/email/prelogin') return reply(200, { v: 1, kind: 'plain_password' });
+    if (path === '/v1/auth/email/prelogin') return reply(200, { v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
     if (path === '/v1/auth/email/login') {
       signInActive = true;
       return reply(200, { token });

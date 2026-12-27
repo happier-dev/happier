@@ -1,4 +1,5 @@
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
     formatSharedSavedSecretRefV1,
@@ -1137,8 +1138,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             harness.resetEnv({ HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
             await db.accountIdentity.create({ data: { accountId: owner.id, provider: 'email', providerUserId: `${owner.id}@example.test`, profile: {} } });
-            await db.accountPasswordCredential.create({ data: { accountId: owner.id, credential: { v: 1, kind: 'plain_password_hash',
-                hash: await hashPasswordMaterial(new TextEncoder().encode(`census fixture ${owner.id}`)) } } });
+            await db.accountPasswordCredential.create({ data: { accountId: owner.id, credential: { v: 1, kind: 'password_verifier',
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode(`census fixture ${owner.id}`)) } } } });
         }
         if (teamOwned) {
             const team = await db.team.create({ data: { name: `Preset ${changed}`,
@@ -2016,8 +2017,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 accountId: custodian.id,
                 credential: {
                     v: 1,
-                    kind: "plain_password_hash",
-                    hash: await hashPasswordMaterial(new TextEncoder().encode("owner password factor")),
+                    kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("owner password factor")) },
                 },
             },
         });
@@ -2029,8 +2030,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 accountId: member.id,
                 credential: {
                     v: 1,
-                    kind: "plain_password_hash",
-                    hash: await hashPasswordMaterial(new TextEncoder().encode("member password factor")),
+                    kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("member password factor")) },
                 },
             },
         });
@@ -2159,8 +2160,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                     accountId,
                     credential: {
                         v: 1,
-                        kind: "plain_password_hash",
-                        hash: await hashPasswordMaterial(new TextEncoder().encode(factor)),
+                        kind: "password_verifier",
+                        kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode(factor)) },
                     },
                 },
             });
@@ -2282,8 +2283,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                     accountId,
                     credential: {
                         v: 1,
-                        kind: "plain_password_hash",
-                        hash: await hashPasswordMaterial(new TextEncoder().encode(factor)),
+                        kind: "password_verifier",
+                        kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode(factor)) },
                     },
                 },
             });

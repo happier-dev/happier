@@ -1,7 +1,8 @@
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { acceptPasswordTextV1, encodePasswordCredentialFieldV1, NativeEmailPasswordPreloginResponseV1Schema,
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, encodePasswordCredentialFieldV1, NativeEmailPasswordPreloginResponseV1Schema,
     PASSWORD_ENVELOPE_SUPPORTED_WRITER_PROFILES_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER,
     decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
@@ -38,9 +39,40 @@ describe("native password authentication through the registered method", () => {
     }, 120_000);
     afterAll(async () => { await harness.close(); });
 
+    it("signs a readable Account in with the derived key and refuses password text", async () => {
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        emailPasswordAuthMethodModule.registerRoutes(app);
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const email = "derived-sign-in@example.test";
+        const authKeyBytes = new Uint8Array(32).fill(27);
+        const authKey = encodePasswordCredentialFieldV1(authKeyBytes);
+        const kdf = { ...PASSWORD_ENVELOPE_SUPPORTED_WRITER_PROFILES_V1[0]!,
+            salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(31)) };
+        try {
+            await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: email, profile: {} } });
+            await db.accountPasswordCredential.create({ data: {
+                accountId: account.id,
+                credential: { v: 1, kind: "password_verifier", kdf,
+                    authVerifier: { v: 1, hash: await hashPasswordMaterial(authKeyBytes) } },
+            } });
+            const prelogin = await app.inject({ method: "POST", url: "/v1/auth/email/prelogin", payload: { v: 1, email } });
+            expect(prelogin.statusCode).toBe(200);
+            expect(prelogin.json()).toMatchObject({ kdf });
+
+            const login = (payload: unknown) => app.inject({ method: "POST", url: "/v1/auth/email/login", payload: JSON.stringify(payload),
+                headers: { "content-type": "application/json" } });
+            const accepted = await login({ v: 1, email, authKey });
+            expect(accepted.statusCode).toBe(200);
+            expect(await auth.verifyToken(accepted.json().token)).toMatchObject({ userId: account.id });
+            const refused = await login({ v: 1, email, password });
+            expect(refused.statusCode).toBe(400);
+        } finally {
+            await db.account.delete({ where: { id: account.id } });
+            await app.close();
+        }
+    });
+
     it("publishes a readable sign-in Inbox notice when the Account storage budget is full", async () => {
-        const accepted = acceptPasswordTextV1(password);
-        if (!accepted.accepted) throw new Error("invalid test password");
         const app = createAuthenticatedTestApp({ authentication: "real" });
         emailPasswordAuthMethodModule.registerRoutes(app);
         artifactsRoutes(app);
@@ -55,11 +87,11 @@ describe("native password authentication through the registered method", () => {
             await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: email, profile: {} } });
             await db.accountPasswordCredential.create({ data: {
                 accountId: account.id,
-                credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
+                credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } },
             } });
             await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: account.id, header, body,
                 dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64") } });
-            const login = await app.inject({ method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email, password } });
+            const login = await app.inject({ method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email, authKey: passwordSignInFixture(password).authKey } });
             expect(login.statusCode).toBe(200);
             const headers = { authorization: `Bearer ${login.json<{ token: string }>().token}` };
             const { id: signInId } = await db.accountSignIn.findFirstOrThrow({ where: { accountId: account.id } });
@@ -94,8 +126,6 @@ describe("native password authentication through the registered method", () => {
     });
 
     it("preserves existing-Account login when Home policy narrows future provisioning modes", async () => {
-        const accepted = acceptPasswordTextV1(password);
-        if (!accepted.accepted) throw new Error("invalid test password");
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         await db.accountIdentity.create({ data: {
             accountId: account.id,
@@ -105,7 +135,7 @@ describe("native password authentication through the registered method", () => {
         } });
         await db.accountPasswordCredential.create({ data: {
             accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } },
         } });
         await db.homeGovernancePolicy.create({ data: {
             id: "home", authenticationPolicy: { v: 1, permittedAccountModes: ["e2ee"] },
@@ -117,7 +147,7 @@ describe("native password authentication through the registered method", () => {
         await app.ready();
         try {
             const plain = await app.inject({ method: "POST", url: "/v1/auth/email/login",
-                payload: { v: 1, email: "mode-policy@example.test", password } });
+                payload: { v: 1, email: "mode-policy@example.test", authKey: passwordSignInFixture(password).authKey } });
             expect(plain.statusCode, plain.body).toBe(200);
             expect(plain.json()).toEqual({ token: expect.any(String) });
         } finally {
@@ -143,7 +173,7 @@ describe("native password authentication through the registered method", () => {
             expect(effective.decisions.find(({ id }) => id === "email_password")?.actions
                 .some(({ enabled }) => enabled)).toBe(false);
             for (const [operation, payload] of [
-                ["login", { password }],
+                ["login", { authKey: passwordSignInFixture(password).authKey }],
                 ["unlock", { authKey: encodePasswordCredentialFieldV1(new Uint8Array(32)) }],
                 ["prelogin", {}],
             ] as const) {
@@ -159,15 +189,13 @@ describe("native password authentication through the registered method", () => {
     });
 
     it("authenticates an exact native locator with a token-only credential and discloses disablement only after proof", async () => {
-        const accepted = acceptPasswordTextV1(password);
-        if (!accepted.accepted) throw new Error("invalid test password");
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         await db.accountIdentity.create({ data: {
             accountId: account.id, provider: "email", providerUserId: "alice@example.test", profile: {},
         } });
         await db.accountPasswordCredential.create({ data: {
             accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } },
         } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
@@ -176,7 +204,7 @@ describe("native password authentication through the registered method", () => {
         await app.ready();
         try {
             const login = (email: string, candidate = password) => app.inject({
-                method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email, password: candidate },
+                method: "POST", url: "/v1/auth/email/login", payload: { v: 1, email, authKey: passwordSignInFixture(candidate).authKey },
             });
             const response = await login(" ALICE@EXAMPLE.TEST ");
             expect(response.statusCode, response.statusCode >= 400 ? response.body : undefined).toBe(200);
@@ -185,7 +213,7 @@ describe("native password authentication through the registered method", () => {
                 userId: account.id, authTokenKind: "account", authority: "present_user",
             });
             const terminal = await app.inject({ method: "POST", url: "/v1/auth/email/login",
-                payload: { v: 1, email: "alice@example.test", password, credentialKind: "terminal" } });
+                payload: { v: 1, email: "alice@example.test", authKey: passwordSignInFixture(password).authKey, credentialKind: "terminal" } });
             expect(terminal.statusCode, terminal.statusCode >= 400 ? terminal.body : undefined).toBe(200);
             expect(await auth.verifyToken(terminal.json().token)).toMatchObject({
                 userId: account.id, authTokenKind: "terminal",
@@ -207,15 +235,13 @@ describe("native password authentication through the registered method", () => {
     });
 
     it("mints an Account Directory credential for a Plain password login only where this server is an Account Service", async () => {
-        const accepted = acceptPasswordTextV1(password);
-        if (!accepted.accepted) throw new Error("invalid test password");
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         await db.accountIdentity.create({ data: {
             accountId: account.id, provider: "email", providerUserId: "directory@example.test", profile: {},
         } });
         await db.accountPasswordCredential.create({ data: {
             accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } },
         } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
@@ -225,7 +251,7 @@ describe("native password authentication through the registered method", () => {
         try {
             const login = (candidate = password) => app.inject({
                 method: "POST", url: "/v1/auth/email/login",
-                payload: { v: 1, email: "directory@example.test", password: candidate, credentialTarget: "account_directory", credentialKind: "terminal" },
+                payload: { v: 1, email: "directory@example.test", authKey: passwordSignInFixture(candidate).authKey, credentialTarget: "account_directory", credentialKind: "terminal" },
             });
             const response = await login();
             expect(response.statusCode, response.body).toBe(200);
@@ -496,24 +522,21 @@ describe("native password authentication through the registered method", () => {
             expect(unknown.statusCode).toBe(200);
             expect(NativeEmailPasswordPreloginResponseV1Schema.safeParse(unknown.json()).success).toBe(true);
             expect((await prelogin(" NOT-ENROLLED@EXAMPLE.TEST ")).json()).toEqual(unknown.json());
-            // Every decoy that routes to the encrypted branch must advertise a
-            // profile a real writer could have written. Sourcing it from the
-            // schema's admission floor instead would let anyone separate absent
-            // Accounts from enrolled ones by comparing KDF parameters alone.
+            // Decoys for both Account modes use the current writer profiles.
             const supported = PASSWORD_ENVELOPE_SUPPORTED_WRITER_PROFILES_V1
                 .map((profile) => JSON.stringify(profile));
-            let observedDecoys = 0;
             for (let index = 0; index < 40; index += 1) {
                 const decoy = NativeEmailPasswordPreloginResponseV1Schema.parse(
                     (await prelogin(`absent-${index}@example.test`)).json(),
                 );
-                if (decoy.kind !== "e2ee_password_unlock") continue;
-                observedDecoys += 1;
                 const { salt, ...profile } = decoy.kdf;
                 expect(salt.length).toBeGreaterThan(0);
                 expect(supported, `decoy ${index}`).toContain(JSON.stringify(profile));
             }
-            expect(observedDecoys).toBeGreaterThan(0);
+            process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = "required_e2ee";
+            const kinds = await Promise.all(Array.from({ length: 12 }, async (_, index) =>
+                (await prelogin(`absent-${index}@example.test`)).json().kind));
+            expect(new Set(kinds)).toEqual(new Set(["e2ee_password_unlock"]));
             process.env.HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED = "false";
             expect((await prelogin("routing@example.test")).statusCode).toBe(403);
         } finally { harness.resetEnv(); await app.close(); }
@@ -522,13 +545,11 @@ describe("native password authentication through the registered method", () => {
     // The route reads the request's Home policy first and decides eligibility later. A sign-in
     // policy change that lands in between must not let that old-policy "yes" be cached.
     it("does not cache a login's eligibility when the sign-in policy changed after the route read it", async () => {
-        const accepted = acceptPasswordTextV1(password);
-        if (!accepted.accepted) throw new Error("invalid test password");
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null, homeRole: "owner" } });
         await db.accountIdentity.create({ data: { accountId: account.id, provider: "email",
             providerUserId: "sign-in-policy-generation@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) } } });
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } } } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableAuthentication(app);
@@ -551,7 +572,7 @@ describe("native password authentication through the registered method", () => {
         } });
         try {
             const login = await app.inject({ method: "POST", url: "/v1/auth/email/login",
-                payload: { v: 1, email: "sign-in-policy-generation@example.test", password } });
+                payload: { v: 1, email: "sign-in-policy-generation@example.test", authKey: passwordSignInFixture(password).authKey } });
             expect(changed).toBe(true);
             // The login decided under the policy it read answers its own request...
             expect(login.statusCode, login.body).toBe(200);

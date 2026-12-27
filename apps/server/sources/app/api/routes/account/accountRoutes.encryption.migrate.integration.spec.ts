@@ -1,3 +1,4 @@
+import { passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -7,7 +8,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { matchSessionAccountEncryptionMigrationPostStateInTx, migrateSessionAccountEncryptionInTx } from '@/app/session/sessionWriteService';
-import { admitAccountWritePolicy, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, admitAccountWritePolicy, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
     sealSessionDataKeyBundleV0 as sealDisplaySessionPayloadV0 } from '@happier-dev/protocol';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
@@ -4264,7 +4265,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         } });
         await db.accountPasswordCredential.create({ data: {
             accountId: account.id,
-            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) },
+            credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) } },
         } });
         const zeroHash = {
             v: 1, algorithm: "scrypt", parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
@@ -4330,14 +4331,14 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             await expect(db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } }))
                 .resolves.toEqual({ encryptionMode: "plain" });
             await expect(db.accountPasswordCredential.findUniqueOrThrow({ where: { accountId: account.id } }))
-                .resolves.toMatchObject({ revision: 1, credential: { kind: "plain_password_hash" } });
+                .resolves.toMatchObject({ revision: 1, credential: { kind: "password_verifier" } });
 
             const requestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
                 request: signedRequest, accountId: account.id, sourceMode: "plain",
             });
-            expect(await createNativePasswordFirstKeyStepUp({ accountId: account.id, password: "not the password", requestDigest }))
+            expect(await createNativePasswordFirstKeyStepUp({ accountId: account.id, authKey: passwordSignInFixtureBytes("not the password"), requestDigest }))
                 .toBeNull();
-            const externalAuthProof = await createNativePasswordFirstKeyStepUp({ accountId: account.id, password, requestDigest });
+            const externalAuthProof = await createNativePasswordFirstKeyStepUp({ accountId: account.id, authKey: passwordSignInFixtureBytes(password), requestDigest });
             expect(externalAuthProof?.provider).toBe("email_password");
 
             const converted = await migrate({ ...signedRequest, externalAuthProof });

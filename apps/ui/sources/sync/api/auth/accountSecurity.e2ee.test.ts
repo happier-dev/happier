@@ -1,3 +1,4 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { describe, expect, it } from 'vitest';
 import {
     createPasswordCredentialMutationDigestV1,
@@ -10,6 +11,7 @@ import {
 import {
     decodeBase64} from '@happier-dev/protocol/crypto/base64';
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     encodePasswordCredentialFieldV1,
     type E2eeAccountPasswordCredentialV1,
     type AccountPasswordCredentialV1} from '@happier-dev/protocol/auth/accountPasswordCredential';
@@ -185,11 +187,12 @@ describe('E2EE Account Security mutation client', () => {
     });
 
     it('binds an E2EE-to-Plain replacement proof to the base migration request', async () => {
+        installPasswordKdfWorkerBoundary();
         await sodium.ready;
         const plainCredential = {
             v: 1 as const,
-            kind: 'plain_password_hash' as const,
-            hash: credential().authVerifier.hash,
+            kind: 'password_verifier' as const,
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: credential().authVerifier.hash },
         };
         const baseRequest = {
             toMode: 'plain' as const,

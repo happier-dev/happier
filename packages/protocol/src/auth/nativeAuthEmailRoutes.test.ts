@@ -7,11 +7,11 @@ import {
     NativeEmailPasswordProvisionResponseV1Schema,
     NativeEmailPasswordLoginRequestV1Schema,
 } from './nativeAuthEmailRoutes.js';
-import { encodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
+import { encodePasswordCredentialFieldV1, PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from './accountPasswordCredential.js';
 
 describe('native email provision wire', () => {
     it('accepts only a terminal narrowing request on password login', () => {
-        const request = { v: 1, email: 'person@example.test', password: 'correct password with spaces' };
+        const request = { v: 1, email: 'person@example.test', authKey: 'A'.repeat(43) };
         expect(NativeEmailPasswordLoginRequestV1Schema.safeParse({ ...request, credentialKind: 'terminal' }).success).toBe(true);
         expect(NativeEmailPasswordLoginRequestV1Schema.safeParse({ ...request, credentialKind: 'account' }).success).toBe(false);
     });
@@ -36,7 +36,7 @@ describe('native email provision wire', () => {
             v: 1,
             email: 'person@example.test',
             admission: { kind: 'native_email_verification', token: 'a'.repeat(43) },
-            account: { mode: 'plain', password: 'correct password with spaces' },
+            account: { mode: 'plain', authKey: 'A'.repeat(43), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'A'.repeat(22) } },
         };
         expect(NativeEmailPasswordProvisionRequestV1Schema.safeParse(plain).success).toBe(true);
         expect(NativeEmailPasswordProvisionRequestV1Schema.safeParse({ ...plain, credentialKind: 'terminal' }).success).toBe(true);

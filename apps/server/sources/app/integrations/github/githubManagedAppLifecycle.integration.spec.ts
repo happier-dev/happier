@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -1165,8 +1166,8 @@ describe("managed GitHub App registration lifecycle", () => {
                 accountId: actorAccountId,
                 credential: {
                     v: 1,
-                    kind: "plain_password_hash",
-                    hash: await hashPasswordMaterial(new TextEncoder().encode("restricted admin factor")),
+                    kind: "password_verifier",
+                    kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("restricted admin factor")) },
                 },
             },
         });

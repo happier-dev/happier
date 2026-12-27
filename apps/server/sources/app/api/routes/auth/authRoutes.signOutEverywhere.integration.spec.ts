@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -267,7 +268,9 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             const responses = await Promise.all([
                 post(ACCOUNT_PASSWORD_CHANGE_PATH_V1, {
                     v: 1, kind: "plain", expectedCredentialRevision: 1,
-                    currentPassword: "fixture-current-password", newPassword: "fixture-new-password",
+                    currentAuthKey: Buffer.alloc(32, 1).toString("base64url"),
+                    newPasswordKey: { authKey: Buffer.alloc(32, 2).toString("base64url"),
+                        kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString("base64url") } },
                 }),
                 post(ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, { v: 1, email: "machine@example.test" }),
                 post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, { signInId: ownerSignIn.id }),

@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -171,7 +172,7 @@ describe("external identity disconnect route", () => {
         await db.accountPasswordCredential.create({
             data: {
                 accountId: account.id,
-                credential: { v: 1, kind: "plain_password_hash", hash: "test-only-hash" },
+                credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: "test-only-hash" } },
             },
         });
 

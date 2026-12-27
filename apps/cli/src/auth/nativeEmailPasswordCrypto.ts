@@ -5,7 +5,7 @@ import sodiumModule from './passwordSodium.cjs';
 import { PasswordEnvelopeKdfV1Schema, PasswordWrappedRecoverySecretV1Schema, PasswordWrappedRecoverySecretV2Schema, PASSWORD_ENVELOPE_KDF_SALT_BYTES_V1, PASSWORD_ENVELOPE_NONCE_BYTES_V1, PASSWORD_ENVELOPE_WRITER_PROFILE_V1, acceptPasswordTextV1, createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import type { PasswordWrappedRecoverySecretV2 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import type { PasswordSignInKeyMaterialV1, PasswordWrappedRecoverySecretV2 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import type { PasswordEnvelopeKdfV1, PasswordWrappedRecoverySecretV1 } from '@happier-dev/protocol';
@@ -104,6 +104,33 @@ export async function deriveNativeEmailPasswordKeys(input: Readonly<{
   }
 }
 
+function createPasswordKdf(): PasswordEnvelopeKdfV1 {
+  return {
+    ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
+    salt: encodePasswordCredentialFieldV1(randomBytes(PASSWORD_ENVELOPE_KDF_SALT_BYTES_V1)),
+  };
+}
+
+export async function deriveNativeEmailPasswordAuthenticationKey(
+  input: Parameters<typeof deriveNativeEmailPasswordKeys>[0],
+): Promise<string> {
+  const keys = await deriveNativeEmailPasswordKeys(input);
+  try {
+    assertCurrent(input.signal);
+    return encodePasswordCredentialFieldV1(keys.authKey);
+  } finally {
+    keys.authKey.fill(0);
+    keys.wrapKey.fill(0);
+  }
+}
+
+export async function prepareNativeEmailPasswordSignInKey(
+  password: string, signal?: AbortSignal,
+): Promise<PasswordSignInKeyMaterialV1> {
+  const kdf = createPasswordKdf();
+  return { kdf, authKey: await deriveNativeEmailPasswordAuthenticationKey({ password, kdf, ...(signal ? { signal } : {}) }) };
+}
+
 export function openNativeEmailPasswordEnvelope(
   envelopeInput: unknown,
   wrapKey: Uint8Array,
@@ -187,10 +214,7 @@ export async function prepareNativeEmailPasswordCredential(
   rotation?: RotatedPasswordScope,
 ): Promise<InitialNativePasswordCredential | RotatedNativePasswordCredential> {
   if (input.secret.byteLength !== 32) throw new Error('password_envelope_secret_invalid');
-  const kdf = PasswordEnvelopeKdfV1Schema.parse({
-    ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
-    salt: encodePasswordCredentialFieldV1(randomBytes(PASSWORD_ENVELOPE_KDF_SALT_BYTES_V1)),
-  });
+  const kdf = createPasswordKdf();
   const keys = await deriveNativeEmailPasswordKeys({
     password: input.password,
     kdf,

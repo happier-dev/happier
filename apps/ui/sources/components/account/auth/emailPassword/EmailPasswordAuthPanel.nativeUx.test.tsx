@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -26,12 +28,13 @@ let TARGET = {
 let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
 
 beforeEach(async () => {
+    installPasswordKdfWorkerBoundary();
     await homes.reset();
     const serverId = await homes.addHome({ name: 'Home A', serverUrl: TARGET.endpointUrl, serverIdentityId: TARGET.serverIdentityId, accountId: null });
     TARGET = { ...TARGET, serverId };
     homes.answer(serverId, '/v1/auth/email/verify/request', { body: NativeAuthEmailAcceptedResponseV1Schema.parse({ accepted: true }) });
     homes.answer(serverId, '/v1/auth/password/reset/request', { body: NativeAuthEmailAcceptedResponseV1Schema.parse({ accepted: true }) });
-    homes.answer(serverId, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' }) });
+    homes.answer(serverId, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }) });
     homes.answer(serverId, '/v1/auth/email/login', { body: NativeEmailPasswordLoginResponseV1Schema.parse({ token: 'signed-in' }) });
     homes.answer(serverId, '/v1/auth/email/provision', { body: NativeEmailPasswordProvisionResponseV1Schema.parse({ token: 'created', accountId: 'account-a', teamId: null }) });
 });
@@ -92,7 +95,7 @@ it('collects the password once the mailbox is already proven and creates the Acc
     await screen.pressByTestIdAsync('email-password-create');
 
     expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor('/v1/auth/email/provision')[0]?.input)).toEqual({
-        v: 1, email: 'person@example.test', account: { mode: 'plain', password: 'a sufficiently long password' }, admission,
+        v: 1, email: 'person@example.test', account: { mode: 'plain', authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) }, admission,
     });
 });
 
@@ -232,7 +235,7 @@ it('leaves the busy signal to a host\'s footer primary: no second "Working…" l
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     homes.answer(TARGET.serverId, '/v1/auth/email/prelogin', {
-        body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' }), respondAfter: held,
+        body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }), respondAfter: held,
     });
     const published: Array<Readonly<{ loading?: boolean; onPress: () => void | Promise<void> }> | null> = [];
     screen = await renderPanel({ onPrimaryChange: (primary) => { published.push(primary); } });

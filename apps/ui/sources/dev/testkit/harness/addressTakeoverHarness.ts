@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { createServer, type Server } from 'node:http';
 import { vi } from 'vitest';
 
@@ -40,7 +41,7 @@ export async function startMachine(identity: string, port = 0, answers: Readonly
             const body = answers[path] ?? (path.startsWith('/v1/features')
                 ? createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: identity } } })
                 : path.startsWith('/v1/account/encryption') ? createPlainAccountEncryptionCurrentnessFixture()
-                    : path === '/v1/auth/email/prelogin' ? { v: 1, kind: 'plain_password' } : { ok: true });
+                    : path === '/v1/auth/email/prelogin' ? { v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } } : { ok: true });
             response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
         });
     });

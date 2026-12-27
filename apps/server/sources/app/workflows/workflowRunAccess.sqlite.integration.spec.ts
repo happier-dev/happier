@@ -1,5 +1,5 @@
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
-import { AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
@@ -810,7 +810,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         } });
         await db.accountIdentity.create({ data: { accountId: f.viewer.id, provider: "email", providerUserId: "native-workflow-viewer@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: f.viewer.id, credential: {
-            v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("native workflow test factor")),
+            v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("native workflow test factor")) },
         } } });
         vi.stubEnv("HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED", "1");
         vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
@@ -1180,7 +1180,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         } });
         await db.accountIdentity.create({ data: { accountId: f.viewer.id, provider: "email", providerUserId: "workflow-member@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: f.viewer.id, credential: {
-            v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("workflow test password factor")),
+            v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("workflow test password factor")) },
         } } });
         const authentication = { env: {
             HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1", HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
@@ -1270,7 +1270,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             await db.accountIdentity.create({ data: { accountId: id, provider: 'email',
                 providerUserId: `${id}@workflow.test`, profile: {} } });
             await db.accountPasswordCredential.create({ data: { accountId: id, credential: {
-                v: 1, kind: 'plain_password_hash', hash,
+                v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash },
             } } });
         }
         await db.artifactGrant.deleteMany({ where: { artifactId: f.artifact.id } });
@@ -1424,7 +1424,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         } });
         await db.accountIdentity.create({ data: { accountId: another.owner.id, provider: "email", providerUserId: "workflow-replay@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: another.owner.id, credential: {
-            v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("workflow replay password factor")),
+            v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("workflow replay password factor")) },
         } } });
         const authentication = {
             env: { HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1", HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",

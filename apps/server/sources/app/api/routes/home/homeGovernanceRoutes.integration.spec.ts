@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -89,7 +90,7 @@ async function installPasswordOnlyLogin(accountId: string): Promise<void> {
     } });
     await db.accountPasswordCredential.create({ data: {
         accountId,
-        credential: { v: 1, kind: "plain_password_hash", hash: "test-only" },
+        credential: { v: 1, kind: "password_verifier", kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: "test-only" } },
     } });
 }
 

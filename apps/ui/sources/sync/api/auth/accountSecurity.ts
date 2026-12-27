@@ -13,7 +13,7 @@ import { assertChallengeAddressPresence, readReportedHomeAddress } from '@/auth/
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { HappyError } from '@/utils/errors/errors';
 import type { PasswordWrappedRecoverySecret } from '@happier-dev/protocol/auth/accountPasswordCredential';
-import { preparePasswordCredentialMaterialV1, type PreparedPasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
+import { preparePasswordCredentialMaterialV1, preparePasswordSignInKey, type PreparedPasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
 import {
     assertAccountEncryptionMigrationScopeCurrent,
     type AccountEncryptionMigrationScope,
@@ -181,8 +181,8 @@ function prepareE2eePasswordMutation(request: ServerFetch, input: Readonly<{
 
 /**
  * Prepare the exact salted verifier committed by first Plain password enrollment.
- * The raw password crosses only this authenticated preparation request and is
- * never retained across the external-auth continuation.
+ * Only the derived authentication key crosses this request. The prepared verifier
+ * can be retained across the external-auth continuation.
  */
 export async function preparePlainAccountPasswordEnroll(
     request: ServerFetch,
@@ -192,6 +192,7 @@ export async function preparePlainAccountPasswordEnroll(
         signal?: AbortSignal;
     }>,
 ): Promise<PlainAccountPasswordCredentialV1> {
+    const newPasswordKey = await preparePasswordSignInKey(input.newPassword, input.signal);
     const prepared = PasswordMutationPreparationResponseV1Schema.parse(await call(
         request,
         ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
@@ -200,7 +201,7 @@ export async function preparePlainAccountPasswordEnroll(
             action: 'connect',
             expectedCredentialRevision: null,
             normalizedNativeEmail: input.normalizedNativeEmail,
-            newPlainPassword: input.newPassword,
+            newPasswordKey,
         },
         input.signal,
     ));
@@ -385,15 +386,17 @@ export async function prepareAccountEncryptionModePasswordCredential(
         accountId: input.accountId,
         sourceMode: 'e2ee',
     });
+    const newPasswordKey = await preparePasswordSignInKey(input.password, input.signal);
+    assertAccountEncryptionMigrationScopeCurrent(input.scope);
     const prepared = await preparePasswordMutation(request, {
         action: 'change',
         expectedCredentialRevision: input.expectedCredentialRevision,
         normalizedNativeEmail: input.normalizedNativeEmail,
-        newPlainPassword: input.password,
+        newPasswordKey,
         transitionRequestDigest,
     });
     assertAccountEncryptionMigrationScopeCurrent(input.scope);
-    if (!('targetCredential' in prepared) || prepared.targetCredential.kind !== 'plain_password_hash'
+    if (!('targetCredential' in prepared) || prepared.targetCredential.kind !== 'password_verifier'
         || !prepared.challenge) {
         throw new HappyError('Account security request failed', false, { kind: 'auth', code: 'credential_inconsistent' });
     }

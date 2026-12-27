@@ -1829,13 +1829,13 @@ it.each([false, true])('turns encryption on for a Plain Account whose content ke
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withCurrentAccount(async fixture => {
-            const { scope: { accountId }, request } = fixture;
+            const { scope: { accountId, serverId }, request } = fixture;
             const stored = () => db.account.findUniqueOrThrow({ where: { id: accountId },
                 select: { encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true } });
             const { contentPublicKey } = await stored();
             await db.account.update({ where: { id: accountId }, data: { contentPublicKey: null, contentPublicKeySig: null } });
-            if (password) {
-                const email = normalizeVerifiedEmail(`${accountId}@example.test`)!;
+            const email = password ? normalizeVerifiedEmail(`${accountId}@example.test`) : null;
+            if (email) {
                 await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
                 installPasswordKdfWorkerBoundary();
                 await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
@@ -1849,6 +1849,11 @@ it.each([false, true])('turns encryption on for a Plain Account whose content ke
             expect(prompt).toHaveBeenCalledTimes(password ? 1 : 0);
             expect(contentPublicKey).not.toBeNull();
             expect(await stored()).toEqual({ encryptionMode: 'e2ee', contentPublicKey, contentPublicKeySig: expect.any(Uint8Array) });
+            if (email) {
+                const signedIn = await loginEmailPassword({ email: email.normalizedEmail, password: accountPassword,
+                    target: { endpointUrl: homeUrl, canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId, serverIdentityId: homeId } });
+                expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: accountId });
+            }
         }, 'plain-created');
     } finally { prompt.mockRestore(); }
 });

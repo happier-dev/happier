@@ -10,7 +10,7 @@ import {
     createMtlsAccountEnrollmentContinuationV1,
     KeyChallengeV2IssueResponseSchema,
 } from "@happier-dev/protocol/auth/keyChallenge";
-import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { AuthEntryProjectionV1Schema } from "@happier-dev/protocol/auth/entry";
 
 import { db } from "@/storage/db";
@@ -227,7 +227,9 @@ describe("authRoutes (mTLS) (integration)", () => {
         await db.accountPasswordCredential.create({ data: {
             accountId: binding.accountId,
             credential: {
-                v: 1, kind: "plain_password_hash", hash: "test-only",
+                v: 1, kind: "password_verifier",
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" },
+                authVerifier: { v: 1, hash: "test-only" },
             },
         } });
         const certificateIsOffered = async () => {
@@ -363,8 +365,8 @@ describe("authRoutes (mTLS) (integration)", () => {
             accountId: certificateAccount.id,
             credential: {
                 v: 1,
-                kind: "plain_password_hash",
-                hash: await hashPasswordMaterial(new TextEncoder().encode("certificate-account recovery password")),
+                kind: "password_verifier",
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("certificate-account recovery password")) },
             },
         } });
         const disabled = await setHomeGovernancePolicy({

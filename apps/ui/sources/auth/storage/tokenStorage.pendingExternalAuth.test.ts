@@ -3,6 +3,7 @@ import {
     createPasswordCredentialMutationDigestV1,
     createPasswordCredentialTargetDigestV1} from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import {
+    PASSWORD_ENVELOPE_WRITER_PROFILE_V1,
     encodePasswordCredentialFieldV1,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
@@ -178,14 +179,14 @@ describe('TokenStorage pending external auth (web)', () => {
         const createdAt = Date.now();
         const targetCredential = {
             v: 1 as const,
-            kind: 'plain_password_hash' as const,
-            hash: {
+            kind: 'password_verifier' as const,
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
                 v: 1 as const,
                 algorithm: 'scrypt' as const,
                 parameters: { n: 2 ** 14, r: 8 as const, p: 5, keyLength: 32 as const },
                 salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)),
                 digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
-            },
+            } },
         };
         const normalizedNativeEmail = 'person@example.test';
         const requestDigest = createPasswordCredentialMutationDigestV1({
@@ -219,8 +220,8 @@ describe('TokenStorage pending external auth (web)', () => {
 
         const storedBytes = [...requireStorage().store.values()].join('\n');
         expect(storedBytes).not.toContain('local-proof');
-        expect(storedBytes).not.toContain(targetCredential.hash.salt);
-        expect(storedBytes).not.toContain(targetCredential.hash.digest);
+        expect(storedBytes).not.toContain(targetCredential.authVerifier.hash.salt);
+        expect(storedBytes).not.toContain(targetCredential.authVerifier.hash.digest);
         expect(storedBytes).not.toContain(requestDigest);
     });
 

@@ -1,4 +1,6 @@
 import { AccountEmailChangeRequestResponseV1Schema, AccountPasswordMutationResponseV1Schema, AccountSecurityGetResponseV1Schema, type AccountEmailChangeRequestResponseV1, type AccountPasswordMutationResponseV1, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
+import type { PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { derivePasswordAuthenticationKey, preparePasswordSignInKey } from '@/auth/password/preparePasswordCredential';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/accountLifecycleActionFamily';
@@ -28,12 +30,14 @@ export type AccountSecurityActionClient = Readonly<{
     changePlainPassword(input: Readonly<{
         expectedCredentialRevision: number;
         currentPassword: string;
+        kdf: PasswordEnvelopeKdfV1 | undefined;
         newPassword: string;
     }>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
     changeE2eePassword(input: Extract<AccountPasswordChangeRequestV1, Readonly<{ kind: 'e2ee' }>>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
     removePlainPassword(input: Readonly<{
         expectedCredentialRevision: number;
         currentPassword: string;
+        kdf: PasswordEnvelopeKdfV1 | undefined;
     }>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
     removeE2eePassword(input: Extract<AccountPasswordRemoveRequestV1, Readonly<{ kind: 'e2ee' }>>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
     requestEmailChange(input: Readonly<{ email: string }>, signal?: AbortSignal): Promise<AccountEmailChangeRequestResponseV1>;
@@ -135,6 +139,20 @@ export function createAccountSecurityActionClient(dependencies: Readonly<{
         return schema.parse(result.result);
     };
 
+    const currentAuthKey = async (input: { currentPassword: string; kdf: PasswordEnvelopeKdfV1 | undefined }, signal?: AbortSignal) => {
+        if (!input.kdf) {
+            throw new HappyError('Account security request failed', false, { kind: 'auth', code: 'credential_inconsistent' });
+        }
+        try {
+            return await derivePasswordAuthenticationKey(input.currentPassword, input.kdf, signal);
+        } catch (error) {
+            if (error instanceof Error && error.message === 'password_text_rejected') {
+                throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
+            }
+            throw error;
+        }
+    };
+
     return Object.freeze({
         read: async (signal) => await run('account.security.get', {}, AccountSecurityGetResponseV1Schema, signal),
         rotateRecoveryKey: async (scope) => await run(ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1,
@@ -151,7 +169,9 @@ export function createAccountSecurityActionClient(dependencies: Readonly<{
         changePlainPassword: async (input, signal) => await run('account.password.change', {
             v: 1,
             kind: 'plain',
-            ...input,
+            expectedCredentialRevision: input.expectedCredentialRevision,
+            currentAuthKey: await currentAuthKey(input, signal),
+            newPasswordKey: await preparePasswordSignInKey(input.newPassword, signal),
         }, AccountPasswordMutationResponseV1Schema, signal),
         changeE2eePassword: async (input, signal) => await run(
             'account.password.change', input, AccountPasswordMutationResponseV1Schema, signal,
@@ -159,7 +179,8 @@ export function createAccountSecurityActionClient(dependencies: Readonly<{
         removePlainPassword: async (input, signal) => await run('account.password.remove', {
             v: 1,
             kind: 'plain',
-            ...input,
+            expectedCredentialRevision: input.expectedCredentialRevision,
+            currentAuthKey: await currentAuthKey(input, signal),
         }, AccountPasswordMutationResponseV1Schema, signal),
         removeE2eePassword: async (input, signal) => await run(
             'account.password.remove', input, AccountPasswordMutationResponseV1Schema, signal,

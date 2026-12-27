@@ -616,31 +616,29 @@ Native email/password authentication adds one server-persisted credential row pe
 Account (`AccountPasswordCredential`) beside the existing identity and encryption
 owners. It never replaces them:
 
-- `Account.encryptionMode` stays the sole Plain/E2EE authority, and every reader and
-  writer parses the credential through one mode-qualified strict union
-  (`packages/protocol/src/auth/accountPasswordCredential.ts`). A credential whose kind
-  does not match the persisted mode fails closed before disclosure or mutation; it is
-  never reinterpreted.
-- A **Plain** Account keeps the credential `plain_password_hash`: a server-side scrypt
-  record over the accepted password bytes within the OWASP-ladder parameter window.
-  Plain Accounts remain genuinely keyless — the hash grants login, never encryption
-  material, and no client or server may fabricate Account keys for them.
-- An **E2EE** password is a local convenience wrapper around the *existing* 32-byte
-  recovery secret. The client derives one password root with Argon2id13. The current
-  development writer and reader admit the one implemented profile represented in
-  code: three passes over a 64 MiB working set; no released or predecessor envelope
-  requires a wider speculative range. The client derives domain-separated wrap and
-  authentication keys from that root, seals the
-  recovery secret with AES-256-GCM under canonical AAD that binds the envelope version,
-  purpose, Account signing public key, and exact KDF/cipher parameters, and uploads only
-  the envelope plus a one-way scrypt verifier over the derived authentication key.
-  The Home never receives the password, the password root, or the wrap key.
-- Login proves possession without disclosure: public prelogin returns only bounded KDF
-  routing facts (a per-mailbox decoy drawn from the real writer-profile distribution, so
-  absent Accounts stay indistinguishable); a rate-limited unlock boundary verifies the
-  derived authentication key before releasing the real envelope and expected Account;
-  authentication then reuses the existing Key Challenge V2 owner and the existing
-  `{ token, secret }` credential shape.
+- `Account.encryptionMode` stays the sole Plain/E2EE authority. Password authentication
+  and proof use one mode-qualified strict union
+  (`packages/protocol/src/auth/accountPasswordCredential.ts`) and reject credentials
+  that cannot be read in the persisted mode. For an active Plain Account, the existing
+  mailbox reset can replace an unreadable credential after verifying the linked email
+  identity and credential revision. It uses no material from the old credential.
+- For both modes, the client validates the entered password and derives an Argon2id13
+  root locally. The current development profile takes three passes over a 64 MiB
+  working set. The client refuses weaker parameters and derives independent
+  authentication and wrapping keys from the root with separate domains.
+- A **Plain** Account stores a `password_verifier` with the KDF parameters and the
+  Home's salted scrypt verifier over the derived authentication key. Successful
+  sign-in issues a token and leaves the Account keyless.
+- An **E2EE** Account also stores the existing recovery secret wrapped with
+  AES-256-GCM. Canonical AAD binds the envelope version, purpose, Account signing
+  public key, and exact KDF and cipher parameters. The Home receives only the
+  authentication key, plus the encrypted envelope when setting the password.
+  The typed password, password root, and wrapping key stay on the client.
+- Public prelogin returns bounded KDF and routing facts in both modes. Unknown
+  addresses receive deterministic per-mailbox decoys drawn from the writer-profile
+  distribution. Both rate-limited sign-in routes verify the derived authentication
+  key. The E2EE unlock releases the envelope and expected Account for the existing
+  Key Challenge V2 and `{ token, secret }` credential.
 - Native-password currentness binds the existing `AccountIdentity.id` and credential
   revision together. Removing and re-enrolling the same email creates a new identity
   lifetime, so revision reuse cannot revive an old reset, first-key proof, verified
@@ -654,8 +652,10 @@ owners. It never replaces them:
   E2EE recovery authority; email alone cannot restore lost E2EE data.
 - The live Account-mode transition remains the incumbent one-shot migration owner. When
   a password credential exists, its request carries the prepared target credential and
-  exact source revision, never a raw password. Plain-to-E2EE consumes the current Plain
-  password through the existing `email_password` external-auth proof carrier. E2EE-to-Plain
+  exact source revision, never a raw password. Plain-to-E2EE uses the existing
+  `email_password` step-up to prove the current authentication key. The client uses
+  that same entered password to prepare the encrypted
+  envelope, so the existing password continues working after conversion. E2EE-to-Plain
   consumes the existing password-mutation Key Challenge bound to both the target verifier
   and canonical migration digest. The finalizer replaces the credential and flips
   `Account.encryptionMode` in the same transaction; passwordless transitions keep their
@@ -674,7 +674,8 @@ owners. It never replaces them:
   keys or prepared migration payload.
 - Both branches share one password-text acceptance contract: well-formed Unicode scalars
   only (unpaired surrogates rejected), a 15-scalar minimum, a 1024-UTF-8-byte ceiling,
-  and no silent normalization, so every platform hashes the exact entered bytes.
+  and no silent normalization, so every platform derives from the exact entered bytes. The device applies this
+  contract before derivation for sign-in and password setup, change, and reset.
 - Trusted UI and CLI Account Security consumers share the Protocol-owned E2EE mutation
   builders. Each independently supplies the authenticated Account id and selected Home
   audience, verifies the prepared envelope and exact operation digest, and signs only

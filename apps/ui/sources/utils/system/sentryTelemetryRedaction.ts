@@ -22,7 +22,7 @@ const STRUCTURE_PRESERVING_KEYS = new Set(['stacktrace', 'debug_meta']);
 
 const ID_FIELD_PATTERN = /^(?:machine|session|account|server|device|user|project|workspace)[_-]?ids?$/i;
 const PATH_FIELD_PATTERN = /(?:^|[a-z_-])(?:path|paths|cwd|dir|directory)$/i;
-const SECRET_FIELD_PATTERN = /(?:auth(?:orization)?|cookie|password|passwd|passphrase|token|secret|api[_-]?key|credential|private[_-]?key|email)s?$/i;
+const SECRET_FIELD_PATTERN = /(?:auth(?:orization)?|cookie|password|passwd|passphrase|token|secret|api[_-]?key|credential|(?:private|auth|password)[_-]?key|email)s?$/i;
 
 const URL_PATTERN = /\b([a-z][a-z0-9+.-]{0,30}):\/\/([^\s/?#"'`<>]*)([^\s?#"'`<>]*)(?:\?[^\s#"'`<>]*)?(?:#[^\s"'`<>]*)?/gi;
 const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi;

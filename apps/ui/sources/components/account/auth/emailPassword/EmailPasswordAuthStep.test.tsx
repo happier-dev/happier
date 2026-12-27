@@ -1,3 +1,5 @@
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -78,6 +80,7 @@ async function submitLogin(): Promise<void> {
     await screen!.pressByTestIdAsync('email-password-submit');
 }
 beforeEach(async () => {
+    installPasswordKdfWorkerBoundary();
     browser.activate();
     local = installLocalStorageMock();
     blockFocus = false;
@@ -93,7 +96,7 @@ beforeEach(async () => {
     await TokenStorage.removeCredentialsForServerUrl(TARGET.endpointUrl, { serverId });
     TARGET = { ...TARGET, serverId };
     await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused.example.test', serverIdentityId: 'srv_focused_home', accountId: null });
-    homes.answer(serverId, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' }) });
+    homes.answer(serverId, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }) });
     homes.answer(serverId, '/v1/auth/email/login', { body: NativeEmailPasswordLoginResponseV1Schema.parse({ token }) });
     boundary.close.mockClear(); boundary.authenticated.mockClear(); boundary.replace.mockClear();
 });

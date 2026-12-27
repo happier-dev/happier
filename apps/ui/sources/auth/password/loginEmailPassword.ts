@@ -71,8 +71,8 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
     };
     const prelogin = await preloginEmailPassword(request, input.email);
     assertCurrent();
-    if (prelogin.kind === 'plain_password') {
-        // Prelogin names no Account, so the target's active custody governs password disclosure.
+    if (prelogin.kind === 'password_sign_in') {
+        // Prelogin names no Account, so the target's active custody governs admission to a readable sign-in.
         const custody = await readAccountSignInCustody({
             endpointUrl: input.target.endpointUrl,
             canonicalServerUrl: input.target.canonicalServerUrl,
@@ -80,17 +80,19 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
             credentialTarget: input.credentialTarget,
         });
         admitReportedAccountMode({ reported: 'plain', custody });
+        const { derivePasswordAuthenticationKey } = await import('./preparePasswordCredential');
+        const authKey = await derivePasswordAuthenticationKey(input.password, prelogin.kdf, input.signal);
+        assertCurrent();
         const credentials = await authenticatePlainPassword(request, {
             v: 1,
             email: input.email,
-            password: input.password,
+            authKey,
             ...(input.credentialTarget ? { credentialTarget: input.credentialTarget } : {}),
         });
         assertCurrent();
         return credentials;
     }
 
-    // Password work is loaded only after submit selects the encrypted branch.
     const { derivePasswordKeys, openPasswordEnvelope, arePasswordEnvelopeKdfsEqual } = await import('./passwordEnvelope');
     assertCurrent();
     const keys = await derivePasswordKeys(input.password, prelogin.kdf, { signal: input.signal });

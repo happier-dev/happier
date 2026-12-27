@@ -158,7 +158,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         let preparedPasswordCredential: AccountPasswordCredentialV1;
         try {
             const prepared = body.account.mode === "plain"
-                ? await preparePlainAccountPasswordCredentialV1(body.account.password)
+                ? await preparePlainAccountPasswordCredentialV1(body.account)
                 : await prepareE2eeAccountPasswordCredentialV1({
                     envelope: body.account.envelope,
                     authKey: body.account.authKey,
@@ -368,7 +368,8 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         }
         try {
             const result = await loginWithNativePlainPassword({
-                ...credentials,
+                email: credentials.email,
+                authKey: decodePasswordCredentialFieldV1(credentials.authKey),
                 tokenKind: credentialTarget === "account_directory" ? "account_directory"
                     : credentialKind === "terminal" ? "terminal" : "account",
                 env: requestHomeEnv,

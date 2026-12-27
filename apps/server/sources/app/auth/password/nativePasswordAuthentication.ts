@@ -1,9 +1,9 @@
 import { createHmac } from "node:crypto";
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
-import { encodePasswordCredentialFieldV1, selectPasswordEnvelopeWriterProfileV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { encodePasswordCredentialFieldV1, parseAccountPasswordCredentialV1, selectPasswordEnvelopeWriterProfileV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { type NativeEmailPasswordPreloginResponseV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
-import { acceptPasswordTextV1, parseAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { ensureSameServiceHomeEntryInTx, prepareSameServiceHomeEntry } from "@/app/accountDirectory/accountDirectoryService";
 import { db } from "@/storage/db";
@@ -13,7 +13,9 @@ import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { assertAccountActive, InactiveAccountError } from "@/app/auth/accountStatus";
 import { readLegacyServerMasterSecret } from "@/modules/serverKeyring";
-import { performDummyPasswordWork, verifyPasswordMaterial } from "./passwordMaterialVerifier";
+import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { performDummyPasswordWork } from "./passwordMaterialVerifier";
+import { verifyAccountPasswordAuthenticationKey } from "./accountPasswordCredentialPreparation";
 import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "./e2eePasswordCredentialAccountBinding";
 
 /** Native identities alone locate logins; mailbox evidence is deliberately nonunique. */
@@ -43,7 +45,7 @@ export async function findNativePasswordAccount(email: string, reader: Pick<Tx, 
 /** Verify outside locks, then fence credential currentness and ordinary token issuance together. */
 export async function loginWithNativePlainPassword(params: Readonly<{
     email: string;
-    password: string;
+    authKey: Uint8Array;
     env: NodeJS.ProcessEnv;
     /** Final persisted-policy admission in the token-writing transaction. */
     admitInTx: (tx: Tx) => Promise<boolean>;
@@ -57,12 +59,11 @@ export async function loginWithNativePlainPassword(params: Readonly<{
 }>) {
     const tokenKind = params.tokenKind ?? "account";
     const candidate = await findNativePasswordAccount(params.email);
-    const text = acceptPasswordTextV1(params.password);
-    if (!candidate || candidate.parsed.mode !== "plain" || !text.accepted) {
+    if (!candidate || candidate.parsed.mode !== "plain") {
         await performDummyPasswordWork();
         return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
     }
-    if (!await verifyPasswordMaterial(candidate.parsed.credential.hash, text.utf8)) {
+    if (!await verifyAccountPasswordAuthenticationKey(candidate.parsed.credential, params.authKey)) {
         return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
     }
     const eligible = await enforceLoginEligibility({ accountId: candidate.account.id, readEnv: async () => params.env });
@@ -135,7 +136,7 @@ export async function unlockNativeE2eePassword(params: Readonly<{
         await performDummyPasswordWork();
         return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
     }
-    if (!await verifyPasswordMaterial(candidate.parsed.credential.authVerifier.hash, params.authKey)) {
+    if (!await verifyAccountPasswordAuthenticationKey(candidate.parsed.credential, params.authKey)) {
         return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
     }
     const eligible = await enforceLoginEligibility({ accountId: candidate.account.id, readEnv: async () => params.env });
@@ -193,7 +194,9 @@ export async function preloginNativePassword(params: Readonly<{
     email: string; env: NodeJS.ProcessEnv;
 }>): Promise<NativeEmailPasswordPreloginResponseV1> {
     const candidate = await findNativePasswordAccount(params.email);
-    if (candidate?.parsed.mode === "plain") return { v: 1, kind: "plain_password" };
+    if (candidate?.parsed.mode === "plain") {
+        return { v: 1, kind: "password_sign_in", kdf: candidate.parsed.credential.kdf };
+    }
     if (candidate?.parsed.mode === "e2ee") {
         return { v: 1, kind: "e2ee_password_unlock", kdf: candidate.parsed.credential.envelope.kdf };
     }
@@ -203,12 +206,16 @@ export async function preloginNativePassword(params: Readonly<{
     const normalized = normalizeVerifiedEmail(params.email)?.normalizedEmail ?? params.email.trim().toLowerCase();
     const decoy = createHmac("sha256", masterSecret)
         .update("happier.native-password.prelogin-decoy.v1\0").update(normalized).digest();
-    if ((decoy[0]! & 1) === 0) return { v: 1, kind: "plain_password" };
     // The decoy must be drawn from the same distribution current writers use.
     // Deriving it from the schema's admission floor instead would make every
     // absent Account distinguishable from every enrolled one by parameters
     // alone, which is exactly the existence disclosure this endpoint avoids.
-    return { v: 1, kind: "e2ee_password_unlock", kdf: {
+    // Where the Home admits one Account mode, a decoy of the other mode would name an absent Account.
+    const mode = resolveEffectiveDefaultAccountEncryptionMode(
+        readEncryptionFeatureEnv(params.env).storagePolicy,
+        (decoy[0]! & 1) === 0 ? "plain" : "e2ee",
+    );
+    return { v: 1, kind: mode === "plain" ? "password_sign_in" : "e2ee_password_unlock", kdf: {
         ...selectPasswordEnvelopeWriterProfileV1(decoy[17]!),
         salt: encodePasswordCredentialFieldV1(new Uint8Array(decoy.subarray(1, 17))),
     } };

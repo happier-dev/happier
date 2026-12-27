@@ -1,3 +1,4 @@
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -27,11 +28,12 @@ function continuation() {
 }
 
 beforeEach(async () => {
+    installPasswordKdfWorkerBoundary();
     await homes.reset();
     homeA = await homes.addHome({ name: 'Home A', serverUrl: 'https://home-a.example.test', serverIdentityId: 'srv_home_a', accountId: null });
     homeB = await homes.addHome({ name: 'Home B', serverUrl: 'https://home-b.example.test', serverIdentityId: 'srv_home_b', accountId: null });
     homes.answer(homeA, '/v1/auth/email/verify/request', { body: NativeAuthEmailAcceptedResponseV1Schema.parse({ accepted: true }) });
-    homes.answer(homeA, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' }) });
+    homes.answer(homeA, '/v1/auth/email/prelogin', { body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }) });
     homes.answer(homeA, '/v1/auth/email/login', { body: NativeEmailPasswordLoginResponseV1Schema.parse({ token: 'late-token' }) });
     homes.answer(homeA, '/v1/auth/email/provision', { body: NativeEmailPasswordProvisionResponseV1Schema.parse({ token: 'created', accountId: 'account-a', teamId: 'team-a' }) });
 });
