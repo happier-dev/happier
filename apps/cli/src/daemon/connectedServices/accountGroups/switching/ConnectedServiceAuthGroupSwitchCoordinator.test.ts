@@ -2161,6 +2161,34 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     ]);
   });
 
+  it.each(['incomplete', 'reader_backoff'] as const)(
+    'tries an unrefused account for an account limit without waiting for the quota reader (%s)',
+    async (reader) => {
+      const now = 1_000;
+      let current = state('primary', 1);
+      const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+        leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+        nowMs: () => now,
+        loadState: async () => current,
+        probeQuotaSnapshotsForGroup: async () => reader === 'incomplete'
+          ? { status: 'incomplete', reason: 'probe_unavailable', requestedProfileCount: 1, completedProfileCount: 0, retryAtMs: 52_673 }
+          : { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1, deferredProfiles: [{ profileId: 'backup', retryAtMs: 52_673 }] },
+        commitSwitch: async ({ toProfileId }) => {
+          current = state(toProfileId, 2);
+          return current;
+        },
+        applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+      });
+      const failure = { reason: 'usage_limit', quotaScope: 'account' } as const;
+      await expect(coordinator.switchAfterClassifiedFailure({
+        serviceId: 'openai-codex', groupId: 'main', observedProfileId: 'primary', ...failure,
+      })).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 2 });
+      await expect(coordinator.observeCurrentGenerationForRecovery({
+        serviceId: 'openai-codex', groupId: 'main', observedProfileId: 'primary', failure,
+      })).resolves.toMatchObject({ status: 'observed_generation', activeProfileId: 'backup', generation: 2 });
+    },
+  );
+
   it('probes stale candidate quota state before selecting a runtime failure recovery member', async () => {
     const now = 1_000_000;
     let current: ConnectedServiceAuthGroupSwitchState = {

@@ -728,6 +728,8 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   groupId: string;
   failedProfileId: string | null;
   failedCredentialRevision: string | null;
+  failureKind: ConnectedServiceRuntimeFailureClassification['kind'];
+  emitSessionEvent?: ((sessionId: string, event: unknown) => void | Promise<void>) | null;
   result: ConnectedServiceAuthGroupSwitchResult;
   /** The owner's request or the Session's own due wait. */
   startsEndedSession?: boolean;
@@ -753,6 +755,21 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   if (!observedUsableReplacement && !switched) return;
   const activeProfileId = normalizeSessionId(input.result.activeProfileId);
   if (!activeProfileId) return;
+
+  // A quiet application can install the replacement before the refused turn observes
+  // it. This event uses the same generation key as the application path.
+  if (input.result.status === 'observed_generation' && input.failedProfileId && input.failedProfileId !== activeProfileId) {
+    await input.emitSessionEvent?.(input.sessionId, {
+      type: 'connected_service_account_switch',
+      serviceId: input.serviceId,
+      groupId: input.groupId,
+      fromProfileId: input.failedProfileId,
+      toProfileId: activeProfileId,
+      generation: input.result.generation,
+      reason: input.failureKind,
+      mode: input.result.mode ?? 'hot_apply',
+    });
+  }
 
   const normalizedBindings = {
     v: 2,
@@ -880,6 +897,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   sessionId: string;
   selection: Extract<RuntimeRecoverySelection, { kind: 'group' }>;
   classification: ConnectedServiceRuntimeFailureClassification;
+  emitSessionEvent?: ((sessionId: string, event: unknown) => void | Promise<void>) | null;
   switchCoordinator: SwitchCoordinatorLike | null;
   authorizedSource?: RuntimeAuthFailureSourceBinding | null;
   settleSupersedingRuntimeGroupGeneration?: RuntimeAuthSupersedingGenerationSettlement | null;
@@ -925,6 +943,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   await maybeContinueAfterRuntimeGroupGeneration({ ...input, startsEndedSession: true, serviceId: input.selection.serviceId, groupId: input.selection.groupId,
     result, failedProfileId: normalizeNullableProfileId(input.classification.profileId),
     failedCredentialRevision: input.classification.expectedCredentialRevision ?? null,
+    failureKind: input.classification.kind,
     allowUnprovenUsageLimitRetry: input.classification.allowUnprovenUsageLimitRetry });
   return { status: 'switch_attempted', result };
 }
@@ -1004,6 +1023,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         selection: { kind: 'group', serviceId: sourceBinding.serviceId, groupId: sourceBinding.groupId,
           activeProfileId: sourceBinding.profileId, fallbackProfileId: sourceBinding.profileId },
         classification: input.classification, switchCoordinator: input.switchCoordinator, authorizedSource: sourceBinding,
+        emitSessionEvent: input.emitSessionEvent,
         settleSupersedingRuntimeGroupGeneration: input.settleSupersedingRuntimeGroupGeneration,
         continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch,
       });
@@ -1156,7 +1176,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   if (groupSelection && !authorizedBinding && input.recoveryInvocationSource === 'scheduler_retry'
     && isRuntimeFailureForInactiveProfile({ selection: groupSelection, classification })) {
     return await continueRuntimeAuthRecoveryOnCurrentGroup({ tracked, sessionId: input.sessionId, selection: groupSelection, classification,
-      switchCoordinator: input.switchCoordinator,
+      switchCoordinator: input.switchCoordinator, emitSessionEvent: input.emitSessionEvent,
       settleSupersedingRuntimeGroupGeneration: input.settleSupersedingRuntimeGroupGeneration,
       continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch });
   }
@@ -1339,6 +1359,8 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       groupId: activeGroupId,
       failedProfileId: normalizeNullableProfileId(observedProfileId),
       failedCredentialRevision: classification.expectedCredentialRevision ?? null,
+      failureKind: classification.kind,
+      emitSessionEvent: input.emitSessionEvent,
       result: result.result,
       startsEndedSession: input.requestedSwitch === true || input.recoveryInvocationSource === 'scheduler_retry',
       allowUnprovenUsageLimitRetry: classification.allowUnprovenUsageLimitRetry,

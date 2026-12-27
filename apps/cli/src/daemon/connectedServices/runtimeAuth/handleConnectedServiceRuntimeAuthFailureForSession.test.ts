@@ -19,6 +19,7 @@ import { settleSupersedingRuntimeAuthGenerationForSource } from './supersedingGe
 import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createConnectedServiceSessionAuthSwitchCore } from './connectedServiceSessionAuthSwitchCore';
+import { commitConnectedServiceAccountSwitchSessionEvent } from './commitConnectedServiceAccountSwitchSessionEvent';
 
 describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     it('keeps a switch exclusive when a late report cannot find the session', async () => {
@@ -358,7 +359,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 error: Object.assign(new Error('network unavailable'), { code: 'ECONNRESET' }) })).toMatchObject({ status: 'scheduled' });
             expect(scheduler.readForSession('stopped')).toHaveLength(1);
             await scheduler.wake({ sessionId: 'stopped', reason: 'manual' });
-            if (scenario === 'observe' || scenario === 'ordinary' || scenario === 'predecessor') {
+            if (scenario === 'observe' || scenario === 'ordinary' || scenario === 'predecessor' || scenario === 'unknown') {
                 // C was superseded during its one application. The recovery owner retains the
                 // failure; its next wake reads the committed D selection instead of replaying
                 // the whole recipient set inside C's delivery.
@@ -377,7 +378,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 expect(effects).toEqual(['select:B', 'apply:B']);
                 return;
             }
-            if (scenario === 'exhausted' || scenario === 'unknown' || scenario === 'unacknowledged') {
+            if (scenario === 'exhausted' || scenario === 'unacknowledged') {
                 expect(intent).toMatchObject({ status: 'waiting' });
                 expect(effects).not.toContain('continue');
                 expect(effects.filter(effect => effect.startsWith('select:'))).toEqual([]);
@@ -2583,77 +2584,97 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         }));
     });
 
-    it('continues the interrupted turn when runtime recovery observes an already-applied generation', async () => {
-        const continueAfterRuntimeAuthSwitch = vi.fn(async () => {});
-        const emitSessionEvent = vi.fn();
-        const switchAfterClassifiedFailure = vi.fn(async () => ({
-            status: 'observed_generation' as const,
-            activeProfileId: 'backup',
-            generation: 2,
-        }));
-
-        await expect(handleConnectedServiceRuntimeAuthFailureForSession({
-            getChildren: () => [{
-                trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon',
-                pid: 111,
-                happySessionId: 'sess_1',
-                spawnOptions: {
-                    directory: '/tmp/project',
-                    connectedServices: {
-                        v: 1,
-                        bindingsByServiceId: {
-                            'happier.agent.codex/openai-codex': {
-                                source: 'connected',
-                                selection: 'group',
-                                groupId: 'group-1',
-                                profileId: 'primary',
-                            },
-                        },
-                    },
-                },
-            }],
-            switchCoordinator: { switchAfterClassifiedFailure },
-            continueAfterRuntimeAuthSwitch,
-            emitSessionEvent,
-            sessionId: 'sess_1',
-            switchesThisTurn: 0,
-            classification: {
-                kind: 'usage_limit',
-                limitCategory: 'usage_limit',
-                serviceId: 'happier.agent.codex/openai-codex',
-                profileId: 'primary',
-                groupId: 'group-1',
-                resetsAtMs: null,
-                retryAfterMs: 30_000,
-                quotaScope: 'account',
-                providerLimitId: 'weekly',
-                action: null,
-                planType: null,
-                rateLimits: null,
-                source: 'structured_provider_error',
-            },
-        })).resolves.toEqual({
-            status: 'switch_attempted',
-            result: { status: 'observed_generation', activeProfileId: 'backup', generation: 2 },
+    it('records one switch when a quota reading moves the pool before the interrupted turn retries', async () => {
+        const sessionId = 'running-codex-session';
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const groupId = 'pool';
+        const profileId = 'primary';
+        const revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+        let nowMs = 1_000;
+        const readAtMs = 52_673;
+        const quota = (remaining: number) => ({
+            quotaSnapshot: { capturedAtMs: nowMs, staleAfterMs: 60_000, effectiveRemainingPercent: remaining },
         });
-
-        expect(continueAfterRuntimeAuthSwitch).toHaveBeenCalledWith(expect.objectContaining({
-            tracked: expect.objectContaining({ happySessionId: 'sess_1' }),
-            sessionId: 'sess_1',
-            attemptId: 'connected-service-auth-switch|hot_applied|happier.agent.codex/openai-codex:group:group-1:backup:2',
-            action: 'hot_applied',
-            normalizedBindings: {
-                v: 2,
-                bindingsByServiceId: {
-                    'happier.agent.codex/openai-codex': {
-                        source: 'connected',
-                        selection: 'group',
-                        groupId: 'group-1',
-                    },
+        let current: ConnectedServiceAuthGroupSwitchState<typeof serviceId> = {
+            serviceId, groupId, activeProfileId: profileId, generation: 10, credentialRevision: revisionA,
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+            members: [profileId, 'backup'].map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
+            memberStatesByProfileId: new Map([[profileId, quota(0)], ['backup', quota(0)]]),
+        };
+        let adopted = { serviceId, groupId, profileId, generation: 10, credentialRevision: revisionA };
+        const tracked = { trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon' as const, pid: 111, happySessionId: sessionId };
+        const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+            nowMs: () => nowMs,
+            loadState: async () => current,
+            commitSwitch: async ({ toProfileId }) => {
+                current = { ...current, activeProfileId: toProfileId, generation: current.generation + 1, credentialRevision: revisionB };
+                return current;
+            },
+            applyGeneration: async ({ activeProfileId, generation }) => {
+                if (!activeProfileId) throw new Error('Missing selected account');
+                adopted = { ...adopted, profileId: activeProfileId, generation, credentialRevision: revisionB };
+                return { ok: true, mode: 'hot_apply' };
+            },
+        });
+        const staged = new Map<string, unknown>();
+        const emitSessionEvent = (id: string, event: unknown) => commitConnectedServiceAccountSwitchSessionEvent({
+            sessionId: id, event, mutationCustody: {
+                async stageTranscriptEvent({ eventId, data }) {
+                    if (!staged.has(eventId)) staged.set(eventId, data);
+                    return { persisted: true, delivered: false };
                 },
             },
-        }));
-        expect(emitSessionEvent).not.toHaveBeenCalled();
+        });
+        const continueAfterRuntimeAuthSwitch = vi.fn(async () => {});
+        const classification = {
+            kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+            serviceId, groupId, profileId, groupGeneration: 10, expectedCredentialRevision: revisionA,
+            resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+        } satisfies ConnectedServiceRuntimeFailureClassification;
+        const key = { sessionId, serviceId, groupId, profileId };
+        const handler = {
+            sessionId, switchCoordinator: coordinator, getChildren: () => [tracked],
+            resolveRegisteredRuntimeAuthFailureSource: async () => adopted,
+            emitSessionEvent, continueAfterRuntimeAuthSwitch,
+        } satisfies Partial<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0]>;
+        let recovered: unknown;
+        const scheduler = new RuntimeAuthRecoveryScheduler({
+            nowMs: () => nowMs, jitterMs: () => 0,
+            recover: async input => {
+                recovered = await handleConnectedServiceRuntimeAuthFailureForSession({ ...handler, ...input });
+                return recovered;
+            },
+        });
+        try {
+            await scheduler.beginClassifiedFailure({ reportId: 'runtime-auth-report:pool-move', sessionId, classification });
+            const refused = await handleConnectedServiceRuntimeAuthFailureForSession({ ...handler, classification });
+            expect(refused).toMatchObject({ status: 'switch_attempted', result: { status: 'no_eligible_member', generation: 10 } });
+            await scheduler.settleResultByKey({ ...key, result: refused, classificationResetsAtMs: null, classificationFailureKind: 'usage_limit' });
+            expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'waiting' });
+            expect(adopted.profileId).toBe(profileId);
+
+            nowMs = readAtMs;
+            current = { ...current, memberStatesByProfileId: new Map([[profileId, quota(5)], ['backup', quota(100)]]) };
+            await expect(coordinator.switchBeforeTurn({ serviceId, groupId, sessionId, reason: 'soft_threshold' }))
+                .resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 11 });
+            expect(adopted).toMatchObject({ profileId: 'backup', generation: 11 });
+            expect(staged.size).toBe(0);
+            expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
+
+            await scheduler.wakeAfterPoolSwitch({ sessionId, target: adopted });
+            expect(recovered).toMatchObject({ status: 'switch_attempted', result: { status: 'observed_generation', generation: 11 } });
+            expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup' });
+            expect(continueAfterRuntimeAuthSwitch).toHaveBeenCalledOnce();
+            expect([...staged.values()]).toEqual([{
+                type: 'connected-service-account-switch', serviceId, groupId,
+                fromProfileId: profileId, toProfileId: 'backup', reason: 'usage_limit', mode: 'hot_apply',
+            }]);
+
+            await handleConnectedServiceRuntimeAuthFailureForSession({ ...handler, classification, recoveryInvocationSource: 'scheduler_retry' });
+            expect(staged.size).toBe(1);
+        } finally { scheduler.dispose(); }
     });
 
     describe('a fresh failure that joins a generation this restart-only runtime has not adopted', () => {
@@ -2958,7 +2979,16 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             attemptId: 'connected-service-auth-switch|hot_applied|happier.agent.codex/openai-codex:group:group-1:backup:2',
             action: 'hot_applied',
         }));
-        expect(emitSessionEvent).not.toHaveBeenCalled();
+        expect(emitSessionEvent).toHaveBeenCalledExactlyOnceWith('sess_1', {
+            type: 'connected_service_account_switch',
+            serviceId: 'happier.agent.codex/openai-codex',
+            groupId: 'group-1',
+            fromProfileId: 'primary',
+            toProfileId: 'backup',
+            generation: 2,
+            reason: 'usage_limit',
+            mode: 'hot_apply',
+        });
     });
 
     it('does not let stale provider-proof metadata veto a newer observed generation', async () => {
