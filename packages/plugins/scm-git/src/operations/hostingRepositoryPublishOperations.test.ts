@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -22,6 +22,15 @@ import type { ScmBackendContext } from '../types.js';
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { defaultPrStatusCache } from '../hostingProviders/prStatusCache.js';
 import { createGitHostingRepositoryPublishOperation } from './hostingRepositoryPublishOperations.js';
+import {
+    cloneWithRealGitRuntime,
+    createBareRemoteRepository,
+    getRepositoryCloneOperation,
+    makeCloneTargetDescription,
+    makeContext,
+    makeProviderRegistry,
+    makeRequest,
+} from './repositoryCloneOperations.test-support.js';
 import { createGithubRepositoryRestAdapter } from '../../../scm-github/src/repositoryProvisioning/githubRepositoryRestAdapter.js';
 import { createGithubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
 import { createGithubScmHostingProviderAdapter, githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../scm-github/src/adapter.js';
@@ -1045,6 +1054,49 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
         });
         expect(createRepository).not.toHaveBeenCalled();
         expect(remoteAdd).not.toHaveBeenCalled();
+    });
+
+    it('publishes the stable starter on new main even after the source main advances', async () => {
+        const upstream = createBareRemoteRepository();
+        const root = dirname(upstream);
+        const source = join(root, 'source');
+        const stable = git(source, ['rev-parse', 'main']);
+        const destination = join(root, 'published.git');
+        const cloneUrl = repository.cloneUrl!;
+        try {
+            git(source, ['tag', '-a', 'v1.0.0', '-m', 'Stable release']);
+            git(source, ['commit', '--allow-empty', '-m', 'Advance main after stable']);
+            git(source, ['push', upstream, 'main', '--tags']);
+            const advanced = git(upstream, ['rev-parse', 'main']);
+            expect(advanced).not.toBe(stable);
+            git(root, ['init', '--bare', '-b', 'main', destination]);
+
+            const description = { ...makeCloneTargetDescription(upstream), initialCheckoutRef: 'refs/tags/v1.0.0' };
+            const clone = await cloneWithRealGitRuntime(
+                getRepositoryCloneOperation({ registry: makeProviderRegistry(description) }),
+                { context: makeContext(root), request: { ...makeRequest(root, upstream), initialCheckout: { branch: 'main', revision: 'latest-stable' } } },
+            );
+            expect(clone).toMatchObject({ success: true, snapshot: { branch: { head: 'main', headOid: stable } } });
+            if (!clone.success) throw new Error(clone.error);
+            const cwd = clone.destinationPath;
+            // Route the fixture forge's HTTPS Git transport to a real local bare repository.
+            git(cwd, ['config', `url.${pathToFileURL(destination).href}.insteadOf`, cloneUrl]);
+            const forge = createGithubForgeHttpFixture({ nameWithOwner: repository.nameWithOwner, cloneUrl, repositoryExists: false });
+            const operation = createGitHostingRepositoryPublishOperation({ registry: forge.hosting, runtimeServices: {} });
+            const published = await publishWithRealGitRuntime(operation, {
+                context: { ...context, cwd, detection: { isRepo: true, rootPath: cwd, mode: '.git' } },
+                request: publishRequest({ cwd, pushCurrentBranch: true, remoteConflictStrategy: 'set-url', requireNewRepository: true }),
+            });
+            expect(published, JSON.stringify(published)).toMatchObject({ success: true, pushed: true });
+            expect(forge.repositoryCreated()).toBe(true);
+            expect(git(destination, ['rev-parse', 'main'])).toBe(stable);
+            expect(git(cwd, ['rev-parse', 'main'])).toBe(stable);
+            expect(git(cwd, ['rev-parse', '--abbrev-ref', 'main@{upstream}'])).toBe('origin/main');
+            expect(git(cwd, ['config', '--get', 'remote.origin.url'])).toBe(cloneUrl);
+            expect(git(upstream, ['rev-parse', 'main'])).toBe(advanced);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     it('rejects branches behind upstream before repository or remote mutation when push is requested', async () => {

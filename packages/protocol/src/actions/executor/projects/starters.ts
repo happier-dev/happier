@@ -109,6 +109,8 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       if (!initialized.ok) return failed(initialized.errorCode);
       const repository = ScmRepositoryInitResponseSchema.parse(initialized.result);
       if (!repository.success) return failed(repository.errorCode ?? 'checkout_failed', repository.remediation);
+      // A fresh scratch checkout cannot reuse a repository detected by init.
+      if (repository.alreadyInitialized) return failed(SCM_OPERATION_ERROR_CODES.INVALID_PATH);
     }
   }
   if (!resume || resume.publishPending) {

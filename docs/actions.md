@@ -14365,8 +14365,8 @@ falling back to the default branch when the repository has no stable release. It
 local `main`, publishes that branch with its original history to the person's
 hosted repository on the selected forge and rebinds `origin`. The resolved SHA is returned as information;
 it is not a catalog pin or another confirmation gate. Subdirectory starters are
-not supported. Scratch creation refuses an existing or unavailable destination,
-creates the directory and initializes an empty local `main`, then creates the
+not supported. Scratch creation requires an unused destination outside an existing Git
+checkout. It creates the directory and initializes an empty local `main`, then creates the
 hosted repository and attaches `origin` without pushing the unborn branch. Its
 result has no commit SHA or starter id; the new Session builds the application.
 The Source owner

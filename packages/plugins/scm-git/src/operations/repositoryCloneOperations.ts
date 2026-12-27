@@ -502,10 +502,12 @@ export function createGitRepositoryCloneOperation(
                         command: { ...command, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } })
                     : runCommand({ ...command, bin: 'git' });
             };
+            const requested = request.initialCheckout;
+            const publishStarter = requested && 'revision' in requested;
             let clone;
             try {
                 clone = await runOriginCommand(reservedDestination.parentPath,
-                    ['clone', '--', cloneTarget.target.url, reservedDestination.cloneDestinationPath]);
+                    ['clone', ...(publishStarter ? ['--origin', 'origin'] : []), '--', cloneTarget.target.url, reservedDestination.cloneDestinationPath]);
             } catch (error) {
                 await reservedDestination.privateTempHandle.close();
                 if (cloneTarget.relay) return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
@@ -527,7 +529,14 @@ export function createGitRepositoryCloneOperation(
                     const path = reservedDestination.cloneDestinationPath;
                     const initial = { ...cloneTarget.initialCheckout, path, runCommand, signal, timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS };
                     checkout = await checkoutInitialClone(initial);
-                    const requested = request.initialCheckout;
+                    if (checkout.success && publishStarter) {
+                        // This checkout will publish to a new origin. Drop the starter origin
+                        // and its tracking before handing the private clone to publication.
+                        checkout = await runCommand({
+                            bin: 'git', cwd: path, args: ['remote', 'remove', 'origin'],
+                            timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal,
+                        });
+                    }
                     if (!checkout.success && !getScmCommandIndeterminateErrorCode(checkout) && requested && 'commit' in requested) {
                         signal?.throwIfAborted();
                         const present = await runCommand({ bin: 'git', cwd: path, args: ['cat-file', '-e', `${requested.commit}^{commit}`],
