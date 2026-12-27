@@ -23727,6 +23727,9 @@ export type ActionDtoShape_60226d9c8021811c = [
         trustObservedUsageBeyondKnown?: boolean | undefined;
     }
 ][0];
+export type ActionDtoShape_6024f1efafb1b615 = [
+    undefined | ActionDtoShape_d6ab15b98831fc5f
+][0];
 export type ActionDtoShape_6028ead2d3837519 = [
     ActionDtoShape_4c8f5e99c6252c9c | ActionDtoShape_cc15fc287481a101
 ][0];
@@ -52715,6 +52718,12 @@ export type ActionDtoShape_d6a1a832a13031d1 = [
         quote: string;
         prefix?: string | undefined;
         suffix?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_d6ab15b98831fc5f = [
+    {
+        path: string;
+        omitted?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_d6ba8fad9bcd5a07 = [
