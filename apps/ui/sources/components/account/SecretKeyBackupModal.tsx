@@ -73,7 +73,8 @@ type Props = CustomModalInjectedProps & Readonly<{
     /** Another secret saved the same way, shown exactly as given. Absent: the Account's own recovery key. */
     wording?: Readonly<{ title: string; description: string; download: string; copyFailed: string; fileName: string }>;
     onSaved?: () => void | Promise<void>;
-    onDefer?: () => void | Promise<void>;
+    /** `false`: the person keeps the key after all, so it stays open. */
+    onDefer?: () => void | false | Promise<void | false>;
 }>;
 
 export function SecretKeyBackupModal(props: Props) {
@@ -125,7 +126,7 @@ export function SecretKeyBackupModal(props: Props) {
 
     const finish = React.useCallback(async (kind: 'saved' | 'later') => {
         if (kind === 'saved') await props.onSaved?.();
-        else await props.onDefer?.();
+        else if (await props.onDefer?.() === false) return;
         props.onClose();
     }, [props.onClose, props.onDefer, props.onSaved]);
 

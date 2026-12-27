@@ -84,6 +84,24 @@ describe('Recovery key disclosure', () => {
         await later.unmount();
     });
 
+    it('stays open when the person keeps a key that only it holds', async () => {
+        const onClose = vi.fn();
+        let footer: React.ReactNode = null;
+        const screen = await renderScreen(
+            <SecretKeyBackupModal
+                secret={secret}
+                onDefer={async () => false}
+                onClose={onClose}
+                setChrome={(chrome) => { footer = chrome?.kind === 'card' ? chrome.footer : null; }}
+            />,
+        );
+        const footerScreen = await renderScreen(<>{footer}</>);
+        await footerScreen.pressByTestIdAsync('recovery-key-later');
+        expect(onClose).not.toHaveBeenCalled();
+        await footerScreen.unmount();
+        await screen.unmount();
+    });
+
     it('copies the displayed recovery key and keeps Copy available when the platform refuses', async () => {
         const { Modal } = await import('@/modal');
         vi.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true);

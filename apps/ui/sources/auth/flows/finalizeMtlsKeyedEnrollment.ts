@@ -44,7 +44,7 @@ async function signInWithUnansweredKey(input: Readonly<{
             if (error instanceof HappyError && error.code === 'account-not-found') return null;
             const { title, body } = describeSignInError(error);
             if (await Modal.confirm(title, body, { confirmText: t('common.retry'), cancelText: t('common.cancel') })) continue;
-            await discloseProvisionedRecoveryKey(secret, input.target);
+            await discloseProvisionedRecoveryKey(secret, input.target, true);
             return null;
         }
     }

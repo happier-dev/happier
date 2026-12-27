@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit';
 import type { PendingExternalAuth } from '@/auth/storage/tokenStorage';
+import { Modal } from '@/modal';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 
 const boundary = vi.hoisted(() => ({
@@ -53,6 +54,21 @@ it('refuses a credential lifecycle that did not complete instead of continuing t
     expect(onCompleted).not.toHaveBeenCalled();
     // The one process-held recovery handle is disclosed, not zeroed and dropped.
     expect(boundary.show).toHaveBeenCalledTimes(1);
+});
+
+it('lets the key wait without a question: the password opens it again at the Home', async () => {
+    boundary.show.mockReturnValue('recovery-key-modal');
+    const completion = completeEmailPasswordAuthentication({
+        outcome: { credentials: { token: 'home-token' }, recoverySecret: new Uint8Array([7, 7, 7]) },
+        target: TARGET,
+        loginWithCredentials: async () => ({ kind: 'kept' as const }),
+        onCompleted: vi.fn(),
+    });
+    await vi.waitFor(() => expect(boundary.show).toHaveBeenCalledOnce());
+    const dialog = boundary.show.mock.calls[0]?.[0] as { props: { onDefer: () => Promise<unknown> } };
+    expect(await dialog.props.onDefer()).toBeUndefined();
+    expect(Modal.confirm).not.toHaveBeenCalled();
+    await expect(completion).resolves.toBe('retired');
 });
 
 it('completes and hands the flow on when the credential lifecycle completes', async () => {

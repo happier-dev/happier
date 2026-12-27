@@ -2,6 +2,7 @@ import type { AuthCredentialLifecycleResult, HomeCredentialTarget } from '@/auth
 import { TokenStorage, type AuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 
@@ -10,6 +11,8 @@ export type HomeCredentialAuthenticationCompletion = 'completed' | 'retired';
 export async function discloseProvisionedRecoveryKey(
     recoverySecret: Uint8Array,
     target: RecoveryKeyReminderTarget,
+    /** This device didn't keep the sign-in, so nothing could show the key later. */
+    onlyCopy = false,
 ): Promise<'saved' | 'later' | 'interrupted'> {
     const disclosureSecret = recoverySecret.slice();
     recoverySecret.fill(0);
@@ -37,6 +40,10 @@ export async function discloseProvisionedRecoveryKey(
                         settle('saved');
                     },
                     onDefer: async () => {
+                        if (onlyCopy && !await Modal.confirm(
+                            t('settingsAccount.firstKeyRecovery.abandonConfirmTitle'), t('settingsAccount.backupDescription'),
+                            { cancelText: t('settingsAccount.firstKeyRecovery.keep'), confirmText: t('settingsAccount.firstKeyRecovery.abandon'), destructive: true },
+                        )) return false;
                         await TokenStorage.setRecoveryKeyReminderDismissed(false, target).catch(() => false);
                         settle('later');
                     },
@@ -89,6 +96,8 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
     onCompleted: () => void | Promise<void>;
 }>): Promise<HomeCredentialAuthenticationCompletion> {
     const reminderTarget: RecoveryKeyReminderTarget = params.reminderTarget ?? params.target;
+    // With a password the Home holds this key too, wrapped by it.
+    const onlyCopy = params.signInMethodId !== 'email_password';
     let persistence: AuthCredentialLifecycleResult;
     let adopted = false;
     try {
@@ -116,14 +125,14 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
     } catch (cause) {
         // The Account already exists. Offer its key before propagating the adoption failure.
         if (params.outcome.recoverySecret) {
-            await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget).catch(() => undefined);
+            await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget, onlyCopy).catch(() => undefined);
         }
         throw cause;
     }
     if (persistence.kind !== 'completed' && !adopted) {
         if (params.outcome.recoverySecret) {
             await TokenStorage.setRecoveryKeyReminderDismissed(false, reminderTarget).catch(() => false);
-            await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget);
+            await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget, onlyCopy);
         }
         if (persistence.kind === 'kept' || persistence.kind === 'finish_encryption_setup') return 'retired';
         throw new HappyError('Native credentials did not complete their lifecycle on this device', false, {

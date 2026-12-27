@@ -380,7 +380,7 @@ describe('MtlsCallbackScreen', () => {
             const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
             let keyMatchesAccount = false;
             let presentedSecret: Uint8Array | undefined;
-            let defer: (() => void | Promise<void>) | undefined;
+            let defer: (() => unknown) | undefined;
             vi.mocked(Modal.show).mockImplementationOnce((modal) => {
                 if (modal.component === SecretKeyBackupModal && modal.props?.secret instanceof Uint8Array) {
                     presentedSecret = modal.props.secret;
@@ -423,7 +423,13 @@ describe('MtlsCallbackScreen', () => {
                 expect(keyMatchesAccount).toBe(true);
                 expect(directFinished).not.toHaveBeenCalled();
                 expect(screen?.findByTestId('mtls-callback-problem') ?? null).toBeNull();
+                // Nothing on this device could show the key later: only a confirmed discard closes it.
+                vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+                await act(async () => { expect(await defer?.()).toBe(false); });
+                expect(keyMatchesAccount && presentedSecret?.some((byte) => byte !== 0)).toBe(true);
+                expect(directFinished).not.toHaveBeenCalled();
             } finally {
+                vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
                 await act(async () => { await defer?.(); await finishDirect; });
                 if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
                 else Reflect.deleteProperty(globalThis, 'location');
