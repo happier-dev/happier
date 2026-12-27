@@ -589,9 +589,13 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     async handBack(view) {
       const runtime = runtimeFor(view);
       // Retire the viewer before draining, so no new held input can overtake its release.
+      const viewerId = runtime.humanViewerId;
       runtime.humanViewerId = null;
-      if (!await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver())) return { ok: false };
-      if (!runtime.inputControl.handBack()) return { ok: false };
+      if (!await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver()) || !runtime.inputControl.handBack()) {
+        // Still the same person's, unless another viewer took over meanwhile or this one left.
+        if (viewerId !== null && runtime.humanViewers.has(viewerId)) runtime.humanViewerId ??= viewerId;
+        return { ok: false };
+      }
       emitController(view);
       return { ok: true };
     },

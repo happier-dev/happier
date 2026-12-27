@@ -167,10 +167,14 @@ describe('browser automation daemon service', () => {
     const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), releaseInput: async () => {
       if (releaseFails) throw new Error('CDP acknowledgement lost');
     } } });
+    const [anna, ben] = [{ ...view, viewerId: 'anna' }, { ...view, viewerId: 'ben' }];
     try {
-      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      service.registerViewer(anna);
+      service.registerViewer(ben);
+      await service.recordHumanInput({ ...anna, authority: 'present_user' });
       expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: false });
       expect(service.getStatus(view).controller).toBe('human');
+      expect(service.isViewerControlling(anna)).toBe(true);
       releaseFails = false;
       expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: true });
     } finally { service.dispose(); }
