@@ -343,6 +343,7 @@ export type ArtifactsActionResultById = {
             author: 'guest' | 'owner';
             content: null | ActionDtoShape_57ada586006d3fc9;
             replyTo?: string | undefined;
+            guestActorId?: string | undefined;
             email?: string | undefined;
             reactions?: undefined | {
                 actorId: string;
