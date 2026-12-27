@@ -1595,6 +1595,21 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 expect(built.at(-1)?.environmentKeys).toContain('HAPPIER_RAILPACK_BUILD_ENV_0');
                 expect(await docker.readRuntimeEnvironment('web')).toMatchObject({ BUILD_PUBLIC: publicValue });
                 expect(invocations.some(call => call.args.includes('compose') && call.args.includes('up'))).toBe(true);
+
+                if (sourceKind === 'railpack') {
+                    const service = mounted.registry.projectManagedServices.listProjectServices().find(handle =>
+                        handle.kind === 'environment' && handle.deploymentId === deploymentId && handle.composeService === 'web');
+                    if (service?.identity?.kind !== 'deployment') throw new Error('Railpack service has no deployed identity');
+                    const latest = DeploymentEnvironmentGetResultV1Schema.parse(await invoke('deployments.environments.get', {
+                        serverId: home.serverId, environmentId: environment.environmentId,
+                    }));
+                    if (!latest.ok) throw new Error(latest.error);
+                    expect(await invoke('deployments.drift.read', {
+                        serverId: home.serverId, environmentId: environment.environmentId, deploymentId,
+                        targetLinkId: receipt.deployment.targetLinkId, machineId: home.machineId,
+                        installationId: home.installationId, expectedRevision: latest.environment.revision, service: service.identity,
+                    })).toMatchObject({ ok: true, status: 'in_sync', differingFields: [], missingFields: [] });
+                }
             }
             if (isFolder) {
                 const opened = await invoke('approval.request.get', { artifactId: approval.artifactId });

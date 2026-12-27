@@ -241,8 +241,9 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             if (!basis) missingFields.push('composeDigest', 'materializationReceipt', 'ownerLabels');
             else {
                 if (!isDeepStrictEqual(basis.sourceIntent, receipt.content.sourceIntent)) differingFields.push('composeDigest');
+                const generatedCompose = basis.sourceIntent.kind === 'repository' && basis.sourceIntent.railpack !== undefined;
                 if (!basis.configInputDigests.length) missingFields.push('composeDigest');
-                else {
+                else if (!generatedCompose) {
                     const unchanged = await Promise.all(basis.configInputDigests.map(file =>
                         isDeploymentSourceUnchangedManifestInput(handle.release, resolve(handle.release.rootPath, file.path))));
                     if (unchanged.some(value => !value) && !differingFields.includes('composeDigest')) differingFields.push('composeDigest');
