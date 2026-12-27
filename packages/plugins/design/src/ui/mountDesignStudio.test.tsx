@@ -2857,6 +2857,39 @@ it('opens a Project-linked Work through its Project Source and renames it from t
 });
 
 
+it('restores the title when both rename and reopen fail, and retries the proposed title', async () => {
+  const { root, executeAction } = await mountStudio({ subPath: 'work/scratch' });
+  const execute = executeAction.getMockImplementation()!;
+  const rename = vi.fn()
+    .mockRejectedValueOnce(new PluginError({ code: 'action_failed', message: 'Rename failed.' }))
+    .mockResolvedValueOnce({ artifactId: 'scratch', revision: { headerVersion: 2, bodyVersion: 1 } });
+  const reopen = vi.fn().mockRejectedValueOnce(new PluginError({ code: 'action_failed', message: 'Reopen failed.' }));
+  executeAction.mockImplementation(async (id, value, options) => {
+    if (id === DESIGN_ACTION_IDS.update) return rename(value);
+    if (id === 'artifact.get' && !reopen.mock.calls.length) return reopen();
+    return execute(id, value, options);
+  });
+
+  await act(async () => button(root, 'Scratch: rename or link to a Project').click());
+  const name = root.querySelector<HTMLInputElement>(
+    '[role="dialog"][aria-label="Name and Project"] input[name="title"]',
+  )!;
+  name.value = 'Campaign';
+  await act(async () => {
+    name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  });
+
+  expect(rename).toHaveBeenCalledOnce();
+  expect(reopen).toHaveBeenCalledOnce();
+  button(root, 'Scratch: rename or link to a Project');
+  await act(async () => button(root, 'Retry').click());
+  expect(rename.mock.calls.map(([request]) => request)).toEqual([
+    expect.objectContaining({ title: 'Campaign' }),
+    expect.objectContaining({ title: 'Campaign' }),
+  ]);
+  button(root, 'Campaign: rename or link to a Project');
+});
+
 it('names the title menu Projects by their folder and lists only the Projects the person added', async () => {
   const row = (rootPath: string, projectKey: string, listed: boolean, label?: string) => ({
     serverId: 'home', rootPath, ...(label ? { label } : {}), machineId: 'machine',

@@ -387,7 +387,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   });
   let fonts = readFonts();
   let root: Root | null = createRoot(input.element);
-  type SaveWrite = (snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>;
+  type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>) & {
+    restoreHeader?: () => void;
+  };
   type SaveRefusal = Readonly<{ cause: unknown; retry?: { writes: { write: SaveWrite; savesRestoredDraft: boolean }[] } }>;
   type RefuseSave = (cause: unknown) => void;
   let pending = Promise.resolve<SaveRefusal | undefined>(undefined);
@@ -3008,14 +3010,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
   function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>) {
+    const previousTitle = title;
+    const previousProjectKey = projectKey;
+    const nextProjectKey = patch.projectKey ?? undefined;
     if (patch.title !== undefined) title = patch.title;
-    if (patch.projectKey !== undefined) projectKey = patch.projectKey ?? undefined;
+    if (patch.projectKey !== undefined) projectKey = nextProjectKey;
     render();
-    enqueue(async (_snapshot, refuse) => {
+    const write: SaveWrite = async (_snapshot, refuse, retrying) => {
+      const titleBeforeWrite = title;
+      const projectBeforeWrite = projectKey;
       const result = await input.executeAction(DESIGN_ACTION_IDS.update, { ...mutationBasis(), ...patch }, options);
       if (awaitingApproval(result, 'design update', refuse)) return reopen();
       await adoptMutation(result);
-    });
+      if (retrying) {
+        if (patch.title !== undefined && title === titleBeforeWrite) title = patch.title;
+        if (patch.projectKey !== undefined && projectKey === projectBeforeWrite) projectKey = nextProjectKey;
+      }
+    };
+    write.restoreHeader = () => {
+      if (patch.title !== undefined && title === patch.title) title = previousTitle;
+      if (patch.projectKey !== undefined && projectKey === nextProjectKey) projectKey = previousProjectKey;
+      render();
+    };
+    enqueue(write);
   }
 
   async function saveRestoredCheckoutDraft(
@@ -3089,7 +3106,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         } } : undefined;
         if (retry) input.onStatus(message, retry);
         else input.onStatus(message);
-        return reopen().catch(cause => { if (!retry) throw cause; });
+        return reopen().catch(cause => {
+          if (root && !input.signal.aborted) write?.restoreHeader?.();
+          if (!retry) throw cause;
+        });
       }
       if (!root || input.signal.aborted) return;
       const code = isPluginError(error) ? error.code : undefined;
