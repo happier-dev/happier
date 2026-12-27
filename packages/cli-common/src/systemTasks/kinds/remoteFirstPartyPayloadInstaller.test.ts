@@ -497,6 +497,33 @@ describe('installRemoteFirstPartyComponent', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it.skipIf(process.platform === 'win32').each(['scp-upload', 'remote-self-download'] as const)(
+    'reports a finished %s upgrade as installed when removing older versions fails afterwards', async strategy => {
+      const fixture = await createPayloadRootFixture();
+      const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const install = async (failingInventory: number) => {
+        let inventories = 0;
+        return await installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli', strategy }, {
+          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+          runRemoteText: async ({ remoteCommand }) => {
+            if (!remoteCommand.includes('current_target##*/') || remoteCommand.includes('tar -xf')) return { status: 0, stdout: '', stderr: '' };
+            if (++inventories === failingInventory) throw new Error('fixture connection dropped');
+            return { status: 0, stdout: 'current=1.2.0\nprevious=1.1.0\nversion=1.2.0\nversion=1.1.0\n', stderr: '' };
+          },
+          copyLocalDirectoryToRemote: async () => {},
+          resolveSelfDownloadInstallPlan: async () => ({ command: 'tar -xf fixture', binaryPath: '$HOME/.happier/cli/current/happier', versionId: '1.3.0', source: 'fixture' }),
+          preparePayload: async () => ({ componentId: 'happier-cli', channel: 'stable', versionId: '1.3.0', payloadRoot: fixture.payloadRoot, source: null, cleanup: async () => {} }),
+        });
+      };
+      try {
+        await expect(install(1)).rejects.toThrow('fixture connection dropped');
+        expect(warning).not.toHaveBeenCalled();
+        await expect(install(2)).resolves.toMatchObject({ binaryPath: '$HOME/.happier/cli/current/happier', versionId: '1.3.0' });
+        expect(warning).toHaveBeenCalledOnce();
+        expect(String(warning.mock.calls[0]?.[0])).toContain('older versions');
+      } finally { warning.mockRestore(); await fixture.cleanup(); }
+    });
+
   it('selects only the ARM payload from a multi-target operator root', async () => {
     if (process.platform === 'win32') return;
     const home = await mkdtemp(join(tmpdir(), 'happier-multi-target-home-'));

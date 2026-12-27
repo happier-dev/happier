@@ -12,6 +12,7 @@ import {
   resolveFirstPartyComponentPublicReleaseVariant,
   type FirstPartyComponentId,
 } from '../../firstPartyRuntime/componentCatalog.js';
+import { warnFirstPartyRetentionAfterInstallFailed } from '../../firstPartyRuntime/retentionWarning.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
 import { buildLinuxGuestCliLibrarySetupCommand } from './remoteBootstrapCommandBuilder.js';
@@ -60,7 +61,7 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
     if (metadata) params.onPromotionBranch(metadata);
   }
   // Installing 1 version onto <= 1 retained version leaves at most current + previous, both always retained.
-  if (result.status === 0 && preRetainedVersionCount > 1) await prune();
+  if (result.status === 0 && preRetainedVersionCount > 1) await prune().catch(() => warnFirstPartyRetentionAfterInstallFailed());
   return result;
 }
 

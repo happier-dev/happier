@@ -10,6 +10,7 @@ import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier
 import { readAcquisitionFailureCause } from '../../firstPartyRuntime/acquisitionProgress.js';
 import { getFirstPartyComponentCatalogEntry, type FirstPartyComponentId } from '../../firstPartyRuntime/componentCatalog.js';
 import { assertValidFirstPartyVersionId } from '../../firstPartyRuntime/installLayout.js';
+import { warnFirstPartyRetentionAfterInstallFailed } from '../../firstPartyRuntime/retentionWarning.js';
 import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   type PreparedFirstPartyComponentPayload,
@@ -479,7 +480,7 @@ export async function installRemoteFirstPartyComponentPayload(
       assertRemotePayloadCommandSucceeded(promotionResult, 'promotion');
       // Finalized CLI payloads start from an empty version inventory in the
       // shell path, or prune through the embedded installer on fallback.
-      if (!archiveIdentity && prePrune.retainedVersionCount > 1) await pruneRemoteVersions();
+      if (!archiveIdentity && prePrune.retainedVersionCount > 1) await pruneRemoteVersions().catch(() => warnFirstPartyRetentionAfterInstallFailed());
     } catch (error) {
       // Promotion's remote trap cannot clean a transfer that never reaches it.
       // Cleanup must survive cancellation and preserve the original failure.
