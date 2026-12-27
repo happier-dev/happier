@@ -58,6 +58,13 @@ exit 1
       'utf-8'
     );
 
+    const app = join(tmp, 'Happier-Local.app');
+    const bundle = Buffer.alloc(12);
+    bundle.writeBigUInt64LE(0x1f1903c103bc1fc6n);
+    bundle.writeUInt32LE(99, 8);
+    await mkdir(app);
+    await writeFile(join(app, 'main.jsbundle'), bundle);
+
     const xcodebuildStub = join(binDir, 'xcodebuild');
     await writeFile(
       xcodebuildStub,
@@ -66,7 +73,7 @@ set -euo pipefail
 if [[ " $* " == *" -showBuildSettings "* ]]; then
   cat <<'SETTINGS'
     ENABLE_DEBUG_DYLIB = NO
-    TARGET_BUILD_DIR = /tmp/HappierProfileBuild
+    TARGET_BUILD_DIR = ${tmp}
     FULL_PRODUCT_NAME = Happier-Local.app
     PRODUCT_BUNDLE_IDENTIFIER = dev.happier.stack.profile
 SETTINGS

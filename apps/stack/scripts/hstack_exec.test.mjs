@@ -58,7 +58,8 @@ case "$*" in *MemAvailable*|*memory.max*) echo 64 ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   mkdirSync(join(base, 'worker-bin'));
   writeFileSync(join(base, 'worker-bin/hostname'), '#!/bin/sh\necho worker\n', { mode: 0o755 });
-  const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, ...env } = process.env;
+  // The outer worker owns its scratch. This checkout launches independent test runs.
+  const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
   return {
@@ -143,7 +144,7 @@ test('a run leaves no temporary folder when its whole process group is killed, a
     const [folder] = await once(child.stdout, 'data');
     if (when === 'exit') await ended;
     killGroup(child);
-    assert.match(String(folder), /hs\./);
+    assert.match(String(folder).trim(), /^\/tmp\/hs\.[^/]+$/);
     assert.equal(await removed(String(folder).trim()), true, when);
   }
   writeFileSync(join(base, 'bin/ssh'), '#!/bin/sh\nexec sleep 300\n');

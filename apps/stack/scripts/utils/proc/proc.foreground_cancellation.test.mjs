@@ -94,6 +94,7 @@ for (const cancellation of ['SIGINT', 'SIGTERM', 'abort', 'child default', 'chil
     if (cancellation === 'abort') assert.equal(result.errorCode, 'ABORT_ERR');
     else if (entry === 'foreground' && (!cooperative || cancellation === 'child SIGKILL')) assert.notEqual(result.signal, null);
     else if (entry === 'workspace worker') assert.equal(result.status, 130);
+    else if (entry === 'heartbeat') assert.deepEqual(result, { status: null, signal: 'SIGTERM' });
     else assert.equal(result.status, 0);
   });
 }

@@ -12,7 +12,7 @@ const { resolveDevTargetMutagenRuntime } = await import('./mutagen_runtime.mjs')
 const { renderMutagenProject, resolveMutagenSessionName } = await import('./mutagen_project.mjs');
 const { createTempFixture } = await import('../../testkit/core/temp_fixture.mjs');
 
-test('source reload supplies guest payload input to its daemon worker', async t => {
+test('source reload supplies guest payload input to split Home and daemon workers', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-guest-input-' });
   const repoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
   const guestPayloadRoot = join(root, 'configured-guest-payload');
@@ -32,6 +32,7 @@ test('source reload supplies guest payload input to its daemon worker', async t 
   }))) };
   // SSH and Mutagen are system boundaries; preparation, environment projection,
   // worker lifecycle and the command renderer beneath them remain real.
+  const preparedWorkers = new Set();
   const prepared = await prepareStackDevTargetSourceReload({
     stackName: 'agent-qa', stackBaseDir: join(root, 'consumer'), repoDir,
     placement: { authority: { producerStackBaseDir }, config: { targets }, targetPlans: targets.map(target =>
@@ -41,13 +42,13 @@ test('source reload supplies guest payload input to its daemon worker', async t 
   }, { runProcess: async () => syncReady, executorDependencies: {
     runCaptureResult: async () => ({ ok: true, out: syncReady.out, err: '', exitCode: 0 }),
     spawnProcess: input => {
-      const component = input.args.includes('server-ssh') ? 'server' : 'daemon';
-      assert.equal(input.args.at(-1).includes(guestPayloadRoot), component === 'daemon',
-        'the daemon build must receive the configured payload input');
+      preparedWorkers.add(targets.find(target => input.args.includes(target.ssh))?.name);
+      assert.ok(input.args.at(-1).includes(guestPayloadRoot), 'the build must receive the configured payload input');
       return spawnProc(input.label, process.execPath, ['-e',
         'console.log("HSTACK_SOURCE_RELOAD_PREPARED"); process.stdin.on("data", () => process.exit(0));'], input.env,
       { onLine: input.onLine, stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true, silent: true });
     },
   } });
   try { await prepared.activate(); } finally { await prepared.close(); }
+  assert.deepEqual(preparedWorkers, new Set(['server', 'daemon']));
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createRequire, stripTypeScriptTypes } from 'node:module';
+import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -17,19 +17,24 @@ test('counts capture retains async request issuers; timing and cleanup remain un
   const fixture = await createTempFixture(t, { prefix: 'happier-perf-browser-' });
   // Both real owners run in Chrome. Only the Metro registry is a bundler
   // fixture boundary; enablement, sampling and callback locations stay real.
-  const telemetrySource = stripTypeScriptTypes(await readFile(new URL('../../../ui/sources/sync/runtime/syncPerformanceTelemetry.ts', import.meta.url), 'utf8'))
-    .replace(/^export /gm, '');
-  const telemetryBundle = `(() => { ${telemetrySource}
-    globalThis.fixtureTelemetry = syncPerformanceTelemetry;
-    installSyncPerformanceTelemetryGlobal(syncPerformanceTelemetry);
-  })();`;
-  const samplerSource = stripTypeScriptTypes(await readFile(new URL('../../../ui/sources/sync/runtime/performance/jsThreadLagTelemetry.ts', import.meta.url), 'utf8'))
-    .replace('export function createJsThreadLagTelemetry', 'function createJsThreadLagTelemetry');
-  const samplerBundle = `globalThis.fixtureFactory = function(global) { ${samplerSource}
-    global.fixtureLag = createJsThreadLagTelemetry({telemetry:global.fixtureTelemetry});
+  const uiDir = fileURLToPath(new URL('../../../ui/', import.meta.url));
+  const { build } = createRequire(new URL('../../../ui/package.json', import.meta.url))('esbuild');
+  const samplerPath = 'sources/sync/runtime/performance/jsThreadLagTelemetry.ts';
+  const { outputFiles: [bundle] } = await build({
+    stdin: { resolveDir: uiDir, contents: `
+      import { syncPerformanceTelemetry, installSyncPerformanceTelemetryGlobal } from './sources/sync/runtime/syncPerformanceTelemetry';
+      import { createJsThreadLagTelemetry } from './${samplerPath}';
+      globalThis.fixtureTelemetry = syncPerformanceTelemetry;
+      installSyncPerformanceTelemetryGlobal(syncPerformanceTelemetry);
+      globalThis.fixtureLag = createJsThreadLagTelemetry({ telemetry: syncPerformanceTelemetry });
+    ` },
+    absWorkingDir: uiDir, alias: { 'react-native': 'react-native-web' }, conditions: ['happier-source'],
+    bundle: true, write: false, format: 'iife',
+  });
+  const samplerBundle = `globalThis.fixtureFactory = function() { ${bundle.text}
   }; globalThis.__r = {getModules: () => new Map([[1, {isInitialized:true,
-    verboseName:'apps/ui/sources/sync/runtime/performance/jsThreadLagTelemetry.ts',factory:fixtureFactory}]])};
-  fixtureFactory(globalThis);`;
+    verboseName:'apps/ui/${samplerPath}',factory:fixtureFactory}]])};
+  fixtureFactory();`;
   const html = `<!doctype html><div data-testid="session-list-view-options-trigger">Shell</div><script>
     function defaultRuntimeFetch() { return fetch('/probe?token=never-save').then(response => response.text()); }
     function issuingOperation() { return new Promise(resolve => setTimeout(() => {
@@ -38,12 +43,9 @@ test('counts capture retains async request issuers; timing and cleanup remain un
       performance.clearMeasures('\u200bFixture'); resolve();
     }, 0)).then(defaultRuntimeFetch); }
     function showWelcome() { document.body.innerHTML = '<div data-testid="welcome-decision-panel">Welcome</div>'; }
-  </script><script src="/telemetry-fixture.js"></script><script src="/metro-fixture.bundle"></script>`;
+  </script><script src="/metro-fixture.bundle"></script>`;
   const probeBody = 'never-save response é'.repeat(256);
   const server = createServer((req, res) => {
-    if (req.url === '/telemetry-fixture.js') {
-      res.setHeader('content-type', 'application/javascript'); res.end(telemetryBundle); return;
-    }
     if (req.url === '/metro-fixture.bundle') {
       res.setHeader('content-type', 'application/javascript'); res.end(samplerBundle); return;
     }

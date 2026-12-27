@@ -167,6 +167,7 @@ test('create-user refuses an existing home mismatch before modifying keys or acc
 });
 
 test('narrow passwordless browser provisioning admits only the canonical elevated installer argv', async t => {
+  const version = (await readFile(new URL('../../provision/.agent-browser-version', import.meta.url), 'utf8')).trim();
   const host = await hostFixture(t);
   const realVisudo = spawnSync('bash', ['-c', 'command -v visudo'], { encoding: 'utf8' });
   assert.equal(realVisudo.status, 0, realVisudo.stderr);
@@ -218,19 +219,19 @@ process.exit(result.status ?? 1);
 ` });
   const installed = join(host.root, 'browser-installed');
   writeFakeBin({ root: host.root, name: 'npm', content: `#!${process.execPath}
-require('node:assert/strict').deepEqual(process.argv.slice(2), ['install', '--global', '--no-audit', '--no-fund', '--allow-scripts=agent-browser', 'agent-browser@0.34.0']);
+require('node:assert/strict').deepEqual(process.argv.slice(2), ['install', '--global', '--no-audit', '--no-fund', '--allow-scripts=agent-browser', ${JSON.stringify(`agent-browser@${version}`)}]);
 require('node:fs').writeFileSync(process.env.HOST_BROWSER_INSTALLED, 'ready');
 ` });
   writeFakeBin({ root: host.root, name: 'uname', content: '#!/bin/sh\necho x86_64\n' });
   writeFakeBin({ root: host.root, name: 'agent-browser', content:
-    '#!/bin/sh\nif [ "$1" = --version ]; then if [ -f "$HOST_BROWSER_INSTALLED" ]; then echo 0.34.0; else echo 0.0.0; fi; elif [ "$*" != "install --with-deps" ]; then exit 79; fi\n' });
+    `#!/bin/sh\nif [ "$1" = --version ]; then if [ -f "$HOST_BROWSER_INSTALLED" ]; then echo ${version}; else echo 0.0.0; fi; elif [ "$*" != "install --with-deps" ]; then exit 79; fi\n` });
   const env = { ...host.env, HOST_BROWSER_POLICY: policy, HOST_BROWSER_INSTALLED: installed };
   const script = fileURLToPath(new URL('../../provision/linux-ubuntu-provision.sh', import.meta.url));
   const result = spawnSync('/bin/bash', [script, '--profile=qa'], { env, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(await readFile(installed, 'utf8'), 'ready');
   const installer = [nodeEntry, join(binDir, 'npm'), 'install', '--global', '--no-audit', '--no-fund',
-    '--allow-scripts=agent-browser', 'agent-browser@0.34.0'];
+    '--allow-scripts=agent-browser', `agent-browser@${version}`];
   for (const assignment of [['NPM_CONFIG_PREFIX=/tmp/untrusted'], ['NODE_OPTIONS=--inspect']]) {
     const refused = spawnSync(join(binDir, 'sudo'), ['-n', '/usr/bin/env', ...assignment, ...installer], { env, encoding: 'utf8' });
     assert.equal(refused.status, 1, refused.stderr);

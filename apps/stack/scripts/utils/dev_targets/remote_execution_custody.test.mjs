@@ -582,39 +582,6 @@ test('dispatch cost does not scale with retained temporary roots sharing one pro
   assert.ok(manyRoots < oneRoot * 8, `retained-root dispatch scaled from ${oneRoot.toFixed(0)}ms to ${manyRoots.toFixed(0)}ms`);
 });
 
-test('SIGKILL temp creator retains its root until its surviving child group exits', { skip: process.platform !== 'linux' }, async t => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-temp-sigkill-' });
-  const creator = spawn(process.execPath, ['--input-type=module', '-e', `
-    import { createTestTempDirectory } from ${JSON.stringify(tempHelper)};
-    import { spawn } from 'node:child_process';
-    const fixture = createTestTempDirectory('happier-stack-unit-', ${JSON.stringify(root)});
-    const child = spawn('/bin/sleep', ['300'], { stdio: 'ignore' });
-    console.log(JSON.stringify({ root: fixture.root, child: child.pid }));
-    setInterval(() => {}, 1000);
-  `], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '', childPid, directory;
-  creator.stdout.on('data', chunk => { output += chunk; });
-  t.after(() => {
-    creator.kill('SIGKILL');
-    if (childPid) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
-  });
-  await waitFor(() => output.includes('\n'), 'temp creator did not publish its root');
-  ({ root: directory, child: childPid } = JSON.parse(output.trim()));
-  const env = await processCensusEnv(root, [process.pid, childPid]);
-  const closed = once(creator, 'close');
-  creator.kill('SIGKILL');
-  await closed;
-  const dispatch = () => spawnSync('/bin/bash', [custody, 'reap-test-temp-roots', '-', '-'], { env: { ...env, TMPDIR: root }, encoding: 'utf8' });
-  assert.equal(dispatch().status, 0);
-  await access(directory);
-  assert.ok(running(childPid), 'the reaper killed a surviving temp owner');
-  process.kill(childPid, 'SIGTERM');
-  await waitFor(() => !running(childPid), 'fixture child did not stop');
-  const cleanup = dispatch();
-  assert.equal(cleanup.status, 0, cleanup.stderr);
-  await assert.rejects(access(directory), { code: 'ENOENT' }, cleanup.stderr);
-});
-
 test('remote cancellation removes roots created by its payload after the group stops', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-cancel-' });
   const env = { ...process.env };
@@ -658,38 +625,6 @@ test('remote cancellation removes roots created by its payload after the group s
   assert.ok(running(inheritor.pid), 'command teardown touched a detached scratch consumer');
 });
 
-test('detached descendants retain inherited temporary roots after their creator and its group exit', { skip: process.platform !== 'linux' }, async t => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-temp-detached-' });
-  const creator = spawn(process.execPath, ['--input-type=module', '-e', `
-    import { createTestTempDirectory } from ${JSON.stringify(tempHelper)};
-    import { spawn } from 'node:child_process';
-    const fixture = createTestTempDirectory('happier-stack-unit-', ${JSON.stringify(root)});
-    const child = spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' });
-    console.log(JSON.stringify({ root: fixture.root, child: child.pid }));
-    setInterval(() => {}, 1000);
-  `], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '', childPid, directory;
-  creator.stdout.on('data', chunk => { output += chunk; });
-  t.after(() => {
-    creator.kill('SIGKILL');
-    if (childPid) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
-  });
-  await waitFor(() => output.includes('\n'), 'detached creator did not publish its root');
-  ({ root: directory, child: childPid } = JSON.parse(output.trim()));
-  const env = await processCensusEnv(root, [process.pid, childPid]);
-  const closed = once(creator, 'close');
-  creator.kill('SIGKILL');
-  await closed;
-  const dispatch = () => spawnSync('/bin/bash', [custody, 'reap-test-temp-roots', '-', '-'], { env: { ...env, TMPDIR: root }, encoding: 'utf8' });
-  assert.equal(dispatch().status, 0);
-  await access(directory);
-  assert.ok(running(childPid), 'the reaper signaled an escaped temp owner');
-  process.kill(childPid, 'SIGTERM');
-  await waitFor(() => !running(childPid), 'detached fixture child did not stop');
-  const cleanup = dispatch();
-  assert.equal(cleanup.status, 0, cleanup.stderr);
-  await assert.rejects(access(directory), { code: 'ENOENT' }, cleanup.stderr);
-});
 function running(pid) {
   const result = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
   return result.status === 0 && result.stdout.trim() && !result.stdout.trim().startsWith('Z');

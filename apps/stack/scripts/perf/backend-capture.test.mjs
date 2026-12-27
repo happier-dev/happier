@@ -49,7 +49,12 @@ async function fixture(t) {
   } };
   const saveState = () => writeFile(root + '/stack.runtime.json', JSON.stringify(state));
   await saveState();
-  const inspect = async child => { const result = once(child, 'message'); child.send('inspect'); return (await result)[0]; };
+  const inspect = async child => {
+    assert.equal(child.connected, true, `backend IPC closed (exit ${child.exitCode}, signal ${child.signalCode})`);
+    const result = once(child, 'message');
+    child.send('inspect');
+    return (await result)[0];
+  };
   const spawnNonNode = async () => {
     const child = spawnTestProcess('sleep', ['60'], { env: { ...process.env, HAPPIER_STACK_STACK: 'agent-qa-perf',
       HAPPIER_STACK_ENV_FILE: root + '/env', HAPPIER_STACK_PROCESS_KIND: 'server' }, stdio: 'ignore' });
@@ -158,7 +163,9 @@ test('observer captures both owned backends through journey control and writes r
   const result = await f.observe({ explicitFinish: true, beforeStop: () => delay(150) });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.backendProfiles?.status, 'CAPTURED', JSON.stringify(Object.fromEntries(
-    Object.entries(result.backendProfiles?.roles ?? {}).map(([role, value]) => [role, { status: value.status, error: value.error, cleanup: value.cleanup }]),
+    Object.entries(result.backendProfiles?.roles ?? {}).map(([role, value]) => [role, {
+      status: value.status, error: value.error, cleanup: value.cleanup, exitCode: f[role].exitCode, signal: f[role].signalCode,
+    }]),
   )));
   assert.equal(result.terminal.backendProfiles, undefined, 'the terminal cleanup must not retransmit raw profiles');
   const metadata = await writeBackendProfileArtifacts(f.root, result.backendProfiles);
