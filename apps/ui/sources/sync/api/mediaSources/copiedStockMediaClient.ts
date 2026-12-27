@@ -1,54 +1,50 @@
-import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { COPIED_STOCK_MEDIA_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import {
     COPIED_STOCK_MEDIA_V1,
-    PluginMediaSourceAcquireResultV1Schema,
-    PluginMediaSourceSearchResultV1Schema,
+    type CopiedStockMediaAcquireResultV1,
     type CopiedStockMediaProviderV1,
-    type PluginMediaSourceAcquireResultV1,
     type PluginMediaSourceSearchResultV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { serverFetch } from '@/sync/http/client';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
-const SearchResult = asProtocolZod(PluginMediaSourceSearchResultV1Schema);
-const AcquireResult = asProtocolZod(PluginMediaSourceAcquireResultV1Schema);
+type MediaRefusal = Extract<PluginMediaSourceSearchResultV1, { kind: 'refused' }>;
 
 export function createCopiedStockMediaSource(provider: CopiedStockMediaProviderV1, lifetime: ServerAccountScopeLifetime) {
-    const { sourceId, kind, name, paths } = COPIED_STOCK_MEDIA_V1[provider];
-    const refused = { kind: 'refused', code: `${provider}_unavailable` } as const;
-    async function request<T>(path: string, method: 'GET' | 'POST', schema: { safeParse(raw: unknown):
-        { success: true; data: T } | { success: false } }, signal?: AbortSignal, body?: unknown): Promise<T | typeof refused> {
+    const { sourceId, kind, name } = COPIED_STOCK_MEDIA_V1[provider];
+    const actions = COPIED_STOCK_MEDIA_ACTION_IDS_V1[provider];
+    async function request<T>(actionId: ActionId, input: unknown, signal?: AbortSignal): Promise<T | MediaRefusal> {
         try {
-            return await runWithServerAccountScopeRequestGuard({
+            return await runWithServerAccountScopeRequestGuard<T | MediaRefusal>({
                 scope: lifetime.scope, isCurrent: lifetime.isCurrent, signal,
-                staleError: () => new Error(refused.code),
-            }, guard => runWithServerRequestAuthorityForServerAccountScope({ scope: lifetime.scope,
-                activeRequest: serverFetch, signal: guard.signal }, async authority => {
+                staleError: () => Object.assign(new Error('Action Account scope changed'), { code: 'action_account_scope_changed' }),
+            }, async guard => {
                 guard.check();
-                const response = await authority.request(path, { method, signal: guard.signal,
-                    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-                }, { retry: 'none' });
-                if (!response.ok && response.status !== 404) return refused;
-                const parsed = schema.safeParse(await response.json());
+                const result = await scopedHomeActionExecutor(lifetime.scope)(actionId, input, {
+                    surface: 'ui', authority: 'present_user', signal: guard.signal,
+                });
                 guard.check();
-                return parsed.success ? parsed.data : refused;
-            }));
-        } catch {
+                if (!result.ok) return { kind: 'refused', code: result.errorCode };
+                // The Home Action transport validates successful output with the schema for this Action.
+                return result.result as T;
+            });
+        } catch (error) {
             signal?.throwIfAborted();
-            return refused;
+            return { kind: 'refused', code: readActionErrorCodeV1(error) ?? 'action_failed' };
         }
     }
     return {
         source: { sourceId, kind, name, delivery: 'copied' } as const,
         search({ query, collection, cursor }: { query: string; collection?: string; cursor?: string }, signal?: AbortSignal): Promise<PluginMediaSourceSearchResultV1> {
-            const params = new URLSearchParams({ query, ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}) });
-            return request(`${paths.search}?${params}`, 'GET', SearchResult, signal);
+            return request<PluginMediaSourceSearchResultV1>(
+                actions.search, { query, ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}) }, signal,
+            );
         },
-        acquire(itemRef: string, signal?: AbortSignal): Promise<PluginMediaSourceAcquireResultV1> {
-            return request(paths.acquire, 'POST', AcquireResult, signal, { itemRef });
+        acquire(itemRef: string, signal?: AbortSignal): Promise<CopiedStockMediaAcquireResultV1> {
+            return request<CopiedStockMediaAcquireResultV1>(actions.acquire, { itemRef }, signal);
         },
     };
 }
