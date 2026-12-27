@@ -21,6 +21,11 @@ import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { decodeBase64 } from 'privacy-kit';
 import { updateAccountFollowCreationPreferencesInTx } from './accountFollowCreationPreferences';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
+import { loadSessionViewerProjection } from '@/app/session/personal/projection';
+import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
 
 describe('private Follow rule service (SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -106,6 +111,103 @@ describe('private Follow rule service (SQLite)', () => {
         await db.account.update({ where: { id: viewer.id }, data: off });
         expect(await readIds()).toEqual([unrelated.id]);
         expect(await db.accountSessionFollow.count({ where: { accountId: viewer.id } })).toBe(0);
+    });
+
+    it('puts Sessions of an enabled Team or Group default into My work while the default and the share last', async () => {
+        const off = { sessionAutoFollowAssigned: false, sessionAutoFollowDirect: false,
+            sessionAutoFollowTeam: false, sessionAutoFollowGroup: false };
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain', ...off } });
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'My work Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: '{"t":"plain","v":"Group"}' } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+        const create = async (grant: { principalKind: 'team'; teamId: string } | { principalKind: 'group'; teamGroupId: string }) => {
+            const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: 1, metadata: '{"v":1}', ownerMetadata: '{"t":"plain","v":{"v":1}}' } });
+            await db.sessionGrant.create({ data: { ...grant, sessionId: session.id, createdByAccountId: owner.id, effectiveAt: new Date() } });
+            return session.id;
+        };
+        const throughTeam = { principalKind: 'team', teamId: team.id } as const;
+        const teamShared = await create(throughTeam);
+        const unfollowed = await create(throughTeam);
+        const reminded = await create(throughTeam);
+        const groupShared = await create({ principalKind: 'group', teamGroupId: group.id });
+        const unfollowedInGroup = await create({ principalKind: 'group', teamGroupId: group.id });
+        const all = [teamShared, unfollowed, reminded, groupShared, unfollowedInGroup];
+        for (const sessionId of [unfollowed, unfollowedInGroup]) {
+            await db.accountSessionFollow.create({ data: { accountId: viewer.id, sessionId, following: false, hasPersistentFollow: true } });
+        }
+        // The empty row that a consumed one-time reminder leaves is no opt-out.
+        await db.accountSessionFollow.create({ data: { accountId: viewer.id, sessionId: reminded, following: false, hasPersistentFollow: false } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const list = async (scope: SessionListScopeV1, saved = false) => {
+            const selection = { audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
+            const answer = await listSessionsForAccount({ userId: viewer.id, authentication,
+                source: { kind: 'query', query: { v: 1, storage: 'active', scope: saved ? 'all_accessible' : scope, includeInactive: true,
+                    attention: 'any', ...selection, includeAttention: false,
+                    ...(saved ? { membership: { mode: 'filter_or_manual' as const, tagIds: [],
+                        filter: { scope, attention: 'any' as const, ...selection } } } : {}) } },
+                rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}) });
+            return answer?.sessions ?? [];
+        };
+        const ids = (rows: Awaited<ReturnType<typeof list>>) => rows.map(row => row.id).sort();
+        /** Every reader of one row says the same as the list. */
+        const expectMyWork = async (label: string, expected: readonly string[], readable: readonly string[] = all) => {
+            expect.soft(ids(await list('my_work')), label).toEqual([...expected].sort());
+            expect.soft(ids(await list('my_work', true)), `${label}: saved Space`).toEqual([...expected].sort());
+            const relevant = (await list('all_accessible')).filter(row => row.viewer?.relevance.relevant);
+            expect.soft(ids(relevant), `${label}: list rows`).toEqual([...expected].sort());
+            const single = await Promise.all(readable.map(async sessionId =>
+                (await loadSessionViewerProjection({ accountId: viewer.id, sessionId, authentication }))?.relevance.relevant ? [sessionId] : []));
+            expect.soft(single.flat().sort(), `${label}: single reads`).toEqual([...expected].sort());
+            await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+                const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
+                    headers: { 'x-test-user-id': viewer.id, 'x-happier-account-stored-content-protocol': '4' },
+                    payload: { sessionIds: [...readable], accessProjectionVersion: 1, includeSnapshot: true, includeTurns: false, includeMessages: false } });
+                expect(response.statusCode).toBe(200);
+                const batch = SessionReadBatchResponseV1Schema.parse(response.json()).results.flatMap(result =>
+                    result.detail?.status === 200 && result.detail.body.session.viewer?.relevance.relevant ? [result.sessionId] : []);
+                expect.soft(batch.sort(), `${label}: batch reads`).toEqual([...expected].sort());
+            });
+            for (const scope of ['following', 'involving_me', 'assigned_to_me'] as const) {
+                expect.soft(ids(await list(scope)), `${label}: ${scope}`).toEqual([]);
+            }
+        };
+        const set = (preferences: Partial<typeof off>) => db.account.update({ where: { id: viewer.id }, data: { ...off, ...preferences } });
+
+        await expectMyWork('off', []);
+        await set({ sessionAutoFollowAssigned: true, sessionAutoFollowDirect: true });
+        await expectMyWork('only other defaults', []);
+        await set({ sessionAutoFollowTeam: true });
+        await expectMyWork('Team', [teamShared, reminded]);
+        await set({ sessionAutoFollowGroup: true });
+        await expectMyWork('Group', [groupShared]);
+        await set({ sessionAutoFollowTeam: true, sessionAutoFollowGroup: true });
+        await expectMyWork('both', [teamShared, reminded, groupShared]);
+        // Shared with the Team, the Group and the person, a Session is found on three ways and still stands in the list once, over two pages.
+        await db.sessionGrant.create({ data: { principalKind: 'group', teamGroupId: group.id, sessionId: teamShared,
+            createdByAccountId: owner.id, effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', accountId: viewer.id, sessionId: teamShared,
+            createdByAccountId: owner.id } });
+        const readPage = (cursor?: string) => listSessionsForAccount({ userId: viewer.id, authentication,
+            source: { kind: 'query', query: { v: 1, storage: 'active', scope: 'my_work', includeInactive: true, attention: 'any',
+                audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false,
+                limit: 2, ...(cursor ? { cursor } : {}) } },
+            rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}) });
+        const firstPage = await readPage();
+        expect(firstPage?.sessions).toHaveLength(2);
+        const nextPage = await readPage(firstPage?.nextCursor ?? undefined);
+        expect(nextPage?.hasNext).toBe(false);
+        expect([...firstPage?.sessions ?? [], ...nextPage?.sessions ?? []].map(row => row.id).sort())
+            .toEqual([teamShared, reminded, groupShared].sort());
+        await db.sessionGrant.deleteMany({ where: { sessionId: teamShared } });
+        await expectMyWork('share withdrawn', [reminded, groupShared], all.filter(id => id !== teamShared));
+        await db.teamGroupMembership.deleteMany({ where: { teamGroupId: group.id } });
+        await expectMyWork('left the Group', [reminded], [unfollowed, reminded]);
+        await set({});
+        await expectMyWork('off again', [], [unfollowed, reminded]);
     });
 
     it.each(['plain', 'e2ee'] as const)('scopes %s Account receiver coverage and reports a pruned frontier', async (encryptionMode) => {

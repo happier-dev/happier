@@ -26,6 +26,7 @@ import { isSessionCollaborationEnabled } from "@/app/session/access/sessionAcces
 import { createSessionTranscriptShareableWhere, hasSessionTranscriptPublicationLiveFacts } from "@/app/session/sessionTranscriptPublicationPolicy";
 import {
     createSessionPersonalAttentionQueryInTx,
+    createSessionListScope,
     createSessionListScopeWhere,
 } from "@/app/session/personal/queries";
 import type { SessionPersonalDiscussionFacts } from "@/app/session/personal/discussionFacts";
@@ -65,7 +66,7 @@ import type { createV2SessionListServerTiming } from "./timing";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { readSessionManagedSubtreeInTx, readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from "@/app/session/follow/sessionManagerSubtree";
 import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessionManagerProjection";
-import { readAccountFollowRuleProjectionRowsInTx, resolveAccountFollowCandidateWhereInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
+import { createAccountDefaultFollowWheres, readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, resolveAccountFollowCandidateWhereInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { mapV2SessionCompactListRow, readSessionResponsibilitySupporterDecision } from './rows';
@@ -377,7 +378,7 @@ async function listSessionRowsForAccount(params: Readonly<{
         const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader, params.linkedActiveIds);
         return timing.measure("page", () => ({ ...mapV2SessionListRows({
             externalLinkedRuntimeBound,
-            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates, ruleRows: params.readSource?.ruleRows,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
             now: params.now,
@@ -427,7 +428,7 @@ async function listSessionRowsForAccount(params: Readonly<{
         return {
             ...mapV2SessionListRows({
                 externalLinkedRuntimeBound,
-                rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+                rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates, ruleRows: params.readSource?.ruleRows,
                 qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
                 accessMode: params.readSource?.accessMode,
                 now: params.now,
@@ -521,7 +522,7 @@ async function listSessionRowsForAccount(params: Readonly<{
     return timing.measure("page", () => ({
         ...mapV2SessionListRows({
             externalLinkedRuntimeBound,
-            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates, ruleRows: params.readSource?.ruleRows,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
             now: params.now,
@@ -585,9 +586,21 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
         });
         const now = Date.now();
+        const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, {
+            accountId: params.userId, authentication: params.authentication,
+            collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+        });
+        const defaultFollowWheres = createAccountDefaultFollowWheres({ accountId: params.userId,
+            preferences: readAccountDefaultFollowPreferences(ruleRows),
+            recipientRelationships: accessResolution.recipientRelationships,
+            // My work already holds assigned and directly shared Sessions.
+            triggers: ['team', 'group'] });
         let scopeWhere;
+        let scopeWhereBranches;
         try {
-            scopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: query.scope });
+            const scope = await createSessionListScope({ tx, accountId: params.userId, authentication: params.authentication, scope: query.scope, defaultFollowWheres });
+            scopeWhereBranches = createSessionListScopeQueryBranches(scope.personalWhere, scope.sharedWheres);
+            scopeWhere = scope.where;
         } catch {
             throw new SessionListUnavailableQueryError("scope");
         }
@@ -627,14 +640,12 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                     return rows.filter((row) => isPublishedActive(row) || admittedInactiveIds.has(row.id));
                 }
                 : undefined;
-        const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, {
-            accountId: params.userId, authentication: params.authentication,
-            collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
-            includeDefaultPreferences: query.accountFollowCandidates,
-        });
         if (query.accountFollowCandidates) {
             const candidates = await resolveAccountFollowCandidateWhereInTx(tx, params.userId, ruleRows, accessResolution.recipientRelationships);
-            if (candidates) scopeWhere = conjoinSessionListWhereInputs(scopeWhere, candidates);
+            if (candidates) {
+                scopeWhere = conjoinSessionListWhereInputs(scopeWhere, candidates);
+                scopeWhereBranches = [scopeWhere];
+            }
         }
         const ruleReceiverCounts = projectAccountFollowRuleReceiverCounts(ruleRows);
         const admitCoordinators: SessionListRowAdmission = async rows => {
@@ -666,7 +677,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             } else {
                 let smartScopeWhere: Prisma.SessionWhereInput | undefined;
                 try {
-                    smartScopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: membershipFilter.scope });
+                    smartScopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: membershipFilter.scope, defaultFollowWheres });
                 } catch {
                     membershipUnavailableReason = 'scope';
                 }
@@ -743,7 +754,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             kind: "effective",
             reader: tx,
             baseWhere: conjoinSessionListWhereInputs(baseWhere, membershipWhere, subtreeWhere, params.rowRepresentabilityWhere),
-            baseWhereBranches: createSessionListScopeQueryBranches(scopeWhere)
+            baseWhereBranches: scopeWhereBranches
                 .flatMap(scopeBranch => (folderBranches.length ? folderBranches : [undefined]).map(folderWhere => conjoinSessionListWhereInputs(
                     createFilteredSessionListWhere({ accountId: params.userId, query, accessWhere,
                         scopeWhere: scopeBranch, audienceWhere, attentionWhere, folderWhere, linkedActiveIds }),

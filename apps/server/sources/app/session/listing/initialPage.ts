@@ -288,6 +288,7 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
             discussionFacts,
             latestFailureSequences,
             ruleReadStates,
+            ruleRows: params.source?.ruleRows,
             otherNamedCollaboratorFacts,
             qualifiedTeamIds: params.source?.qualifiedTeamIds,
             accessMode: params.source?.accessMode,

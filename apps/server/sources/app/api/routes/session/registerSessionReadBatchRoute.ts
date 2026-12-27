@@ -27,7 +27,8 @@ import { readSessionMessagePages, type SessionTranscriptAccessWitness } from './
 import type { SessionTurnsReadResponse } from './readSessionTurns';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadSessionRuleReadBoundariesInTx, projectSessionRuleReadStates } from '@/app/session/personal/readState';
-import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
+import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
+import { projectDefaultFollowRelevance } from '@/app/session/personal/projection';
 import { parseProjectedSessionBatchDetail } from './sessionRecordResponse';
 
 // The page producer already decodes and admits stored content. Keep canonical
@@ -125,6 +126,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             const ruleProjection = admittedIds.length ? await readComponent(async () => {
                 const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: request.userId, authentication });
                 return { receiverCounts: projectAccountFollowRuleReceiverCounts(ruleRows),
+                    defaultFollowPreferences: readAccountDefaultFollowPreferences(ruleRows),
                     boundaries: await loadSessionRuleReadBoundariesInTx(tx, { accountId: request.userId, authentication,
                         sessionIds: admittedIds, ruleRows }) };
             }) : undefined;
@@ -193,7 +195,8 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                         boundaries: ruleProjection.boundaries.get(row.session.id) ?? [] });
                     // Adds server-computed rule facts to an already admitted detail; it does not re-validate the record.
                     row.result.detail = { ...row.detail, body: { ...row.detail.body, session: {
-                        ...row.session, viewer: { ...row.viewer, ...(ruleReadStates.length ? { ruleReadStates } : {}) },
+                        ...row.session, viewer: { ...projectDefaultFollowRelevance(row.viewer, 'defaultFollowPreferences' in ruleProjection
+                            ? ruleProjection.defaultFollowPreferences : undefined), ...(ruleReadStates.length ? { ruleReadStates } : {}) },
                         ...(row.session.ownerAccountId === request.userId && ruleProjection.receiverCounts
                             ? { receivedRuleCount: ruleProjection.receiverCounts.get(row.session.id) ?? 0 } : {}),
                     } } };

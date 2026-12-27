@@ -30,8 +30,18 @@ export function conjoinSessionListWhereInputs(
     return { AND: clauses };
 }
 
-/** Execute the scope owner's union through independently indexable keysets. */
-export function createSessionListScopeQueryBranches(scope: Prisma.SessionWhereInput): Prisma.SessionWhereInput[] {
+/**
+ * Execute the scope owner's union through independently indexable keysets.
+ * `sharedWheres` are the scope's arms over granted Sessions. Inside the union's OR a grant only
+ * filters a scan of everybody's Sessions; as a branch of its own it can start the read. These
+ * branches may overlap the others, so the page keeps each Session once.
+ */
+export function createSessionListScopeQueryBranches(scope: Prisma.SessionWhereInput,
+    sharedWheres: readonly Prisma.SessionWhereInput[] = []): Prisma.SessionWhereInput[] {
+    return [...createSessionListOwnershipBranches(scope), ...sharedWheres];
+}
+
+function createSessionListOwnershipBranches(scope: Prisma.SessionWhereInput): Prisma.SessionWhereInput[] {
     const { OR, ...rest } = scope;
     if (!OR) return [scope];
     const owned = OR.find(arm => Object.keys(arm).length === 1 && typeof arm.accountId === 'string');

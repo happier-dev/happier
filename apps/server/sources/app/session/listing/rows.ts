@@ -34,6 +34,7 @@ import {
 } from "@/app/session/personal/discussionFacts";
 import { createSessionPersonalProjectionSelect, createSessionProjectionWithoutViewerSelect, projectSessionViewer, type SessionPendingFromOthersFact } from "@/app/session/personal/projection";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
+import type { SessionAutoFollowPreferencesV1 } from "@happier-dev/protocol/sessions/follow/accountFollow";
 import type { AccountRecipientEnvelopeReadinessReadScope } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     projectEffectiveSessionAccess,
@@ -401,6 +402,7 @@ type SessionRowMappingParams = Readonly<{
     discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>;
     latestFailureSequences?: ReadonlyMap<string, number>;
     ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
+    defaultFollowPreferences?: SessionAutoFollowPreferencesV1;
     hasOtherNamedCollaborator?: boolean;
     includeRuntimePlacement?: boolean;
     effectiveAccess?: EffectiveSessionAccess;
@@ -512,6 +514,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
             row,
             latestFailureSeq: params.latestFailureSequences?.get(row.id) ?? null,
             ruleReadStates: params.ruleReadStates?.get(row.id),
+            defaultFollowPreferences: params.defaultFollowPreferences,
             viewerAccountId: userId,
             recipientReadiness: params.recipientReadiness,
             discussion: params.discussionFacts?.get(row.id) ?? QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,

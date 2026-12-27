@@ -69,7 +69,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { listSessionsForAccount, SessionListInvalidCursorError } from "@/app/session/listing/service";
 import { attachSessionPendingFromOthersInTx, loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadBoundary } from "@/app/session/personal/readState";
-import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from "@/app/session/follow/accountFollowRuleService";
+import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from "@/app/session/follow/accountFollowRuleService";
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
 import { assembleProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
@@ -1308,6 +1308,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                             externalLinkedRuntimeBound: boundSessions.has(session.id),
                             ownerAccountMode: ownerModes.get(session.accountId),
                             discussionFacts, latestFailureSequences, ruleReadStates,
+                            defaultFollowPreferences: readAccountDefaultFollowPreferences(ruleRows),
                             hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, omitViewer,
                             includeRuntimePlacement: !input.runtimeSnapshot,
                             ...(input.usageProjection ? { onMetadataDocumentProjection: descriptor =>

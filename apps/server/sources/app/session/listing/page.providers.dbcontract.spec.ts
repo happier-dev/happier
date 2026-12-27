@@ -66,16 +66,18 @@ describe("Filtered Session listing provider contract", () => {
                 { principalKind: 'account', accountId: viewer.id, sessionId: ordinary, createdByAccountId: owner.id },
                 { principalKind: 'team', teamId: outsideTeam.id, sessionId: denied, effectiveAt: new Date() },
             ] });
-            const answer = await listSessionsForAccount({
+            const list = (selection: { scope: 'all_accessible' | 'my_work'; limit: number; accountFollowCandidates?: true }) => listSessionsForAccount({
                 userId: viewer.id, authentication: createPresentUserSessionAccessAuthentication(),
                 source: { kind: 'query', query: SessionListQueryV1Schema.parse({
-                    v: 1, storage: 'active', scope: 'all_accessible', attention: 'any', includeInactive: true,
-                    audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
-                    limit: 1, accountFollowCandidates: true,
+                    v: 1, storage: 'active', attention: 'any', includeInactive: true,
+                    audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, ...selection,
                 }) },
                 rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({ headers: {} }),
             });
-            expect(answer).toMatchObject({ sessions: [{ id: matched }], hasNext: false });
+            expect(await list({ scope: 'all_accessible', limit: 1, accountFollowCandidates: true }))
+                .toMatchObject({ sessions: [{ id: matched }], hasNext: false });
+            // My work also holds the direct share; neither admits the other Team's Session.
+            expect((await list({ scope: 'my_work', limit: 10 }))?.sessions.map(session => session.id)).toEqual([ordinary, matched]);
         } finally {
             await db.session.deleteMany({ where: { id: { in: [matched, ordinary, denied] } } });
             await db.team.deleteMany({ where: { id: { in: [team.id, outsideTeam.id] } } });

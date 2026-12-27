@@ -38,7 +38,7 @@ import {
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { iterateBoundedSessionPersonalAttentionRows, SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE } from "@/app/session/personal/attentionQuery";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
-import type { AccountFollowRuleProjectionRows } from "@/app/session/follow/accountFollowRuleService";
+import { readAccountDefaultFollowPreferences, type AccountFollowRuleProjectionRows } from "@/app/session/follow/accountFollowRuleService";
 import {
     loadSessionPersonalDiscussionFactsInTx,
     QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
@@ -275,11 +275,14 @@ export function mapV2SessionListRows(params: Readonly<{
     discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>;
     latestFailureSequences?: ReadonlyMap<string, number>;
     ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
+    /** The read source's census; its enabled defaults join each row's relevance. */
+    ruleRows?: AccountFollowRuleProjectionRows;
     otherNamedCollaboratorFacts?: ReadonlyMap<string, boolean>;
     qualifiedTeamIds?: ReadonlySet<string>;
     accessMode?: "effective_access_v1" | "legacy_owner_or_direct";
     now?: number;
 }>) {
+    const defaultFollowPreferences = readAccountDefaultFollowPreferences(params.ruleRows);
     const sessions: ReturnType<typeof mapV2SessionCompactListRow>[] = [];
     const recipientReadiness = createAccountRecipientEnvelopeReadinessReadScope();
     let metadataUpgradeRequiredCount = 0;
@@ -296,6 +299,7 @@ export function mapV2SessionListRows(params: Readonly<{
                 discussionFacts: params.discussionFacts,
                 latestFailureSequences: params.latestFailureSequences,
                 ruleReadStates: params.ruleReadStates,
+                defaultFollowPreferences,
                 hasOtherNamedCollaborator: params.otherNamedCollaboratorFacts?.get(row.id),
                 qualifiedTeamIds: params.qualifiedTeamIds,
                 accessMode: params.accessMode,
@@ -858,7 +862,8 @@ function usesEffectiveActivityOrdering(
 function mergeV2SessionListRowsByEffectiveActivity(
     rows: ReadonlyArray<SessionListActivityRow>,
 ): SessionListActivityRow[] {
-    const merged = [...rows];
+    // A Session that two scope branches both hold stands in the page once.
+    const merged = [...new Map(rows.map(row => [row.id, row])).values()];
     const sqlite = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "sqlite";
     merged.sort((a, b) => compareV2SessionListRowsByEffectiveActivity(a, b, sqlite));
     return merged;

@@ -6,7 +6,7 @@ import { projectViewerReadStateV1, resolveSessionPersonalRelevanceV1 } from '@ha
 import { resolveSessionEffectiveNotificationV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import { isOthersMessageWaitingForOwnerV1, resolveSessionPersonalAttentionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
-import { projectSessionFollowDefaultRelationshipsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -34,6 +34,7 @@ import {
 import { projectSessionFollowFacts } from "./followFacts";
 import { readLiveNativeRequestCounts } from "./pendingRequestAttention";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadStates } from "./readState";
+import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx } from "@/app/session/follow/accountFollowRuleService";
 import { ordinaryPendingMessageWhere } from "@/app/session/pending/pendingQueueVisibility";
 import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails } from "@/app/session/pending/pendingActivationAuthorization";
 
@@ -309,10 +310,27 @@ export function doesSessionViewerNeedAttention(params: Parameters<typeof project
     return projectSessionViewerAttention(params).needsAttention;
 }
 
+/**
+ * A Session followed only through a sharing default is part of My work, like the
+ * `my_work` scope selects it. It carries no reason of its own: released readers
+ * accept only the closed reason list, and nobody chose to follow it by hand.
+ */
+export function projectDefaultFollowRelevance(
+    viewer: SessionViewerProjectionV1,
+    preferences: SessionAutoFollowPreferencesV1 | undefined,
+): SessionViewerProjectionV1 {
+    const relationships = viewer.follow.defaultRelationships;
+    if (!preferences || !relationships || viewer.relevance.relevant) return viewer;
+    return projectSessionFollowDefaultPolicyV1({ preferences, relationships,
+        hasPersistentFollow: viewer.follow.notificationLevel !== null })
+        ? { ...viewer, relevance: { ...viewer.relevance, relevant: true } } : viewer;
+}
+
 export function projectSessionViewer(params: Readonly<{
     row: SessionPersonalProjectionRow;
     latestFailureSeq: number | null;
     ruleReadStates?: SessionRuleReadStates;
+    defaultFollowPreferences?: SessionAutoFollowPreferencesV1;
     viewerAccountId: string;
     discussion: SessionPersonalDiscussionFacts;
     qualifiedTeamIds?: ReadonlySet<string>;
@@ -326,7 +344,7 @@ export function projectSessionViewer(params: Readonly<{
         ...params,
         contentAvailable: resolveViewerSessionNotificationContentAvailability(row, params.recipientReadiness),
     });
-    return {
+    return projectDefaultFollowRelevance({
         readState: state.readState,
         ...(params.ruleReadStates?.length ? { ruleReadStates: params.ruleReadStates } : {}),
         latestFailureSeq: state.latestFailureSeq,
@@ -357,7 +375,7 @@ export function projectSessionViewer(params: Readonly<{
         // Existing mentions that are already read remain relevance, never
         // ongoing attention; the state above used baseline-derived facts only.
         attention: state.attention,
-    };
+    }, params.defaultFollowPreferences);
 }
 
 /** Current Account/access admission also protects private read acknowledgments and push candidates. */
@@ -380,9 +398,10 @@ export async function loadSessionViewerProjection(params: Readonly<{ accountId: 
         if (!selected) return null;
         const row = (await attachSessionPendingFromOthersInTx(tx, [selected], [params.accountId]))[0]!;
         const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, [row]);
-        const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, {
-            ...params, rows: [row], collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+        const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, {
+            ...params, collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
         });
+        const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, { ...params, rows: [row], ruleRows });
         const discussion = await loadSessionPersonalDiscussionFactsInTx(tx, {
             accountId: params.accountId,
             authentication: params.authentication,
@@ -392,6 +411,7 @@ export async function loadSessionViewerProjection(params: Readonly<{ accountId: 
             row,
             latestFailureSeq: failureSequences.get(row.id) ?? null,
             ruleReadStates: ruleReadStates.get(row.id),
+            defaultFollowPreferences: readAccountDefaultFollowPreferences(ruleRows),
             viewerAccountId: params.accountId,
             discussion: discussion.get(params.sessionId) ?? QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
             qualifiedTeamIds: accessResolution.qualifiedTeamIds,
