@@ -6544,6 +6544,97 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
+  it.each([
+    { gatewaySource: 'launch environment', permissionMode: 'safe-yolo' },
+    { gatewaySource: 'Claude settings', permissionMode: 'safe-yolo' },
+    { gatewaySource: 'Claude settings', permissionMode: 'default' },
+  ] as const)('surfaces the Auto safety question with a gateway in $gatewaySource and $permissionMode selected', async ({
+    gatewaySource,
+    permissionMode,
+  }) => {
+    const configDir = await mkdtemp(join(tmpdir(), 'claude-auto-notification-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const gateway = { ANTHROPIC_BASE_URL: 'https://gateway.example/api' };
+    const gatewayInSettings = gatewaySource === 'Claude settings';
+    if (gatewayInSettings) {
+      await writeFile(join(configDir, 'settings.json'), JSON.stringify({
+        env: gateway,
+        permissions: { defaultMode: 'auto' },
+      }));
+    }
+    const terminalHost = createTerminalHostFixture();
+    const autoDialog = [
+      "Auto mode can't check actions in this session",
+      '',
+      'enter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel',
+    ].join('\n');
+    let currentScreen = IDLE_COMPOSER;
+    terminalHost.service.captureInputState = vi.fn(async () => ({
+      stable: true,
+      currentInput: currentScreen,
+      observedAt: Date.now(),
+    }));
+    const fakePort = createFakeControlPort({
+      captures: [autoDialog, autoDialog],
+    });
+    terminalHost.service.controlPort = vi.fn(async () => fakePort);
+    const requestDecision = vi.fn((_request: unknown, options?: Readonly<{ signal?: AbortSignal }>) => new Promise((_, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new Error('dialog decision aborted')));
+    }));
+    const events = createEventsFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, events.service, {
+      sessionPermissions: {
+        requestDecision: withPermissionDecisionApplication(requestDecision),
+        getMode: () => permissionMode,
+      },
+    });
+    const runtime = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+      ctx,
+      directory: '/tmp/claude-project',
+      happierSessionId: 'happy-session-auto-hook-probe',
+      hostPreference: 'zellij',
+      launchEnv: { CLAUDE_CONFIG_DIR: configDir, ...(gatewayInSettings ? {} : gateway) },
+      permissionMode,
+      tuiControl: { timings: { commandSettleMs: 0 } },
+    })).operations;
+
+    try {
+      await runtime.startProviderSession();
+      const hookRequest = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+      if (!hookRequest?.onSessionHook) throw new Error('Claude Unified session hook server was not started');
+
+      currentScreen = autoDialog;
+      await hookRequest.onSessionHook('claude-provider-session-1', {
+        hook_event_name: 'Notification',
+        session_id: 'claude-provider-session-1',
+        transcript_path: '/tmp/claude-project/session.jsonl',
+        cwd: '/tmp/claude-project',
+        prompt_id: 'prompt-1',
+        notification_type: 'agent_needs_input',
+        message: "Auto mode can't check actions in this session and needs your choice",
+      });
+
+      await vi.waitFor(() => {
+        expect(requestDecision).toHaveBeenCalledWith(expect.objectContaining({
+          provider: 'claude',
+          toolName: 'AskUserQuestion',
+          input: expect.objectContaining({
+            happierDialog: expect.objectContaining({ kind: 'unrecognized', mode: 'notice', action: 'open_terminal' }),
+            questions: [expect.objectContaining({
+              header: 'Claude needs you in the terminal',
+              question: "Auto mode can't check actions in this session and needs your choice",
+              options: [],
+            })],
+          }),
+        }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      }, { timeout: 1_000 });
+      expect(fakePort.sentLiteral).toEqual([]);
+      expect(fakePort.sentKeys).toEqual([]);
+    } finally {
+      await runtime.resetOrDisposeRuntime().catch(() => undefined);
+    }
+  });
+
   it('keeps a queued prompt in event-driven human wait while its exact dialog remains live', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);

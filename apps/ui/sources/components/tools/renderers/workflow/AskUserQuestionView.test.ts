@@ -1088,6 +1088,48 @@ describe('AskUserQuestionView', () => {
         expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Open terminal?')).toBeUndefined();
     });
 
+    it('keeps the provider notice text in a terminal-only card', async () => {
+        publishAttachedTerminalAskUserQuestionDescriptor();
+        askUserQuestionSessionState.current = {
+            serverId: account.serverId,
+            metadataLayoutVersion: 1,
+            ownerMetadataView: {
+                machineId: 'machine-1',
+                runtimeDescriptorV1: { v: 1, agentId: 'acme.terminal', agent: {} },
+            },
+            agentState: {
+                capabilities: { askUserQuestionAnswersInPermission: true },
+                requests: {
+                    toolu_1: {
+                        tool: 'AskUserQuestion',
+                        kind: 'user_action',
+                        arguments: {},
+                        createdAt: 1,
+                    },
+                },
+            },
+        };
+        const screen = await renderView(makeTool({
+            input: {
+                happierDialog: {
+                    kind: 'unrecognized',
+                    mode: 'notice',
+                    dialogId: 'unrecognized_confirmation',
+                    action: 'open_terminal',
+                    notice: 'provider',
+                },
+                questions: [{ header: 'Claude needs you in the terminal', question: "Auto mode can't check actions in this session and needs your choice", multiSelect: false, options: [] }],
+            },
+        }));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Claude needs you in the terminal')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(
+            screen, 'Text', "Auto mode can't check actions in this session and needs your choice",
+        )).toBeTruthy();
+        expect(screen.findByProps({ testID: 'ask-user-question.open-attached-terminal' })).toBeTruthy();
+        expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
+    });
+
     it('leaves a terminal-notice prompt that still offers choices on its own copy', async () => {
         const screen = await renderView(makeTool({
             input: {

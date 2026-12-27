@@ -450,7 +450,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         private readonly config: Readonly<{
             prompt: QueryPrompt;
             options?: QueryOptions;
-            onMessageReceived?: (message: SDKMessage) => void;
+            onMessageReceived?: (message: SDKMessage, firstSessionInit: boolean) => void;
             onProcessExited?: (result: ClaudeSdkExecResult) => void;
             onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
         }>,
@@ -881,7 +881,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return;
         }
         if (!isSdkMessage(record)) return;
-        if (record.type === 'system' && record.subtype === 'init') this.receivedSessionInit = true;
+        const firstSessionInit = !this.receivedSessionInit && record.type === 'system' && record.subtype === 'init';
+        if (firstSessionInit) this.receivedSessionInit = true;
         // Claude exits right after this result; the exit reports the missing conversation with its own code.
         if (this.config.options?.resume && !this.receivedSessionInit && isMissingConversationResult(record)) return;
         this.promptSettlement.observeMessage(record);
@@ -890,7 +891,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         if (record.type === 'system' && record.subtype === 'commands_changed') {
             for (const waiter of this.commandsChangedWaiters) waiter.resolve();
         }
-        this.config.onMessageReceived?.(record);
+        this.config.onMessageReceived?.(record, firstSessionInit);
         this.messages.enqueue(record);
     }
 
@@ -1054,7 +1055,7 @@ export function query(
     config: Readonly<{
         prompt: QueryPrompt;
         options?: QueryOptions;
-        onMessageReceived?: (message: SDKMessage) => void;
+        onMessageReceived?: (message: SDKMessage, firstSessionInit: boolean) => void;
         onProcessExited?: (result: ClaudeSdkExecResult) => void;
         onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
     }>,

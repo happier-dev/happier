@@ -35,7 +35,11 @@ const readText = (content: unknown): string => typeof content === 'string' ? con
   : Array.isArray(content) ? content.flatMap((part: { type?: string; text?: string }) => part.type === 'text' ? [part.text ?? ''] : []).join('') : '';
 
 /** Claude Code's stream-json process. */
-export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>, terminal = false) => withTempDir('happier-engine-claude-', async cwd => {
+export const withClaudeEngine = (
+  run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>,
+  terminal = false,
+  init: Readonly<{ tools?: readonly string[]; mcp_servers?: readonly object[] }> = {},
+) => withTempDir('happier-engine-claude-', async cwd => {
   const sdk = createSdkExecFixture();
   let args: readonly string[] = [];
   let sessionId = '';
@@ -85,7 +89,7 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
       void (async () => {
         await acceptPrompt(text);
-        await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model') });
+        await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...init });
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
         if (answerLost) { answerLost = false; await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); }
       })();

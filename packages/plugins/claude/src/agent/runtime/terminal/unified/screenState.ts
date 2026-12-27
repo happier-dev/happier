@@ -66,6 +66,7 @@ export type ClaudeScreenState = Readonly<{
   safeguardPauseDialogVisible: boolean;
   /** Recognized options on the Fable-safeguard pause chooser, in visible option order. */
   safeguardPauseDialogOptions: readonly ClaudeUnifiedSafeguardPauseDialogOption[];
+  autoModeSafetyDialogVisible: boolean;
   /**
    * A `❯`-numbered selection dialog whose heading matches NO recognized matcher (P-B fail-closed):
    * e.g. a confirmation added by a newer Claude build. Typing answers it and Escape declines it, so
@@ -943,7 +944,9 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // from the active tail instead of unrelated numbered scrollback. Unknown dialogs remain stricter:
   // their generic answer path requires exactly one bounded, unambiguous selection block.
   const nativeQuestionPresentation = parseClaudeNativeQuestionScreen(text);
-  const unrecognizedConfirmationDialogVisible = clippedWorkspaceTrustExit || securityNotesContinuation !== null || (
+  const autoModeSafetyDialogVisible = /^\s*Auto mode can't check actions in this session\s*$/imu.test(selectionText)
+    && /enter to stay in auto mode · shift\+tab to leave for accept edits mode and stop · esc to cancel/iu.test(selectionTail);
+  const unrecognizedConfirmationDialogVisible = autoModeSafetyDialogVisible || clippedWorkspaceTrustExit || securityNotesContinuation !== null || (
     (NUMBERED_SELECTION_OPTION.test(selectionText) || visibleDialogSelection?.kind === 'focused')
     && !activeComposerOwnsInput
     && !switchModelDialogVisible
@@ -955,7 +958,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     && !permissionPromptVisible
     && !permissionEditorOpen
     && nativeQuestionPresentation === null);
-  const unrecognizedConfirmationDialog = unrecognizedConfirmationDialogVisible && !clippedWorkspaceTrustExit
+  const unrecognizedConfirmationDialog = unrecognizedConfirmationDialogVisible && !clippedWorkspaceTrustExit && !autoModeSafetyDialogVisible
     ? securityNotesContinuation ?? resolveGenericSelectionDialog(selectionTail, visibleNumberedDialog, visibleDialogSelection)
     : null;
 
@@ -1001,6 +1004,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     safeguardPauseDialogVisible,
     safeguardPauseDialogOptions,
     effortChangeDialogVisible,
+    autoModeSafetyDialogVisible,
     unrecognizedConfirmationDialogVisible,
     visibleNumberedDialog,
     visibleDialogSelection,

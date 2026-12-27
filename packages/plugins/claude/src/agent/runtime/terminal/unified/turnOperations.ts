@@ -114,6 +114,7 @@ import { normalizeClaudeUnifiedPromptIdentityText } from './promptIdentity.js';
 import { classifyClaudeOwnComposerDraft } from './ownComposerDraftClassification.js';
 import {
   hasClaudeUnifiedVisibleDialog,
+  isClaudeAutoModeSafetyNotification,
 } from './tuiControls/dialogRegistry.js';
 import { createClaudePermissionHookHandler } from '../../shared/permissionHookHandler.js';
 import { createClaudeUnifiedPromptEchoSuppressor } from './promptEchoSuppression.js';
@@ -2360,10 +2361,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
             flushPendingNativeStarts(providerSessionId);
             sessionStartObservedForReadiness = true;
           }
-          if (hookEventName === 'PostToolUse' && state.handle) {
-            // Claude can keep working behind a short-lived nonblocking overlay (for example an LSP
-            // recommendation). The authenticated primary hook is an event-driven observation edge;
-            // the existing generalized dialog controller remains the only parser/decision owner.
+          if (state.handle && (hookEventName === 'PostToolUse'
+            || (hookEventName === 'Notification' && isClaudeAutoModeSafetyNotification(payload)))) {
+            // These hooks can arrive without a PermissionRequest. The dialog controller owns
+            // the visible screen and decides whether there is anything to publish.
             await probeVisibleDialogOnce();
           }
           if ((hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse') && pendingTaskNotificationReaction) {

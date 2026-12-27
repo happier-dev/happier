@@ -10,6 +10,20 @@ export type ClaudeMcpNativeInventory = Readonly<{
     nativeServerNames: ReadonlySet<string>;
 }>;
 
+export function readClaudeMcpNativeServers(value: unknown): ReadonlyMap<string, string> | null {
+    if (!Array.isArray(value)) return null;
+    const servers = new Map<string, string>();
+    const rows: readonly unknown[] = value;
+    for (const server of rows) {
+        if (typeof server !== 'object' || server === null
+            || !('name' in server) || typeof server.name !== 'string'
+            || !('status' in server) || typeof server.status !== 'string'
+            || servers.has(server.name)) return null;
+        servers.set(server.name, server.status);
+    }
+    return servers;
+}
+
 /** A live query advertises native inventory at init. Tool use is observed per foreground turn. */
 export function createClaudeMcpUsageWitness(
     serverNames: readonly string[],
@@ -45,17 +59,9 @@ export function createClaudeMcpUsageWitness(
                 const next = new Set<string>();
                 const nextTools = new Set<string>();
                 const nextDeferred = new Set<string>();
-                const nativeServers = new Map<string, string>();
                 if (message.mcp_servers !== undefined) {
-                    if (!Array.isArray(message.mcp_servers)) { incomplete = true; return; }
-                    const nativeInventory: readonly unknown[] = message.mcp_servers;
-                    for (const server of nativeInventory) {
-                        if (typeof server !== 'object' || server === null
-                            || !('name' in server) || typeof server.name !== 'string'
-                            || !('status' in server) || typeof server.status !== 'string'
-                            || nativeServers.has(server.name)) { incomplete = true; return; }
-                        nativeServers.set(server.name, server.status);
-                    }
+                    const nativeServers = readClaudeMcpNativeServers(message.mcp_servers);
+                    if (!nativeServers) { incomplete = true; return; }
                     nativeServerNames = new Set([...serverNames, ...nativeServers.keys()]);
                     for (const name of serverNames) {
                         if (nativeServers.get(name) !== 'connected') { incomplete = true; continue; }

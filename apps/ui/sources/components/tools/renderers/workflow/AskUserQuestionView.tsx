@@ -158,7 +158,7 @@ function applyDeclaredTerminalNoticePresentation(
     dialog: unknown,
     declaration: DeclaredAskUserQuestionDialog | null,
 ): AskUserQuestionInput | null {
-    if (!input || !declaration?.terminalNotice || !isRecord(dialog) || dialog.mode !== 'notice') return input;
+    if (!input || !declaration?.terminalNotice || !isRecord(dialog) || dialog.mode !== 'notice' || dialog.notice === 'provider') return input;
     const firstQuestion = input.questions[0];
     if (!firstQuestion || firstQuestion.options.length !== 0) return input;
     return {
