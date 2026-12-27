@@ -289,7 +289,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         return next;
     }, [automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
 
-    const { loading: sessionListLoading, retry: retrySessionList } = useInboxSessionSource();
+    const { loading: sessionListLoading, retry: retrySessionList, sessionListHasMore } = useInboxSessionSource();
     const membershipLoading = artifactSource.phase === 'loading' || executionRuns.loading
         || sessionListLoading
         || (!source.isDataReady && overview.candidates.length === 0)
@@ -335,10 +335,10 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     }, [workGroups, membershipLoading, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
     return React.useMemo(() => ({ source, overview, openApprovalEntries, artifactSource, profileScope,
         pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
-        automationRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList }),
+        automationRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
     [source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
         workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, attentionStandings,
-        sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList]);
+        sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
 }
 
 export type InboxWorkMembership = Readonly<{

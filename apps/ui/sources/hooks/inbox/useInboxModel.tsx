@@ -125,6 +125,7 @@ export type InboxModel = Readonly<{
     discussionAttention: ReturnType<typeof useInboxDiscussionSource>;
     executionRunAttention: Pick<ReturnType<typeof useInboxExecutionRunSource>, 'loading' | 'failed' | 'retry'>;
     retrySessionList?: () => Promise<unknown>;
+    sessionListHasMore: boolean;
     markItemOpened: (item: InboxItem) => Promise<void>;
     friendRequests: ReturnType<typeof useInboxFriendRequests>['requests'];
     sessionPresentation: InboxSessionPresentation;
@@ -308,7 +309,7 @@ function useCreateInboxModel(
     const isRecordingVisible = useSessionRecordingVisibility();
     const { source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
         executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns,
-        attentionStandings, sessionsById, sessionListLoading, retrySessionList } = projection;
+        attentionStandings, sessionsById, sessionListLoading, retrySessionList, sessionListHasMore } = projection;
     const friends = useInboxFriendRequests();
     const { openApprovals, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
     const openNoticeSignInIds = React.useMemo(() => storedAccountNotices.flatMap(({ header }) =>
@@ -479,6 +480,7 @@ function useCreateInboxModel(
         || machineDeletionEntries.length > 0;
     const isComplete = !isLoading
         && !retrySessionList
+        && !sessionListHasMore
         && !signInNoticesPending
         && artifactSource.phase === 'current'
         && !executionRuns.failed
@@ -657,6 +659,7 @@ function useCreateInboxModel(
         workflowAttention,
         executionRunAttention: executionRuns,
         retrySessionList,
+        sessionListHasMore,
         automationAttention,
         automationAttentionItems,
         settle,
@@ -674,6 +677,7 @@ function useCreateInboxModel(
         hasPrimaryAttention,
         isComplete,
         retrySessionList,
+        sessionListHasMore,
         isLoading,
         markAllPending,
         markRead,

@@ -3415,6 +3415,36 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         ]);
     });
 
+    it('shows incomplete Updates when the current Session window is empty and the Home reports more', async () => {
+        listRuns.mockResolvedValue(page([]));
+        tryWriteServerEnabledBitInPlace(inboxHomeFeatures, 'sessions.filteredListing', true);
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: inboxHomeFeatures } });
+        const { useActivityPersonalSessionMembership } = await import('@/activity/source/activityPersonalSessionMembership');
+        const serverId = appliedSnapshot().serverId;
+        readPersonalSessions = async () => Response.json({
+            sessions: [], hasNext: false, nextCursor: null,
+            attentionHasNext: true, attentionNextCursor: 'older-session-attention',
+        });
+        let answered = false;
+        function Read() {
+            answered = useActivityPersonalSessionMembership().statesByServerId[serverId]?.phase === 'ready';
+            return <><Probe /><MountedInboxContent view="updates" /></>;
+        }
+
+        const screen = await renderScreen(<ActivityPersonalSessionMembershipProvider enabled>
+            <InboxModelProvider><Read /></InboxModelProvider>
+        </ActivityPersonalSessionMembershipProvider>);
+        try {
+            await vi.waitFor(() => expect(answered && model?.isLoading === false).toBe(true));
+            expect(model?.sessionPresentation.markAllReadTargets).toEqual([]);
+            expect(screen.findByTestId('inbox.empty')).toBeNull();
+            expect(screen.findByTestId('inbox.sessions_incomplete')).not.toBeNull();
+            expect(model?.showCaughtUp).toBe(false);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps an empty Inbox loading after core data is ready until the personal Session query answers', async () => {
         listRuns.mockResolvedValue(page([]));
         tryWriteServerEnabledBitInPlace(inboxHomeFeatures, 'sessions.filteredListing', true);

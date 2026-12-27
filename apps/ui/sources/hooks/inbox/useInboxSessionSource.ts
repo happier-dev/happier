@@ -5,6 +5,7 @@ import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeatu
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { readSessionListHomeObservationForServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { isOrdinarySessionListFrontierExhausted } from '@/sync/engine/sessions/ordinarySessionListFrontier';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { retryActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
@@ -14,6 +15,10 @@ export function useInboxSessionSource() {
     const server = activeHomeSessionList?.server;
     const activeKey = resolveSessionListHomeKey(statesByServerId, server?.serverId);
     const active = activeKey ? statesByServerId[activeKey] : undefined;
+    const sessionListHasMore = React.useMemo(() => Object.values(statesByServerId).some(state =>
+        state?.appliedSourceKind === 'query'
+        && state.appliedQueryKey === state.requestedQueryKey
+        && !isOrdinarySessionListFrontierExhausted(state)), [statesByServerId]);
     const legacy = active?.failureReason === 'unsupported' || active?.failureReason === 'invalid_query';
     const ordinary = useStorage(state => legacy && server
         ? readSessionListHomeObservationForServerId(state.concurrentSessionListCacheByServerId, server.serverId)
@@ -33,12 +38,12 @@ export function useInboxSessionSource() {
 
     // Optional Homes can still contribute rows. Only the focused Home can hold first-answer readiness.
     if (!activeHomeSessionList || answered) {
-        return { loading: false, retry: undefined };
+        return { sessionListHasMore, loading: false, retry: undefined };
     }
     if (homeUnavailable || (legacy && (ordinary?.phase === 'error' || ordinary?.phase === 'offline'))) {
-        return { loading: false, retry: retryActiveServerConnection };
+        return { sessionListHasMore, loading: false, retry: retryActiveServerConnection };
     }
-    if (features.status === 'error') return { loading: false, retry: retryDiscovery };
-    if (active?.phase === 'error' && !legacy) return { loading: false, retry: activeHomeSessionList.retry };
-    return { loading: true, retry: undefined };
+    if (features.status === 'error') return { sessionListHasMore, loading: false, retry: retryDiscovery };
+    if (active?.phase === 'error' && !legacy) return { sessionListHasMore, loading: false, retry: activeHomeSessionList.retry };
+    return { sessionListHasMore, loading: true, retry: undefined };
 }

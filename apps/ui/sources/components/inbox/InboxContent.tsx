@@ -478,7 +478,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         fireAndForget(model.retrySessionList?.(), { tag: 'Inbox.retrySessionList' });
         void retrySignInNotices?.();
     } } : undefined;
-    const sourcesComplete = model.artifactSource.phase === 'current' && !sourcesIncomplete && !model.discussionAttention.hasMore;
+    const sessionUpdatesIncomplete = view === 'updates' && model.sessionListHasMore;
+    const sourcesComplete = model.artifactSource.phase === 'current' && !sourcesIncomplete
+        && !sessionUpdatesIncomplete && !model.discussionAttention.hasMore;
 
     // A notice or another update is read by its own source; Sessions are read together.
     const otherUnread = React.useMemo(() => view === 'updates' ? viewItems.filter(item => !item.read && item.source.kind !== 'session') : [], [view, viewItems]);
@@ -626,6 +628,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                             action={sourcesRetry} />
                     </FreshnessSlot>
                 )
+            ) : sessionUpdatesIncomplete ? (
+                <FreshnessSlot page={page}>
+                    <SurfaceFreshnessLine testID="inbox.sessions_incomplete" reason={t('inbox.work.stale.sources')}
+                        glyph="warning" />
+                </FreshnessSlot>
             ) : loading || !model.isLoading ? null : (
                 // Rows already read stay put while the rest arrives; one quiet line says the list is not whole yet.
                 <FreshnessSlot page={page}>
