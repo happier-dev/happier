@@ -53,7 +53,6 @@ export type SessionBrowserRecordingRuntimeInput = Readonly<{
     machineId?: string | null;
     serverId?: string | null;
     recordingCapabilities?: BrowserRecordingCapabilities;
-    nowMs?: () => number;
     onUnavailable?: BrowserShellRecordingState['onUnavailable'];
     simulatorSessionStopped?: boolean;
 }>;
@@ -179,7 +178,6 @@ export function useSessionBrowserRecordingRuntime(
     const { execute, isCurrent, ready, approval } = useMountedActionExecution(params.enabled ? serverId : null, { retainInvocation: true });
     const approvalReview = useInPlaceApprovalReview(approval);
     const enabled = params.enabled && machineId != null && presented && ready;
-    const nowMs = params.nowMs ?? Date.now;
     const recordingCapabilities = params.recordingCapabilities
         ?? readRecordingCapabilitiesFromSnapshot(snapshot.status === 'ready' ? snapshot.features.capabilities.browser : null);
     const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(params.enabled ? machineId : null);
@@ -245,7 +243,6 @@ export function useSessionBrowserRecordingRuntime(
             return;
         }
         pending.add(request.viewId);
-        const startedAtMs = nowMs();
         const captureSource = resolveCaptureSource(request, machineId);
 
         try {
@@ -262,7 +259,6 @@ export function useSessionBrowserRecordingRuntime(
                 mimeType: request.mimeType,
                 retentionClass: request.retentionClass,
                 policyState: request.policyState,
-                startedAtMs,
                 mediaTarget: {
                     sessionId,
                     messageLocalId: randomUUID(),
@@ -302,7 +298,6 @@ export function useSessionBrowserRecordingRuntime(
         execute,
         isCurrent,
         machineId,
-        nowMs,
         onUnavailable,
         sessionId,
     ]);
@@ -315,7 +310,6 @@ export function useSessionBrowserRecordingRuntime(
             const result = await execute('browser.recording.stop', {
                 recordingId: recording.recordingId,
                 navigationGenerationEnd: recording.navigationGenerationEnd ?? recording.navigationGenerationStart,
-                stoppedAtMs: nowMs(),
             }, { signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId } });
             if (signal.aborted || !isCurrent()) return;
             if (!result.ok) {
@@ -331,7 +325,7 @@ export function useSessionBrowserRecordingRuntime(
         } catch (error) {
             if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('stop', error);
         }
-    }, [enabled, execute, isCurrent, machineId, nowMs, sessionId]);
+    }, [enabled, execute, isCurrent, machineId, sessionId]);
 
     const onCancelRecording = React.useCallback(async (recording: BrowserRecordingSessionV1) => {
         if (!enabled || !machineId) return;
@@ -340,7 +334,6 @@ export function useSessionBrowserRecordingRuntime(
         try {
             const result = await execute('browser.recording.cancel', {
                 recordingId: recording.recordingId,
-                atMs: nowMs(),
                 reason: 'user_canceled',
             }, { signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId } });
             if (signal.aborted || !isCurrent()) return;
@@ -354,12 +347,12 @@ export function useSessionBrowserRecordingRuntime(
                 setState((current) => applyBrowserRecordingSessionSnapshot(current, updated));
             }
             if (!parsed?.success || parsed.data.status === 'unavailable' || parsed.data.status === 'failed') {
-                presentBrowserRecordingActionFailure('discard');
+                presentBrowserRecordingActionFailure('discard', parsed?.success ? parsed.data : null);
             }
         } catch (error) {
             if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('discard', error);
         }
-    }, [enabled, execute, isCurrent, machineId, nowMs, sessionId]);
+    }, [enabled, execute, isCurrent, machineId, sessionId]);
 
     return React.useMemo(() => {
         if (!enabled) return null;
@@ -370,7 +363,6 @@ export function useSessionBrowserRecordingRuntime(
                 recordingCapabilities,
                 enabled: true,
                 policyState: 'allowed',
-                nowMs,
                 onStartRecording,
                 onStopRecording,
                 onCancelRecording,
@@ -382,7 +374,6 @@ export function useSessionBrowserRecordingRuntime(
     }, [
         enabled,
         isCaptureSourceAvailable,
-        nowMs,
         onCancelRecording,
         onStartRecording,
         onStopRecording,

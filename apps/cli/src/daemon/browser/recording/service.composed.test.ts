@@ -947,6 +947,49 @@ describe('browser recording daemon service', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['stop', 'discard'] as const)('settles only the first terminal action when %s wins', async (winner) => {
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const releaseCustody = vi.fn(async () => {});
+    const stopCapture = vi.fn(async () => ({
+      durationMs: 1000, byteSize: 800_000, frameCount: 12, fps: 12,
+      mimeType: 'video/webm' as const, source: recordingArtifactSource,
+    }));
+    const discardCapture = vi.fn(async () => {
+      if (winner === 'discard') { entered.resolve(); await release.promise; }
+    });
+    const persistRecording = vi.fn(async () => {
+      if (winner === 'stop') { entered.resolve(); await release.promise; }
+      return mediaRef;
+    });
+    const service = createBrowserRecordingDaemonService({
+      captureAdapters: [{ captureKind: 'streamFrameCapture', start: async () => ({ status: 'started' }),
+        stop: stopCapture, discard: discardCapture }],
+      mediaWriter: { admitRecording: async () => ({ ok: true, context: {}, release: releaseCustody }),
+        persistRecording, discardRecording: async () => {} },
+    });
+    const recordingId = 'terminal_recording';
+    expect((await service.startRecording({ ...confidentialStartInput, recordingId })).status).toBe('started');
+    const stop = () => service.stopRecording({ recordingId });
+    const discard = () => service.cancelRecording({ recordingId, reason: 'user_canceled' });
+    const first = winner === 'stop' ? stop() : discard();
+    await entered.promise;
+    const second = winner === 'stop' ? discard() : stop();
+    release.resolve();
+
+    expect(await first).toMatchObject({ status: winner === 'stop' ? 'finalized' : 'canceled' });
+    expect(await second).toMatchObject({ status: 'unavailable', reason: { code: 'browser_recording_not_active' } });
+    expect(service.getRecordingStatus(recordingId)).toMatchObject({
+      status: winner === 'stop' ? 'finalized' : 'canceled',
+      ...(winner === 'stop' ? { mediaRef } : {}),
+    });
+    expect(stopCapture).toHaveBeenCalledTimes(winner === 'stop' ? 1 : 0);
+    expect(discardCapture).toHaveBeenCalledTimes(winner === 'discard' ? 1 : 0);
+    expect(persistRecording).toHaveBeenCalledTimes(winner === 'stop' ? 1 : 0);
+    expect(releaseCustody).toHaveBeenCalledOnce();
+  });
+
   it('discards temporary capture artifacts with explicit outcomes on user cancel and Session close', async () => {
     const { createBrowserRecordingDaemonService } = await import('./service');
     const captureAdapter = {

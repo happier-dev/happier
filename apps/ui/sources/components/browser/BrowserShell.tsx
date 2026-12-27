@@ -249,7 +249,6 @@ export type BrowserShellRecordingState = Readonly<{
     recordingCapabilities: BrowserRecordingCapabilities;
     enabled?: boolean;
     policyState?: BrowserRecordingPolicyStateV1;
-    nowMs?: () => number;
     onStartRecording?: (request: BrowserRecordingStartControlRequest) => void;
     onStopRecording?: (recording: BrowserRecordingSessionV1) => void;
     onCancelRecording?: (recording: BrowserRecordingSessionV1) => void;

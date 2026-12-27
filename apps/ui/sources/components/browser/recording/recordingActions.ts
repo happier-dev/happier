@@ -6,7 +6,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { RecordingSaveFailureV1Schema } from '@happier-dev/protocol/recording/results';
-import { BrowserRecordingOutcomeReasonV1Schema } from '@happier-dev/protocol/browser/recording/v1';
+import { BrowserRecordingOutcomeReasonV1Schema, DaemonBrowserRecordingUnavailableReasonV1Schema } from '@happier-dev/protocol/browser/recording/v1';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -49,7 +49,7 @@ export function presentRecordingStopOutcome(answer: unknown): void {
     const status = answer && typeof answer === 'object' ? (answer as { status?: unknown }).status : undefined;
     if (status === 'finalized') return;
     if (status !== 'failed') {
-        presentBrowserRecordingActionFailure('stop');
+        presentBrowserRecordingActionFailure('stop', answer);
         return;
     }
     const saveFailure = RecordingSaveFailureV1Schema.safeParse((answer as { saveFailure?: unknown }).saveFailure).data;
@@ -79,7 +79,12 @@ export function presentBrowserRecordingActionFailure(action: 'start' | 'stop' | 
     const fallback = action === 'start' ? describeRecordingStartRefusal(refusal?.errorCode ?? '')
         : t(action === 'stop' ? 'browserRecording.failure.stopBody' : 'browserRecording.failure.discardBody');
     if (!refusal) {
-        Modal.alert(title, fallback);
+        const result = outcome && typeof outcome === 'object' ? outcome as { status?: unknown; reason?: unknown } : null;
+        const reason = result?.status === 'unavailable'
+            ? DaemonBrowserRecordingUnavailableReasonV1Schema.safeParse(result.reason).data
+            : undefined;
+        if (reason) alertActionFailure({ title, reason: fallback, code: reason.code });
+        else Modal.alert(title, fallback);
         return;
     }
     const presentation = presentActionExecutionFailure(refusal, fallback, { closedCodesOnly: true });

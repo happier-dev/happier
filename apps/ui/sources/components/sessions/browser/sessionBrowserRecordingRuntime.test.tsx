@@ -255,7 +255,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             return (
                 <View>
@@ -326,7 +325,7 @@ describe('session browser recording runtime', () => {
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
         const hook = await renderHook(() => useSessionBrowserRecordingRuntime({
             enabled: true, sessionId: 'session_1', machineId: 'machine_1', serverId: 'srv_recording',
-            recordingCapabilities, nowMs: () => 10_000,
+            recordingCapabilities,
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent()).not.toBeNull());
 
@@ -355,7 +354,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             const request = {
                 browserSessionId: 'browser_session_1',
@@ -410,7 +408,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             return (
                 <View>
@@ -546,7 +543,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities: streamRecordingCapabilities,
-                nowMs: () => 10_000,
                 onUnavailable,
             });
             return (
@@ -604,7 +600,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
                 onUnavailable,
             });
             return (
@@ -672,7 +667,6 @@ describe('session browser recording runtime', () => {
                     ...streamRecordingCapabilities,
                     supportedAdapterKinds: ['simulatorPreview', 'streamedBrowserSurface'],
                 },
-                nowMs: () => 10_000,
             });
             return (
                 <Pressable
@@ -742,7 +736,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
                 onUnavailable,
             });
             return (
@@ -803,7 +796,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             const active = runtime?.state.sessionsById.recording_1 ?? null;
             return (
@@ -877,7 +869,7 @@ describe('session browser recording runtime', () => {
         });
         const hook = await renderHook(({ sessionId }) => useSessionBrowserRecordingRuntime({
             enabled: true, scopeKey: sessionId, sessionId, machineId: 'machine_1', serverId: 'srv_recording',
-            recordingCapabilities, nowMs: () => 10_000,
+            recordingCapabilities,
         }), { initialProps: { sessionId: 'session_1' } });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).not.toBeNull());
         let pending: unknown;
@@ -910,7 +902,7 @@ describe('session browser recording runtime', () => {
         function Probe() {
             const runtime = useSessionBrowserRecordingRuntime({
                 enabled: true, sessionId: 'session_1', machineId: 'machine_1', serverId: 'srv_recording',
-                recordingCapabilities, nowMs: () => 10_000,
+                recordingCapabilities,
             });
             return <View>
                 <Text testID="active-recording-id">{runtime?.state.activeRecordingIdByViewId.view_1 ?? 'none'}</Text>
@@ -938,7 +930,7 @@ describe('session browser recording runtime', () => {
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
         const hook = await renderHook(({ sessionId }) => useSessionBrowserRecordingRuntime({
             enabled: true, scopeKey: sessionId, sessionId, machineId: 'machine_1', serverId: 'srv_recording',
-            recordingCapabilities, nowMs: () => 10_000,
+            recordingCapabilities,
         }), { initialProps: { sessionId: 'session_1' } });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).not.toBeNull());
         let settled = false;
@@ -996,6 +988,27 @@ describe('session browser recording runtime', () => {
         expect(disclosure).toContain('home.action.admission');
         expect(disclosure).toContain('false');
         expect(disclosure).not.toContain('/private/recording');
+        expect(screen.findByTestId('active-recording-id')?.props.children).toBe('recording_1');
+    });
+
+    it.each(['stop', 'cancel'] as const)('presents the daemon refusal when another terminal action wins over %s', async (operation) => {
+        const screen = await renderActiveRecordingProbe();
+        daemonMock[operation].mockResolvedValueOnce({
+            ok: true,
+            result: {
+                status: 'unavailable',
+                reason: { code: 'browser_recording_not_active', message: 'Another terminal action owns this recording.' },
+            },
+        });
+
+        await screen.pressByTestIdAsync(`${operation}-recording`);
+
+        const details = modalSpies.alert.mock.calls[0]?.[2]?.find(
+            (button: { text: string }) => button.text === t('approvals.technicalDetails'),
+        );
+        expect(details).toBeDefined();
+        details.onPress();
+        expect(modalSpies.alert.mock.calls[1]?.[1]).toContain('browser_recording_not_active');
         expect(screen.findByTestId('active-recording-id')?.props.children).toBe('recording_1');
     });
 
