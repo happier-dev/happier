@@ -10,8 +10,7 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useHomeTeamCredentialModelCatalog, type HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { holdsEntitledTeamResourceForService } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 
 const inventoryKeys = { profile: ['id', 'connectedAccountsV4'], profileScope: true } as const;
@@ -20,7 +19,8 @@ const inventoryKeys = { profile: ['id', 'connectedAccountsV4'], profileScope: tr
  * A credential choice the Account cannot make yet: it has no account at all for `service`, by the same rule as the
  * deploy suggestion catalog (unknown until that Account's profile is loaded). `connect` runs the one shared Connect flow and hands the new account to `onConnected`.
  * A form on the shown Account's page with no lifetime of its own passes null: the shown profile decides, and the
- * Connect sheet opens for the active Account (it retires itself if that Account changes).
+ * Connect sheet opens for the active Account (it retires itself if that Account changes). Pass the Team catalog
+ * only when the credential chooser also accepts it.
  */
 export function useFirstConnection(
   lifetime: ServerAccountScopeLifetime | null,
@@ -29,23 +29,13 @@ export function useFirstConnection(
   initialMachineTarget?: ConnectSheetAccountRequest['initialMachineTarget'],
   teamCredentialCatalog?: Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'current' | 'condition'>,
 ) {
-  const serverId = lifetime?.scope.serverId ?? null;
-  const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
-    scopeKind: 'spawn',
-    serverId,
-  });
-  const ownTeamCatalog = useHomeTeamCredentialModelCatalog({
-    serverId,
-    enabled: Boolean(service) && teamResourcesEnabled && teamCredentialCatalog === undefined,
-  });
-  const effectiveTeamCatalog = teamCredentialCatalog ?? (teamResourcesEnabled ? ownTeamCatalog : undefined);
   const hasEntitledTeamResource = Boolean(
-    service && effectiveTeamCatalog
-    && holdsEntitledTeamResourceForService(effectiveTeamCatalog.resources, service, effectiveTeamCatalog.resourceStatusByKey),
+    service && teamCredentialCatalog
+    && holdsEntitledTeamResourceForService(teamCredentialCatalog.resources, service, teamCredentialCatalog.resourceStatusByKey),
   );
   const teamCatalogLoading = Boolean(
-    service && effectiveTeamCatalog && !hasEntitledTeamResource
-    && (effectiveTeamCatalog.condition?.reason === 'loading' || (!effectiveTeamCatalog.current && effectiveTeamCatalog.condition === null)),
+    service && teamCredentialCatalog && !hasEntitledTeamResource
+    && (teamCredentialCatalog.condition?.reason === 'loading' || (!teamCredentialCatalog.current && teamCredentialCatalog.condition === null)),
   );
   const [acknowledged, setAcknowledged] = React.useState<Readonly<{
     account: QualifiedConnectedAccountRef;

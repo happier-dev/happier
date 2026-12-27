@@ -7,8 +7,10 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { storage } from '@/sync/domains/state/storageStore';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
@@ -67,6 +69,63 @@ it.each([neonPlugin, supabasePlugin])('offers first-connection recovery with no 
     // Connect is the sheet's one action until the provider is connected.
     expect(screen.findAllByType(RoundButton).some(node => node.props.testID === 'managed-data.run')).toBe(false);
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
+});
+
+it('opens Connect in Add database and the empty environment copy with only a Team credential', async () => {
+  const manifest = neonPlugin.manifest;
+  const service = { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors![0]!.id };
+  const serverId = await homes.addHome({ name: 'Team managed data', serverUrl: 'https://team-managed-data.test',
+    accountId: 'team-member', currentAccount: true, teamsEnabled: true, credentialResourcesEnabled: true });
+  const teamId = 'team-databases';
+  const resourceId = 'team-database-credential';
+  const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: resourceId, teamId, displayName: teamCredentialDisplayNameFixture('Shared database credential'),
+    resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+    connectedServiceSelections: [{ source: 'team_resource', resourceId, deliveryMode: 'brokered' }],
+    sourcePresentation: { kind: 'connected_service', service }, providerModels: [],
+  });
+  homes.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: teamId })], nextCursor: null } });
+  homes.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
+    body: { resources: [resource], nextCursor: null, failures: [] },
+  });
+  const account = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest,
+    activate: api => neonPlugin.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activateAccount' }),
+    accountLifetime: account.accountLifetime, publishProjection: true });
+  const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+  storage.setState({ profileScope: account.accountLifetime.scope, profile: AccountProfileSchema.parse({ id: 'team-member' }) });
+  const { Modal } = await import('@/modal');
+  const { useHomeTeamCredentialModelCatalog } = await import('@/hooks/teams/useHomeTeamCredentialModelCatalog');
+  const { DeploymentManagedDataProvisionEditor } = await import('./DeploymentManagedData');
+  const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+  const catalog = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true }));
+  try {
+    await waitForHomeGovernance(() => {
+      expect(catalog.getCurrent().current).toBe(true);
+      expect(catalog.getCurrent().resources).toEqual([resource]);
+    });
+    const target = { pluginId: manifest.id, localId: manifest.contributes.deploymentTargets![0]!.id };
+    const editors = [
+      <DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
+        actions={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId)} onApproval={() => {}} onClose={() => {}} />,
+      <DeploymentManagedDataProvisionEditor lifetime={account.accountLifetime} contribution={target} onChange={() => {}} />,
+    ];
+    for (const editor of editors) {
+      const screen = await renderScreen(editor);
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-data.connect.add')).toBeTruthy());
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { screen.pressByTestId('managed-data.connect.add'); });
+        const presentation = vi.mocked(Modal.show).mock.lastCall?.[0];
+        expect(presentation).toMatchObject({
+          chrome: { testID: 'connect-sheet' },
+          props: { request: { scope: account.accountLifetime.scope, service, intent: 'add' } },
+        });
+        await act(async () => { presentation?.onRequestClose?.(); });
+      } finally { await screen.unmount(); }
+    }
+  } finally { await catalog.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 
 it.each([neonPlugin, supabasePlugin])('dispatches real $manifest.id project and region reads with the selected organization', async plugin => {
