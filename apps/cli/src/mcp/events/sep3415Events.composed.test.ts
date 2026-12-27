@@ -379,6 +379,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       onStreamRequest: (params, id) => {
         requestIds.push(id);
         streamRequests.push({ name: params.name, cursor: params.cursor });
+        if (params.cursor !== null && params.cursor !== 'cursor-100') {
+          throw new Error('Cursor does not belong to pr.opened');
+        }
       },
     });
 
@@ -417,16 +420,6 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(manager.getOpenConnectionCount()).toBe(1);
       expect(streamRequests).toEqual([{ name: 'pr.opened', cursor: null }]);
 
-      const cursorBeforeMatch = 'cursor-other';
-      await pair.emitEventNotification({
-        eventId: 'evt-pr-100', name: 'pr.merged', timestamp: '2026-12-06T23:09:00.000Z',
-        data: {}, cursor: cursorBeforeMatch,
-      }, { relatedRequestId: requestIds[0] });
-      await vi.waitFor(() => {
-        expect(checkpointStore.cursors.get('trig-stream-1')).toBe(cursorBeforeMatch);
-      });
-      expect(admitted).toEqual([]);
-
       // Deliver 1st event -> 1 canonical occurrence wrapped as untrusted external event.
       await pair.emitEventNotification({
         eventId: 'evt-pr-100',
@@ -448,6 +441,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(firstPayload.data).toEqual({ pr: 100 });
       expect(checkpointStore.cursors.get('trig-stream-1')).toBe('cursor-100');
 
+      await pair.emitEventNotification({
+        eventId: 'evt-pr-100', name: 'pr.merged', timestamp: '2026-12-06T23:09:00.000Z',
+        data: {}, cursor: 'cursor-other',
+      }, { relatedRequestId: requestIds[0] });
       await pair.server.notification({
         method: 'notifications/events/terminated',
         params: { _meta: { relatedRequestId: requestIds[0] } },
@@ -483,7 +480,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(admitted.map(item => [item.payload.name, item.eventId])).toEqual([
         ['pr.opened', 'evt-pr-100'], ['pr.opened', 'evt-pr-101'],
       ]);
-      expect(checkpointStore.cursors.get('trig-stream-1')).toBe('cursor-102');
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cursor-100', 'cursor-101', 'cursor-102']);
 
       // notifications/events/list_changed triggers catalog refresh.
       advertisedEvents = [
@@ -868,13 +865,19 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
   it('skips an admitted poll replay after reconnect and preserves history-gap recovery', async () => {
     let replayPolls = 0;
+    let firstPoll = true;
     let reconnected = false;
     const pollCursorsSeen: Array<string | null | undefined> = [];
     const handlers: Parameters<typeof createStubSep3415McpPair>[0] = {
       listEvents: () => [{ name: 'job.completed', delivery: ['poll'] }],
       pollEvents: (params) => {
         if (!reconnected) {
-          if (params.cursor !== 'cur-other' && params.cursor !== 'cur-job-1') {
+          if (params.cursor !== null && params.cursor !== 'cur-job-1') {
+            pollCursorsSeen.push(params.cursor);
+            throw new Error('Cursor does not belong to job.completed');
+          }
+          if (params.cursor === null && firstPoll) {
+            firstPoll = false;
             pollCursorsSeen.push(params.cursor);
             return {
               events: [{ eventId: 'job-1', name: 'job.updated', timestamp: '2026-12-06T23:19:00.000Z',
@@ -882,12 +885,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
               hasMore: true,
             };
           }
-          if (params.cursor === 'cur-other') {
+          if (params.cursor === null) {
             pollCursorsSeen.push(params.cursor);
             return {
               events: [{ eventId: 'job-1', name: 'job.completed', timestamp: '2026-12-06T23:20:00.000Z',
                 data: { jobId: 1 }, cursor: 'cur-job-1' }],
-              cursor: 'cur-job-1',
               hasMore: false,
             };
           }
@@ -920,7 +922,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
                 cursor: 'cur-job-99',
               },
             ],
-            cursor: 'cur-job-99',
+            cursor: 'cur-job-batch-99',
             truncated: true,
             hasMore: false,
           };
@@ -978,6 +980,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }] as const;
     try {
       await manager.reconcileSubscriptions(subscriptions);
+      await vi.waitFor(() => expect(pollCursorsSeen).toHaveLength(2));
+      expect(pollCursorsSeen).toEqual([null, null]);
       await vi.waitFor(() => {
         expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-1');
       });
@@ -995,7 +999,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
       expect(admitted.map(item => item.eventId)).toEqual(['job-1', 'job-99', 'job-emit-only']);
       expect(admitted.map(item => item.payload.name)).toEqual(['job.completed', 'job.completed', 'job.completed']);
-      expect(pollCursorsSeen).toEqual([null, 'cur-other', 'cur-job-1', 'cur-job-99']);
+      expect(pollCursorsSeen).toEqual([null, null, 'cur-job-1', 'cur-job-batch-99']);
 
       // The next successful poll must leave the reported gap available to the operator.
       expect(statusEvents.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
@@ -1017,7 +1021,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportRefusal)).rejects.toBe(refusal);
       await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportBaseline))
         .resolves.toEqual({ kind: 'baselined' });
-      expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-99');
+      expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-batch-99');
       expect(reportBaseline).toHaveBeenCalledOnce();
 
       // Deleting the trigger (empty reconcile) closes the poller cleanly.
@@ -2252,6 +2256,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       },
     });
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       await manager.reconcileSubscriptions([
         {
@@ -2278,7 +2283,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         params: {
           cursor: 'cur-active-1',
           truncated: false,
-          heartbeatMs: 35,
+          heartbeatMs: 1_000,
           _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
         },
       });
@@ -2364,20 +2369,51 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
         },
       });
-      await new Promise((r) => setTimeout(r, 15));
+      await vi.advanceTimersByTimeAsync(0);
       expect(checkpointStore.saveCalls.length).toBe(savesBeforeHb + 1);
 
-      // 6. Silence past the server-granted heartbeatMs (35ms -> 70ms watchdog) triggers reconnect from 'cur-hb-3'.
-      await vi.waitFor(
-        () => {
-          expect(streamCursors.length).toBeGreaterThanOrEqual(2);
+      // Recoverable errors can be the only messages on an otherwise healthy stream.
+      for (let count = 0; count < 2; count += 1) {
+        await vi.advanceTimersByTimeAsync(900);
+        await server.notification({
+          method: 'notifications/events/error',
+          params: {
+            error: { code: -32603, message: 'A later unprocessed event' },
+            _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(streamRequestIds).toHaveLength(1);
+      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'recoverableEventError' });
+      expect(checkpointStore.saveCalls).toHaveLength(savesBeforeHb + 1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(statuses.at(-1)).toMatchObject({ state: 'backingOff' });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(streamCursors).toEqual([null, 'cur-hb-3']);
+
+      // A late event from the expired stream cannot move the resumed position.
+      await server.notification({
+        method: 'notifications/events/event',
+        params: {
+          eventId: 'evt-late',
+          name: 'build.updated',
+          timestamp: '2026-12-09T12:00:00.000Z',
+          data: {},
+          cursor: 'cur-expired-stream',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
         },
-        { timeout: 1_500 },
-      );
-      expect(streamCursors[1]).toBe('cur-hb-3');
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted.map(occurrence => occurrence.eventId)).toEqual(['evt-after-err-1']);
+      expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-hb-3');
     } finally {
       await manager.dispose();
       await Promise.allSettled([client.close(), server.close()]);
+      vi.useRealTimers();
     }
   });
 

@@ -941,66 +941,65 @@ export function createSep3415EventObserverManager(
     async function processInboundEvent(
       rawEvent: McpEventEnvelopeV1,
       processOptions?: Readonly<{ deferCursorSave?: boolean; haltCursorAdvance?: boolean }>,
-    ): Promise<Sep3415EventSettlementDisposition> {
+    ): Promise<Sep3415EventSettlementDisposition & { cursor?: string | null }> {
       if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
-      // Correlation routes the envelope here. Its name decides admission.
-      // Other names can still mark progress through the subscription's replay.
-      if (event.name === spec.eventName) {
-        const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
+      // Correlation routes the envelope here. Only the selected event marks progress.
+      if (event.name !== spec.eventName) return { kind: 'checkpointSafe' };
 
-        const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
-        if (!recentOccurrences.has(subscriptionOccurrence)) {
-          const receivedAtMs = now();
-          let wrapped: McpUntrustedExternalEventEnvelopeV1;
-          try {
-            wrapped = wrapMcpUntrustedExternalEvent({
-              sourceIdentity,
-              event,
-              receivedAtMs,
-              maxPayloadBytes: options.maxPayloadBytes,
-              eventAlreadyValidated: true,
-            });
-          } catch (error) {
-            if (error instanceof McpEventPayloadTooLargeError) {
-              if (historyGapAt === null) {
-                void options.onStatus?.({
-                  subscriptionId: spec.subscriptionId,
-                  sourceIdentity,
-                  state: 'attention',
-                  code: 'mcp_event_payload_too_large',
-                  cursor: lastCursor,
-                  message: error.message,
-                });
-              }
-              return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
-            }
-            throw error;
-          }
+      const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
 
-          const admissionDisposition = await options.admitOccurrence({
-            subscriptionId: spec.subscriptionId,
-            serverId: spec.serverId,
-            eventName: spec.eventName,
+      const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
+      if (!recentOccurrences.has(subscriptionOccurrence)) {
+        const receivedAtMs = now();
+        let wrapped: McpUntrustedExternalEventEnvelopeV1;
+        try {
+          wrapped = wrapMcpUntrustedExternalEvent({
             sourceIdentity,
-            eventId: event.eventId,
-            occurrenceId,
-            occurredAt: readMcpEventOccurredAtMs(event.timestamp, receivedAtMs),
-            observationReceivedAt: receivedAtMs,
-            payload: wrapped,
+            event,
+            receivedAtMs,
+            maxPayloadBytes: options.maxPayloadBytes,
+            eventAlreadyValidated: true,
           });
-          if (admissionDisposition?.admissionStatus) {
-            const admissionStatus = admissionDisposition.admissionStatus;
-            await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
+        } catch (error) {
+          if (error instanceof McpEventPayloadTooLargeError) {
+            if (historyGapAt === null) {
+              void options.onStatus?.({
+                subscriptionId: spec.subscriptionId,
+                sourceIdentity,
+                state: 'attention',
+                code: 'mcp_event_payload_too_large',
+                cursor: lastCursor,
+                message: error.message,
+              });
+            }
+            return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
           }
-          if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
-            return admissionDisposition;
-          }
-          recentOccurrences.add(subscriptionOccurrence);
-          if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
-            const oldest = recentOccurrences.values().next().value;
-            if (oldest !== undefined) recentOccurrences.delete(oldest);
-          }
+          throw error;
+        }
+
+        const admissionDisposition = await options.admitOccurrence({
+          subscriptionId: spec.subscriptionId,
+          serverId: spec.serverId,
+          eventName: spec.eventName,
+          sourceIdentity,
+          eventId: event.eventId,
+          occurrenceId,
+          occurredAt: readMcpEventOccurredAtMs(event.timestamp, receivedAtMs),
+          observationReceivedAt: receivedAtMs,
+          payload: wrapped,
+        });
+        if (admissionDisposition?.admissionStatus) {
+          const admissionStatus = admissionDisposition.admissionStatus;
+          await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
+        }
+        if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
+          return admissionDisposition;
+        }
+        recentOccurrences.add(subscriptionOccurrence);
+        if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
+          const oldest = recentOccurrences.values().next().value;
+          if (oldest !== undefined) recentOccurrences.delete(oldest);
         }
       }
 
@@ -1017,7 +1016,7 @@ export function createSep3415EventObserverManager(
         await options.checkpointStore.saveCursor(spec.subscriptionId, event.cursor);
         lastCursor = event.cursor;
       }
-      return { kind: 'checkpointSafe' };
+      return { kind: 'checkpointSafe', cursor: event.cursor };
     }
 
     let currentStreamHandle: Sep3415EventStreamHandle | null = null;
@@ -1089,7 +1088,7 @@ export function createSep3415EventObserverManager(
           let grantedHeartbeatMs: number | null = null;
           const armHeartbeatWatchdog = () => {
             const timeoutMs = grantedHeartbeatMs !== null && Number.isFinite(grantedHeartbeatMs) && grantedHeartbeatMs > 0
-              ? Math.max(1, Math.round(grantedHeartbeatMs * 2))
+              ? Math.max(1, Math.round(grantedHeartbeatMs * 3))
               : spec.heartbeatTimeoutMs;
             if (!timeoutMs || timeoutMs <= 0) return;
             clearHeartbeatTimer();
@@ -1167,8 +1166,8 @@ export function createSep3415EventObserverManager(
                   resetBackoff();
                   if (typeof active.heartbeatMs === 'number' && Number.isFinite(active.heartbeatMs) && active.heartbeatMs > 0) {
                     grantedHeartbeatMs = active.heartbeatMs;
-                    armHeartbeatWatchdog();
                   }
+                  armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
                     observing(active.truncated);
                     if (!active.truncated) await persistWatermarkCursor(active.cursor);
@@ -1195,6 +1194,7 @@ export function createSep3415EventObserverManager(
                   void reportHistoryGap();
                 },
                 onRecoverableError: (error) => {
+                  armHeartbeatWatchdog();
                   void enqueueStreamWork(async () => {
                     receivedStreamActivity = false;
                     await reportStatus({
@@ -1286,8 +1286,8 @@ export function createSep3415EventObserverManager(
                     batchCheckpointSafe = false;
                     break;
                   }
-                  if (event.cursor !== undefined && event.cursor !== null) {
-                    batchCursor = event.cursor;
+                  if (disposition.cursor !== undefined && disposition.cursor !== null) {
+                    batchCursor = disposition.cursor;
                   }
                 }
 
