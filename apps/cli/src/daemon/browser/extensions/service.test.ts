@@ -6,6 +6,19 @@ import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserExtensionService } from './service';
 
+const filesystem = vi.hoisted(() => ({ refusedDeletions: null as string[] | null }));
+// Only the disk's answer to a delete is substituted, as on a file another program holds open.
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, rm: async (...args: Parameters<typeof actual.rm>) => {
+    if (filesystem.refusedDeletions && String(args[0]).includes(join('extensions', 'packages'))) {
+      filesystem.refusedDeletions.push(String(args[0]));
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return await actual.rm(...args);
+  } };
+});
+
 describe('persistent profile extension application', () => {
   it('opens and mutates a selected extension without reading unrelated records', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-extension-selected-'));
@@ -116,6 +129,42 @@ describe('persistent profile extension application', () => {
       await service.execute('browser.extensions.remove', { machineId: 'machine', profileId: 'personal', extensionId: extension.id });
       expect(await store.listExtensions('personal')).toEqual({ ok: true, extensions: [] });
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('answers with the saved change when an old package cannot be deleted', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-extension-cleanup-'));
+    const source = join(root, 'source');
+    await mkdir(source);
+    const manifest = { manifest_version: 3, name: 'Cleanup fixture', version: '1.0', permissions: ['storage'] };
+    await writeFile(join(source, 'manifest.json'), JSON.stringify(manifest));
+    const store = createBrowserProfileStore({ storageRootDirectory: root,
+      partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
+    const service = createBrowserExtensionService({ profileStore: store });
+    const profile = { machineId: 'machine', profileId: 'personal' };
+    try {
+      const review = await service.execute('browser.extensions.install', { ...profile, source: { kind: 'unpacked', directory: source } });
+      if (review.status !== 'needs_review') throw new Error('Expected extension permission review');
+      const installed = await service.execute('browser.extensions.install', { ...profile,
+        source: { kind: 'unpacked', directory: source }, reviewedPermissions: review.review });
+      if (installed.status !== 'updated') throw new Error('Expected an installed extension');
+      const selected = { ...profile, extensionId: installed.entry.extension.id };
+
+      const refused: string[] = filesystem.refusedDeletions = [];
+      await writeFile(join(source, 'manifest.json'), JSON.stringify({ ...manifest, version: '2.0', permissions: ['storage', 'tabs'] }));
+      const staged = await service.execute('browser.extensions.update', selected);
+      expect(staged).toMatchObject({ status: 'needs_review', review: { version: '2.0' } });
+      expect(refused).toHaveLength(1);
+      if (staged.status !== 'needs_review') return;
+      expect(await service.execute('browser.extensions.update', { ...selected, reviewedPermissions: staged.review }))
+        .toMatchObject({ status: 'updated', entry: { extension: { version: '2.0' } } });
+      expect(refused).toHaveLength(2);
+      expect(await service.execute('browser.extensions.remove', selected)).toMatchObject({ status: 'removed' });
+      expect(refused).toHaveLength(3);
+      expect(await store.listExtensions('personal')).toEqual({ ok: true, extensions: [] });
+    } finally {
+      filesystem.refusedDeletions = null;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('refuses ephemeral profiles without acquiring a package or creating profile files', async () => {

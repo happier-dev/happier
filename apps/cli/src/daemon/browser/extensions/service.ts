@@ -5,6 +5,7 @@ import type { BrowserExtensionPermissionReviewV1, BrowserExtensionRecordV1 } fro
 import type { BrowserExtensionActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrowserExtensionActionInputV1, BrowserExtensionActionResultV1,
   BrowserProfileExtensionV1 } from '@happier-dev/protocol/actions/browserExtensionActions';
+import { logger } from '@/ui/logger';
 import type { BrowserProfileStore } from '../profiles/store';
 import type { BrowserSidecarExtensionSurface } from '../sidecar/controlAdapter';
 import { acquireBrowserExtension } from './acquisition';
@@ -23,6 +24,13 @@ function sameGrants(left: readonly string[], right: readonly string[]): boolean 
 function reviewMatches(review: BrowserExtensionPermissionReviewV1 | undefined, extension: BrowserExtensionRecordV1): boolean {
   return review?.version === extension.version && sameGrants(review.permissions, extension.permissions)
     && sameGrants(review.hostPermissions, extension.hostPermissions);
+}
+
+/** A package left behind stays inside its profile folder and goes with it; the saved change stands. */
+async function removePackageDirectory(directory: string): Promise<void> {
+  try { await rm(directory, { recursive: true, force: true }); } catch (error) {
+    logger.warn('[browser-extensions] An unused extension package could not be deleted', { directory, error });
+  }
 }
 
 /** An admitted profile mutation uses native loading; permissions are reviewed before publication. */
@@ -138,18 +146,18 @@ export function createBrowserExtensionService(input: Readonly<{
         if (actionId === 'browser.extensions.remove') {
           const result = await store.removeExtension(profileId, existing!.id);
           if (!result.ok) return unavailable(result.reason);
-          await rm(existing!.directory, { recursive: true, force: true });
+          await removePackageDirectory(existing!.directory);
           return { status: 'removed', profileId, extensionId: existing!.id, restartRequired: true };
         }
         const result = await store.setExtension(profileId, replacement!);
         if (!result.ok) return unavailable(result.reason);
         acquiredDirectory = undefined; // The profile record now owns this package and its purge.
-        if (existing && existing.directory !== replacement!.directory) await rm(existing.directory, { recursive: true, force: true });
+        if (existing && existing.directory !== replacement!.directory) await removePackageDirectory(existing.directory);
         return { status: 'updated', entry: entryFor(profileId, replacement!), restartRequired: true };
       } catch {
         return unavailable(signal?.aborted ? 'canceled' : 'profile_unavailable');
       } finally {
-        if (acquiredDirectory) await rm(acquiredDirectory, { recursive: true, force: true });
+        if (acquiredDirectory) await removePackageDirectory(acquiredDirectory);
       }
     },
   };
