@@ -417,17 +417,16 @@ export const WorkspaceRouteBody = React.memo(() => {
                 </ItemGroup>
             ) : null}
 
-            {publicProfilesEnabled ? (
-                <ItemGroup>
-                    <Item
-                        testID="settings-account-public-profile"
-                        icon={<Icon name="globe" size={20} color={theme.colors.text.secondary} />}
-                        title={t('publicIdentity.profile.title')}
-                        subtitle={t('publicIdentity.profile.entrySubtitle')}
-                        onPress={() => router.push(SETTINGS_ROUTES.accountPublicProfile)}
-                    />
-                </ItemGroup>
-            ) : null}
+            {/* Also with the feature off: the page says so, and lets a person withdraw what is already public. */}
+            <ItemGroup>
+                <Item
+                    testID="settings-account-public-profile"
+                    icon={<Icon name="globe" size={20} color={theme.colors.text.secondary} />}
+                    title={t('publicIdentity.profile.title')}
+                    subtitle={t('publicIdentity.profile.entrySubtitle')}
+                    onPress={() => router.push(SETTINGS_ROUTES.accountPublicProfile)}
+                />
+            </ItemGroup>
 
             <AccountSignInSecuritySection
                 homeName={activeHomeLabel}

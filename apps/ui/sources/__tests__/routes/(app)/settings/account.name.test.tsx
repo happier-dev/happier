@@ -38,6 +38,7 @@ vi.mock('@/platform/randomUUID', () => import('@/platform/randomUUID.node'));
 await loadSyncSingletonForTests();
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 let restoreExecutor: (() => void) | undefined;
+let publicProfilesEnabled = true;
 
 const routerMockRef = getAccountSettingsRouteRouterMockRef();
 
@@ -71,7 +72,7 @@ type Home = { name: string | null; username: string | null; nameRequests: unknow
 
 function accountFeatures() {
     const base = createAccountFeaturesResponse();
-    return { ...base, features: { ...base.features, account: { ...base.features.account, publicProfiles: { enabled: true } } } };
+    return { ...base, features: { ...base.features, account: { ...base.features.account, publicProfiles: { enabled: publicProfilesEnabled } } } };
 }
 
 function installHome(home: Home) {
@@ -127,11 +128,23 @@ describe('Settings → Account (name)', () => {
         account = undefined;
         restoreExecutor?.();
         restoreExecutor = undefined;
+        publicProfilesEnabled = true;
         resetRuntimeFetch();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
         routerMockRef.current?.spies.replace.mockReset();
         standardCleanup();
+    });
+
+    it('keeps the way to the public page when this Home has public profiles off, so a published page can be withdrawn', async () => {
+        publicProfilesEnabled = false;
+        await restoreAccount();
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', linkedProviders: [] });
+        installHome({ name: null, username: null, nameRequests: [], failName: false });
+        const screen = await renderAccount();
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-public-profile')).not.toBeNull());
+        const { readSettingsPageGate } = await import('@/components/settings/catalog/pageCatalog');
+        expect(readSettingsPageGate('accountPublicProfile')).toBeUndefined();
     });
 
     it('invites an Account without a name to add one, saves it and names the page with it', async () => {

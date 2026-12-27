@@ -56,7 +56,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                                 subtitleKey: 'publicIdentity.profile.entrySubtitle',
                                 route: SETTINGS_ROUTES.accountPublicProfile,
                                 keywordsKey: 'publicIdentity.profile.searchKeywords',
-                                gate: { featureId: 'account.publicProfiles' },
+                                // Ungated: with the feature off, the page still lets a person withdraw what is already public.
                                 icon: ({ theme }) => <Icon name="globe" size={16} color={theme.colors.text.secondary} />,
                             },
                         ],
