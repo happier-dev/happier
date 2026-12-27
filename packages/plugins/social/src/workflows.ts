@@ -228,12 +228,13 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     const entries: string[] = [];
     let observedMetrics = 0;
     let measuredVisits = 0;
+    let eligibleVisitRecords = 0;
     let cursor: string | undefined;
     do {
         signal.throwIfAborted();
         const page = await effects.readPage(cursor);
         if (isPluginActionApprovalRequestCreated(page)) return page;
-        const pagePosts: Array<Readonly<{ recordId: string; account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
+        const pagePosts: Array<Readonly<{ visitRecordId: string | null; account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
         const selected: SavedPostValue[] = [];
         for (const { value } of page.rows) {
             if (request.campaign && value.campaign !== request.campaign) continue;
@@ -241,8 +242,12 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             if (typeof outcome.publishedAt !== 'number' || outcome.publishedAt < min || outcome.publishedAt > max) continue;
             selected.push(value);
             const readMetrics = outcome.publishedAt >= earliestFeedback;
-            for (const post of recordedPosts(outcome)) {
-                pagePosts.push({ recordId: value.id, account: value.account, id: post.id, url: post.url, readMetrics });
+            const posts = recordedPosts(outcome);
+            if (posts.length > 0) eligibleVisitRecords++;
+            for (const [partIndex, post] of posts.entries()) {
+                // Provider metrics are per part. Website attribution belongs to the saved record.
+                const visitRecordId = partIndex === 0 ? value.id : null;
+                pagePosts.push({ visitRecordId, account: value.account, id: post.id, url: post.url, readMetrics });
             }
         }
         const metricsByPost = await mapWithConcurrency(
@@ -256,7 +261,7 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             const post = pagePosts[index]!;
             const metrics = metricsByPost[index]!;
             if (metrics.length) observedMetrics++;
-            const site = visits?.get(post.recordId);
+            const site = post.visitRecordId === null ? undefined : visits?.get(post.visitRecordId);
             if (site?.status === 'available') measuredVisits++;
             const siteResult = site?.status === 'available'
                 ? ' · ' + [`${site.count} site clicks`, ...site.goals.map(goal => `${goal.event} ${goal.count}`)].join(', ') : '';
@@ -269,7 +274,7 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
         markdown: ['# Weekly Social takeaways', '', '## Publications with a complete feedback window', '',
             ...(entries.length ? entries : ['No eligible publications in this window.']), '', '## Takeaways', '',
             `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
-            effects.readSiteVisits ? `Site visits were measured for ${measuredVisits} of ${entries.length} eligible publications.`
+            effects.readSiteVisits ? `Site visits were measured for ${measuredVisits} of ${eligibleVisitRecords} eligible publications.`
                 : 'Site visits are not part of reports written by your Home. Open a post to see them.'].join('\n'),
         posts: entries.length,
     };

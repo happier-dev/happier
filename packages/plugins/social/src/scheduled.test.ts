@@ -2306,6 +2306,70 @@ describe('Social v2 Actions', () => {
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
+    it('reports site visits once per saved target after a cross-network thread and a remainder retry', async () => {
+        let sends = 0;
+        const fixture = harness(request => {
+            if (request.url.endsWith('/statuses')) return { id: 'm1', url: 'https://mastodon.example/@alice/m1' };
+            if (++sends === 2) throw new PluginError({ code: 'provider_rejected' });
+            return { data: { id: String(sends) } };
+        });
+        const mastodon = { ...account, service: { ...account.service, localId: 'mastodon' } };
+        fixture.materialize.mockResolvedValue({
+            kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+                token: 'test-token', origin: 'https://mastodon.example', scopes: [],
+                identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://mastodon.example/@alice' },
+            }) },
+        });
+        const day = 86_400_000;
+        const publishedAt = 90 * day;
+        const now = publishedAt + 2.5 * day;
+        const site = { id: 'site-1', baseUrl: 'https://site.example', serverId: 'home',
+            environmentId: 'production', conversionGoalEvent: 'signup' };
+        const measures = [
+            { postKey: 'post.thread', siteClicks: 6, cohortLandings: 6, goals: [{ event: 'signup', count: 2 }] },
+            { postKey: 'post.mastodon', siteClicks: 3, cohortLandings: 3, goals: [{ event: 'signup', count: 1 }] },
+        ];
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation(async (id, raw, options) => {
+            if (id === 'deployments.environments.get' as string) return { ok: true, environment: { telemetryPlacement: 'hosted' } };
+            if (id === 'deployments.environments.analytics.query' as string) return { ok: true, result: { rows: [], attribution: {
+                since: publishedAt, until: now + 1, observedEntries: 40, posts: measures,
+            } } };
+            if (typeof id !== 'string' && id.localId === 'sites/list') return { items: [site] };
+            return execute(id, raw, options);
+        });
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(publishedAt);
+        try {
+            const parts = [{ text: 'Read https://site.example' }, { text: 'Follow-up' }];
+            const preview = await host.invokeAction(SOCIAL_ACTIONS.preview, { siteId: site.id, targets: [
+                { account, parts, publicToken: measures[0]!.postKey },
+                { account: mastodon, parts: parts.slice(0, 1), publicToken: measures[1]!.postKey },
+            ] }, fixture.context(publishedAt)) as { targets: { parts: typeof parts }[] };
+            const { targets: [thread, second] } = await host.invokeAction(SOCIAL_ACTIONS.publish, preview,
+                fixture.context(publishedAt)) as { targets: { outcome: unknown }[] };
+            expect(thread?.outcome).toMatchObject({ status: 'partial', posts: [{ id: '1' }], failedIndex: 1 });
+            expect(second?.outcome).toMatchObject({ status: 'published', posts: [{ id: 'm1' }] });
+            const { items } = await host.invokeAction(SOCIAL_ACTIONS.scheduledList, {},
+                fixture.context(publishedAt)) as { items: { id: string; account: typeof account }[] };
+            const savedThread = items.find(item => item.account.service.localId === account.service.localId)!;
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, {
+                account, scheduledPostId: savedThread.id, startIndex: 1, parts: preview.targets[0]!.parts.slice(1),
+            }, fixture.context(publishedAt))).resolves.toMatchObject({ status: 'published', posts: [{ id: '1' }, { id: '3' }] });
+
+            clock.mockReturnValue(now);
+            await expect(host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, fixture.context(now)))
+                .resolves.toEqual({ artifactId: 'learning-artifact', posts: 3 });
+            const [, write] = fixture.trigger.mock.calls.find(([id]) => id === 'artifact.create')!;
+            const artifact = getActionSpec('artifact.create').inputSchema.parse(write);
+            const markdown = 'body' in artifact ? artifact.body : '';
+            expect(markdown).toContain('Provider metrics were available for 3 of 3 eligible publications.');
+            expect(markdown).toContain('Site visits were measured for 2 of 2 eligible publications.');
+            expect(markdown.match(/6 site clicks, signup 2/gu)).toHaveLength(1);
+            expect(markdown.match(/3 site clicks, signup 1/gu)).toHaveLength(1);
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
     it('carries the saved media digest and Artifact revision through Evergreen approval and replay', async () => {
         const fixture = harness();
         const host = await fixture.actionHost();
