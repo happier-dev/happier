@@ -166,6 +166,7 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
 
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 type Fixtures = {
+  readRunControl?: () => Promise<'running' | 'cancel_requested'>;
   emptyReviewComparison?: boolean;
   reviewCreateFailure?: ActionExecuteFailure;
   workDepthLimit?: number;
@@ -626,7 +627,16 @@ function harness(fixtures: Fixtures = {}) {
     for (const row of store.list()) if (row.runId === runId) usage.add(row);
     return usage.read();
   };
-  const coordinator = () => createWorkflowCoordinator({ store,
+  const { readRunControl } = fixtures;
+  const coordinator = () => createWorkflowCoordinator({
+    store: readRunControl ? {
+      ...store,
+      readControl: readRunControl,
+      confirmReviewHolds: async request => ({
+        ...await store.confirmReviewHolds(request),
+        control: await readRunControl(),
+      }),
+    } : store,
     executeStep: createWorkflowStepExecutorDispatcher({ session, detachedRun }),
     resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace, scm: {
       inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
@@ -2752,6 +2762,39 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(await h.run(builtin('open-a-pull-request'), { base: 'main', title: 'PR', body: 'Details' }, false))
       .toMatchObject({ state: 'succeeded', finalOutput: 'https://example.test/pr/1' });
     expect(h.scmRequests).toEqual([expect.objectContaining({ cwd: '/repo', base: 'main', title: 'PR', body: 'Details' })]);
+  });
+  it('opens no PR when the person stops after the second opinion disagrees', async () => {
+    let stopRequested = false;
+    const h = harness({ opinion: 'disagree', actionsSettings: allowedPrAction,
+      readRunControl: async () => stopRequested ? 'cancel_requested' : 'running' });
+    const snapshot = await accepted(builtin('open-a-pull-request'), { base: 'main', title: 'PR' }, false);
+    expect(await h.runAccepted(snapshot, false)).toMatchObject({ state: 'waiting_for_review' });
+    expect(h.scmRequests).toEqual([]);
+
+    stopRequested = true;
+    expect(await h.runAccepted(snapshot, false)).toMatchObject({ state: 'cancelled' });
+    expect(h.scmRequests).toEqual([]);
+  });
+  it('opens exactly one PR when the person continues after the second opinion disagrees', async () => {
+    const h = harness({ opinion: 'disagree', actionsSettings: allowedPrAction });
+    const snapshot = await accepted(builtin('open-a-pull-request'), { base: 'main', title: 'PR' }, false);
+    expect(await h.runAccepted(snapshot, false)).toMatchObject({ state: 'waiting_for_review' });
+    expect(h.scmRequests).toEqual([]);
+
+    const held = h.store.list().find(row => row.blockId === 'confirm-open-pr' && row.lifecycle === 'waiting_for_review');
+    if (!held) throw new Error('Missing PR risk review');
+    await h.store.commitFact({ key: held.key, lifecycle: 'completed' });
+    expect(await h.runAccepted(snapshot, false)).toMatchObject({ state: 'succeeded' });
+    expect(h.scmRequests).toHaveLength(1);
+  });
+  it('links the opened PR to the origin Session', async () => {
+    const attachPullRequest = vi.fn(async () => ({ kind: 'attached' as const, bindingId: 'binding-one' }));
+    const h = harness({ opinion: 'agree', actionsSettings: allowedPrAction, attachPullRequest });
+    expect(await h.run(builtin('open-a-pull-request'), { base: 'main', title: 'PR' })).toMatchObject({ state: 'succeeded' });
+    expect(h.scmRequests).toHaveLength(1);
+    expect(attachPullRequest).toHaveBeenCalledExactlyOnceWith({
+      kind: 'attach', sessionId: 'origin', pullRequest: { repository: 'acme/repo', number: 1 },
+    }, expect.anything());
   });
   it('repairs through Builder session turns and preserves the final check behind the Wait', async () => {
     const seed = getWorkflowStarterExamplesV1().find((item) => item.key === 'repair-until-it-passes');
