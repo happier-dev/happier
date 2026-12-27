@@ -1,6 +1,6 @@
 import type { AutomationSessionLifecycleRegistrationErrorCode, AutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
-import { hasRequiredAutomationSessionLifecycleCostAmount } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { isAutomationSessionLifecycleFilterComplete } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
 import type { Tx } from "@/storage/inTx";
@@ -65,7 +65,7 @@ export async function validateSessionLifecycleTriggerRegistrationTx(params: Read
 }>): Promise<ValidatedSessionLifecycleTriggerRegistration> {
     const { enabled, ...definition } = params.input;
     validateSessionLifecycleExecutionTargetInequality(params);
-    if (enabled && !hasRequiredAutomationSessionLifecycleCostAmount(definition.events, definition.filter)) {
+    if (enabled && !isAutomationSessionLifecycleFilterComplete(definition.events, definition.filter)) {
         throw new AutomationValidationError("Enter a valid Event filter.");
     }
     if (definition.events.includes('sessionStarted') && definition.subjectKind === 'session') {

@@ -7,7 +7,7 @@ import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
     AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1,
     AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1,
-    hasRequiredAutomationSessionLifecycleCostAmount,
+    isAutomationSessionLifecycleFilterComplete,
     type AutomationSessionLifecycleAttentionKind,
     type AutomationSessionLifecycleEvent,
     type AutomationSessionLifecyclePolicy,
@@ -219,15 +219,7 @@ export function readSessionLifecycleFilterOptions(when: SessionLifecycleWhen): R
 
 export function isSessionLifecycleFilterComplete(when: SessionLifecycleWhen): boolean {
     const events = when.events ?? LIFECYCLE_EVENTS[when.kind];
-    const clauses = when.filter?.all ?? [];
-    if (!events.some(event => clauses.every(({ field }) =>
-        field === '/launchProfileId' || AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1[event].some(pointer => pointer === field)))) return false;
-    if (!hasRequiredAutomationSessionLifecycleCostAmount(events, when.filter)) return false;
-    return !events.includes('contextNearLimit') || clauses.some(clause => {
-        if (clause.field !== SESSION_LEVEL_FIELDS.contextNearLimit || (clause.op !== 'gt' && clause.op !== 'gte')) return false;
-        const amount = Number(clause.value);
-        return Number.isFinite(amount) && amount > 0 && (clause.op === 'gt' ? amount < 100 : amount <= 100);
-    });
+    return isAutomationSessionLifecycleFilterComplete(events, when.filter);
 }
 
 /** Exact event identity for a When, independent of persisted event ordering. */

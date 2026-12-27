@@ -180,19 +180,26 @@ describe("automation trigger-set CRUD", () => {
         ]);
     });
 
-    it("refuses to arm a Cost trigger until it has a positive amount", async () => {
+    it.each([
+        { event: "costThresholdReached" as const, field: "/costUsd", unusable: 0, usable: 5 },
+        { event: "contextNearLimit" as const, field: "/contextUsagePercent", unusable: 0, usable: 80 },
+        { event: "userActionRequired" as const, field: "/attentionKind", unusable: undefined, usable: "blocked" },
+    ])("arms a $event trigger only with a filter it can match", async ({ event, field, unusable, usable }) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const source = await seedActiveSourceTurn(account.id);
         const definition = {
             kind: "sessionLifecycle" as const,
             subject: { kind: "session" as const, serverId, sessionId: source.sessionId },
-            events: ["costThresholdReached" as const],
+            events: [event],
             policy: { kind: "everyMatch" as const },
+            // A question never reports how full the context is.
+            ...(unusable === undefined ? { filter: { v: 1 as const, all: [
+                { field: "/contextUsagePercent", op: "gte" as const, value: 80 }] } } : {}),
         };
         const create = (enabled: boolean) => createAutomation({
             accountId: account.id,
             input: {
-                automationId: randomUUID(), name: "Cost trigger", enabled: false, executionRecipe: executionRecipe(1),
+                automationId: randomUUID(), name: "Session trigger", enabled: false, executionRecipe: executionRecipe(1),
                 triggers: [{ triggerId: automationTriggerId(), trigger: { ...definition, enabled } }],
             },
         });
@@ -204,11 +211,12 @@ describe("automation trigger-set CRUD", () => {
         };
         await expect(updateAutomationTrigger(update)).rejects.toBeInstanceOf(AutomationValidationError);
         await expect(create(true)).rejects.toBeInstanceOf(AutomationValidationError);
-        await expect(updateAutomationTrigger({
-            ...update, trigger: { ...definition, filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 0 }] } },
+        if (unusable !== undefined) await expect(updateAutomationTrigger({
+            ...update, trigger: { ...definition, filter: { v: 1, all: [{ field, op: "gte", value: unusable }] } },
         })).rejects.toBeInstanceOf(AutomationValidationError);
         await expect(getAutomation(update)).resolves.toMatchObject({ triggers: [{ id: trigger.id, enabled: false }] });
-        const filter = { v: 1 as const, all: [{ field: "/costUsd", op: "gte" as const, value: 5 }] };
+        const filter = { v: 1 as const, all: [typeof usable === "number"
+            ? { field, op: "gte" as const, value: usable } : { field, op: "eq" as const, value: usable }] };
         await expect(updateAutomationTrigger({
             ...update, trigger: { ...definition, filter },
         })).resolves.toMatchObject({ triggers: [{ id: trigger.id, enabled: true }] });

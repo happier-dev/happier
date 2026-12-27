@@ -209,16 +209,21 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1: Readonly<
   planProposed: ['/attentionKind'],
 };
 
-/** A Cost trigger needs an explicit positive lower bound before it can be enabled. */
-export function hasRequiredAutomationSessionLifecycleCostAmount(
+/** An enabled trigger needs a filter that one of its events can match, and a level event its level. */
+export function isAutomationSessionLifecycleFilterComplete(
   events: readonly AutomationSessionLifecycleEvent[],
   filter: AutomationEventFilterV1 | undefined,
 ): boolean {
-  return !events.includes('costThresholdReached') || (filter?.all.some(clause => {
-    if (clause.field !== AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1 || (clause.op !== 'gt' && clause.op !== 'gte')) return false;
+  const clauses = filter?.all ?? [];
+  const hasLevel = (field: LifecycleFactPointer, highest = Infinity) => clauses.some(clause => {
+    if (clause.field !== field || (clause.op !== 'gt' && clause.op !== 'gte')) return false;
     const amount = Number(clause.value);
-    return Number.isFinite(amount) && amount > 0;
-  }) ?? false);
+    return Number.isFinite(amount) && amount > 0 && (clause.op === 'gt' ? amount < highest : amount <= highest);
+  });
+  return events.some(event => clauses.every(({ field }) => field === '/launchProfileId'
+      || AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1[event].some(pointer => pointer === field)))
+    && (!events.includes('costThresholdReached') || hasLevel(AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1))
+    && (!events.includes('contextNearLimit') || hasLevel('/contextUsagePercent', 100));
 }
 
 export const AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1: PluginJsonSchemaV2 = lazyDefinition(() =>
