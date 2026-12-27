@@ -10916,6 +10916,7 @@ const enSession = {
       mcp_tool_catalog_unavailable: "An MCP tool catalog could not be read before Agent startup. Check the selected MCP servers, then retry the session.",
       mcp_catalog_unavailable: "Your MCP servers changed while this session was starting. Retry starting the session.",
       project_association_unavailable: "Couldn’t read this session’s Project. Check your Home connection and Account encryption access, then try again.",
+      project_setup_effect_changed: "Project setup changed before the Agent could start. Send another message to review the current steps.",
       project_source_unavailable: "Couldn’t read the selected Project Source. Check your access to the Source, then try again.",
       project_prompt_entry_unavailable: "A required Project prompt couldn’t be read. Check the Project prompt library, then try the session again.",
       project_environment_binding_unavailable: 'Required Project environment bindings are unavailable. Review the Project variables and selected preset, then retry the session.',

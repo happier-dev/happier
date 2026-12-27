@@ -136,7 +136,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 ...(ingress.localActionContext ? { approvalContext: ingress.localActionContext } : {}), signal,
             }, presentation);
             let prepared = await read();
-            const needsSetup = ({ outcome }: Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>) => outcome.kind === 'pendingApproval'
+            const needsSetup = (outcome: Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>['outcome']) => outcome.kind === 'pendingApproval'
                 || outcome.kind === 'prepared' && !outcome.previousSuccess && outcome.plan.commands.length > 0;
             if (prepared.kind === 'prepared' && input.onlyAgreedSetup && prepared.outcome.kind === 'pendingApproval') {
                 leavesSetupOut = true;
@@ -164,8 +164,13 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 if (current.kind !== 'prepared' || current.outcome.plan.workspace.id !== baseline.workspace.id
                     || current.outcome.plan.project.serverId !== baseline.project.serverId
                     || current.outcome.plan.project.projectId !== baseline.project.projectId) return fail('project_workspace_changed');
+                const effectChanged = decision && decision.reviewedEffectDigest !== current.outcome.plan.reviewedEffectDigest;
+                if (effectChanged) decision = undefined;
                 prepared = current;
-                const outcome = decision ? await admitReviewedProjectSetup(preparation(), current.outcome.plan) : current.outcome;
+                const outcome = decision ? await admitReviewedProjectSetup(preparation(), current.outcome.plan)
+                    : effectChanged && current.outcome.kind === 'pendingApproval'
+                        ? { ...current.outcome, code: 'project_setup_effect_changed' as const }
+                        : current.outcome;
                 if (outcome.kind === 'refused') return fail(outcome.code);
                 prepared = { ...current, outcome };
                 return outcome;
@@ -177,7 +182,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 await refresh();
             }
             // An answer from this Session still counts here. Without one, setup and the Project's tools stay out.
-            if (needsSetup(prepared) && input.nobodyToAsk?.()) {
+            if (needsSetup(prepared.outcome) && input.nobodyToAsk?.()) {
                 leavesSetupOut = true;
                 setupLeftOut = prepared.outcome.plan.commands.length > 0;
                 decision = undefined;
@@ -189,7 +194,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 baseline = prepared.outcome.plan;
             }
             const operation = input.operation;
-            if (needsSetup(prepared)) {
+            if (needsSetup(prepared.outcome)) {
                 if (!operation || !(operation.operationAcceptance?.operationId ?? operation.actionRequestId)) {
                     return prepared.outcome.kind === 'pendingApproval'
                         ? fail(prepared.outcome.code, pending(prepared.outcome)) : fail('project_setup_operation_unavailable');
@@ -210,45 +215,54 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                         let kind: ProjectSetupExecutionOutcome['kind'] = 'no_launch';
                         try {
                             reservation.phase('setup');
-                            while (true) {
-                                const current = await refresh();
-                                if (current.kind !== 'pendingApproval') break;
-                                if (!operation.operationReview) return { kind, result: { ok: false, errorCode: current.code, error: current.code } };
-                                pendingPhase = 'setup_review';
-                                await operation.operationReview.waitForResume(pending(current), { review: selected => (async () => {
-                                    const reviewed = await refresh();
-                                    if (reviewed.kind !== 'pendingApproval') return null;
-                                    if (selected?.reviewedEffectDigest === reviewed.plan.reviewedEffectDigest) {
-                                        decision = selected;
-                                        if (answerKey && selected.skipForInvocation) input.setupAnswers?.set(answerKey, selected);
-                                        return null;
-                                    }
-                                    return pending(selected ? { ...reviewed, code: 'project_setup_effect_changed' } : reviewed);
-                                })() });
-                                await (() => assertCurrent(signal))();
-                                if (decision) break;
+                            let current = await refresh();
+                            while (needsSetup(current)) {
+                                if (current.kind === 'pendingApproval') {
+                                    if (!operation.operationReview) return { kind, result: { ok: false, errorCode: current.code, error: current.code } };
+                                    pendingPhase = 'setup_review';
+                                    await operation.operationReview.waitForResume(pending(current), { review: selected => (async () => {
+                                        const reviewed = await refresh();
+                                        if (reviewed.kind !== 'pendingApproval') return null;
+                                        if (selected?.reviewedEffectDigest === reviewed.plan.reviewedEffectDigest) {
+                                            decision = selected;
+                                            if (answerKey && selected.skipForInvocation) input.setupAnswers?.set(answerKey, selected);
+                                            return null;
+                                        }
+                                        return pending(selected ? { ...reviewed, code: 'project_setup_effect_changed' } : reviewed);
+                                    })() });
+                                    current = await refresh();
+                                    continue;
+                                }
+                                pendingPhase = 'setup_execution';
+                                const native = await member?.();
+                                // The setup's terminal runs on this installation, for the person whose start this is.
+                                const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+                                const execute = () => executeProjectSetup({ preparation: preparation(), requesterAccountId: runtime.accountId, sourceWorkspace,
+                                    ...(installationId ? { terminalCustody: projectTerminalCustody(baseline.workspace, { serverId: runtime.serverId,
+                                        requesterAccountId: runtime.accountId, machineId: runtime.machineId, installationId }) } : {}),
+                                    operation, terminalSessions: runtime.terminalSessions, environmentIo: runtime.environmentIo,
+                                    deferToolchainToLaunch: true, beforeNativeEffect: async () => {
+                                        await (() => assertCurrent(signal))();
+                                        pendingPhase = 'setup_execution';
+                                    },
+                                    ...(native ? { agentIsolation: native.agentIsolation, nativeExecutionIdentity: native.memberIdentity,
+                                        requesterIdentity: runtime.requesterIdentity } : {}),
+                                    ...(runtime.platform ? { platform: runtime.platform } : {}),
+                                    hostEnvironment: originalEnvironment });
+                                const executed = await (withMemberWorkspace?.(baseline.workspace, execute) ?? execute());
+                                if (executed.setupSettlement) runtime.publishSetupSettlement?.(executed.setupSettlement);
+                                kind = executed.kind;
+                                if (!executed.result.ok && (kind === 'outcome_uncertain'
+                                    || executed.result.errorCode !== 'project_setup_effect_changed'
+                                        && executed.result.errorCode !== 'project_setup_consent_required')) return executed;
+                                const executedDigest = current.plan.reviewedEffectDigest;
+                                current = await refresh();
+                                if (current.plan.reviewedEffectDigest === executedDigest) {
+                                    setupState.outcome = executed;
+                                    return executed;
+                                }
                             }
-                            pendingPhase = 'setup_execution';
-                            const native = await member?.();
-                            // The setup's terminal runs on this installation, for the person whose start this is.
-                            const installationId = readInstallationIdentityIfExistsSync()?.installationId;
-                            const execute = () => executeProjectSetup({ preparation: preparation(), requesterAccountId: runtime.accountId, sourceWorkspace,
-                                ...(installationId ? { terminalCustody: projectTerminalCustody(baseline.workspace, { serverId: runtime.serverId,
-                                    requesterAccountId: runtime.accountId, machineId: runtime.machineId, installationId }) } : {}),
-                                operation, terminalSessions: runtime.terminalSessions, environmentIo: runtime.environmentIo,
-                                deferToolchainToLaunch: true, beforeNativeEffect: async () => {
-                                    await (() => assertCurrent(signal))();
-                                    pendingPhase = 'setup_execution';
-                                },
-                                ...(native ? { agentIsolation: native.agentIsolation, nativeExecutionIdentity: native.memberIdentity,
-                                    requesterIdentity: runtime.requesterIdentity } : {}),
-                                ...(runtime.platform ? { platform: runtime.platform } : {}),
-                                hostEnvironment: originalEnvironment });
-                            const executed = await (withMemberWorkspace?.(baseline.workspace, execute) ?? execute());
-                            if (executed.setupSettlement) runtime.publishSetupSettlement?.(executed.setupSettlement);
-                            kind = executed.kind;
-                            setupState.outcome = executed;
-                            return executed;
+                            return { kind, result: { ok: true, result: { kind: current.kind, reviewedEffectDigest: current.plan.reviewedEffectDigest } } };
                         } catch (error) {
                             const code = signal.aborted ? 'cancelled' : error && typeof error === 'object' && 'code' in error
                                 && typeof error.code === 'string' ? error.code : 'project_setup_launch_refused';
@@ -270,14 +284,13 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 if (setupState.outcome?.setupSettlement?.outcome === 'finished') {
                     const autostart = input.setupAutostart ?? operation.setupAutostart;
                     if (autostart) {
-                        const refusal = await startProjectSetupAutostartServices({ outcome: setupState.outcome, manifest: baseline.manifest, ...autostart,
+                        const refusal = await startProjectSetupAutostartServices({ outcome: setupState.outcome, manifest: prepared.outcome.plan.manifest, ...autostart,
                             callerInputAuthorization: autostart.callerInputAuthorization ?? ingress.callerInputAuthorization });
                         if (refusal) return fail(refusal.errorCode);
-                    } else if (Object.values(baseline.manifest?.services ?? {}).some(service => service.runtime?.autostart === true)) {
+                    } else if (Object.values(prepared.outcome.plan.manifest?.services ?? {}).some(service => service.runtime?.autostart === true)) {
                         return fail('project_service_action_context_unavailable');
                     }
                 }
-                await refresh();
             }
             const final = prepared.outcome;
             if (final.kind === 'pendingApproval') return fail(final.code, pending(final));

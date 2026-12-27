@@ -44,6 +44,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
   prepareProject?: boolean;
   preserveLaunchEnvironment?: boolean;
   nativeEnvironment?: Readonly<Record<string, string>>;
+  beforeEnvironmentProduction?: () => Promise<void>;
   machineAccess?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['machineAccess'];
   agentIsolationEnabled?: boolean;
   agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
@@ -185,6 +186,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     resolveTool,
     async run(request) {
       nativeEffects++;
+      await options.beforeEnvironmentProduction?.();
       // `mise exec -- env -0` exports the complete child environment. Some
       // fixtures deliberately exercise native unsets; composed launches retain
       // their prepared auth and native-home inputs while activating the Project.

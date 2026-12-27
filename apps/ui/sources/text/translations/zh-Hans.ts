@@ -9932,6 +9932,7 @@ export const zhHans: TranslationStructure = {
         mcp_tool_catalog_unavailable: "代理启动前无法读取 MCP 工具目录。请检查所选的 MCP 服务器，然后重新启动会话。",
         mcp_catalog_unavailable: "会话启动期间 MCP 服务器发生了变化。请重新启动会话。",
         project_association_unavailable: "无法读取此会话的项目。请检查与 Home 的连接和帐户加密访问权限，然后重试。",
+        project_setup_effect_changed: "项目设置在代理启动前发生了变化。请再发送一条消息以查看当前步骤。",
         project_source_unavailable: "无法读取所选项目来源。请检查你是否有权访问该来源，然后重试。",
         project_prompt_entry_unavailable: "无法读取项目所需的提示词。请检查项目提示词库，然后重试会话。",
         project_environment_binding_unavailable: "项目所需的环境绑定不可用。请检查项目变量和所选预设，然后重试会话。",
