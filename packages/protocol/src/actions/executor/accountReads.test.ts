@@ -230,7 +230,7 @@ describe('What a guest\'s work may read', () => {
         }
         if (actionId === 'reviews.comments.list') {
           const listed = (input as { commentIds?: string[] }).commentIds?.[0] ?? reviewId ?? sessionId ?? 'session';
-          return { items: [reviewComment(listed, reviewId)], cursor: null };
+          return { items: [reviewComment(listed, reviewId ?? (listed === 'private' ? 'private' : undefined))], cursor: null };
         }
         writes.push(actionId);
         const row = reviewComment(reviewId ?? 'private', reviewId);
@@ -286,6 +286,46 @@ describe('What a guest\'s work may read', () => {
     expect(await executor.execute('reviews.comments.get', { reviewId: 'private', commentId: 'private' }, own)).toMatchObject({ ok: true });
     expect(await executor.execute('reviews.comments.attachEvidence', { ...target, evidence }, own)).toMatchObject({ ok: true });
     expect(openedReviews).toHaveLength(before);
+  });
+
+  it.each([
+    { name: 'one Review', lastReview: 'session', opened: ['session'], denied: false },
+    { name: 'two allowed Reviews', lastReview: 'child', opened: ['session', 'child'], denied: false },
+    { name: 'a Review from another Session', lastReview: 'private', opened: ['session', 'private'], denied: true },
+  ])('batches twenty named comments for $name', async ({ lastReview, opened, denied }) => {
+    const rows = Array.from({ length: 20 }, (_, i) => {
+      const sessionId = i === 19 ? lastReview : 'session';
+      const id = `comment-${i}`;
+      return { ...reviewComment(sessionId, sessionId), id, threadId: id };
+    });
+    const commentIds = rows.map(row => row.id);
+    const reads: string[] = [];
+    const openedReviews: string[] = [];
+    const { executor } = home({
+      homeDomainAction: async ({ input }) => {
+        const { reviewId } = input as { reviewId: string };
+        openedReviews.push(reviewId);
+        return { review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'comparison',
+          sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+          sourceSessionId: reviewId, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } } };
+      },
+      reviewCommentAction: async ({ actionId, input }) => {
+        reads.push(actionId);
+        if (actionId === 'reviews.comments.get') {
+          return { comment: rows.find(row => row.id === (input as { commentId: string }).commentId) };
+        }
+        const target = input as { commentIds: string[] };
+        return { items: rows.filter(row => target.commentIds.includes(row.id)), cursor: null };
+      },
+    });
+    const context = turnOf('guest', { reviewCommentPrincipal: {
+      actor: { kind: 'agent', agentId: 'happier.agent.claude/claude', sessionId: 'session' },
+    } });
+    const result = await executor.execute('reviews.comments.list', { commentIds }, context);
+    expect(result).toMatchObject(denied ? refusal : { ok: true, result: { items: rows } });
+    // One admission list and, if admitted, the list the caller requested.
+    expect(reads).toEqual(denied ? ['reviews.comments.list'] : ['reviews.comments.list', 'reviews.comments.list']);
+    expect(openedReviews).toEqual(opened);
   });
 
   it('refuses a targeted comment list when one of the named comments belongs to another Session', async () => {

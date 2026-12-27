@@ -1,9 +1,10 @@
 import { isActionFamilyId } from '../actionFamilies.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
-import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListResponseV1 } from '../../../reviews/comments/actions.js';
+import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1, type ReviewCommentListResponseV1 } from '../../../reviews/comments/actions.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
 import { normalizeId } from '../inputReading.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
+import type { SessionTargetV1 } from '../../sessionTargetV1.js';
 import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../reviews/comments/v1.js';
 import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingIdentity.js';
 import { reviewTriageNeedsDecisionV1 } from '../../../reviews/reviewTriageStatus.js';
@@ -54,12 +55,35 @@ export async function readOtherPersonReviewRefusal(result: unknown, ctx: ActionE
   return readOtherPersonRecordRefusal(review.data?.sourceSessionId, ctx, deps);
 }
 
+type ReviewCommentReadPort = NonNullable<ActionExecutorDeps['reviewCommentAction']>;
+type ReviewCommentListScope = Pick<ReviewCommentListActionRequestV1, 'reviewId' | 'runId' | 'commentIds' | 'includeHistory'>
+  & { sessionId?: SessionTargetV1 };
+
+async function listReviewCommentPages(
+  read: ReviewCommentReadPort,
+  scope: ReviewCommentListScope,
+): Promise<Readonly<{ ok: true; comments: ReviewCommentV1[] }> | Extract<ActionExecuteResult, { ok: false }>> {
+  const comments: ReviewCommentV1[] = [];
+  let cursor: string | undefined;
+  do {
+    const result = await read({ actionId: 'reviews.comments.list',
+      input: ReviewCommentListActionRequestV1Schema.parse({ ...scope,
+        limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ...(cursor ? { cursor } : {}) }) });
+    const failure = readActionFailureEnvelope(result);
+    if (failure) return failure;
+    const page = ReviewCommentListResponseV1Schema.parse(result);
+    comments.push(...page.items);
+    cursor = page.cursor ?? undefined;
+  } while (cursor !== undefined);
+  return { ok: true, comments };
+}
+
 // Answer a turn another person asked for only from this Session's Reviews.
 async function readOtherPersonReviewCommentRefusal(
   input: Record<string, unknown>,
   ctx: ActionExecutorContext,
   deps: ActionExecutorDeps,
-  readComment: (commentId: string) => Promise<unknown>,
+  read: ReviewCommentReadPort,
   listsOwnScope: boolean,
 ) {
   const otherPerson = readAccountChangeRefusalV1(ctx);
@@ -87,13 +111,29 @@ async function readOtherPersonReviewCommentRefusal(
   if (commentIds.length === 0) {
     return readOtherPersonRecordRefusal(typeof input.sessionId === 'string' ? input.sessionId : undefined, ctx, deps);
   }
-  for (const commentId of new Set(commentIds)) {
-    const result = await readComment(commentId);
-    const failure = readActionFailureEnvelope(result);
-    if (failure) return failure;
-    const { comment } = ReviewCommentGetResponseV1Schema.parse(result);
-    const refusal = comment.reviewId ? await readReview(comment.reviewId) : await readOtherPersonRecordRefusal(comment.sessionId, ctx, deps);
-    if (refusal) return refusal;
+  const ids = [...new Set(commentIds)];
+  const listed = await listReviewCommentPages(read, { commentIds: ids, includeHistory: false });
+  if (!listed.ok) return listed;
+  const byId = new Map(listed.comments.map(comment => [comment.id, comment]));
+  const checkedReviews = new Set<string>();
+  for (const commentId of ids) {
+    let comment = byId.get(commentId);
+    if (!comment) {
+      // A list can omit an ID. The get owner supplies the exact refusal for that ID.
+      const result = await read({ actionId: 'reviews.comments.get', input: { commentId, includeHistory: false } });
+      const failure = readActionFailureEnvelope(result);
+      if (failure) return failure;
+      comment = ReviewCommentGetResponseV1Schema.parse(result).comment;
+    }
+    if (comment.reviewId) {
+      if (checkedReviews.has(comment.reviewId)) continue;
+      const refusal = await readReview(comment.reviewId);
+      if (refusal) return refusal;
+      checkedReviews.add(comment.reviewId);
+    } else {
+      const refusal = await readOtherPersonRecordRefusal(comment.sessionId, ctx, deps);
+      if (refusal) return refusal;
+    }
   }
   return null;
 }
@@ -236,8 +276,11 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           ...(ctx.externalActionCredential ? { context: ctx } : {}),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         };
-        const refusal = await readOtherPersonReviewCommentRefusal(data, ctx, deps, commentId =>
-          reviewCommentAction({ actionId: 'reviews.comments.get', input: { commentId, includeHistory: false }, ...requestContext }),
+        const readComments: ReviewCommentReadPort = request => {
+          ctx.signal?.throwIfAborted();
+          return reviewCommentAction({ ...request, ...requestContext });
+        };
+        const refusal = await readOtherPersonReviewCommentRefusal(data, ctx, deps, readComments,
           actionId === 'reviews.comments.list' && ['agent', 'workflow'].includes(reviewCommentPrincipal?.actor.kind ?? ''));
         if (refusal) return refusal;
         if (actionId === 'review.apply') {
@@ -247,25 +290,10 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const comments: ReviewCommentV1[] = [];
           const scopes = 'reviewId' in apply ? [{ reviewId: apply.reviewId }]
             : [...new Set(apply.reviews.map(review => review.runId))].map(runId => ({ sessionId: apply.sessionId, runId }));
-          const listComments = async (scope: (typeof scopes)[number] | { commentIds: string[] }): Promise<
-            Readonly<{ ok: true; comments: ReviewCommentV1[] }> | Extract<ActionExecuteResult, { ok: false }>> => {
-            const comments: ReviewCommentV1[] = [];
-            let cursor: string | undefined;
-            do {
-              ctx.signal?.throwIfAborted();
-              const result = await reviewCommentAction({ actionId: 'reviews.comments.list',
-                input: ReviewCommentListActionRequestV1Schema.parse({ ...scope, includeHistory: true,
-                  ...('reviewId' in apply && apply.commentIds !== undefined ? { commentIds: apply.commentIds } : {}),
-                  limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ...(cursor ? { cursor } : {}) }),
-                ...requestContext });
-              const failure = readActionFailureEnvelope(result);
-              if (failure) return failure;
-              const page = ReviewCommentListResponseV1Schema.parse(result);
-              comments.push(...page.items);
-              cursor = page.cursor ?? undefined;
-            } while (cursor !== undefined);
-            return { ok: true, comments };
-          };
+          const listComments = (scope: Omit<ReviewCommentListScope, 'includeHistory'>) => listReviewCommentPages(readComments, {
+            ...scope, includeHistory: true,
+            ...('reviewId' in apply && apply.commentIds !== undefined ? { commentIds: apply.commentIds } : {}),
+          });
           const listedScopes = await Promise.all(scopes.map(listComments));
           for (const listed of listedScopes) {
             if (!listed.ok) return listed;
