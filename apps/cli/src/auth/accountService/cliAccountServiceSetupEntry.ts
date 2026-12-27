@@ -33,6 +33,8 @@ import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agen
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
 import { openCliPrivateLabelForAccount } from '@/api/privateLabels';
+import { bindStoredCredentialRecoveryHistory, withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -130,7 +132,7 @@ class CliAccountDirectoryLabelUnavailableError extends Error {}
 async function openAccountDirectoryHomes(input: Readonly<{
   homes: readonly AccountDirectoryHomeEntryV1[];
   accountContentEncryptionMode: 'plain' | 'e2ee';
-  encryption: AccountEncryptionCredentials | null;
+  credentials: Readonly<{ token: string; encryption: AccountEncryptionCredentials | null }>;
   signal?: AbortSignal;
 }>): Promise<readonly OpenedAccountDirectoryHomeEntryV1[]> {
   input.signal?.throwIfAborted();
@@ -145,7 +147,7 @@ async function openAccountDirectoryHomes(input: Readonly<{
           },
           label: home.label,
           readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
-          encryption: input.encryption,
+          credentials: input.credentials,
         });
     if (!label) throw new CliAccountDirectoryLabelUnavailableError();
     return OpenedAccountDirectoryHomeEntryV1Schema.parse({ ...home, label });
@@ -427,6 +429,7 @@ export async function runCliAccountServiceSetupEntry(
   let contextTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
   let selfTransport: CliHomeEnrollmentTransport | null = null;
+  let recoveredDirectoryHistory: Readonly<{ accountId: string; history: RecoverySelectedResealHistory }> | undefined;
   let selfTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   if (context.kind !== 'none') {
     try {
@@ -681,6 +684,10 @@ export async function runCliAccountServiceSetupEntry(
           {
             request: async (path, init) => await fetchWithCredentialRedirectRefusal(endpointUrl(requestOrigin, path), init, accountServiceFetch),
             readPriorCredential: async () => storedCredential,
+            takeRecoveryHistory: (accountId, history) => {
+              clearRecoverySelectedResealHistory(recoveredDirectoryHistory?.history);
+              recoveredDirectoryHistory = { accountId, history };
+            },
             write: announce,
           },
         );
@@ -763,15 +770,24 @@ export async function runCliAccountServiceSetupEntry(
           machineKey,
           contentRoot: credential.accountContentRoot,
         } : null;
-        const directory = {
-          ...rawDirectory,
-          homes: await openAccountDirectoryHomes({
+        const directoryCredentials = { token: credential.token, encryption };
+        const history = recoveredDirectoryHistory;
+        recoveredDirectoryHistory = undefined;
+        if (history?.accountId === accountSubject.accountId) {
+          bindStoredCredentialRecoveryHistory(directoryCredentials, async () => service.serverIdentityId, async () => history.history);
+        }
+        let homes: Awaited<ReturnType<typeof openAccountDirectoryHomes>>;
+        try {
+          homes = await withStoredCredentialRecoveryHistory(directoryCredentials, () => openAccountDirectoryHomes({
             homes: rawDirectory.homes,
             accountContentEncryptionMode,
-            encryption,
+            credentials: directoryCredentials,
             signal,
-          }),
-        };
+          }));
+        } finally {
+          clearRecoverySelectedResealHistory(history?.history);
+        }
+        const directory = { ...rawDirectory, homes };
         const completeCommittedHomeCredential = async (inputValue: Readonly<{
           runtimeOrigin: string;
           profileId: string;
@@ -1225,6 +1241,7 @@ export async function runCliAccountServiceSetupEntry(
     progress.pause();
   });
   } finally {
+    clearRecoverySelectedResealHistory(recoveredDirectoryHistory?.history);
     if (selfTransport) await selfTransport.close().catch(() => undefined);
   }
 }

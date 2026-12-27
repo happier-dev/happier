@@ -1520,7 +1520,7 @@ describe('Account API token HTTP adapter', () => {
       externalActionTarget: target, externalActionExecutionAuthorization: authorization });
     expect(JSON.stringify(stored)).not.toContain('Requester pool');
     const label = projectPrivateLabelForRecipientV1({ stored: stored!, recipientAccountId: accountId });
-    const open = (encryption: typeof installed | typeof requester.encryption) => createCliPrivateLabelActionOpener(encryption)(
+    const open = (encryption: typeof installed | typeof requester.encryption) => createCliPrivateLabelActionOpener({ encryption })(
       { binding, label, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' }).catch(() => null);
     await expect(open(requester.encryption)).resolves.toBe('Requester pool');
     await expect(open(installed)).resolves.toBeNull();

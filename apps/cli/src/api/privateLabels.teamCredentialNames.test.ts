@@ -52,8 +52,8 @@ function encryptedName(id: string): PrivateLabelReadV1 {
 }
 // A keyholding host delegates to the actual cipher owner; HTTP and daemon RPC are the only faked boundaries.
 import { createCliPrivateLabelActionOpener } from './privateLabels';
-const privateLabelOpen = createCliPrivateLabelActionOpener({ type: 'dataKey', machineKey: new Uint8Array(32).fill(9),
-  publicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey });
+const privateLabelOpen = createCliPrivateLabelActionOpener({ encryption: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9),
+  publicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey } });
 const ctx = { surface: 'ui', authority: 'present_user', serverId: 'home' } as const;
 const codex = resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' });
 type PluginProjection = Awaited<ReturnType<NonNullable<ActionExecutorDeps['machinePluginProjectionRead']>>>;

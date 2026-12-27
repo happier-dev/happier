@@ -49,7 +49,7 @@ it.each(['plain', 'e2ee', 'unavailable'] as const)('opens %s recipient labels be
     connectedServiceSelections: [selection], sourcePresentation: { kind: 'connected_service', service } });
   // Authenticated Home catalog transport is the boundary; catalog, crypto and purpose projection owners stay real.
   const read = createConnectedAccountActionTeamResourceCatalogReader({
-    privateLabelOpen: createCliPrivateLabelActionOpener(mode === 'plain' ? null : { type: 'dataKey', machineKey: accountKey, publicKey }),
+    privateLabelOpen: createCliPrivateLabelActionOpener(mode === 'plain' ? null : { encryption: { type: 'dataKey', machineKey: accountKey, publicKey } }),
     homeDomainAction: async request => request.actionId === 'teams.list' ? { items: [{
       id: 'team-a', name: 'Team', description: null, logo: null, archivedAt: null, recovery: null,
       policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',

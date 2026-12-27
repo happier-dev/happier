@@ -182,9 +182,9 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         expect(opened.map(row => row?.title)).toEqual(['title-a', 'title-b']);
         expect(decryptEncryptionKey).not.toHaveBeenCalled();
         expect(decryptEncryptionKeys).toHaveBeenCalledTimes(2);
-        expect(decryptEncryptionKeys.mock.calls).toEqual([
-            [['content-a', 'content-b'], { dataKeyPurpose: 'artifact', workClass: undefined }],
-            [['provenance-a', 'provenance-b'], { dataKeyPurpose: 'artifact-provenance', workClass: undefined }],
+        expect(decryptEncryptionKeys.mock.calls).toMatchObject([
+            [['content-a', 'content-b'], { dataKeyPurpose: 'artifact' }],
+            [['provenance-a', 'provenance-b'], { dataKeyPurpose: 'artifact-provenance' }],
         ]);
         await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
         expect(decryptEncryptionKeys).toHaveBeenCalledTimes(2);

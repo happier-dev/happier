@@ -56,7 +56,7 @@ export function resolveProvisionerCatalogInventory(
                 ...request, context: { ...request.context, ...context, serverId: undefined },
             }),
             privateLabelOpen: createCliPrivateLabelActionOpener(
-                (requesterCredentials ?? (canOpenInstalledLabels ? input.credentials : undefined))?.encryption,
+                requesterCredentials ?? (canOpenInstalledLabels ? input.credentials : undefined),
             ),
         }),
     };

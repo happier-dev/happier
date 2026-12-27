@@ -18,7 +18,9 @@ import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
 import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { configuration } from '@/configuration';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
-import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { readCliAccountRecoveryResealHistory } from '@/auth/readCliAccountRecoveryContentHistory';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { CliAccountServiceRestrictedCredential, CliAccountServiceSelection } from './cliAccountServiceSession';
 
@@ -53,6 +55,7 @@ type CallbackBinding = Readonly<{
 type AuthDependencies = Readonly<{
   request?: (path: string, init?: RequestInit) => Promise<Response>;
   readPriorCredential?: () => Promise<CliAccountServiceRestrictedCredential | null>;
+  takeRecoveryHistory?: (accountId: string, history: RecoverySelectedResealHistory) => void;
   randomBytes?: (size: number) => Uint8Array;
   /**
    * Terminal writer for the headless browser handoff. The composing coordinator
@@ -153,6 +156,7 @@ async function recoverDirectoryContentKeys(input: Readonly<{
   key: RotatedCliAccountServiceRecoveryKey;
   directoryToken: string;
   signal?: AbortSignal;
+  takeRecoveryHistory?: AuthDependencies['takeRecoveryHistory'];
 }>): Promise<ReturnType<typeof deriveDirectoryContentKeys> | null> {
   const { service, request, key, directoryToken, signal } = input;
   const accountId = readAccountIdFromToken(directoryToken);
@@ -173,21 +177,25 @@ async function recoverDirectoryContentKeys(input: Readonly<{
     || readAccountIdFromToken(ordinary.token) !== accountId) return null;
   const currentRoot = deriveAccountContentRootV2(key.bytes);
   const ordinaryToken = ordinary.token;
+  let history: RecoverySelectedResealHistory | null = null;
   try {
-    const history = await readCliAccountRecoveryContentHistory({
+    const currentRecipient = await deriveAccountXWingDraft11PublicKey(currentRoot);
+    history = await readCliAccountRecoveryResealHistory({
       homeId, accountId, locator: key.locator, contentRoot: currentRoot,
+      signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(key.locator),
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient),
       read: (path, body) => post(path, body, ordinaryToken),
     });
+    signal?.throwIfAborted();
     if (!history) return null;
-    try {
-      const currentRecipient = await deriveAccountXWingDraft11PublicKey(currentRoot);
-      signal?.throwIfAborted();
-      if (encodeBase64(currentRecipient, 'base64url') !== history.accountXWingPublicKey) return null;
-      return { accountContentPrivateKey: history.legacyContentKey.slice(), accountContentRoot: currentRoot.slice() };
-    } finally {
-      history.legacyContentKey.fill(0);
+    const contentKeys = { accountContentPrivateKey: history.legacyContentKey.slice(), accountContentRoot: currentRoot.slice() };
+    if (input.takeRecoveryHistory) {
+      input.takeRecoveryHistory(accountId, history);
+      history = null;
     }
+    return contentKeys;
   } finally {
+    clearRecoverySelectedResealHistory(history);
     currentRoot.fill(0);
   }
 }
@@ -297,7 +305,8 @@ export async function authenticateCliAccountService(
         : '';
       if (!token) return { kind: 'failed' };
       const credential = await keyedCredential(token, () => rotatedKey
-        ? recoverDirectoryContentKeys({ service: input.service, request, key: rotatedKey, directoryToken: token, signal: input.signal })
+        ? recoverDirectoryContentKeys({ service: input.service, request, key: rotatedKey, directoryToken: token,
+            signal: input.signal, takeRecoveryHistory: deps.takeRecoveryHistory })
         : deriveDirectoryContentKeys(key));
       if (!credential) return { kind: 'failed' };
       return { kind: 'authenticated', credential,

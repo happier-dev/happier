@@ -13,6 +13,15 @@ import {
   getHomeLoginAdmissionId,
   type HomeLoginAssertionV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+  ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+  computeAccountRecoveryHistoryDigestV1,
+  createAccountRecoveryRotationPossessionSigningInputV1,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
@@ -335,6 +344,7 @@ async function configureProductionJourney(options: Readonly<{
   accountContentPrivateKey?: Uint8Array;
   accountContentRoot?: Uint8Array;
   directoryLabel?: AccountDirectoryHomeEntryV1['label'];
+  directorySignIn?: (path: string, init?: RequestInit) => Response | undefined;
   selection?: 'explicit' | 'preferred' | 'sole' | 'chooser';
   authenticatedObservationProvenance?: 'authenticated' | 'public';
   /** Redeem on the first attempt instead of requiring Home approval first. */
@@ -365,7 +375,7 @@ async function configureProductionJourney(options: Readonly<{
   const activeServerIdBeforeJourney = configuration.activeServerId;
   const session = createCliAccountServiceSessionOwner({ happyHomeDir });
   await session.selectService(accountService);
-  await session.replaceCredential({
+  if (!options.directorySignIn) await session.replaceCredential({
     service: accountService,
     credential: {
       token: 'account-service-token',
@@ -379,6 +389,7 @@ async function configureProductionJourney(options: Readonly<{
   let authenticatedObservationProvenance = options.authenticatedObservationProvenance ?? 'authenticated';
   fetchServerFeaturesSnapshotMock.mockImplementation(async (input: Readonly<{ serverUrl: string; token?: string }>) => {
     if (input.serverUrl === accountService.endpoint) {
+      if (options.directorySignIn) return readyAccountServiceFeatures(accountService);
       return {
         status: 'ready',
         provenance: 'authenticated',
@@ -450,6 +461,8 @@ async function configureProductionJourney(options: Readonly<{
     const url = String(urlInput);
     const path = new URL(url).pathname;
     options.requests?.push(path);
+    const signInResponse = options.directorySignIn?.(path, init);
+    if (signInResponse) return signInResponse;
     const redirected = new URL(url).origin === 'https://other.example.test';
     if (path === options.redirectPath && !redirected) {
       return new Response(null, { status: 307, headers: { Location: `https://other.example.test${path}` } });
@@ -701,6 +714,56 @@ describe('production CLI Account Service approval continuation', () => {
 
     expect((await listServerProfiles()).find(
       (profile) => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
+    )?.name).toBe('Private Home');
+  });
+
+  it('uses recovered Directory history to open the existing Home name during setup', async () => {
+    const oldSecret = new Uint8Array(32).fill(42);
+    const recoverySecret = new Uint8Array(32).fill(43);
+    const predecessorRoot = deriveAccountContentRootV2(oldSecret);
+    const currentRoot = deriveAccountContentRootV2(recoverySecret);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const locator = tweetnacl.sign.keyPair.fromSeed(oldSecret).publicKey;
+    const legacyContentKey = new Uint8Array(32).fill(41);
+    const scope = { homeId: accountService.serverIdentityId, accountId: 'account-1', locator };
+    const capsule = sealAccountRecoveryHistoryV1({ scope, recoverySecret, legacyContentKey, legacySecretboxKey: oldSecret,
+      predecessorContentRoots: [predecessorRoot], randomBytes: tweetnacl.randomBytes });
+    const jwt = (kind: string) => `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId, extras: { kind } })).toString('base64url')}.signature`;
+    const binding = { v: 2 as const, homeId: scope.homeId, accountId: scope.accountId, ed25519Pk: encodeBase64(locator, 'base64url'),
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+      xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(currentRoot), 'base64url'),
+      previousBindingDigest: computeAccountRecoveryHistoryDigestV1(predecessorRoot),
+      historyDigest: computeAccountRecoveryHistoryDigestV1(capsule), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const possessionSignature = encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding),
+      signingSeed, tweetnacl.randomBytes), 'base64url');
+    authenticateCliAccountServiceMock.mockImplementation(async (auth, deps) =>
+      await authenticateCliAccountServiceActual.fn!(auth as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
+        deps as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[1]));
+    const harness = await configureProductionJourney({
+      immediateRedemption: true, directoryEncryptionMode: 'e2ee',
+      directoryLabel: await encryptedDirectoryLabelForAccountKey(legacyContentKey, predecessorRoot),
+      directorySignIn(path, init) {
+        if (path.endsWith('/challenge')) return Response.json({
+          challengeId: 'rotation-directory-challenge', nonce: 'bm9uY2U',
+          audience: { origin: accountService.canonicalServerUrl, serverIdentityId: accountService.serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+        if (path === '/v1/auth/account-directory') return Response.json({ token: jwt('account_directory') });
+        if (path === '/v1/auth') return Response.json({ token: jwt('terminal') });
+        if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+          expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${jwt('terminal')}`);
+          return Response.json({ binding, possessionSignature, historyCapsule: encodeBase64(capsule, 'base64url') });
+        }
+        return undefined;
+      },
+    });
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint, promptInputFn: async () => 'k',
+      promptSecretInputFn: async () => formatRecoveryKey(recoverySecret, locator),
+      timeoutMs: 10_000, continueMachineAndService: harness.continueMachineAndService,
+    })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
+    expect((await listServerProfiles()).find(
+      profile => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
     )?.name).toBe('Private Home');
   });
 

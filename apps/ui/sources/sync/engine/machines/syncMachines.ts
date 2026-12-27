@@ -663,18 +663,13 @@ export async function fetchAndApplyMachines(params: {
         });
         let pendingDecryptedKeys: Array<Uint8Array | null> = [];
         if (encryption && pendingEnvelopes.length > 0) {
-            try {
-                pendingDecryptedKeys = await encryption.decryptEncryptionKeys(pendingEnvelopes, {
-                    serverId: params.sourceServerId,
-                    accountId: viewerAccountId ?? undefined,
-                    dataKeyPurpose: 'machine',
-                    shouldContinue,
-                });
-            } catch (error) {
-                // A cancelled opening is not a refusal: this read publishes no locked rows.
-                if (isDataKeyOpeningCancelled(error)) throw error;
-                pendingDecryptedKeys = pendingEnvelopes.map(() => null);
-            }
+            pendingDecryptedKeys = await encryption.decryptEncryptionKeys(pendingEnvelopes, {
+                serverId: params.sourceServerId,
+                accountId: viewerAccountId ?? undefined,
+                dataKeyPurpose: 'machine',
+                onUnavailable: () => undefined,
+                shouldContinue,
+            });
         }
         for (let index = 0; index < pendingMachineIds.length; index += 1) {
             freshKeyByMachineId.set(pendingMachineIds[index]!, pendingDecryptedKeys[index] ?? null);

@@ -347,7 +347,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
         homeDomainAction: createAccountServerActionDeps({ token: credentials.token, serverId: 'catalog-home',
           serverHttpBaseUrl: serverUrl }).homeDomainAction!,
-        privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+        privateLabelOpen: createCliPrivateLabelActionOpener(credentials),
       }),
     });
     const controller = { machineId: shared.machine.id, installationId };
@@ -822,7 +822,7 @@ describe('two-Account Team provisioner managed entry point', () => {
           listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
             homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials,
               serverId: 'two-account-home', serverHttpBaseUrl: serverUrl }).homeDomainAction!,
-            privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+            privateLabelOpen: createCliPrivateLabelActionOpener(credentials),
           }),
         }).listActionFormConnectedAccountOptions;
       };

@@ -1833,7 +1833,7 @@ export async function startDaemon(
       openTeamDirect: teamCredentialDirectMaterialClient.open,
       executeTeamCredentialBrokerAction,
       listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
-        privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+        privateLabelOpen: createCliPrivateLabelActionOpener(credentials),
         homeDomainAction: (...args) => createAccountServerActionDeps({ token: credentials.token, credentials,
           serverId: configuration.activeServerId, serverHttpBaseUrl: readDaemonHomeServerHttpBaseUrl() }).homeDomainAction!(...args),
       }),

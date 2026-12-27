@@ -109,6 +109,8 @@ export type EncryptionScopeInput = Readonly<{
 export type DataKeyOpeningScopeInput = EncryptionScopeInput & Readonly<{
     /** Undefined explicitly restricts the opener to predecessor envelopes. */
     dataKeyPurpose: ResourceDataKeyPurpose | undefined;
+    /** A list reader can leave this row unavailable until its next refresh. */
+    onUnavailable?: (index: number, error: unknown) => void;
 }>;
 
 export type SessionEncryptionScopeInput = EncryptionScopeInput & Readonly<{
@@ -1209,19 +1211,27 @@ export class Encryption {
         const currentDataKeyOnly = this.readRecoveryHistory !== undefined && scopeInput.currentDataKeyOnly === true;
         const custodyScope = currentDataKeyOnly ? '\u0000current' : '';
         const scopeKey = `${getScopeKey(scope)}\u0000${scope.generation}\u0000${scopeInput.dataKeyPurpose ?? ''}${custodyScope}`;
+        const readHomeTransportFailure = scopeInput.onUnavailable && (await import('@/sync/http/client')).readHomeTransportFailure;
         return await this.dataKeyOpenings.open(encryptedValues, {
             scopeKey, isScopeCurrent, signal: scopeInput.signal,
             shouldContinue: scopeInput.shouldContinue, workClass: scopeInput.workClass,
-            open: (values, signal) => this.openDataKeyEnvelopes(values, {
+            onUnavailable: scopeInput.onUnavailable && ((error, index) => {
+                if (!(error instanceof AccountEncryptionMaterialUnavailableError || error instanceof PairingContentRelinkRequiredError)
+                    && !readHomeTransportFailure?.(error)) return false;
+                scopeInput.onUnavailable?.(index, error);
+                return true;
+            }),
+            open: (values, signal, publish) => this.openDataKeyEnvelopes(values, {
                 ...scope, signal, shouldContinue: isScopeCurrent, workClass: scopeInput.workClass,
                 dataKeyPurpose: scopeInput.dataKeyPurpose, currentDataKeyOnly, recoveryHistory: scopeInput.recoveryHistory,
-            }),
+            }, publish),
         });
     }
 
     private async openDataKeyEnvelopes(
         encryptedValues: readonly string[],
         scopeInput: DataKeyOpeningScopeInput,
+        publish: (index: number, key: Uint8Array) => void,
     ): Promise<Array<Uint8Array | null>> {
         const purpose = scopeInput.dataKeyPurpose;
         const entries = encryptedValues.flatMap((encoded, index) => {
@@ -1235,15 +1245,24 @@ export class Encryption {
         const cancellation = mergeAbortSignals([scopeInput.signal, this.accountMaterialLifetime.signal]);
         try {
             const batchScope = { ...scopeInput, signal: cancellation.signal };
+            const publishCurrent = (batch: typeof entries) => {
+                if (cancellation.signal.aborted) throw new DataKeyOpeningCancelledError();
+                for (const { index } of batch) {
+                    const key = opened[index];
+                    if (key) publish(index, key);
+                }
+            };
             // A rotated runtime holds its legacy key only in scoped recovery history.
             const classic = entries.filter(({ tag }) => tag === ENCRYPTED_DATA_KEY_SELF_TAG
                 || (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG && !this.loadRotatedContentRoot));
             const other = entries.filter(({ tag }) => tag === ENCRYPTED_DATA_KEY_OTHER_TAG);
             if (classic.length > 0) {
                 scatter(classic, await this.runDataKeyEnvelopeBatch(classic.map(({ encoded }) => encoded), batchScope, { kind: 'classic' }));
+                publishCurrent(classic);
             }
             if (other.length > 0 && purpose) {
                 scatter(other, await this.runDataKeyEnvelopeBatch(other.map(({ encoded }) => encoded), batchScope, { kind: 'other', purpose }));
+                publishCurrent(other);
             }
 
             if (scopeInput.currentDataKeyOnly || !this.readRecoveryHistory) return opened;

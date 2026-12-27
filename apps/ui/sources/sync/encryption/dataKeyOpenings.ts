@@ -49,14 +49,16 @@ export class DataKeyOpenings {
         }
     }
 
-    /** Each key, or null for a completed refusal; rejects with `DataKeyOpeningCancelledError` when stopped. */
+    /** Null represents a refusal or a failure the requesting reader handles as unavailable. */
     async open(values: readonly string[], options: Readonly<{
         scopeKey: string;
         isScopeCurrent: () => boolean;
         shouldContinue?: () => boolean;
         signal?: AbortSignal;
         workClass?: CryptoWorkerWorkClass;
-        open: (values: readonly string[], signal: AbortSignal) => Promise<Array<Uint8Array | null>>;
+        onUnavailable?: (error: unknown, index: number) => boolean;
+        open: (values: readonly string[], signal: AbortSignal, publish: (index: number, key: Uint8Array) => void)
+            => Promise<Array<Uint8Array | null>>;
     }>): Promise<Array<Uint8Array | null>> {
         const isCurrent = () => options.isScopeCurrent()
             && options.signal?.aborted !== true && options.shouldContinue?.() !== false;
@@ -68,7 +70,7 @@ export class DataKeyOpenings {
         }
         const owner = scope;
         const workClass = options.workClass ?? 'bulk';
-        const reads = values.map(value => {
+        const reads = values.map((value, index) => {
             let envelope = owner.entries.get(value);
             if (!envelope) {
                 envelope = { openings: new Map() };
@@ -94,15 +96,19 @@ export class DataKeyOpenings {
                     void Promise.resolve().then(async () => {
                         const entries = owner.pending.get(workClass)!;
                         owner.pending.delete(workClass);
+                        const publish = (index: number, key: Uint8Array) => {
+                            if (!options.isScopeCurrent()) return;
+                            const item = entries[index]!;
+                            item.envelope.key ??= this.copyKey(key);
+                            item.resolve(item.envelope.key);
+                        };
                         try {
                             const keys = options.isScopeCurrent()
-                                ? await options.open(entries.map(item => item.value), owner.abort.signal) : [];
+                                ? await options.open(entries.map(item => item.value), owner.abort.signal, publish) : [];
                             entries.forEach((item, index) => {
                                 const key = keys[index];
-                                if (key && options.isScopeCurrent()) {
-                                    item.envelope.key ??= this.copyKey(key);
-                                    item.resolve(item.envelope.key);
-                                } else item.resolve(null);
+                                if (key) publish(index, key);
+                                item.resolve(null);
                             });
                         } catch (error) {
                             for (const item of entries) item.reject(error);
@@ -136,7 +142,9 @@ export class DataKeyOpenings {
                 }, error => {
                     if (finished) return;
                     leave();
-                    reject(isCurrent() ? error : new DataKeyOpeningCancelledError());
+                    if (!isCurrent()) reject(new DataKeyOpeningCancelledError());
+                    else if (options.onUnavailable?.(error, index)) accept(null);
+                    else reject(error);
                 });
             });
         });

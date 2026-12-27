@@ -1277,7 +1277,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       store: createActiveAccountSettingsConnectedAccountPurposeBindingStore({ credentials }),
       openTeamDirect: directMaterial.open,
       listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
-        privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+        privateLabelOpen: createCliPrivateLabelActionOpener(credentials),
         homeDomainAction: (...args) => createAccountServerActionDeps({ token: credentials.token, credentials,
           serverId: 'srv_n2', serverHttpBaseUrl: params.serverHttpBaseUrl }).homeDomainAction!(...args),
       }),

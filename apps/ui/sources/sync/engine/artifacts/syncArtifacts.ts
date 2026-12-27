@@ -204,6 +204,7 @@ async function resolveArtifactDataKeys(params: {
     artifactDataKeys: ArtifactDataKeyCache;
     provenanceKeys?: Map<string, Uint8Array | null>;
     workClass?: CryptoWorkerWorkClass;
+    onUnavailable?: (error: unknown) => void;
 }): Promise<Map<string, Uint8Array | null>> {
     const { artifacts, encryption, artifactDataKeys, provenanceKeys } = params;
     const resolved = new Map<string, Uint8Array | null>();
@@ -211,6 +212,7 @@ async function resolveArtifactDataKeys(params: {
     type KeyOpening = { envelope: string; purposes: readonly (ContentPurpose | 'artifact-provenance')[]; publish: (key: Uint8Array | null, purpose: ContentPurpose) => void };
     let pending: KeyOpening[] = [];
     const publishProvenance: Array<() => void> = [];
+    let historyUnavailable = false;
 
     for (const artifact of artifacts) {
         const { id, dataEncryptionKey: envelope, provenanceDataEncryptionKey: provenanceEnvelope } = artifact;
@@ -253,11 +255,11 @@ async function resolveArtifactDataKeys(params: {
         for (const purpose of ['artifact', 'account-notice', 'review', 'plugin-archive', 'artifact-provenance'] as const) {
             const batch = openings.filter(entry => entry.purposes[attempt] === purpose);
             if (batch.length === 0) continue;
-            // Runtime/worker failures must reach InvalidateSync. Only a completed
-            // cryptographic refusal establishes a locked row.
             const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
                 dataKeyPurpose: purpose,
                 workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
+                currentDataKeyOnly: historyUnavailable,
+                onUnavailable: params.onUnavailable && ((_index, error) => { historyUnavailable = true; params.onUnavailable?.(error); }),
             }) : [];
             batch.forEach((entry, index) => {
                 const key = keys[index] ?? null;
@@ -540,6 +542,8 @@ export async function decryptArtifactListItems(params: {
     workClass?: CryptoWorkerWorkClass;
     /** Background indexes do not consume private attribution. Exact readers keep it by default. */
     includeProvenance?: boolean;
+    /** Earlier keys could not be read: the caller shows those rows locked and reads them again. Without it the read fails. */
+    onUnavailable?: (error: unknown) => void;
     /** Captured by the scoped producer before its read; never a second inventory. */
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
 } & KeylessArtifactReader): Promise<DecryptedArtifact[]> {
@@ -924,6 +928,12 @@ export async function fetchAndApplyArtifactsList(params: {
         let coverageLoss: 'cursor_rewound' | 'cursor_gone' | undefined;
         let persistedHeaders: ArtifactInventoryWarmCache['artifacts'] | null = null;
         let skippedRows = false;
+        let historyError: unknown;
+        // Rows that may open later stay out of the checkpoint, and a passing failure runs the owner's retry.
+        const onUnavailable = (error: unknown) => {
+            skippedRows = true;
+            if (!(error instanceof PairingContentRelinkRequiredError)) historyError = error;
+        };
         try { retained = scope && binding ? loadArtifactInventoryWarmCache(scope.serverId, scope.accountId, binding) : null; }
         catch { /* Unreadable device storage means an unknown cursor and a cold listing. */ }
         if (retained) {
@@ -989,7 +999,7 @@ export async function fetchAndApplyArtifactsList(params: {
                 }
                 const opened = await decryptArtifactListItems({ artifacts: reads.flatMap(item => item.ok ? [item.artifact] : []),
                     encryption, artifactDataKeys, credentials, request: params.request, readTransport: params.readTransport, signal: params.signal, previousArtifacts: params.inventoryReadStartedWith,
-                    includeProvenance: params.includeProvenance === true });
+                    includeProvenance: params.includeProvenance === true, onUnavailable });
                 if (!shouldContinue()) return;
                 const byId = new Map(rows.map(row => [row.id, row]));
                 const changedHeaders = new Map<string, ArtifactInventoryWarmCache['artifacts'][number]>();
@@ -1051,7 +1061,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     const opened = await decryptArtifactListItems({ artifacts: page.items, encryption, artifactDataKeys,
                         credentials, request: params.request, readTransport: params.readTransport, signal: params.signal,
                         previousArtifacts: params.inventoryReadStartedWith,
-                        includeProvenance: params.includeProvenance === true });
+                        includeProvenance: params.includeProvenance === true, onUnavailable });
                     if (!shouldContinue()) return { items: [] };
                     // Preserve the same locked structural observations as the full read.
                     // The selector still owns which readable rows match and whether legacy discovery is required.
@@ -1105,6 +1115,7 @@ export async function fetchAndApplyArtifactsList(params: {
                 if (complete.kindCoverage && unreadable.length > 0) {
                     applyArtifacts([...decryptedArtifacts, ...unreadable], 'unreadable');
                     backfillPublishedKinds();
+                    if (historyError) throw historyError;
                     if (params.browserListed) throw new HappyError('Artifact header membership is unavailable', false,
                         { code: 'artifact_content_unavailable' });
                     return;
@@ -1141,7 +1152,7 @@ export async function fetchAndApplyArtifactsList(params: {
                 }
                 const opened = await decryptArtifactListItems({ artifacts: reads.flatMap(item => item.ok ? [item.artifact] : []),
                     encryption, artifactDataKeys, credentials, request: params.request, readTransport: params.readTransport, signal: params.signal, previousArtifacts: params.getCurrentArtifacts?.() ?? params.inventoryReadStartedWith,
-                    includeProvenance: params.includeProvenance === true });
+                    includeProvenance: params.includeProvenance === true, onUnavailable });
                 if (!shouldContinue()) return;
                 decryptedArtifacts.push(...opened.filter((row): row is DecryptedArtifact => row !== null));
             }
@@ -1161,6 +1172,7 @@ export async function fetchAndApplyArtifactsList(params: {
         finishInventory();
         backfillPublishedKinds();
         log.log(`📦 fetchArtifactsList: Applied ${decryptedArtifacts.length} artifact headers`);
+        if (historyError) throw historyError;
 
         // Inbox and transcript consumers demand actionable bodies through the existing Sync
         // hydration owner. Inventory membership never starts a second body acquisition.

@@ -1496,7 +1496,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
 
 
 
-  const openPrivateLabel = createCliPrivateLabelActionOpener(params.credentials?.token === params.token ? params.credentials.encryption : null);
+  const openPrivateLabel = createCliPrivateLabelActionOpener(params.credentials?.token === params.token ? params.credentials : null);
   const externalSessionTransportParams = params.credentials ? {
     credentials: params.credentials,
     dispatchOriginalAccountMachineAction,
