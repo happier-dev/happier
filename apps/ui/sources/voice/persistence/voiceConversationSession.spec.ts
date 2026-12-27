@@ -2815,9 +2815,16 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
   });
 
   // Voice Team models are owner-approved; preserve their exact source through ordinary Session admission.
-  it.each(['native', 'provider', 'team', 'team-native'])('inherits the coding root Agent, model and connected account instead of Account defaults (%s)', async source => {
+  it.each(['native', 'provider', 'team', 'team-native', 'connected'])('inherits the coding root Agent, model and connected account instead of Account defaults (%s)', async source => {
     state.settings.voice.providers.local_conversation.config.agent.chatModelSource = 'session';
     const providerConnectionId = source === 'provider' ? 'pc_root_gateway' : null;
+    const connectedAccountSelection = source === 'connected' ? {
+      source: 'connected_account',
+      agentTargetKey: 'agent:happier.agent.claude/claude',
+      modelId: 'claude-haiku-4-5',
+      endpointTemplateId: 'messages',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' },
+    } : null;
     const teamCredentialModel = source.startsWith('team') ? TeamCredentialProviderModelSelectionV1Schema.parse({
       kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'team-resource',
       expectedResourceRevision: 7, deliveryMode: source === 'team-native' ? 'vendor-native' : 'brokered',
@@ -2838,10 +2845,11 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
         selection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'last-accepted-model' } },
       sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 30, currentModelId: 'claude-haiku-4-5',
         availableModels: [{ id: 'claude-haiku-4-5', name: 'Haiku' }],
-        activeSelectionV1: { v: teamCredentialModel ? 2 : 1, source: 'runtime_apply',
+        activeSelectionV1: { v: teamCredentialModel || connectedAccountSelection ? 2 : 1, source: 'runtime_apply',
           selection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId, modelId: 'claude-haiku-4-5' },
           runner: { pid: 123, processStartTimeMs: 1000 },
           ...(teamCredentialModel ? { teamCredentialModel } : {}),
+          ...(connectedAccountSelection ? { connectedAccountSelection } : {}),
         },
       },
     } };
@@ -2887,7 +2895,8 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
         expectedResourceRevision: 7, deliveryMode: teamCredentialModel.deliveryMode,
         ...(teamCredentialModel.nativeDelivery ? { nativeDelivery: teamCredentialModel.nativeDelivery } : {}),
         providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-haiku-4-5' },
-      }] } : { modelSelection: expect.objectContaining({ ref: {
+      }] } : connectedAccountSelection ? { modelSelection: expect.objectContaining({ v: 2, ref: connectedAccountSelection }) }
+      : { modelSelection: expect.objectContaining({ ref: {
         agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-haiku-4-5', providerConnectionId,
       } }) }),
       connectedServices,

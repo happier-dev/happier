@@ -30,7 +30,7 @@ export async function resolveVoiceSessionModelSelection(params: Readonly<{
         metadata: readVoiceSessionOwnerMetadataFromState(storage.getState(), params.sessionAddress),
         currentRunnerProcessIdentity: snapshot.runnerProcessIdentity,
     });
-    if (activeRouteSelection && 'source' in activeRouteSelection && activeRouteSelection.source === 'team_resource') {
+    if (activeRouteSelection && 'source' in activeRouteSelection) {
         return SessionModelSelectionV2Schema.parse({
             v: 2, ref: activeRouteSelection, updatedAt: snapshot.state.observedAtMs,
         });

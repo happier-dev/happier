@@ -921,7 +921,7 @@ describe('initializeVoiceAgentHandle', () => {
         expect(admittedStart().chatModelId).toBeUndefined();
     });
 
-    it.each(['current', 'missing', 'stale', 'cancelled', 'team', 'team_stale', 'custom_team'])('starts on a hidden carrier with the bound root Agent, model and Launch Profile only when applied model is known (%s)', async applied => {
+    it.each(['current', 'missing', 'stale', 'cancelled', 'team', 'team_stale', 'custom_team', 'connected', 'connected_stale'])('starts on a hidden carrier with the bound root Agent, model and Launch Profile only when applied model is known (%s)', async applied => {
         const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
         const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
         const carrierId = 'hidden-selection-carrier';
@@ -930,7 +930,14 @@ describe('initializeVoiceAgentHandle', () => {
         const previousRoot = current.sessions.s1;
         if (!previousRoot.metadata) throw new Error('The coding root requires owner metadata');
         const localSettings = readLocalConversationSettingsFromAccountSettings(previousSettings);
-        if (applied === 'stale' || applied === 'team_stale') rootRunnerPid = 124;
+        if (applied === 'stale' || applied.endsWith('_stale')) rootRunnerPid = 124;
+        const connectedAccountSelection = applied.startsWith('connected') ? {
+            source: 'connected_account',
+            agentTargetKey: buildAgentUniverseBackendTargetKey('claude'),
+            modelId: 'claude-haiku-4-5',
+            endpointTemplateId: 'messages',
+            purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' },
+        } : null;
         const targetAddress = { serverId: sessionServerId, sessionId: 's1' };
         const rootMetadata = { ...previousRoot.metadata, flavor: 'claude', profileId: 'root-launch-profile',
             modelOverrideV1: { v: 1 as const, modelId: 'pending-unapplied-model', updatedAt: 20 },
@@ -948,9 +955,10 @@ describe('initializeVoiceAgentHandle', () => {
             sessionModelsV1: { v: 1 as const, agentId: 'claude', updatedAt: 30, currentModelId: 'claude-haiku-4-5',
                 availableModels: [{ id: 'claude-haiku-4-5', name: 'Haiku' }],
                 ...(applied !== 'missing' ? { activeSelectionV1: SessionActiveModelSelectionSchema.parse({
-                    v: applied.startsWith('team') ? 2 : 1, source: 'runtime_apply',
+                    v: applied.startsWith('team') || connectedAccountSelection ? 2 : 1, source: 'runtime_apply',
                     selection: { agentTargetKey: buildAgentUniverseBackendTargetKey('claude'), providerConnectionId: null, modelId: 'claude-haiku-4-5' },
                     runner: { pid: 123, processStartTimeMs: 1000 },
+                    ...(connectedAccountSelection ? { connectedAccountSelection } : {}),
                     ...(applied.startsWith('team') ? { teamCredentialModel: {
                         kind: 'team_credential_provider_model', resourceId: 'team-resource', teamId: 'team-1',
                         expectedResourceRevision: 0, deliveryMode: 'brokered',
@@ -1007,7 +1015,7 @@ describe('initializeVoiceAgentHandle', () => {
                 expect(start).not.toHaveBeenCalled();
                 return;
             }
-            if (applied !== 'current' && applied !== 'team' && applied !== 'custom_team') {
+            if (applied !== 'current' && applied !== 'team' && applied !== 'custom_team' && applied !== 'connected') {
                 await expect(initializing).rejects.toMatchObject({ code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
                 expect(start).not.toHaveBeenCalled();
                 return;
@@ -1025,7 +1033,7 @@ describe('initializeVoiceAgentHandle', () => {
                 return;
             }
             expect(admittedStart()).toMatchObject({ launchProfileId: 'root-launch-profile',
-                modelSelection: { agentTargetKey: buildAgentUniverseBackendTargetKey('claude'),
+                modelSelection: connectedAccountSelection ?? { agentTargetKey: buildAgentUniverseBackendTargetKey('claude'),
                     providerConnectionId: null, modelId: 'claude-haiku-4-5' },
                 connectedServices: {
                     v: 2,
@@ -1036,7 +1044,7 @@ describe('initializeVoiceAgentHandle', () => {
                     },
                 } });
             expect(ExecutionRunVoiceAgentIntentInputV1Schema.parse(admittedStart().intentInput).commitModelSelection)
-                .toMatchObject({ modelId: 'claude-haiku-4-5' });
+                .toMatchObject(connectedAccountSelection ?? { modelId: 'claude-haiku-4-5' });
         } finally {
             stallRootRunnerStatus = false;
             voiceSessionBindingStore.getState().unbind(carrierId);

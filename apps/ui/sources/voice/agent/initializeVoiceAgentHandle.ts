@@ -14,9 +14,6 @@ import {
     type BackendTargetRefV1} from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import {
     type ExecutionRunPublicState} from '@happier-dev/protocol/execution/runs/responseSchemas';
-import {
-    type ProviderBoundModelRef,
-} from '@happier-dev/protocol/providers/selection/v1';
 import { resolveDaemonVoiceAgentModelIds } from '@/voice/agent/resolveDaemonVoiceAgentModels';
 import { ensureVoiceAgentInstallablesBackground } from '@/voice/agent/ensureVoiceAgentInstallablesBackground';
 import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
@@ -72,7 +69,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { resolveVoiceSessionModelSelection } from '@/voice/agent/resolveVoiceSessionModelSelection';
-import { projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/v2';
+import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveVoiceConfiguredAgentTarget, resolveVoiceExecutionAgentCatalogEntry } from '@/voice/agent/resolveVoiceConfiguredAgentTarget';
@@ -491,8 +488,8 @@ async function initializeVoiceAgentHandleWithAccount(
     }
     let chatModelId: string | undefined;
     let commitModelId: string | undefined;
-    let chatModelSelection: ProviderBoundModelRef | undefined;
-    let commitModelSelection: ProviderBoundModelRef | undefined;
+    let chatModelSelection: VoiceAgentStartParams['chatModelSelection'];
+    let commitModelSelection: VoiceAgentStartParams['commitModelSelection'];
     let chatTeamCredentialModel: VoiceAgentStartParams['chatTeamCredentialModel'];
     let commitTeamCredentialModel: VoiceAgentStartParams['commitTeamCredentialModel'];
     let connectedServices: VoiceAgentStartParams['connectedServices'];
@@ -568,8 +565,9 @@ async function initializeVoiceAgentHandleWithAccount(
         commitModelSelection = undefined;
         chatTeamCredentialModel = undefined;
         commitTeamCredentialModel = undefined;
-        let chatChoice = agentCfg.chatModelSource === 'custom' ? agentCfg.chatModelSelection : null;
-        let commitChoice = agentCfg.commitModelSource === 'custom' ? agentCfg.commitModelSelection : null;
+        type ModelChoice = NonNullable<VoiceAgentStartParams['chatModelSelection'] | VoiceAgentStartParams['chatTeamCredentialModel']>;
+        let chatChoice: ModelChoice | null = agentCfg.chatModelSource === 'custom' ? agentCfg.chatModelSelection : null;
+        let commitChoice: ModelChoice | null = agentCfg.commitModelSource === 'custom' ? agentCfg.commitModelSelection : null;
         if (nextBackend !== 'daemon') {
             resolvedAgentId = String(agentId ?? '').trim() || null;
             connectedServices = undefined;
@@ -624,17 +622,8 @@ async function initializeVoiceAgentHandleWithAccount(
                 agentId: resolvedAgentId,
                 agentTargetKey: buildBackendTargetKeyV2(operationalTarget),
             });
-            let selection: NonNullable<typeof chatChoice> | undefined;
-            if (sessionSelection?.v === 2) {
-                if (sessionSelection.ref.source === 'team_resource') {
-                    const { source: _source, ...ref } = sessionSelection.ref;
-                    selection = { kind: 'team_credential_provider_model', ...ref };
-                } else {
-                    selection = projectSessionModelSelectionV2ToV1(sessionSelection)?.ref;
-                }
-            } else {
-                selection = sessionSelection?.ref;
-            }
+            const projected = sessionSelection ? projectSessionModelRefToExecutionModelSelection(sessionSelection.ref) : null;
+            const selection = projected?.modelSelection ?? projected?.teamCredentialModel;
             assertAccountCurrent();
             if (!selection) return throwVoiceAgentSelectionUnavailable();
             if (agentCfg.chatModelSource === 'session') {

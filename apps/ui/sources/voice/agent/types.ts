@@ -7,8 +7,7 @@ import type {
   ExecutionRunVoiceAgentIntentInputV1} from '@happier-dev/protocol/execution/runs/startRequest';
 import type {
   AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
-import type {
-  ProviderBoundModelRef} from '@happier-dev/protocol/providers/selection/v1';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type {
   ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type {
@@ -67,8 +66,8 @@ export type VoiceAgentStartParams = Readonly<{
   /** Omitted attached choices are resolved from the applied Session by the host. */
   chatModelId?: string;
   commitModelId?: string;
-  chatModelSelection?: ProviderBoundModelRef;
-  commitModelSelection?: ProviderBoundModelRef;
+  chatModelSelection?: PersonalSessionModelRef;
+  commitModelSelection?: PersonalSessionModelRef;
   chatTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   commitTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
