@@ -123,9 +123,11 @@ export function selectDeploymentTemplateVariableBindingsV1(
   retained: readonly EnvironmentVariableBindingInputV1[] = [],
 ) {
   const generated = new Map(buildCatalogAppTemplateBindings(template).bindings.map(binding => [binding.name, binding]));
-  return template.variables.map(variable => {
-    let binding = bindings.find(binding => binding.name === variable.key)
-      ?? retained.find(binding => binding.purpose === 'variable' && binding.name === variable.key);
+  return template.variables.flatMap(variable => {
+    const select = (phase: 'build' | 'runtime') => bindings.find(binding => binding.phase === phase && binding.name === variable.key)
+      ?? retained.find(binding => binding.purpose === 'variable' && binding.phase === phase && binding.name === variable.key);
+    const build = select('build');
+    let binding = select('runtime');
     if (variable.valueFrom) {
       const domain = template.domains.find(domain => domain.key === variable.valueFrom?.domainKey);
       const hostname = domainBindings.find(binding => binding.templateDomainId === domain?.key)?.hostname;
@@ -138,8 +140,8 @@ export function selectDeploymentTemplateVariableBindingsV1(
       binding = { purpose: 'variable', phase: 'runtime', name: variable.key, source: { kind: 'value', value: variable.default } };
     }
     binding ??= generated.get(variable.key);
-    return { variable, binding, missing: variable.required && (!binding
-      || binding.source.kind === 'value' && binding.source.value.trim() === '') };
+    return [...(build ? [build] : []), ...(binding || !build ? [binding] : [])].map(binding => ({ variable, binding,
+      missing: variable.required && (!binding || binding.source.kind === 'value' && binding.source.value.trim() === '') }));
   });
 }
 

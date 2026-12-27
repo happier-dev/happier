@@ -365,6 +365,13 @@ describe('stored template preparation', () => {
         const selected = prepareDeploymentTemplateInstantiationV1({ template: generated, templateRef, source, bindings: [binding] });
         expect(selected.generatedSecrets).toEqual([]);
         expect(selected.bindings).toEqual([binding]);
+        // A build value of the same name is another selection: the running service still gets its password.
+        const build = createDeploymentSecretVariableBindingV1({ name: 'DB_PASSWORD', phase: 'build', resourceId: 'build-password', resourceRevision: 1 });
+        const both = prepareDeploymentTemplateInstantiationV1({ template: generated, templateRef, source, bindings: [build] });
+        expect(both.generatedSecrets).toEqual(prepared.generatedSecrets);
+        expect(both.bindings).toEqual([build]);
+        expect(prepareDeploymentTemplateInstantiationV1({ template: generated, templateRef, source, bindings: [build, binding] }))
+            .toMatchObject({ generatedSecrets: [], bindings: [build, binding] });
     });
 
     it.each(['db.example.test', 'qa-domain.localhost', 'xn--bcher-kva.example'])('derives domain host and URL values from admitted DNS hostname %s', hostname => {

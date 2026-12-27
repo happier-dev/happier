@@ -1,3 +1,4 @@
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -340,13 +341,17 @@ it.each(['template', 'environment', 'admittedTemplate'] as const)('retains gener
             environment: { kind: 'create', name: 'App', requestKey: 'generated-app', protection: 'nonProduction', purpose: 'standard',
                 deployerMode: 'managers', controllerMachineId: 'target' }, target: { kind: 'new', installationId: identity.installationId },
             destination: { kind: 'stored' }, generatedSecretAudience: { teamGrants: ['team-reviewed'] },
-            bindings: secretKeys.map(name => ({ purpose: 'variable', name, phase: 'runtime', source: { kind: 'generated', key: name } })) });
+            bindings: [
+                { purpose: 'variable', name: 'APP_PASSWORD', phase: 'build', source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('build-only'), resourceRevision: 1 } },
+                ...secretKeys.slice(1).map(name => ({ purpose: 'variable', name, phase: 'runtime', source: { kind: 'generated', key: name } })),
+            ] });
         expect(await fixture.inHome(() => templates.instantiate({ ...input, templateRef: { ...input.templateRef,
             ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } } }, { runtimeAccountId: 'account-cli-fixture' })))
             .toMatchObject({ ok: false, errorCode: 'template_changed', effectAttempted: false });
         expect(fixture.writes).toEqual([]);
         expect(await fixture.inHome(() => templates.instantiate({ ...input, mode: 'preview' }, { runtimeAccountId: 'account-cli-fixture' })))
-            .toMatchObject({ kind: 'preview', review: { publicFiles, document: expect.stringContaining('services') } });
+            .toMatchObject({ kind: 'preview', review: { publicFiles, document: expect.stringContaining('services'),
+                generatedSecrets: expect.arrayContaining([expect.objectContaining({ name: 'APP_PASSWORD', phase: 'runtime' })]) } });
         if (entry === 'template') {
             const invalid = { ...input, mode: 'preview' as const,
                 bindings: [{ purpose: 'variable' as const, name: 'APP_PASSWORD', phase: 'runtime' as const,
