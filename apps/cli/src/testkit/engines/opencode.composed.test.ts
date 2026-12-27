@@ -113,7 +113,8 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       expect(httpDeadline).toHaveBeenCalled();
       httpDeadline.mockRestore();
       expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
-      expect(conversation.working).toBe(false);
+      // A Run settles its turn a moment before it is free again.
+      await vi.waitFor(() => expect(conversation.working).toBe(false));
       expect(vendor.running).toBe(0);
       await conversation.send('Second message');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
