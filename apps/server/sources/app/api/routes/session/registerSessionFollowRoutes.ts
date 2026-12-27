@@ -91,7 +91,8 @@ export function registerSessionFollowRoutes(app: Fastify) {
         const body = SetOtherAccountFollowRequestV1Schema.safeParse(request.body);
         if (!source || !body.success) return reply.code(400).send({ error: 'invalid_parameters' });
         const authentication = readSessionAccessAuthenticationFromRequest(request);
-        const executionRunFrontier = source.kind === 'execution_run'
+        // Only a new choice needs the Run's current state; clearing a receipt works while its computer is away.
+        const executionRunFrontier = source.kind === 'execution_run' && (body.data.policy !== undefined || body.data.once !== undefined)
             ? await readCurrentExecutionRunFollowSource({ app, accountId: request.userId,
                 ...source, authentication,
                 outputRefs: body.data.once?.flatMap(once => once.kind === 'output_ready' ? [once.outputRef] : []) }) : null;

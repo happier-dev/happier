@@ -338,7 +338,7 @@ describe('useInboxSummary workflow source', () => {
         await act(async () => inbox!.markItemOpened(item));
         await waitForHomeGovernance(() => expect(latest?.count).toBe(0));
         expect(inbox!.items.filter(item => item.source.id === run.id)).toEqual([]);
-        expect(runFollowWrites).toEqual([{ once: [remaining], clearOnceDeliveries: true }]);
+        expect(runFollowWrites).toEqual([{ clearOnceDeliveries: true }]);
         expect(runFollows[0]).toMatchObject({ persistent: false, policy: { preset: 'quiet' }, once: [remaining], onceDeliveries: [] });
     });
 

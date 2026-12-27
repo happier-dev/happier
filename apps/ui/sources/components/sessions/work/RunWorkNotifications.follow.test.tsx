@@ -68,10 +68,12 @@ async function setup(source: Extract<OtherFollowSourceRefV1, { kind: 'execution_
             writes.push(body);
             await writeGate;
             if (failWrite) return Response.json({ error: 'source_unavailable' }, { status: 503 });
-            if (!body || typeof body !== 'object' || !('once' in body) || !Array.isArray(body.once)) throw new Error('Expected one-shot-only mutation');
-            once = OtherAccountFollowV1Schema.parse({ source, following: true, persistent: true,
-                policy: { preset: 'quiet' }, once: body.once }).once ?? [];
-            if ('clearOnceDeliveries' in body && body.clearOnceDeliveries === true) onceDeliveries = [];
+            const cleared = !!body && typeof body === 'object' && 'clearOnceDeliveries' in body && body.clearOnceDeliveries === true;
+            const chosen = !!body && typeof body === 'object' && 'once' in body && Array.isArray(body.once) ? body.once : undefined;
+            if (!chosen && !cleared) throw new Error('Expected one-shot-only mutation');
+            if (chosen) once = OtherAccountFollowV1Schema.parse({ source, following: true, persistent: true,
+                policy: { preset: 'quiet' }, once: chosen }).once ?? [];
+            if (cleared) onceDeliveries = [];
             return Response.json({ changed: true, follow: follow() });
         }
         return Response.json({ follow: follow() });
@@ -365,7 +367,7 @@ describe('Run Notify me through personal Follow', () => {
         network.setRpcAckResponder(async request => ({ ok: true,
             result: request.method === RPC_METHODS.CAPABILITIES_DESCRIBE ? executionRunCapabilities : currentHeader }));
         await act(async () => readDetail()?.markOpened(source));
-        expect(owner.writes).toEqual([{ once: [remaining], clearOnceDeliveries: true }]);
+        expect(owner.writes).toEqual([{ clearOnceDeliveries: true }]);
         expect(owner.follow()).toMatchObject({ policy: { preset: 'quiet' }, persistent: false, once: [remaining], onceDeliveries: [] });
         await vi.waitFor(() => expect(count).toBe(0));
         owner.setOnce([]);

@@ -849,12 +849,51 @@ describe('Session Follow source routes', () => {
             expect(await read()).toMatchObject({ follow: { onceDeliveries: [{
                 original: { source, output: { outputRef, revision: 5, state: 'complete' } },
             }] } });
-            // Clearing the accepted receipt must not remove the other selected output or the persistent Follow.
-            const cleared = await app.inject({ method: 'PUT', url: path, payload: { once: [other], clearOnceDeliveries: true } });
+            // Clearing the accepted receipt must not remove the other selected output or the persistent Follow,
+            // and it needs nothing from the computer.
+            const outputReads = requestedOutputs.length;
+            const cleared = await app.inject({ method: 'PUT', url: path, payload: { clearOnceDeliveries: true } });
             expect(cleared.statusCode, cleared.body).toBe(200);
+            expect(requestedOutputs).toHaveLength(outputReads);
             const remaining = await read();
             expect(remaining).toMatchObject({ follow: { source, policy, once: [other] } });
             expect('follow' in remaining && remaining.follow && 'onceDeliveries' in remaining.follow).toBe(false);
+        } finally { await app.close(); }
+    });
+
+    it('says the Sessions following a Discussion are partial until the last page', async () => {
+        const owner = await createAccount();
+        const discussion = await db.discussion.create({ data: {
+            ownerAccountId: owner.id, encryptionMode: 'plain',
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            creationLocalId: randomUUID(), creationEqualityEvidenceV1: {},
+            titleContent: { t: 'plain', v: 'Discussion' }, lastMessageAt: new Date(), messageSeq: 3,
+        } });
+        const source = { kind: 'discussion' as const, discussionId: discussion.id };
+        const app = await buildApp(owner.id);
+        try {
+            const followers: string[] = [];
+            for (const index of [1, 2]) {
+                const destination = await createSession(owner.id);
+                followers.push(destination.id);
+                await db.discussionParticipant.create({ data: { discussionId: discussion.id,
+                    participantSlotId: `participant-${index}`, sessionId: destination.id } });
+                const set = resolveSessionFollowActionRequest('follow.set', { source, policy: { preset: 'everything' },
+                    receiver: { kind: 'session', sessionId: destination.id } });
+                expect((await app.inject({ method: 'PUT', url: set.path, payload: { policy: { preset: 'everything' } } })).statusCode).toBe(200);
+            }
+            const list = async (cursor?: string) => {
+                const input = { direction: 'followers' as const, source, limit: 1, ...(cursor ? { cursor } : {}) };
+                const response = await app.inject({ method: 'GET', url: resolveSessionFollowActionRequest('follow.list', input).path });
+                expect(response.statusCode, response.body).toBe(200);
+                return parseSessionFollowActionResponse('follow.list', input, response.json());
+            };
+            const first = await list();
+            expect(first).toMatchObject({ coverage: 'partial', continuation: expect.any(String) });
+            const last = await list(first.continuation);
+            expect(last.coverage).toBe('complete');
+            expect(last.continuation).toBeUndefined();
+            expect([...first.sources, ...last.sources].map(row => row.destinationSessionId).sort()).toEqual(followers.sort());
         } finally { await app.close(); }
     });
 

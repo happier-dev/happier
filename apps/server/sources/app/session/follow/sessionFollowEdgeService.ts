@@ -1003,7 +1003,8 @@ export async function listOtherSessionFollowers(input: Readonly<{
                     sourceKeyForSessionFollowSourceV1(input.source)]), rows: sources,
                 key: row => JSON.stringify([row.destinationSessionId, row.relation ?? 'follower']),
                 cursor: input.cursor, limit: input.limit });
-            return { ok: true as const, value: { sources: page.rows, rules: [], coverage: 'complete' as const,
+            return { ok: true as const, value: { sources: page.rows, rules: [],
+                coverage: page.continuation ? 'partial' as const : 'complete' as const,
                 peopleCount: captured.value.peopleCount, follows: captured.value.follows,
                 ...(page.continuation ? { continuation: page.continuation } : {}) } };
         } catch { return { ok: false as const, error: 'invalid_parameters' as const }; }

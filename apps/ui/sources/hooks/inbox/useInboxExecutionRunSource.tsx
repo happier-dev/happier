@@ -267,7 +267,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
             accountLifetime: lifetime, parseResult: value => GetOtherAccountFollowResponseV1Schema.parse(value) });
         if (!current.follow?.onceDeliveries?.length) return;
         const result = await callWorkflowAction({ actionId: 'follow.set', input: { receiver: { kind: 'account' }, source,
-            once: current.follow.once ?? [], clearOnceDeliveries: true }, accountLifetime: lifetime,
+            clearOnceDeliveries: true }, accountLifetime: lifetime,
             parseResult: value => SetOtherAccountFollowResponseV1Schema.parse(value) });
         setCensus(previous => !lifetime.isCurrent() || previous?.lifetime !== lifetime ? previous : { ...previous,
             follows: previous.follows.flatMap(follow => sourceKey(follow.source) !== sourceKey(source) ? [follow]
