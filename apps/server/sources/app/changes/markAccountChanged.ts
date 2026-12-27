@@ -1177,19 +1177,23 @@ export interface MarkAccountChangedParams {
     }>;
 }
 
-function captureAccountChange(params: MarkAccountChangedParams): MarkAccountChangedParams {
+type CapturedAccountChange = MarkAccountChangedParams & { pluginDomainHint?: PluginDomainChangeHint };
+
+function captureAccountChange(params: MarkAccountChangedParams): CapturedAccountChange {
     // Validate before returning an intent, preserving refusal at the owning call.
-    if (!params.accountId) throw new Error('markAccountChanged: accountId is required');
+    if (typeof params.accountId !== 'string' || !params.accountId) throw new Error('markAccountChanged: accountId is required');
     const parsedKind = ChangeKindSchema.safeParse(params.kind);
     if (!parsedKind.success) throw new Error('markAccountChanged: kind is required');
     const kind = parsedKind.data;
-    if (!params.entityId) throw new Error('markAccountChanged: entityId is required');
+    if (typeof params.entityId !== 'string' || !params.entityId) throw new Error('markAccountChanged: entityId is required');
+    let pluginDomainHint: PluginDomainChangeHint | undefined;
     if (kind === 'pluginDomain') {
         const parsedHint = PluginDomainChangeHintSchema.safeParse(params.hint);
         if (!parsedHint.success) throw new Error('markAccountChanged: pluginDomain hint is invalid');
         if (params.entityId !== buildPluginDomainAccountChangeEntityId(parsedHint.data)) {
             throw new Error('markAccountChanged: pluginDomain entityId does not match the hint identity');
         }
+        pluginDomainHint = structuredClone(parsedHint.data);
     }
     return {
         accountId: params.accountId,
@@ -1198,7 +1202,7 @@ function captureAccountChange(params: MarkAccountChangedParams): MarkAccountChan
         ...(params.wakeEntityId ? { wakeEntityId: params.wakeEntityId } : {}),
         ...(params.currentViewSessionId ? { currentViewSessionId: params.currentViewSessionId } : {}),
         ...(params.sessionRowWrittenInTx && kind === "session" ? { sessionRowWrittenInTx: true as const } : {}),
-        ...(params.hint === undefined ? {} : { hint: structuredClone(kind === 'kv' ? compactAccountKvChangeHint(params.hint) : params.hint) }),
+        ...(pluginDomainHint ? { pluginDomainHint } : params.hint === undefined ? {} : { hint: structuredClone(kind === 'kv' ? compactAccountKvChangeHint(params.hint) : params.hint) }),
         ...(params.accountEncryptionTransitionActivation ? {
             accountEncryptionTransitionActivation: structuredClone(params.accountEncryptionTransitionActivation),
         } : {}),
@@ -1269,34 +1273,20 @@ async function allocateAccountCursors(tx: Tx, accountId: string, count: number):
     return next.seq;
 }
 
+/** Publish Feed after its writer allocated both counters in the terminal Account update. */
+export async function publishAllocatedFeedChangeInTx(
+    tx: Tx, { accountId, cursor, feedCursor }: { accountId: string; cursor: number; feedCursor: string },
+): Promise<void> {
+    await publishAccountChanged(tx, { accountId, kind: 'feed', entityId: 'self', hint: { cursor: feedCursor } }, cursor);
+}
+
 async function publishAccountChanged(
     tx: Tx,
-    params: MarkAccountChangedParams,
+    params: CapturedAccountChange,
+    allocatedCursor?: number,
 ): Promise<number> {
-    const accountId = typeof params.accountId === 'string' ? params.accountId : '';
-    const kindRes = ChangeKindSchema.safeParse(params.kind);
-    const kind = kindRes.success ? kindRes.data : null;
-    const entityId = typeof params.entityId === 'string' ? params.entityId : '';
-
-    if (!accountId) throw new Error('markAccountChanged: accountId is required');
-    if (!kind) throw new Error('markAccountChanged: kind is required');
-    if (!entityId) throw new Error('markAccountChanged: entityId is required');
-
-    const pluginDomainHint = kind === 'pluginDomain'
-        ? PluginDomainChangeHintSchema.safeParse(params.hint)
-        : null;
-    if (pluginDomainHint && !pluginDomainHint.success) {
-        throw new Error('markAccountChanged: pluginDomain hint is invalid');
-    }
-    if (
-        pluginDomainHint?.success
-        && entityId !== buildPluginDomainAccountChangeEntityId(pluginDomainHint.data)
-    ) {
-        throw new Error('markAccountChanged: pluginDomain entityId does not match the hint identity');
-    }
-    const hint = pluginDomainHint?.success
-        ? pluginDomainHint.data
-        : params.hint;
+    const { accountId, kind, entityId, pluginDomainHint } = params;
+    const hint = pluginDomainHint ?? params.hint;
 
     const settingsVersion = readAccountSettingsVersionChangeV1({ kind, entityId, hint });
     const wakeEntityIds = params.wakeEntityId ? [entityId, params.wakeEntityId] : [entityId];
@@ -1310,7 +1300,7 @@ async function publishAccountChanged(
     // - allocate a unique per-Account cursor within the publication transaction,
     // - write that cursor value into the coalesced AccountChange row.
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
-    if (dialect === "postgres" && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function") {
+    if (allocatedCursor === undefined && dialect === "postgres" && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function") {
         // Terminal publication already holds PostgreSQL's Account writer fence.
         // The upsert retains Session display fields and stamps explicit projection proofs here.
         const persistedHint = kind === 'discussion'
@@ -1461,7 +1451,7 @@ async function publishAccountChanged(
         }
         return {};
     })();
-    const cursor = await allocateAccountCursors(tx, accountId, 1);
+    const cursor = allocatedCursor ?? await allocateAccountCursors(tx, accountId, 1);
     if (settingsVersion !== null && dialect === 'sqlite' && typeof tx.$queryRawUnsafe === 'function') {
         const [stored] = await tx.$queryRawUnsafe<{ hint: string }[]>(
             `INSERT INTO "AccountChange" ("accountId", "kind", "entityId", "cursor", "changedAt", "hint")
@@ -1479,8 +1469,7 @@ async function publishAccountChanged(
 
     // Cursor allocation uses the shared per-Account writer fence for the
     // Prisma providers. Use the actual predecessor covered by that fence.
-    const collectionHint = pluginDomainHint?.success && pluginDomainHint.data.pluginDomain === 'dataCollection'
-        ? pluginDomainHint.data : undefined;
+    const collectionHint = pluginDomainHint?.pluginDomain === 'dataCollection' ? pluginDomainHint : undefined;
     const organizationRow = isSessionOrganizationRowChangeEntity(kind, entityId);
     const hintedMachine = kind === 'machine' && hint !== undefined;
     const current = (collectionHint && !('full' in collectionHint)) || organizationRow || hintedMachine || settingsVersion !== null
