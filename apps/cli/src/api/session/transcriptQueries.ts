@@ -285,7 +285,7 @@ export async function fetchRecentTranscriptTextItemsForAcpImportFromServer(
     if (isAuthenticationError(error)) throw error;
     rethrowUnavailableTranscriptQueryError(error);
     logTranscriptQueryFailure('[API] Failed to fetch transcript messages for ACP import', error);
-    return [];
+    throw error;
   }
 }
 

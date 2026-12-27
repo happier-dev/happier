@@ -417,10 +417,11 @@ describe('transcriptQueries (plaintext envelopes)', () => {
     })).resolves.toBe(false)
   })
 
-  it('keeps non-auth ACP import fetch failures empty', async () => {
-    vi.spyOn(axios, 'get').mockRejectedValueOnce(new Error('temporary server failure'))
+  it.each(['ECONNABORTED', 'ECONNREFUSED'])('propagates %s from the ACP import transcript read', async code => {
+    const error = new AxiosError('Transcript request failed', code)
+    vi.spyOn(axios, 'get').mockRejectedValueOnce(error)
 
-    await expect(fetchRecentTranscriptTextItemsForAcpImportFromServer(queryParams)).resolves.toEqual([])
+    await expect(fetchRecentTranscriptTextItemsForAcpImportFromServer(queryParams)).rejects.toBe(error)
   })
 
   it('redacts continuation transcript fetch diagnostics', async () => {

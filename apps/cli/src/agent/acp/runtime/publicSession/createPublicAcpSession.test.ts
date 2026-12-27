@@ -8,6 +8,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk/unstable';
+import axios, { AxiosError, type AxiosAdapter } from 'axios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { fetchRecentTranscriptTextItemsForAcpImportFromServer } from '@/api/session/transcriptQueries';
 import { WebSocketServer } from 'ws';
 
 import type {
@@ -1326,7 +1329,7 @@ function writePublicComposerAgent(dir: string): string {
               update(sessionId, text);
               retainedPreviousInput = request.params.prompt?.find(block => block?.type === 'text')?.text;
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'completed') {
+            } else if (scenario === 'completed' || scenario === 'resume-replay') {
               update(sessionId, 'hello from ACP');
               setTimeout(() => ok(request.id, { stopReason: 'end_turn' }), 100);
             } else if (scenario === 'qwen-rewind') {
@@ -7975,56 +7978,82 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('imports captured provider replay through the host transcript owner on fresh-session resume', async () => {
+  it('keeps ACP resume usable through a failed transcript read, retries against stored history, and imports into an empty Session', async () => {
     await withTempDir('happier-public-acp-resume-replay-', async (dir) => {
       const fixture = createFixture(dir, 'resume-replay');
-      const imported: Array<Readonly<{
-        role: 'user' | 'agent';
-        text: string;
-        meta?: Readonly<Record<string, unknown>>;
-      }>> = [];
-      const session = await createPublicAcpSession({
-        kind: 'resume',
-        sessionId: 'host-resume-replay',
-        cwd: dir,
-        providerSessionId: 'provider-resume-replay',
-      }, { ...fixture.options, initialSessionModeId: 'default' }, {
-        ...fixture.dependencies,
-        resumeHistorySession: {
-          fetchRecentTranscriptTextItemsForAcpImport: async () => [],
-          enqueueUserTextMessageCommitted: async (text, options) => {
-            imported.push({ role: 'user', text, meta: options.meta });
-            return { persisted: true, delivered: false };
+      const stored = [
+        { role: 'user', text: 'replayed user message' },
+        { role: 'agent', text: 'replayed assistant message' },
+      ] as const;
+      const rows = stored.map(({ role, text }, index) => ({
+        id: `message-${index}`, seq: index + 1, localId: `live-turn-${index}`, createdAt: index + 1,
+        content: { t: 'plain', v: { role, content: { type: 'text', text } } },
+      })).reverse();
+      const fetchPage = vi.fn<AxiosAdapter>();
+      const previousAdapter = axios.defaults.adapter;
+      axios.defaults.adapter = fetchPage;
+
+      async function resume(sessionId: string, messages: typeof rows, status = 200) {
+        const imported: Array<{ role: 'user' | 'agent'; text: string; meta?: Readonly<Record<string, unknown>> }> = [];
+        fetchPage.mockImplementationOnce(async config => {
+          expect(config.url).toBe(`http://example.test/v1/sessions/${sessionId}/messages`);
+          const response = {
+            status, statusText: '', headers: {}, config,
+            data: status === 200 ? { messages } : { error: 'service_unavailable' },
+          };
+          if (status !== 200) throw new AxiosError('Home is unavailable', 'ERR_BAD_RESPONSE', config, undefined, response);
+          return response;
+        });
+        const session = await createPublicAcpSession({
+          kind: 'resume', sessionId, cwd: dir, providerSessionId: 'provider-resume-replay',
+        }, { ...fixture.options, initialSessionModeId: 'default' }, {
+          ...fixture.dependencies,
+          resumeHistorySession: {
+            fetchRecentTranscriptTextItemsForAcpImport: opts => runWithServerHttpBaseUrl('http://example.test',
+              () => fetchRecentTranscriptTextItemsForAcpImportFromServer({
+                token: 't', sessionId, encryptionMode: 'plain', take: opts?.take,
+              })),
+            enqueueUserTextMessageCommitted: async (text, options) => {
+              imported.push({ role: 'user', text, meta: options.meta });
+              return { persisted: true, delivered: false };
+            },
+            enqueueAgentMessageCommitted: async (_provider, message, options) => {
+              if (message.type !== 'message') throw new Error('expected replayed agent message');
+              imported.push({ role: 'agent', text: message.message, meta: options?.meta });
+              return { persisted: true, delivered: false };
+            },
+            updateMetadata: async () => undefined,
           },
-          enqueueAgentMessageCommitted: async (_provider, message, options) => {
-            if (message.type !== 'message') throw new Error('expected replayed agent message');
-            imported.push({ role: 'agent', text: message.message, meta: options?.meta });
-            return { persisted: true, delivered: false };
-          },
-          updateMetadata: async () => undefined,
-        },
-      });
+        });
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => { events.push(event); });
+        try {
+          if (status !== 200) {
+            expect(session.getProviderSessionId()).toBe('provider-resume-replay');
+            await expect(session.send({ inputIds: ['next-input'], input: { text: 'continue' },
+              delivery: { kind: 'newTurn', turnId: 'next-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+            await collectUntil(events, 'turn-complete');
+          }
+          return imported;
+        } finally {
+          subscription.dispose();
+          await session.dispose();
+        }
+      }
+
       try {
-        expect(imported).toEqual([
-          {
-            role: 'user',
-            text: 'replayed user message',
-            meta: {
-              importedFrom: 'acp-history',
-              remoteSessionId: 'provider-resume-replay',
-            },
-          },
-          {
-            role: 'agent',
-            text: 'replayed assistant message',
-            meta: {
-              importedFrom: 'acp-history',
-              remoteSessionId: 'provider-resume-replay',
-            },
-          },
-        ]);
+        const failedRead = await resume('host-resume-replay', rows, 503);
+        const overlap = await resume('host-resume-replay', rows);
+        const empty = await resume('host-empty-replay', []);
+        expect(fetchPage).toHaveBeenCalledTimes(3);
+        expect(overlap).toEqual([]);
+        expect(empty).toEqual(stored.map(message => ({
+          ...message,
+          meta: { importedFrom: 'acp-history', remoteSessionId: 'provider-resume-replay' },
+        })));
+        expect(failedRead).toEqual([]);
       } finally {
-        await session.dispose();
+        axios.defaults.adapter = previousAdapter;
       }
     });
   });
