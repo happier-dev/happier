@@ -14,6 +14,7 @@ export function readLaunchdLoadedStatus(params: Readonly<{
   let label: string | null = null;
   let pid: number | null = null;
   let lastExitStatus: number | null = null;
+  let reportedState: LaunchdLoadedStatus['state'] = 'unknown';
 
   for (const line of lines) {
     if (/^PID\s+Status\s+Label$/iu.test(line)) continue;
@@ -29,6 +30,9 @@ export function readLaunchdLoadedStatus(params: Readonly<{
     const pidMatch = /(?:^|\b)pid\s*=\s*(-?\d+)/iu.exec(line);
     if (pidMatch) pid = parseIntOrNull(pidMatch[1]);
 
+    if (/^state\s*=\s*running$/iu.test(line)) reportedState = 'loaded';
+    if (/^state\s*=\s*not running$/iu.test(line)) reportedState = 'unloaded';
+
     const lastExitMatch = /(?:^|\b)(?:last exit status|last exit code)\s*=\s*(-?\d+)/iu.exec(line);
     if (lastExitMatch) lastExitStatus = parseIntOrNull(lastExitMatch[1]);
 
@@ -36,9 +40,8 @@ export function readLaunchdLoadedStatus(params: Readonly<{
     if (labelMatch) label = String(labelMatch[1] ?? '').trim() || null;
   }
 
-  const state: LaunchdLoadedStatus['state'] = pid !== null || lastExitStatus !== null || label !== null
-    ? (pid !== null ? 'loaded' : 'unloaded')
-    : 'unknown';
+  const state = pid !== null || reportedState === 'loaded' ? 'loaded'
+    : reportedState === 'unloaded' || lastExitStatus !== null || label !== null ? 'unloaded' : 'unknown';
 
   return {
     state,

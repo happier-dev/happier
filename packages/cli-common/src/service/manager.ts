@@ -8,7 +8,7 @@ import { commandExistsOnPath } from '../process/index.js';
 import { execFileWithDeadline } from '../process/execFileWithDeadline.js';
 import { readLaunchdLoadedStatus } from './discovery/readLaunchdLoadedStatus.js';
 import { runWindowsScheduledTaskQuery } from './runWindowsScheduledTaskQuery.js';
-import { buildLaunchdPlistXml } from './launchd.js';
+import { buildLaunchdPlistXml, resolveLaunchdServiceDomain } from './launchd.js';
 import { mergeServiceEnvWithPath } from './path.js';
 import { writeOwnerOnlyTextFile } from './ownerOnlyFile.js';
 import { renderSystemdEnvironmentFile, renderSystemdServiceUnit } from './systemd.js';
@@ -375,7 +375,7 @@ export function planServiceAction(params: Readonly<{
     if (!definitionPath) throw new Error('definitionPath is required for launchd operations');
 
     const preferBootstrap = backend === 'launchd-user' && uid != null && uid > 0;
-    const bootstrapDomain = backend === 'launchd-system' ? 'system' : preferBootstrap ? `gui/${uid}` : null;
+    const bootstrapDomain = resolveLaunchdServiceDomain(backend === 'launchd-system' ? 'system' : 'user', preferBootstrap ? uid : null);
     const serviceDomain = bootstrapDomain ? `${bootstrapDomain}/${label}` : null;
     // Kickstart uses the loaded job. A replacement plist needs to be bootstrapped.
     const reloadForRestart = action === 'restart' && writes.length > 0;
@@ -800,7 +800,7 @@ export function inspectServiceRegistration(params: Readonly<{
     cmd = 'systemctl';
     args = [...(backend === 'systemd-user' ? ['--user'] : []), 'show', `${label}.service`, '--property=LoadState', '--value'];
   } else if (backend === 'launchd-user' || backend === 'launchd-system') {
-    const domain = backend === 'launchd-user' ? (uid != null ? `gui/${uid}` : '') : 'system';
+    const domain = resolveLaunchdServiceDomain(backend === 'launchd-system' ? 'system' : 'user', uid);
     if (!domain) throw new Error('[service] cannot inspect launchd user registration without a uid');
     cmd = 'launchctl';
     args = ['print', `${domain}/${label}`];

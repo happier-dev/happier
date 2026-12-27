@@ -7,6 +7,8 @@ import { basename, join, win32 as win32Path } from 'node:path';
 import { listPublicReleaseRingLabels, normalizePublicReleaseRingId, resolvePublicReleaseRingLabelForId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolveDaemonServiceNamespace } from '../../service/daemonServiceNamespace.js';
+import { resolveLaunchdServiceDomain } from '../../service/launchd.js';
+import { isBenignServiceAbsenceFailure } from '../../service/manager.js';
 import { resolveHappyHomeDirFromEnvironment } from '../../agents/resolveHappyHomeDir.js';
 import { runWindowsScheduledTaskQuery } from '../../service/runWindowsScheduledTaskQuery.js';
 import { readDefaultManagedReleaseChannelSync } from '../../firstPartyRuntime/defaultReleaseChannelState.js';
@@ -296,35 +298,36 @@ function resolveInstalledAndRunning(params: Readonly<{
     uid: number | null;
     launchdDisabledByDomain: Map<string, string | null>;
 }>): Readonly<{ installed: boolean; running: boolean | null; enabled: boolean | null }> {
-    const rawRun = params.runner.run;
-    const run = rawRun ? (input: Readonly<{ cmd: string; args: readonly string[] }>) => {
+    const runCommand = (input: Readonly<{ cmd: string; args: readonly string[] }>) => {
         try {
-            const result = rawRun(input);
-            const output = typeof result === 'string' || result === null ? result
-                : result.status === 0 && !result.error ? result.stdout : null;
-            return output?.trim() ? output : null;
+            return params.runner.run?.(input) ?? null;
         } catch {
             return null;
         }
-    } : undefined;
-    if (!run) {
-        return { installed: true, running: null, enabled: null };
-    }
+    };
+    const successfulOutput = (result: ReturnType<typeof runCommand>) => {
+        const output = typeof result === 'string' || result === null ? result
+            : result.status === 0 && !result.error ? result.stdout : null;
+        return output?.trim() ? output : null;
+    };
+    const run = (input: Parameters<typeof runCommand>[0]) => successfulOutput(runCommand(input));
 
     if (params.platform === 'darwin') {
-        const output = run({ cmd: 'launchctl', args: ['list', params.label] });
-        const status = readLaunchdLoadedStatus({ output: output ?? '' });
-        const domain = params.scope === 'system' ? 'system' : params.uid !== null ? `gui/${params.uid}` : null;
-        let enabled: boolean | null = null;
-        if (domain) {
-            let disabledOutput = params.launchdDisabledByDomain.get(domain);
-            if (disabledOutput === undefined) {
-                disabledOutput = run({ cmd: 'launchctl', args: ['print-disabled', domain] });
-                params.launchdDisabledByDomain.set(domain, disabledOutput);
-            }
-            enabled = readLaunchdServiceEnabled({ output: disabledOutput, label: params.label });
+        const domain = resolveLaunchdServiceDomain(params.scope, params.uid);
+        if (!domain) return { installed: true, running: null, enabled: null };
+
+        const query = { cmd: 'launchctl', args: ['print', `${domain}/${params.label}`] };
+        const observation = runCommand(query);
+        const status = readLaunchdLoadedStatus({ output: successfulOutput(observation) ?? '' });
+        const absent = observation !== null && typeof observation !== 'string' && !observation.error
+            && isBenignServiceAbsenceFailure({ ...query, status: observation.status, stdout: observation.stdout, stderr: observation.stderr });
+        let disabledOutput = params.launchdDisabledByDomain.get(domain);
+        if (disabledOutput === undefined) {
+            disabledOutput = run({ cmd: 'launchctl', args: ['print-disabled', domain] });
+            params.launchdDisabledByDomain.set(domain, disabledOutput);
         }
-        return { installed: true, running: status.state === 'unknown' ? null : status.pid !== null || status.state === 'loaded', enabled };
+        const enabled = readLaunchdServiceEnabled({ output: disabledOutput, label: params.label });
+        return { installed: true, running: absent ? false : status.state === 'unknown' ? null : status.state === 'loaded', enabled };
     }
 
     if (params.platform === 'win32') {
