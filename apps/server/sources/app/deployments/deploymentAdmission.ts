@@ -265,12 +265,22 @@ export async function admitDeploymentCopyRestoreRecipientInTx(tx: Tx, actorAccou
 
 /** Definition writers require the person's actual Machine authority, not the Source's custody grant. */
 export async function admitDeploymentDefinitionMachinesWithResultInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    inputs: readonly DeploymentMachineInput[],
+    placement: readonly DeploymentMachineInput[], selected?: readonly DeploymentMachineInput[],
 ): Promise<Readonly<{ ok: true; admissions: ReadonlyMap<string, MachineAdmission> }> | DeploymentFailure> {
-    if (inputs.length === 0) return { ok: true, admissions: new Map() };
-    const machineIds = [...new Set(inputs.map(input => input.machineId))];
+    const requested = selected === undefined ? placement : [...placement, ...selected];
+    if (requested.length === 0) return { ok: true, admissions: new Map() };
+    const machineIds = [...new Set(requested.map(input => input.machineId))];
+    // While one computer is replaced, others that are retired or no longer shared may stay in their roles.
+    // A computer selected in any role still needs full custody, availability and actor authority.
+    const retainedMachineIds = selected === undefined ? undefined : new Set(placement.map(input => input.machineId));
+    for (const input of selected ?? []) retainedMachineIds?.delete(input.machineId);
     const { principalAccess: custody, admissions } = await resolveMachineAdmissionsWithPrincipalAccessInTx(tx, {
         actorAccountId, principal: owner, machineIds,
+    });
+    const inputs = requested.filter(({ machineId }) => {
+        if (!retainedMachineIds?.has(machineId)) return true;
+        const admission = admissions.get(machineId);
+        return custody.get(machineId) && !(admission?.kind === 'denied' && admission.code === 'machine_unavailable');
     });
     const custodyFailure = unavailableDeploymentMachines(inputs.filter(input => !custody.get(input.machineId)), sourceMachineAccessMissing, false);
     if (custodyFailure) return custodyFailure;
@@ -294,9 +304,9 @@ export async function admitDeploymentDefinitionMachinesWithResultInTx(tx: Tx, ac
 
 /** Definition writers require the person's actual Machine authority, not the Source's custody grant. */
 export async function admitDeploymentDefinitionMachinesInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    inputs: readonly DeploymentMachineInput[],
+    placement: readonly DeploymentMachineInput[], selected?: readonly DeploymentMachineInput[],
 ): Promise<DeploymentFailure | null> {
-    const result = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, inputs);
+    const result = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, placement, selected);
     return result.ok ? null : result;
 }
 

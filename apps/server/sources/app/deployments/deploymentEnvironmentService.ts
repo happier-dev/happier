@@ -916,10 +916,10 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const edgeChanged = edgeMachineId !== loaded.row.edgeMachineId;
     // Prepared content and placement continue in the binding writer, which admits the combined mutation once.
     if (!input.preparedBindings && (definitionChanged || buildChanged || edgeChanged)) {
-        const denied = await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
-            ...await readDeploymentDefinitionMachinesInTx(tx, loaded.row),
-            ...placementAdmissions,
-        ]);
+        const denied = await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner,
+            await readDeploymentDefinitionMachinesInTx(tx, { ...loaded.row,
+                buildMachineId: buildChanged ? null : buildMachineId, edgeMachineId: edgeChanged ? null : edgeMachineId }),
+            buildChanged || edgeChanged ? placementAdmissions : undefined);
         if (denied) return denied;
     }
     const pending = input.referencedSavedSecretRevisions ? await preparePendingDeploymentBindingCapturesInTx(tx,
@@ -1521,14 +1521,18 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const buildChanged = buildMachineId !== loaded.row.buildMachineId;
     const edgeChanged = placement?.edgeMachineId !== undefined && placement.edgeMachineId !== loaded.row.edgeMachineId;
     const contentOrPlacementChanged = definitionChanged || buildChanged || edgeChanged;
-    const admitMutation = async () => admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
-            ...await readDeploymentDefinitionMachinesInTx(tx, loaded.row),
+    const admitMutation = async () => {
+        const retainedPlacement = await readDeploymentDefinitionMachinesInTx(tx, { ...loaded.row,
+            buildMachineId: buildChanged ? null : loaded.row.buildMachineId, edgeMachineId: edgeChanged ? null : loaded.row.edgeMachineId });
+        const selected = [
             ...recipients.values(),
-            ...(buildChanged ? [buildMachineId].flatMap(machineId => machineId
-                ? [{ machineId, role: 'build' as const }] : []) : []),
-            ...(edgeChanged ? [placement?.edgeMachineId].flatMap(machineId => machineId
-                ? [{ machineId, role: 'target' as const }] : []) : []),
-        ]);
+            ...(buildChanged && buildMachineId ? [{ machineId: buildMachineId, role: 'build' as const }] : []),
+            ...(edgeChanged && placement?.edgeMachineId ? [{ machineId: placement.edgeMachineId, role: 'target' as const }] : []),
+        ];
+        return buildChanged || edgeChanged
+            ? admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, retainedPlacement, selected)
+            : admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [...retainedPlacement, ...selected]);
+    };
     if (contentOrPlacementChanged) {
         const denied = await admitMutation();
         if (denied) return denied;

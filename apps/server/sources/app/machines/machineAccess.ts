@@ -1153,16 +1153,13 @@ export async function resolveMachineAdmissionsWithPrincipalAccessInTx(
         })()
         : new Map(machineIds.map(id => [id, accountRoles.get(id)?.get(principal.accountId) ?? null]));
 
-    if (machineIds.some(id => !principalAccess.get(id))) {
-        return { principalAccess, admissions: new Map() };
-    }
-
     const foreignEncryptedIds = [...byId.values()].filter(row => row.accountId !== actorAccountId
         && accountRoles.get(row.id)?.get(actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, actorAccountId, foreignEncryptedIds) : undefined;
     const admissions = new Map<string, MachineAdmission>();
     for (const machineId of machineIds) {
+        if (!principalAccess.get(machineId)) continue;
         admissions.set(machineId, await machineAdmissionFromFactsWithRoleInTx(
             tx,
             byId.get(machineId) ?? null,

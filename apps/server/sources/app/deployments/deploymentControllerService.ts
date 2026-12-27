@@ -43,7 +43,8 @@ export async function setDeploymentEnvironmentControllerInTx(tx: Tx, actorAccoun
         return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision };
     }
     const machineFailure = await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner,
-        await readDeploymentDefinitionMachinesInTx(tx, { ...loaded.row, controllerMachineId: input.controllerMachineId }));
+        await readDeploymentDefinitionMachinesInTx(tx, { ...loaded.row, controllerMachineId: null }),
+        [{ machineId: input.controllerMachineId, role: 'controller' }]);
     if (machineFailure) return machineFailure;
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: input.expectedRevision },
         data: { controllerMachineId: input.controllerMachineId, revision: { increment: 1 } } });

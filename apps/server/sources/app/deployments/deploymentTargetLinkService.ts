@@ -368,11 +368,14 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
     const unlinkedRuntimePredecessor = needsUnlinkedRuntimePredecessor
         ? selectUnlinkedRuntimePredecessor(loadedLinks) ?? null
         : undefined;
-    const denied = loaded.row.controllerMachineId ? await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
-        ...projectDeploymentDefinitionMachines(loaded.row, activeLinks),
-        ...input.machines, ...(input.machineId ? [{ machineId: input.machineId, installationId: input.installationId }] : []),
-    ]) : null;
-    if (denied) return denied;
+    if (loaded.row.controllerMachineId) {
+        const placement = projectDeploymentDefinitionMachines(loaded.row, activeLinks.filter(link => link.id !== input.replacesLinkId));
+        const selected = [...input.machines, ...(input.machineId ? [{ machineId: input.machineId, installationId: input.installationId }] : [])];
+        const denied = input.replacesLinkId
+            ? await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, placement, selected)
+            : await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [...placement, ...selected]);
+        if (denied) return denied;
+    }
     return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, {
         activeLinks,
         ...(needsUnlinkedRuntimePredecessor ? { unlinkedRuntimePredecessor } : {}),

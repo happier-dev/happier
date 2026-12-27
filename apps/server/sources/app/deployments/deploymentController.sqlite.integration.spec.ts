@@ -197,6 +197,76 @@ describe('storage-only Environment controller assignment', () => {
         });
     });
 
+    it.each(['revoked', 'replaced', 'no longer shared'] as const)('replaces controller, builder and runtime on one %s Machine while requiring Manage on each destination', async retirement => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(custodian.id, owner.id);
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Repair placement', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const [previous, next, readOnly] = await Promise.all([retirement === 'no longer shared' ? custodian.id : owner.id, owner.id, custodian.id].map(accountId =>
+            db.machine.create({ data: { id: crypto.randomUUID(), accountId, ...publishedMachine, installationId: crypto.randomUUID() } })));
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: readOnly.id,
+            principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        const artifactReference = async (kind: string, content: ReturnType<typeof createDeploymentEnvironmentV1>['content']
+            | ReturnType<typeof createDeploymentTargetLinkV1>['content']) => {
+            if (content.t !== 'plain') throw new Error('Expected plain deployment fixture');
+            const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Repair placement' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content.v) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const content = await artifactReference('deployment-environment.v1', createDeploymentEnvironmentV1().content);
+        const linkContent = await artifactReference('deployment-target-link.v1', createDeploymentTargetLinkV1().content);
+        const environment = await db.deploymentEnvironment.create({ data: {
+            ...content, projectSourceId: source.source.id, createdByAccountId: owner.id,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: previous.id, buildMachineId: previous.id,
+        } });
+        const link = await db.deploymentTargetLink.create({ data: {
+            ...linkContent, environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime',
+            sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+            machines: { create: { machineId: previous.id, installationId: previous.installationId!, position: 0, state: 'active' } },
+        } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        if (retirement !== 'no longer shared') await db.machine.update({ where: { id: previous.id }, data: retirement === 'revoked'
+            ? { revokedAt: new Date() } : { replacedByMachineId: next.id } });
+
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const url = `/v1/deployments/environments/${environment.id}`;
+            let revision = environment.revision;
+            const update = async (method: 'POST' | 'PATCH', suffix: string, placement: Record<string, unknown>) => {
+                return app.inject({ method, url: url + suffix, headers: { 'x-test-user-id': owner.id },
+                    payload: { serverId, environmentId: environment.id, expectedRevision: revision, ...placement } });
+            };
+            const replace = async (select: (machine: typeof next) => ReturnType<typeof update>) => {
+                const denied = await select(readOnly);
+                expect.soft(denied.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                const accepted = await select(next);
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                revision = accepted.json().revision;
+                return accepted.json();
+            };
+            await replace(machine => update('POST', '/controller', { controllerMachineId: machine.id }));
+            await replace(machine => update('PATCH', '', { ...content, patch: { buildMachineId: machine.id },
+                ...(retirement === 'replaced' ? { preparedBindings: { grants: [], referencedSavedSecretRevisions: [] } } : {}),
+            }));
+            const newLinkContent = await artifactReference('deployment-target-link.v1', createDeploymentTargetLinkV1().content);
+            const runtime = await replace(machine => update('POST', '/targets', { ...newLinkContent, requestKey: crypto.randomUUID(),
+                targetId: 'own-server', role: 'runtime', replacesLinkId: link.id, expectedTargetLinkRevision: link.revision,
+                machines: [{ machineId: machine.id, installationId: machine.installationId! }],
+            }));
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } })).toMatchObject({
+                controllerMachineId: next.id, buildMachineId: next.id, runtimeTargetLinkId: runtime.targetLinkId, revision,
+            });
+            expect(await db.deploymentTargetLinkMachine.findMany({ where: { targetLinkId: runtime.targetLinkId } }))
+                .toMatchObject([{ machineId: next.id, installationId: next.installationId }]);
+        });
+    });
+
     it('keeps the controller of an Environment with a deleted Source until its owner loses Machine access', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -309,7 +379,8 @@ describe('storage-only Environment controller assignment', () => {
         await expect(db.projectSource.findUnique({ where: { id: source.source.id } })).resolves.toMatchObject({
             owner: teamOwner, createdByAccountId: null, deletedAt: expect.any(Date),
         });
-        await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.source.id } })).resolves.toBeNull();
+        await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.source.id } })).resolves
+            .toMatchObject({ contentArtifactId: null, contentHeaderVersion: null, contentBodyVersion: null });
         await expect(inTx(tx => readProjectDeploymentDefaultsInTx(tx, successor.id, { serverId, projectSourceId: personal.source.id })))
             .resolves.toMatchObject({ ok: true, content: retainedDefaults });
         await expect(db.deploymentEnvironment.findUnique({ where: { id: created.environmentId } })).resolves.toMatchObject({
