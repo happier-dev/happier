@@ -229,7 +229,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     let principal: ApprovalReference | undefined = reference;
     if (reference.kind === 'teamCredentialAudience') {
         account.assertCurrent();
-        principal = credentialAudiencePrincipal(reference, readTeamCredentialResourceApprovalProjection(scope, reference.resourceId)?.teamId);
+        principal = credentialAudiencePrincipal(reference, credentialApprovalTeamId(readTeamCredentialResourceApprovalProjection(scope, reference.resourceId)));
     }
     sources.principalName = await readApprovalPrincipalName(principal, scope, signal, () => { account.assertCurrent(); return true; });
     if (sources.principalName !== null) account.assertCurrent();
@@ -269,7 +269,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         account.assertCurrent();
     }
     if (reference.kind === 'teamCredentialExternalKey') {
-        const teamId = readTeamCredentialResourceApprovalProjection(scope, reference.resourceId)?.teamId;
+        const teamId = credentialApprovalTeamId(readTeamCredentialResourceApprovalProjection(scope, reference.resourceId));
         const label = teamId ? readObservedTeamCredentialExternalKey(scope, teamId, reference.resourceId, reference.id)?.label : null;
         if (label) {
             try {
@@ -554,7 +554,7 @@ async function readTeamDomainReference(reference: TeamDomainReference, account: 
     const { resourceId, resourceRevision, id } = reference;
     const limit = readObservedTeamCredentialLimit(scope, resourceId, resourceRevision, id);
     if (!limit) return null;
-    const teamId = limit.subjectKind === 'team_group' ? readTeamCredentialResourceApprovalProjection(scope, resourceId)?.teamId : null;
+    const teamId = limit.subjectKind === 'team_group' ? credentialApprovalTeamId(readTeamCredentialResourceApprovalProjection(scope, resourceId)) : null;
     const principal = limit.subjectKind === 'team_member' ? { kind: 'account' as const, id: limit.subjectId }
         : teamId ? { kind: 'group' as const, id: limit.subjectId, teamId } : undefined;
     const subjectName = await readApprovalPrincipalName(principal, scope, signal, () => { account.assertCurrent(); return true; });
@@ -801,7 +801,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         ?? (reference?.kind === 'teamCredentialResource' ? reference.id : null);
     const credentialProjection = useApprovalTeamCredentialResource(credentialResourceId, approvalServerId);
     const principal = useApprovalPrincipalName(credentialAudience
-        ? credentialAudiencePrincipal(credentialAudience, credentialProjection.resource?.teamId) : reference, approvalServerId);
+        ? credentialAudiencePrincipal(credentialAudience, credentialApprovalTeamId(credentialProjection.resource)) : reference, approvalServerId);
     const nativeModel = reference?.kind === 'agentModel' ? reference : null;
     const modelTarget = nativeModel?.target && areServerProfileIdentifiersEquivalent(nativeModel.target.serverId, approvalServerId)
         ? nativeModel.target : null;
@@ -824,7 +824,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const teamCredentialResourceName = useApprovalTeamCredentialResourceName(
         reference?.kind === 'teamCredentialResource' ? reference.id : null, credentialProjection);
     const keyId = credentialKey?.id;
-    const keyTeamId = credentialProjection.resource?.teamId;
+    const keyTeamId = credentialApprovalTeamId(credentialProjection.resource);
     const keyLabel = credentialKey && keyTeamId && credentialProjection.scope
         ? readObservedTeamCredentialExternalKey(credentialProjection.scope, keyTeamId, credentialKey.resourceId, credentialKey.id)?.label : null;
     const keyLabelRequests = React.useMemo(() => keyId && keyLabel ? [{ key: keyId, label: keyLabel,
@@ -909,6 +909,10 @@ function readTeamInvitationName(scope: NonNullable<ApprovalReferenceSources['vie
 }
 
 const NO_DISCUSSION_IDS: readonly string[] = Object.freeze([]);
+
+function credentialApprovalTeamId(resource: ReturnType<typeof readTeamCredentialResourceApprovalProjection>): string | undefined {
+    return resource?.teamId ?? resource?.team?.id;
+}
 
 function credentialAudiencePrincipal(
     reference: Extract<ApprovalReference, { kind: 'teamCredentialAudience' }>,

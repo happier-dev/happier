@@ -14,14 +14,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 const CONNECTION_ID = ProviderConnectionIdSchema.parse('connection-1');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const confirm = vi.hoisted(() => vi.fn(async () => false));
-installSettingsViewCommonModuleMocks({
-    storage: 'real',
-    modal: async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({ spies: { confirm } }).module;
-    },
-});
+installSettingsViewCommonModuleMocks({ storage: 'real' });
 
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 const harness = createHomeGovernanceHarness();
@@ -104,8 +97,6 @@ let restorePopoverGlobals: (() => void) | null = null;
 afterEach(() => { restorePopoverGlobals?.(); restorePopoverGlobals = null; });
 beforeEach(async () => {
     restorePopoverGlobals = withPopoverWebGlobals();
-    confirm.mockReset();
-    confirm.mockResolvedValue(false);
     await harness.reset();
     await harness.selectHomes([]);
 });
@@ -136,6 +127,34 @@ describe('SharedWithTeamsSourceAdministration', () => {
         await act(async () => fresh.resolve());
         await vi.waitFor(() => expect(returned.findByTestId(rowId)).toBeNull());
         await returned.unmount();
+    });
+
+    it.each(['brokered', 'vendor-native'] as const)('explains deletion from the Provider connection with %s delivery', async (mode) => {
+        const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://home.example', accountId: 'owner' });
+        await harness.selectHomes([serverId]);
+        const row = teamCredentialSourceResourceFixture({
+            team: null, deliveryPolicy: { preferredAllowedModes: mode === 'vendor-native' ? ['vendor-native', 'brokered'] : ['brokered'] },
+        });
+        harness.answer(serverId, LIST_PATH, { body: { resources: [row] } });
+        const confirmation = holdNativeConfirmation();
+        const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
+        const { t } = await import('@/text');
+        const { Modal } = await import('@/modal');
+        const screen = await renderScreen(<SharedWithTeamsForSource
+            serverId={serverId}
+            source={{ v: 1, kind: 'provider_connection', connectionId: CONNECTION_ID }}
+        />);
+        try {
+            await pressRowAction(screen, row.id, 'delete');
+            await vi.waitFor(() => expect(confirmation.presented).toEqual(['review']));
+            expect(vi.mocked(Modal.show).mock.lastCall?.[0]).toMatchObject({ chrome: { subtitle: t(mode === 'vendor-native'
+                ? 'teams.credentials.delete.bodyHeldByProvider' : 'teams.credentials.delete.body') } });
+            expect(harness.requestsFor('/v1/teams/credential-resources/get')).toHaveLength(0);
+            expect(harness.requestsFor('/v1/teams/credential-resources/delete')).toHaveLength(0);
+        } finally {
+            await act(async () => { confirmation.settle(false); });
+            await screen.unmount();
+        }
     });
 
     it('shows a source-owned direct refusal on an existing shared resource', async () => {

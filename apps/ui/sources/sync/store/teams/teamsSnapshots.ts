@@ -254,6 +254,13 @@ function createTeamObservations<Data>() {
             const observation = observations.get(key);
             return observation?.lifetime.isCurrent() ? observation.data : undefined;
         },
+        findForScope<T>(scope: ServerAccountScope, find: (data: Data) => T | undefined): T | undefined {
+            for (const { data, lifetime } of observations.values()) {
+                if (lifetime.scope.serverId !== scope.serverId || lifetime.scope.accountId !== scope.accountId || !lifetime.isCurrent()) continue;
+                const match = find(data);
+                if (match !== undefined) return match;
+            }
+        },
         findForTeam<T>(scope: ServerAccountScope, address: TeamAddress, find: (data: Data) => T | undefined): T | undefined {
             const prefix = serverAccountScopedTeamKey(scope, address);
             for (const [key, { data, lifetime }] of observations) {
@@ -755,8 +762,11 @@ export function readTeamCredentialResourceCatalogs(scope: ServerAccountScope): r
 export function readTeamCredentialResourceApprovalProjection(
     scope: ServerAccountScope,
     resourceId: string,
-): Pick<TeamCredentialResourceSummaryV1, 'teamId'> & Partial<Pick<TeamCredentialResourceSummaryV1, 'deliveryPolicy'>>
-    & Readonly<{ displayName: TeamCredentialResourceSummaryV1['displayName'] | null }> | null {
+): Partial<Pick<TeamCredentialResourceSummaryV1, 'teamId' | 'deliveryPolicy'>>
+    & Readonly<{
+        displayName: TeamCredentialResourceSummaryV1['displayName'] | null;
+        team?: TeamCredentialSourceResourceAdministrationV1['team'];
+    }> | null {
     const exact = [...credentialResources.values()].find(snapshot => snapshot.resourceId === resourceId
         && credentialSnapshotMatches(snapshot, scope, snapshot.address));
     if (exact?.error && isAuthoritativeScopedSnapshotRefusal(exact.error)) return null;
@@ -764,6 +774,7 @@ export function readTeamCredentialResourceApprovalProjection(
         && snapshot.data?.some(resource => resource.id === resourceId));
     const address = exact?.address ?? list?.address;
     return (address ? readTeamCredentialResource(scope, address, resourceId) : null)
+        ?? teamCredentialSourceResourcePages.findForScope(scope, page => page.items.find(resource => resource.id === resourceId))
         ?? readTeamCredentialResourceCatalogs(scope).find(resource => resource.id === resourceId)
         ?? null;
 }
