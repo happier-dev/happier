@@ -1,11 +1,18 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveRelayRuntimeDefaults } from '../relayRuntime.js';
+import { readSqlitePrismaMigrationLedger } from '../prismaMigrationLedger.js';
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '../selfHostServerEnv.js';
+import { PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV, RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '../serverRuntimeContract.js';
 import { readSqliteMigrationCatalog } from '../sqliteMigrationCatalog.js';
 import { resolveInstalledPersonalHomeSqliteMigrationPaths } from './stagedMigrationFrontier.js';
 import { resolvePersonalHomeRuntimeLayout } from './layout.js';
@@ -63,6 +70,138 @@ async function seedPersonalHome(params: Readonly<{ homeDir: string; homeServerId
 
 describe('Personal Home production adapters', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it('restores a pre-boundary archive through the real migrate-only child before promotion', { timeout: 120_000 }, async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-migrate-restore-'));
+    const serverDir = fileURLToPath(new URL('../../../../../apps/server/', import.meta.url));
+    const sourceCatalog = join(serverDir, 'prisma', 'sqlite', 'migrations');
+    const boundary = RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS[0].name;
+    const runChild = (args: readonly string[], env: NodeJS.ProcessEnv) => promisify(execFile)('bun', [
+      '--no-env-file', '--conditions=happier-source', '-e',
+      'await (await import("./sources/flavors/light/main.ts")).runLightServerMain(process.argv.slice(1))',
+      '--', ...args,
+    ], {
+      cwd: serverDir,
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        TMPDIR: homeDir,
+        DOTENV_CONFIG_PATH: join(homeDir, 'unused.env'),
+        ...env,
+      },
+    });
+
+    try {
+      const defaults = resolveRelayRuntimeDefaults({ platform: process.platform, mode: 'user', channel: 'stable', homeDir });
+      await mkdir(defaults.configDir, { recursive: true });
+      const config = [
+        `HAPPIER_SERVER_LIGHT_DATA_DIR=${defaults.dataDir}`,
+        'HAPPIER_PUBLIC_SERVER_URL=http://127.0.0.1:43110',
+        '',
+      ].join('\n');
+      const configPath = join(defaults.configDir, 'server.env');
+      await writeFile(configPath, config);
+      const layout = await resolveCanonicalPersonalHomeRuntimeLayout({ homeDir, mode: 'user' });
+      const { migrationsDir, serverBinaryPath } = resolveInstalledPersonalHomeSqliteMigrationPaths(layout);
+      const catalog = await readSqliteMigrationCatalog(sourceCatalog);
+      for (const { name } of catalog.filter(({ name }) => name < boundary)) {
+        await cp(join(sourceCatalog, name), join(migrationsDir, name), { recursive: true });
+      }
+      await cp(join(sourceCatalog, 'migration_lock.toml'), join(migrationsDir, 'migration_lock.toml'));
+      await runChild(['--migrate-only'], {
+        HAPPIER_DB_PROVIDER: 'sqlite',
+        DATABASE_URL: renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: layout.databasePath, platform: layout.platform }),
+        HAPPIER_SERVER_LIGHT_DATA_DIR: layout.dataDir,
+        HAPPIER_SQLITE_MIGRATIONS_DIR: migrationsDir,
+      });
+      const homeServerIdentityId = 'srv_home_migration';
+      const database = new DatabaseSync(layout.databasePath);
+      try {
+        database.prepare('INSERT INTO SimpleCache (key, value, updatedAt) VALUES (?, ?, CURRENT_TIMESTAMP)')
+          .run('server.identity.v1', homeServerIdentityId);
+        database.exec("INSERT INTO Account (id, updatedAt) VALUES ('archived-account', CURRENT_TIMESTAMP)");
+      } finally {
+        database.close();
+      }
+      await writeFile(layout.masterSecretPath, 'fixture-master-secret');
+      await mkdir(layout.publicFilesDir, { recursive: true });
+      await mkdir(layout.privateFilesDir, { recursive: true });
+      await writeFile(join(layout.publicFilesDir, 'public.txt'), 'archived-public');
+      await writeFile(join(layout.privateFilesDir, 'private.txt'), 'archived-private');
+
+      let running = true;
+      let omitRecoveryHandoff = true;
+      let childError: unknown;
+      let stagedAppliedBoundary = false;
+      let activeHadBoundaryBeforePromotion = false;
+      const hasBoundary = async (path: string) => (await readSqlitePrismaMigrationLedger(path))
+        .some((row) => row.migration_name === boundary && row.finished_at != null && row.rolled_back_at == null);
+      const lifecycle = {
+        isRunning: async () => running,
+        stop: vi.fn(async () => { running = false; }),
+        start: vi.fn(async () => { running = true; }),
+        healthCheck: async () => true,
+      };
+      const operations = await createCanonicalPersonalHomeOperations({
+        homeDir,
+        mode: 'user',
+        readHappierVersion: async () => '0.0.0-test',
+        readPurpose: async () => ({ kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43110' }),
+        lifecycle,
+        attestActivatedHome: async () => ({ authenticated: true, homeServerIdentityId, accountCount: 1, sessionCount: 0 }),
+        runMigrationProcess: async ({ command, args, env }) => {
+          expect(command).toBe(serverBinaryPath);
+          expect(args).toEqual(['--migrate-only']);
+          const childEnv = { ...env };
+          if (omitRecoveryHandoff) delete childEnv[PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV];
+          try {
+            await runChild(args, childEnv);
+          } catch (error) {
+            childError = error;
+            throw error;
+          }
+          stagedAppliedBoundary = await hasBoundary(join(env.HAPPIER_SERVER_LIGHT_DB_DIR!, 'home.sqlite'));
+          activeHadBoundaryBeforePromotion = await hasBoundary(layout.databasePath);
+        },
+      });
+      const archive = await operations.backup();
+      expect(archive.manifest.schemaVersion).toBe(catalog.filter(({ name }) => name < boundary).at(-1)?.name);
+      for (const { name } of catalog.filter(({ name }) => name >= boundary)) {
+        await cp(join(sourceCatalog, name), join(migrationsDir, name), { recursive: true });
+      }
+      const activeDatabase = new DatabaseSync(layout.databasePath);
+      try {
+        activeDatabase.exec("INSERT INTO Account (id, updatedAt) VALUES ('current-account', CURRENT_TIMESTAMP)");
+      } finally {
+        activeDatabase.close();
+      }
+
+      lifecycle.stop.mockClear();
+      lifecycle.start.mockClear();
+      const originalDatabase = await readFile(layout.databasePath);
+      const restore = () => operations.restore({ archivePath: archive.path, confirmOverwrite: true });
+      await expect(restore()).rejects.toMatchObject({ code: 'migration_process_failed' });
+      expect(childError).toHaveProperty('stderr', expect.stringContaining('Update Happier on this computer first'));
+      expect(await readFile(layout.databasePath)).toEqual(originalDatabase);
+      expect(await readFile(configPath, 'utf8')).toBe(config);
+      expect(lifecycle.stop).not.toHaveBeenCalled();
+      expect(lifecycle.start).not.toHaveBeenCalled();
+
+      omitRecoveryHandoff = false;
+      childError = undefined;
+      const restored = await restore().catch((error: unknown) => { throw childError ?? error; });
+      expect(restored.outcome, restored.error).toBe('restored');
+      expect(stagedAppliedBoundary).toBe(true);
+      expect(activeHadBoundaryBeforePromotion).toBe(false);
+      expect(await hasBoundary(layout.databasePath)).toBe(true);
+      await expect(readPersonalHomeDataCountsFromSqlite(layout.databasePath)).resolves.toEqual({ accountCount: 1, sessionCount: 0 });
+      expect(running).toBe(true);
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
 
   it.skipIf(process.platform === 'win32')('consumes an exact stopped-server descriptor and never synthesizes one from unavailable endpoint facts', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-descriptor-command-'));
