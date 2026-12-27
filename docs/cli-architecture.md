@@ -2395,7 +2395,10 @@ folder as Claude does: one per repository, shared by its subfolders and worktree
 Happier leaves the setting out when the person or the environment already chooses
 a memory folder, when `projects` is not linked, when Claude would shorten the
 folder name with its own hash, or when a raw `--settings` file would have to move
-to the command line.
+to the command line. The checked settings files are the account's own, those in the
+working directory, and the main checkout's `.claude/settings.local.json`. A file
+that exists but cannot be read or parsed counts as a choice. Catalog probes use no
+memory and skip this step.
 
 ### Usage-limit reset continuation (development)
 
