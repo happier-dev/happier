@@ -129,8 +129,9 @@ it('saves a backed-off Memory synopsis through detached Machine Start while the 
             hints: { enabled: true, updateMode: 'continuous', idleDelayMs: 0, windowSizeMessages: 40,
               maxShardChars: 12_000, maxSummaryChars: 500, maxKeywords: 5, maxEntities: 5, maxDecisions: 5,
               maxRunsPerHour: 999, maxShardsPerSession: 250, failureBackoffBaseMs: 4_000, failureBackoffMaxMs: 16_000 } },
-          fetchRecentDecryptedRows: async () => [{
-            seq: 1, createdAtMs: 9_000, role: 'user', content: { type: 'text', text: 'quasar handoff' },
+          fetchRecentIndexableItems: async sessionId => [{
+            sessionId, id: '1', seq: 1, createdAtMs: 9_000, role: 'user', kind: 'user_message',
+            text: 'quasar handoff', textChars: 14,
           }],
           runSummarizer: (prompt, sessionId, signal) => runMemoryHintsExecutionRun({
             credentials, machineId, sessionId, prompt, signal, sessionAgentTargetKey: null,

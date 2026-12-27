@@ -1,14 +1,10 @@
 import type { SessionSummaryShardV1, SessionSynopsisV1 } from '@happier-dev/protocol';
 
-import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
-
 import type { SummaryShardIndexDbHandle } from './summaryShardIndexDb';
 import { buildMemorySummaryShardWindows } from './hints/buildMemorySummaryShardWindows';
 import { buildMemoryShardSearchKeywords } from './hints/buildMemoryShardSearchKeywords';
 import { generateMemoryHintsShard } from './hints/generateMemoryHintsShard';
-import {
-  extractMemoryIndexableTranscriptItemFromDecryptedRow,
-} from './transcript/extractIndexableItem';
+import type { MemoryIndexableTranscriptItem } from './transcript/indexableItem';
 import type { MemoryContentPolicy } from './transcript/contentPolicy';
 import {
   applyMemoryCoveragePolicy,
@@ -58,7 +54,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   tier1: SummaryShardIndexDbHandle;
   settings: SyncMemoryHintsSettings;
   now: () => number;
-  fetchRecentDecryptedRows: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<DecryptedTranscriptRow[]>;
+  fetchRecentIndexableItems: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<MemoryIndexableTranscriptItem[]>;
   runSummarizer: (prompt: string, sessionId: string, signal?: AbortSignal) => Promise<string>;
   commitArtifacts: (args: Readonly<{
     sessionId: string;
@@ -127,7 +123,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
     if (!forceSnapshot && observedSeq === 0 && appliedSeq === 0) continue;
     if (!forceSnapshot && fullCoverage && observedSeq !== undefined && observedSeq <= appliedSeq) continue;
     const afterSeq = !forceSnapshot && fullCoverage && appliedSeq > 0 ? appliedSeq : undefined;
-    const rows = await params.fetchRecentDecryptedRows(sessionId, params.signal, afterSeq);
+    const items = await params.fetchRecentIndexableItems(sessionId, params.signal, afterSeq);
     params.signal?.throwIfAborted();
     if (forceSnapshot) {
       // Read the current source first; same-sequence edits invalidate committed
@@ -135,11 +131,11 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       params.tier1.pruneSessionArtifacts({ sessionId, policyKey: `${policyKey}:edited` });
       params.tier1.rewindSessionCursor({ sessionId, lane: 'hints', seq: 0 });
     }
-    run.rawRowsFetched += rows.length;
-    if (rows.length === 0) continue;
+    run.rawRowsFetched += items.length;
+    if (items.length === 0) continue;
     run.sessionsProcessed += 1;
 
-    const latestSeq = rows.length > 0 ? rows[rows.length - 1]!.seq : 0;
+    const latestSeq = items[items.length - 1]!.seq;
     if (params.settings.backfillPolicy === 'new_only' && !allowInitialBackfillWhenUninitialized.has(sessionId)) {
       const seeded = params.tier1.trySeedSessionCursorsIfMissing({
         sessionId,
@@ -150,16 +146,8 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       if (seeded) continue;
     }
 
-    const extractedItems = rows
-      .map((row, index) => extractMemoryIndexableTranscriptItemFromDecryptedRow({
-        sessionId,
-        row,
-        index,
-        contentPolicy: params.settings.contentPolicy,
-      }))
-      .filter((item): item is NonNullable<typeof item> => item !== null);
     const indexableItems = applyMemoryCoveragePolicy({
-      items: extractedItems,
+      items,
       policy: params.settings.coveragePolicy,
       nowMs,
       enabledAtMs: params.settings.enabledAtMs ?? 0,
@@ -354,7 +342,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
         lastScannedSeq: latestSeq,
         lastSemanticSeq: indexableItems[indexableItems.length - 1]!.seq,
         lastHintedSeq: lastIndexedSeq,
-        rawRowsFetched: rows.length,
+        rawRowsFetched: items.length,
         semanticRowsFound: indexableItems.length,
         semanticRowsIndexedLight: indexedLightRows,
         lightShardCount,

@@ -8,6 +8,11 @@ import { openDeepIndexDb } from './deepIndexDb';
 import { syncDeepIndexForSessionsOnce } from './syncDeepIndexForSessionsOnce';
 import { memoryIndexPolicyKey, resolveMemoryIndexPolicy } from '../transcript/coveragePolicy';
 
+function userItem(sessionId: string, seq: number, createdAtMs: number, text: string) {
+  return { sessionId, id: String(seq), seq, createdAtMs, role: 'user' as const,
+    kind: 'user_message' as const, text, textChars: text.length };
+}
+
 describe('syncDeepIndexForSessionsOnce', () => {
   it('records an exhausted incremental inventory sequence separately from the transcript frontier', async () => {
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-deep-observed-'));
@@ -100,7 +105,7 @@ describe('syncDeepIndexForSessionsOnce', () => {
           deep: { maxChunkChars: 8000, maxChunkMessages: 20, minChunkMessages: 1,
             includeAssistantAcpMessage: true, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0 } },
         fetchDecryptedTranscriptPageAfterSeq: async () => [],
-        fetchRecentDecryptedRows: async () => [{ seq: 2, createdAtMs: 2, role: 'user', content: { type: 'text', text: 'replacement garnet content' } }],
+        fetchRecentIndexableItems: async sessionId => [userItem(sessionId, 2, 2, 'replacement garnet content')],
       });
       expect(deep.search({ query: 'quartz', scope: { type: 'global' }, maxResults: 10 })).toEqual([]);
       expect(deep.search({ query: 'garnet', scope: { type: 'global' }, maxResults: 10 })).toHaveLength(1);
@@ -124,7 +129,10 @@ describe('syncDeepIndexForSessionsOnce', () => {
           reads.push(`after:${afterSeq}`);
           return transcript.filter(entry => entry.seq > afterSeq);
         },
-        fetchRecentDecryptedRows: async () => { reads.push('window'); return transcript.slice(); },
+        fetchRecentIndexableItems: async sessionId => {
+          reads.push('window');
+          return transcript.map(({ seq, createdAtMs, content }) => userItem(sessionId, seq, createdAtMs, content.text));
+        },
       });
       // No checkpoint yet: the bounded recent window establishes it.
       await sync();

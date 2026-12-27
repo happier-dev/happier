@@ -1,11 +1,10 @@
-import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import {
   fetchTranscriptSemanticPage,
   type FetchTranscriptRawPage,
 } from '@/session/services/transcript/fetchTranscriptSemanticPage';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
-import { normalizeMemoryContentPolicy, type MemoryContentPolicy } from './contentPolicy';
+import { normalizeMemoryContentPolicy, storedTranscriptRolesForPolicy, transcriptRolesForPolicy, type MemoryContentPolicy } from './contentPolicy';
 import { mapSemanticTranscriptItemToMemoryIndexable } from './extractIndexableItem';
 import type { MemoryIndexableTranscriptItem } from './indexableItem';
 
@@ -39,14 +38,12 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<FetchMemorySemanticTranscriptPageResult> {
   const policy = normalizeMemoryContentPolicy(params.contentPolicy);
-  // Home includes legacy unclassified (null-role) rows in any role filter that
-  // contains `user` (`buildRequestedMessageRoleWhere`), so this one read also
-  // carries released clients' rows; event rows stay excluded.
+  const serverRoles = storedTranscriptRolesForPolicy(policy);
   const page = await fetchTranscriptSemanticPage({
     token: params.token,
     sessionId: params.sessionId,
     contentContext: params.contentContext,
-    limit: params.limit,
+    limit: serverRoles.length > 0 ? params.limit : 0,
     rawPageLimit: params.rawPageLimit,
     maxRawRowsToScan: params.maxRawRowsToScan,
     direction: params.direction,
@@ -54,9 +51,9 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
     ...(params.direction === 'after' && typeof params.afterSeq === 'number' ? { cursor: String(params.afterSeq) } : {}),
     scope: params.scope ?? 'main',
     ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
-    serverRoles: SESSION_MEMORY_TRANSCRIPT_ROLES,
+    serverRoles,
     mode: 'transcript',
-    transcriptRoles: ['user', 'assistant'],
+    transcriptRoles: transcriptRolesForPolicy(policy),
     includeReasoning: policy.includeReasoning,
     includeTools: policy.includeToolSummaries || policy.includeToolOutputs,
     ...(params.signal ? { signal: params.signal } : {}),
@@ -66,7 +63,7 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
     .map((item) => mapSemanticTranscriptItemToMemoryIndexable({
       sessionId: params.sessionId,
       item,
-      contentPolicy: params.contentPolicy,
+      contentPolicy: policy,
     }))
     .filter((item): item is MemoryIndexableTranscriptItem => item !== null);
 

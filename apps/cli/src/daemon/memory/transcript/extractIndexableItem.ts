@@ -13,6 +13,7 @@ import type {
 
 import {
   normalizeMemoryContentPolicy,
+  transcriptRolesForPolicy,
   type MemoryContentPolicy,
 } from './contentPolicy';
 import type {
@@ -21,6 +22,8 @@ import type {
 } from './indexableItem';
 
 const MAX_MEMORY_TOOL_SUMMARY_CHARS = 500;
+
+export type MemoryDecryptedTranscriptRow = DecryptedTranscriptRow & Readonly<{ messageRole?: 'event' }>;
 
 type MemorySemanticExtractionContext = Readonly<{
   encryptionKey: Uint8Array;
@@ -66,7 +69,8 @@ function mapSemanticItemToMemoryIndexable(params: Readonly<{
   const policy = normalizeMemoryContentPolicy(params.contentPolicy);
   const seq = normalizeSeq(params.item.seq);
   if (seq === null) return null;
-  if (params.item.storedMessageRole === 'event') return null;
+  if (params.item.storedMessageRole === 'event'
+    && params.item.semanticRole !== 'reasoning' && params.item.semanticRole !== 'tool') return null;
 
   let role: 'user' | 'assistant' | null = null;
   let kind: MemoryIndexableTranscriptKind | null = null;
@@ -113,13 +117,6 @@ function mapSemanticItemToMemoryIndexable(params: Readonly<{
   };
 }
 
-function transcriptRolesForPolicy(policy: Required<MemoryContentPolicy>): Array<'user' | 'assistant'> {
-  const transcriptRoles: Array<'user' | 'assistant'> = [];
-  if (policy.includeUserMessages) transcriptRoles.push('user');
-  if (policy.includeAssistantMessages) transcriptRoles.push('assistant');
-  return transcriptRoles;
-}
-
 export function extractMemoryIndexableTranscriptItem(params: Readonly<{
   sessionId: string;
   row: TranscriptRawRow;
@@ -150,7 +147,7 @@ export function extractMemoryIndexableTranscriptItem(params: Readonly<{
 
 export function extractMemoryIndexableTranscriptItemFromDecryptedRow(params: Readonly<{
   sessionId: string;
-  row: DecryptedTranscriptRow;
+  row: MemoryDecryptedTranscriptRow;
   index: number;
   contentPolicy?: MemoryContentPolicy | null;
 }>): MemoryIndexableTranscriptItem | null {
@@ -165,7 +162,7 @@ export function extractMemoryIndexableTranscriptItemFromDecryptedRow(params: Rea
       id: String(params.row.seq),
       seq: params.row.seq,
       createdAt: params.row.createdAtMs,
-      messageRole: params.row.role,
+      messageRole: params.row.messageRole ?? params.row.role,
     },
     index: params.index,
     contentPolicy: params.contentPolicy,

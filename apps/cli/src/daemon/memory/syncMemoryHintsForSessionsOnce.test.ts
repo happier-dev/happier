@@ -4,7 +4,27 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
-import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
+import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
+import { syncMemoryHintsForSessionsOnce as syncMemoryHints } from './syncMemoryHintsForSessionsOnce';
+import { extractMemoryIndexableTranscriptItemFromDecryptedRow } from './transcript/extractIndexableItem';
+
+type HintsParams = Parameters<typeof syncMemoryHints>[0];
+
+function syncMemoryHintsForSessionsOnce({
+  fetchRecentDecryptedRows, ...params
+}: Omit<HintsParams, 'fetchRecentIndexableItems'> & {
+  fetchRecentDecryptedRows: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<DecryptedTranscriptRow[]>;
+}): Promise<void> {
+  return syncMemoryHints({
+    ...params,
+    fetchRecentIndexableItems: async (sessionId, signal, afterSeq) =>
+      (await fetchRecentDecryptedRows(sessionId, signal, afterSeq))
+        .map((row, index) => extractMemoryIndexableTranscriptItemFromDecryptedRow({
+          row, index, sessionId, contentPolicy: params.settings.contentPolicy,
+        }))
+        .filter(item => item !== null),
+  });
+}
 
 describe('syncMemoryHintsForSessionsOnce', () => {
   it.each(['onIdle', 'rate', 'backoff', 'modelFailure', 'commitFailure', 'recoveredFailure'] as const)(
@@ -161,7 +181,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('rebuilds edited same-sequence summaries and keeps empty projections empty across repeated ticks', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-edited-hints-'));
     const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
     try {
@@ -214,7 +233,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
     } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
   });
   it('applies coverage after content policy so latest_messages counts semantic messages', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-sync-coverage-'));
     try {
       const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
@@ -267,8 +285,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it.each([true, false])('indexes semantic provider messages only with hints enabled (%s)', async (enabled) => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-sync-semantic-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -345,8 +361,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('generates and indexes a new summary shard when a session has enough new messages', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-sync-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -419,8 +433,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('does not backfill old messages when backfillPolicy=new_only and the session is uninitialized', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-new-only-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -481,8 +493,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('seeds uninitialized new_only sessions from the observed session seq without fetching old transcript rows', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-new-only-seed-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -533,8 +543,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('indexes the first shard for a newly-created session when new_only explicitly allows initial backfill', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-new-only-allowed-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -605,8 +613,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('respects maxRunsPerHour by throttling repeated hint runs for the same session', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-throttle-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -778,8 +784,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('evicts older hint shards when maxShardsPerSession is exceeded', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-evict-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');

@@ -1,4 +1,3 @@
-import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
 import type { MemoryContentPolicyV1, MemoryCoveragePolicyV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -6,9 +5,11 @@ import { logger } from '@/ui/logger';
 import type { SummaryShardIndexDbHandle } from '../summaryShardIndexDb';
 import type { DeepIndexDbHandle } from './deepIndexDb';
 import { chunkTranscriptRows } from './chunkTranscriptRows';
+import type { MemoryIndexableTranscriptItem } from '../transcript/indexableItem';
 import type { MemoryDocumentEmbeddingsProvider } from './embeddings/embeddingsProviderTypes';
 import {
   extractMemoryIndexableTranscriptItemFromDecryptedRow,
+  type MemoryDecryptedTranscriptRow,
 } from '../transcript/extractIndexableItem';
 import {
   applyMemoryCoveragePolicy,
@@ -36,7 +37,7 @@ export type SyncDeepIndexSettings = Readonly<{
 }>;
 
 export type DeepTranscriptPage = Readonly<{
-  rows: DecryptedTranscriptRow[];
+  rows: MemoryDecryptedTranscriptRow[];
   exhausted: boolean;
 }>;
 
@@ -104,8 +105,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   deep: DeepIndexDbHandle;
   settings: SyncDeepIndexSettings;
   now: () => number;
-  fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[] | DeepTranscriptPage>;
-  fetchRecentDecryptedRows?: (sessionId: string, signal?: AbortSignal) => Promise<DecryptedTranscriptRow[]>;
+  fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<MemoryDecryptedTranscriptRow[] | DeepTranscriptPage>;
+  fetchRecentIndexableItems?: (sessionId: string, signal?: AbortSignal) => Promise<MemoryIndexableTranscriptItem[]>;
   observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>;
   embeddings?: MemoryDocumentEmbeddingsProvider;
   signal?: AbortSignal;
@@ -149,7 +150,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
 
     const { lastDeepIndexedSeq } = cursors;
     const observedSeq = params.observedSnapshotSeqBySessionId?.get(sessionId);
-    let rows: DecryptedTranscriptRow[] = [];
+    let rows: MemoryDecryptedTranscriptRow[] = [];
+    let snapshotItems: MemoryIndexableTranscriptItem[] | undefined;
     let exhausted: boolean;
     // `new_only` admits rows created since enable, so once a pass has applied rows its projection
     // only grows: later Turns continue after that checkpoint. The recent window establishes the
@@ -169,8 +171,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       continue;
     }
     try {
-      if (needsBoundedSnapshot && params.fetchRecentDecryptedRows) {
-        rows = await params.fetchRecentDecryptedRows(sessionId, params.signal);
+      if (needsBoundedSnapshot && params.fetchRecentIndexableItems) {
+        snapshotItems = await params.fetchRecentIndexableItems(sessionId, params.signal);
         exhausted = true;
       } else {
         const page = await params.fetchDecryptedTranscriptPageAfterSeq({
@@ -189,20 +191,21 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       if (params.settings.forceSnapshot === true) throw error;
       continue;
     }
-    run.rawRowsFetched += rows.length;
-    if (rows.length > 0) run.sessionsProcessed += 1;
-    const lastScannedSeq = rows.length > 0 ? rows[rows.length - 1]!.seq : afterSeq;
+    const scanned = snapshotItems ?? rows;
+    run.rawRowsFetched += scanned.length;
+    if (scanned.length > 0) run.sessionsProcessed += 1;
+    const lastScannedSeq = scanned.at(-1)?.seq ?? afterSeq;
 
     try {
       // A successfully read snapshot replaces the derived projection. Edits
       // can change chunk ranges without advancing the Session sequence.
-      if (needsBoundedSnapshot && params.fetchRecentDecryptedRows) {
+      if (snapshotItems) {
         params.deep.deleteSessionIndexData({ sessionId });
         if (params.settings.forceSnapshot === true) {
           params.tier1.pruneSessionArtifacts({ sessionId, policyKey: `${policyKey}:edited` });
         }
       }
-      const extracted = rows
+      const items = snapshotItems ?? rows
         .filter((row) => !shouldSkipAssistantAcpPayload(
           row.content,
           params.settings.deep.includeAssistantAcpMessage,
@@ -213,15 +216,9 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
           index,
           contentPolicy: params.settings.contentPolicy,
         }))
-        .filter((item): item is NonNullable<typeof item> => item !== null)
-        .map((item) => ({
-          seq: item.seq,
-          createdAtMs: item.createdAtMs,
-          text: item.text,
-          role: item.role === 'user' ? 'user' as const : 'agent' as const,
-        }));
+        .filter((item): item is NonNullable<typeof item> => item !== null);
       const indexable = applyMemoryCoveragePolicy({
-        items: extracted,
+        items,
         policy: params.settings.coveragePolicy,
         nowMs,
         enabledAtMs: params.settings.enabledAtMs ?? 0,
@@ -250,7 +247,10 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       run.semanticRowsFound += indexable.length;
 
       const chunks = chunkTranscriptRows({
-        rows: indexable,
+        rows: indexable.map(item => ({
+          ...item,
+          role: item.role === 'user' ? 'user' : 'agent',
+        })),
         settings: {
           maxChunkChars: params.settings.deep.maxChunkChars,
           maxChunkMessages: params.settings.deep.maxChunkMessages,
@@ -281,7 +281,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       // Only a snapshot or a proven exhausted read covers the captured inventory
       // sequence, including events excluded from the transcript page.
       const observedSnapshotSeq = exhausted ? observedSeq : undefined;
-      const appliedSeq = rows.at(-1)?.seq ?? lastDeepIndexedSeq;
+      const appliedSeq = scanned.at(-1)?.seq ?? lastDeepIndexedSeq;
       params.tier1.markDeepIndexSuccess({ sessionId, seqTo: appliedSeq,
         ...(observedSnapshotSeq === undefined ? {} : { observedSnapshotSeq }), nowMs });
       if (chunks.length > 0) {
@@ -298,7 +298,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         lastScannedSeq,
         lastSemanticSeq: indexable.at(-1)?.seq ?? 0,
         lastDeepIndexedSeq: appliedSeq,
-        rawRowsFetched: rows.length,
+        rawRowsFetched: scanned.length,
         semanticRowsFound: indexable.length,
         semanticRowsIndexedDeep: indexable.length,
         deepChunkCount: chunks.length,

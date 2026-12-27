@@ -1,3 +1,7 @@
+import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+
+import type { StoredTranscriptRole } from '@/session/services/transcript/semanticTranscriptItem';
+
 export type MemoryContentPolicy = Readonly<{
   includeUserMessages?: boolean;
   includeAssistantMessages?: boolean;
@@ -22,4 +26,20 @@ export function normalizeMemoryContentPolicy(policy?: MemoryContentPolicy | null
     includeToolSummaries: policy?.includeToolSummaries === true,
     includeToolOutputs: policy?.includeToolOutputs === true,
   };
+}
+
+export function transcriptRolesForPolicy(policy: Required<MemoryContentPolicy>): Array<'user' | 'assistant'> {
+  const transcriptRoles: Array<'user' | 'assistant'> = [];
+  if (policy.includeUserMessages) transcriptRoles.push('user');
+  if (policy.includeAssistantMessages) transcriptRoles.push('assistant');
+  return transcriptRoles;
+}
+
+const TRANSCRIPT_ROLES_WITH_EVENTS = [...SESSION_MEMORY_TRANSCRIPT_ROLES, 'event'] as const;
+
+export function storedTranscriptRolesForPolicy(policy: Required<MemoryContentPolicy>): readonly StoredTranscriptRole[] {
+  // Home includes legacy unclassified rows only when the request includes user.
+  if (policy.includeReasoning || policy.includeToolSummaries || policy.includeToolOutputs) return TRANSCRIPT_ROLES_WITH_EVENTS;
+  if (policy.includeAssistantMessages) return SESSION_MEMORY_TRANSCRIPT_ROLES;
+  return policy.includeUserMessages ? ['user'] : [];
 }

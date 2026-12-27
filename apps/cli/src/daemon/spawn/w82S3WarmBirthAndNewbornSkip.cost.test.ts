@@ -18,7 +18,7 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
         { type: "since_enabled" as const },
       ];
       for (const coveragePolicy of policies) {
-        const fetchRecentDecryptedRows = vi.fn(async () => []);
+        const fetchRecentIndexableItems = vi.fn(async () => []);
         await syncMemoryHintsForSessionsOnce({
           sessionIds: ["sess-newborn"],
           initialCursorSeqBySessionId: new Map([["sess-newborn", 0]]),
@@ -37,11 +37,11 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
               maxShardsPerSession: 250, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0,
             },
           },
-          fetchRecentDecryptedRows,
+          fetchRecentIndexableItems,
           runSummarizer: async () => "{}",
           commitArtifacts: async () => {},
         });
-        expect(fetchRecentDecryptedRows).toHaveBeenCalledTimes(0);
+        expect(fetchRecentIndexableItems).toHaveBeenCalledTimes(0);
       }
 
       // Positive control 1: session with seq >= 1 still fetches under latest_messages
@@ -64,7 +64,7 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
             maxShardsPerSession: 250, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0,
           },
         },
-        fetchRecentDecryptedRows: activeFetch,
+        fetchRecentIndexableItems: activeFetch,
         runSummarizer: async () => "{}",
         commitArtifacts: async () => {},
       });
@@ -91,7 +91,7 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
             maxShardsPerSession: 250, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0,
           },
         },
-        fetchRecentDecryptedRows: forceFetch,
+        fetchRecentIndexableItems: forceFetch,
         runSummarizer: async () => "{}",
         commitArtifacts: async () => {},
       });

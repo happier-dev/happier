@@ -57,6 +57,8 @@ import { enforceMemoryDiskBudgets } from './enforceMemoryDiskBudgets';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import type { EmbeddingsProviderResolution } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemanticPage';
+import { storedTranscriptRolesForPolicy } from './transcript/contentPolicy';
+import type { MemoryIndexableTranscriptItem } from './transcript/indexableItem';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 import {
@@ -117,6 +119,8 @@ async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pr
   });
 }
 
+type DeepTranscriptPageRequest = Omit<Parameters<typeof readIndexTranscriptPage>[0], 'token' | 'crypto'>;
+
 export async function createMemoryIndexer(params: Readonly<{
   host: MemoryIndexerHost;
   resolveExternalReader(agentId: string): Promise<MemoryExternalSourceReader['reader'] | null>;
@@ -125,7 +129,7 @@ export async function createMemoryIndexer(params: Readonly<{
   indexesQualified?: boolean;
   env?: NodeJS.ProcessEnv;
   deps?: Readonly<{
-    fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[]>;
+    fetchDecryptedTranscriptPageAfterSeq: (args: DeepTranscriptPageRequest) => Promise<DecryptedTranscriptRow[]>;
   }>;
 }>): Promise<MemoryIndexerEngine> {
   let stopped = false;
@@ -301,7 +305,7 @@ export async function createMemoryIndexer(params: Readonly<{
     params.deps ??
     ({
       fetchDecryptedTranscriptPageAfterSeq: async (
-        args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>,
+        args: DeepTranscriptPageRequest,
       ): Promise<DeepTranscriptPage> => {
         try {
           args.signal?.throwIfAborted();
@@ -648,10 +652,15 @@ export async function createMemoryIndexer(params: Readonly<{
     }
   };
 
-  const fetchRecentDecryptedRows = async (sessionId: string, signal?: AbortSignal, afterSeq?: number): Promise<DecryptedTranscriptRow[]> => {
+  const fetchRecentIndexableItems = async (
+    sessionId: string,
+    signal?: AbortSignal,
+    afterSeq?: number,
+    contentPolicy = settings.contentPolicy,
+  ): Promise<MemoryIndexableTranscriptItem[]> => {
     const cryptoContext = await resolveSessionCryptoContext(sessionId, signal);
     const rawPageLimit = Math.max(1, Math.trunc(configuration.memoryMaxTranscriptWindowMessages));
-    const rows: DecryptedTranscriptRow[] = [];
+    const items: MemoryIndexableTranscriptItem[] = [];
     const direction = afterSeq === undefined ? 'before' : 'after';
     let cursor = afterSeq;
     const coverageCutoffMs = resolveMemoryCoverageCreatedAtCutoffMs({
@@ -670,7 +679,7 @@ export async function createMemoryIndexer(params: Readonly<{
         maxRawRowsToScan: rawPageLimit * 4,
         direction,
         ...(direction === 'after' ? { afterSeq: cursor } : { beforeSeq: cursor }),
-        contentPolicy: settings.contentPolicy,
+        contentPolicy,
       } as const;
       const page = await (cryptoContext
         ? fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext: cryptoContext, signal })
@@ -679,18 +688,10 @@ export async function createMemoryIndexer(params: Readonly<{
         logMemoryWorkerServerEndpointFailure('selected transcript rows', error);
         throw error;
       });
-      for (const item of page.items) {
-        rows.push({
-          seq: item.seq,
-          createdAtMs: item.createdAtMs,
-          role: item.role === 'user' ? 'user' : 'agent',
-          content: { type: 'text', text: item.text },
-          meta: null,
-        });
-      }
+      items.push(...page.items);
       if (
         settings.coveragePolicy.type === 'latest_messages'
-        && rows.length >= settings.coveragePolicy.maxSemanticMessagesPerSession
+        && items.length >= settings.coveragePolicy.maxSemanticMessagesPerSession
       ) break;
       if (direction === 'before' && effectiveCutoffMs !== null && page.items.some((item) => item.createdAtMs < effectiveCutoffMs)) break;
       if (!page.hasMore) break;
@@ -701,7 +702,7 @@ export async function createMemoryIndexer(params: Readonly<{
       }
       cursor = nextCursor;
     }
-    return rows.sort((a, b) => a.seq - b.seq);
+    return items.sort((a, b) => a.seq - b.seq);
   };
 
   const syncHintsForSessions = async (
@@ -762,7 +763,7 @@ export async function createMemoryIndexer(params: Readonly<{
         contentPolicy: settings.contentPolicy,
       },
       now: () => Date.now(),
-      fetchRecentDecryptedRows,
+      fetchRecentIndexableItems,
       onDeferred: atMs => {
         for (const sessionId of sessionIds) hintWorkAtBySessionId.set(sessionId,
           Math.min(hintWorkAtBySessionId.get(sessionId) ?? atMs, atMs));
@@ -788,6 +789,8 @@ export async function createMemoryIndexer(params: Readonly<{
 
     const embeddings = (await refreshEmbeddingsDiagnostics(signal))?.provider;
 
+    const contentPolicy = resolveDeepIndexPolicy(settings).contentPolicy;
+    const roles = storedTranscriptRolesForPolicy(contentPolicy);
     return await syncDeepIndexForSessionsOnce({
       sessionIds,
       tier1,
@@ -806,14 +809,14 @@ export async function createMemoryIndexer(params: Readonly<{
           failureBackoffMaxMs: settings.deep.failureBackoffMaxMs,
         },
         coveragePolicy: settings.coveragePolicy,
-        contentPolicy: settings.deep.includeToolOutput
-          ? { ...settings.contentPolicy, includeToolOutputs: true }
-          : settings.contentPolicy,
+        contentPolicy,
         forceSnapshot,
       },
       now: () => Date.now(),
       fetchDecryptedTranscriptPageAfterSeq: async args => {
-        const handoff = transcriptHandoffs?.get(args.sessionId);
+        if (roles.length === 0) return { rows: [], exhausted: true };
+        // The pushed suffix proof and opened rows cover the default transcript roles.
+        const handoff = roles.includes('event') ? undefined : transcriptHandoffs?.get(args.sessionId);
         const checkedTailStartsAt = handoff?.indexableAppendUnchangedAfterSeq;
         // An event-only tail covers no earlier unchecked sequence. A real gap still goes to Home.
         if (checkedTailStartsAt !== undefined && checkedTailStartsAt <= args.afterSeq) return { rows: [], exhausted: true };
@@ -822,9 +825,10 @@ export async function createMemoryIndexer(params: Readonly<{
         if (rows?.length && rows.length <= args.limit
           && rows.at(-1)?.seq === lastNeededSeq
           && rows.every((row, index) => row.seq === args.afterSeq + index + 1)) return { rows, exhausted: true };
-        return await deps.fetchDecryptedTranscriptPageAfterSeq(args);
+        return await deps.fetchDecryptedTranscriptPageAfterSeq({ ...args, roles });
       },
-      fetchRecentDecryptedRows,
+      fetchRecentIndexableItems: (sessionId, signal) =>
+        fetchRecentIndexableItems(sessionId, signal, undefined, contentPolicy),
       observedSnapshotSeqBySessionId,
       ...(embeddings ? { embeddings } : {}),
       ...(signal ? { signal } : {}),

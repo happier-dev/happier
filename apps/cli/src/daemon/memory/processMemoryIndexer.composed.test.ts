@@ -1865,6 +1865,60 @@ describe('Memory process placement composition', () => {
     } finally { lifetime.abort(); await services.dispose(); }
   });
 
+  it.each(['hints', 'deep'] as const)('keeps opted-in semantic kinds in a bounded %s snapshot', async indexMode => {
+    const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const session = createSessionRecordFixture({ id: 'bounded-content', seq: 3, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    // Older writers can store these semantic kinds with the agent role.
+    const messages = [
+      { type: 'reasoning', message: 'boundedthought' },
+      { type: 'tool-call', name: 'boundedtool', callId: 'bounded-call' },
+      { type: 'message', message: 'boundedassistant' },
+    ].map((data, index) => ({ id: String(index), seq: index + 1, createdAt: 1000, updatedAt: 1000, messageRole: 'agent',
+      content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data } } } }));
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
+      if (path === `/v1/sessions/${session.id}/messages`) return { status: 200, data: {
+        messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      } };
+      throw new Error(`Unexpected HTTP path: ${path}`);
+    });
+    const prompts: string[] = [];
+    const { connection } = await setup({ runHint: async ({ prompt }) => {
+      prompts.push(prompt);
+      return JSON.stringify({ shard: { v: 1, seqFrom: 0, seqTo: 0, createdAtFromMs: 0, createdAtToMs: 0,
+        summary: 'Test summary', keywords: [], entities: [], decisions: [] }, synopsis: null });
+    } }, { enabled: true, indexMode, backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'latest_messages', maxSemanticMessagesPerSession: 2 },
+      contentPolicy: { ...DEFAULT_MEMORY_SETTINGS.contentPolicy, includeAssistantMessages: false,
+        includeReasoning: true, includeToolSummaries: true },
+      hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: true, updateMode: 'continuous',
+        summarizerRunner: { v: 1, mode: 'auto', permissionMode: 'read_only' } },
+      deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1 },
+    });
+    await connection.refresh(session.id);
+    if (indexMode === 'hints') {
+      expect(prompts).toEqual([expect.stringContaining('boundedthought')]);
+      expect(prompts[0]).toContain('boundedtool');
+      expect(prompts[0]).not.toContain('boundedassistant');
+    } else {
+      const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+      try {
+        const search = (query: string) => reader.search({ query, scope: { type: 'global' }, maxResults: 5 });
+        expect(search('boundedthought')).toHaveLength(1);
+        expect(search('boundedtool')).toHaveLength(1);
+        expect(search('boundedassistant')).toEqual([]);
+      } finally { reader.close(); }
+    }
+  });
+
   it('runs one hint turn when concurrent commands reach the same Session', async () => {
     vi.useRealTimers();
     const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
@@ -1956,6 +2010,103 @@ describe('Memory process placement composition', () => {
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain('hint marker 2');
     expect(prompts[1]).not.toContain('hint marker 1');
+  });
+
+  it.each(['hints', 'deep'] as const)('indexes committed ACP events in the %s tail only when selected', async indexMode => {
+    const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { prepareSessionEventMessageViaPort } = await import('@/api/session/client/transcript/sendMessages');
+    const { prepareCommittedAgentMessageViaPort } = await import('@/api/session/client/transcript/commitMessages');
+    const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const { resolveMemoryInventorySessionEligibility } = await import('./inventory/refreshMemoryInventory');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const session = createSessionRecordFixture({ id: 'event-content', seq: 1, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    const port: Parameters<typeof prepareCommittedAgentMessageViaPort>[0] = {
+      sessionId: session.id, socket: { connected: true, emit: vi.fn() }, outboundShapeLogger: { log: vi.fn() },
+      debug: vi.fn(), debugLargeJson: vi.fn(), getMetadataSnapshot: () => null,
+      buildOutboundSessionMessagePayload: content => ({ t: 'plain', v: content }),
+      toolCallCanonicalNameByProviderAndId: new Map(), permissionToolCallRawInputByProviderAndId: new Map(),
+      toolCallInputByProviderAndId: new Map(),
+    };
+    const prepare = async (seq: number, body: Parameters<typeof prepareCommittedAgentMessageViaPort>[2]) => {
+      const committed = await prepareCommittedAgentMessageViaPort(port, 'fixture/agent', body, { localId: String(seq) });
+      return { id: committed.localId, seq, createdAt: 1000 + seq, updatedAt: 1000 + seq,
+        messageRole: committed.messageRole, content: committed.payload };
+    };
+    const messages = [await prepare(1, { type: 'message', message: 'baselineassistant' })];
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (parsed.pathname === `/v2/sessions/${session.id}`) return { status: 200, data: { session: { ...session } } };
+      if (parsed.pathname === `/v1/sessions/${session.id}/messages`) {
+        const roles = parsed.searchParams.get('roles')?.split(',') ?? [];
+        return { status: 200, data: { messages: messages.filter(row =>
+          row.seq > Number(parsed.searchParams.get('afterSeq')) && (!roles.length || roles.includes(row.messageRole))),
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+      }
+      throw new Error(`Unexpected HTTP path: ${parsed.pathname}`);
+    });
+    const prompts: string[] = [];
+    const state = await setup({ runHint: async ({ prompt }) => {
+      prompts.push(prompt);
+      return JSON.stringify({ shard: { v: 1, seqFrom: 0, seqTo: 0, createdAtFromMs: 0, createdAtToMs: 0,
+        summary: 'Test summary', keywords: [], entities: [], decisions: [] }, synopsis: null });
+    } }, { enabled: true, indexMode, backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
+      contentPolicy: { ...DEFAULT_MEMORY_SETTINGS.contentPolicy, includeReasoning: true, includeToolSummaries: true },
+      hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: true, updateMode: 'continuous',
+        summarizerRunner: { v: 1, mode: 'auto', permissionMode: 'read_only' } },
+      deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1, maxChunkMessages: 1 },
+    });
+    const search = (query: string) => {
+      const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+      try { return reader.search({ query, scope: { type: 'global' }, maxResults: 5 }); }
+      finally { reader.close(); }
+    };
+    const append = async (rows: typeof messages) => {
+      const previous = session.seq;
+      expect(rows.map(row => row.messageRole)).toEqual(rows.map(() => 'event'));
+      messages.push(...rows);
+      session.seq = messages.length;
+      const eligibility = resolveMemoryInventorySessionEligibility({ session, backfillPolicy: 'all_history',
+        includeArchivedSessions: false, nowMs: Date.now(), enabledAtMs: 0 });
+      expect(eligibility).not.toBeNull();
+      await state.connection.inventory(undefined, [{ sessionId: session.id, eligibility,
+        indexableAppendUnchangedAfterSeq: previous }]);
+    };
+    await state.connection.refresh(session.id);
+    if (indexMode === 'hints') expect(prompts).toEqual([expect.stringContaining('baselineassistant')]);
+    else expect(search('baselineassistant')).toHaveLength(1);
+    const hostEvent = prepareSessionEventMessageViaPort(port, { type: 'message', message: 'unrelatedhostevent' }, '4');
+    await append([
+      await prepare(2, { type: 'tool-call', id: 'tool', callId: 'call', name: 'opttailtool', input: {} }),
+      await prepare(3, { type: 'thinking', text: 'opttailthought' }),
+      { id: hostEvent.localId, seq: 4, createdAt: 1004, updatedAt: 1004,
+        messageRole: hostEvent.messageRole, content: hostEvent.payload },
+    ]);
+    if (indexMode === 'hints') {
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain('opttailtool');
+      expect(prompts[1]).toContain('opttailthought');
+      expect(prompts[1]).not.toContain('unrelatedhostevent');
+    } else {
+      expect(search('opttailtool')).toHaveLength(1);
+      expect(search('opttailthought')).toHaveLength(1);
+      expect(search('unrelatedhostevent')).toEqual([]);
+    }
+
+    const disabled = { ...state.settings, contentPolicy: {
+      includeUserMessages: false, includeAssistantMessages: false, includeReasoning: false,
+      includeToolSummaries: false, includeToolOutputs: false,
+    } };
+    Object.assign(state.settings, disabled);
+    await state.connection.applySettings(disabled);
+    const runsBeforeDisabledAppend = prompts.length;
+    await append([await prepare(5, { type: 'thinking', text: 'disabledtailthought' })]);
+    if (indexMode === 'hints') expect(prompts).toHaveLength(runsBeforeDisabledAppend);
+    else expect(search('disabledtailthought')).toEqual([]);
   });
 
   it.each(['continuous', 'deadline admitted during settlement', 'unroutable legacy runner'] as const)('respects runner settings before delegating hint work to daemon-bound authorities (%s)', async mode => {
