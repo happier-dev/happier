@@ -199,6 +199,14 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         // Each code says what it is.
         expect(card.getTextContent()).toContain(t('approvals.failureTechnicalLabels.httpStatus'));
     });
+    it('explains a Run credential refusal even when it carries only the typed code', async () => {
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-credential', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'credential_scope_denied',
+                source: 'unknown', occurredAt: 1000 } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.permissionDenied'));
+    });
     it('says that no reason was recorded when a failed Run carries no cause at all', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'no-cause', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,

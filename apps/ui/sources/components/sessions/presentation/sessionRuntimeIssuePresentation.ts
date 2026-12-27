@@ -434,13 +434,14 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
     return redactBugReportSensitiveText(message).trim() || undefined;
 }
 
-function readExecutionRunIssueReason(presented: ReturnType<typeof presentSessionRuntimeIssue>, issue: SessionRuntimeIssueV1): string | null {
+export function readExecutionRunIssueReason(presented: ReturnType<typeof presentSessionRuntimeIssue>, issue: SessionRuntimeIssueV1): string | null {
     if (readSessionRuntimeIssueNativeAuthAgentId(issue)) return null;
     if (!presented.transcriptSummary && issue.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
         && issue.failureCause.providerErrorMessage) {
         return redactBugReportSensitiveText(issue.failureCause.providerErrorMessage).trim() || null;
     }
-    return readUnexplainedTurnReason(presented, issue);
+    return readUnexplainedTurnReason(presented, issue)
+        ?? (issue.code === 'credential_scope_denied' ? t('errors.permissionDenied') : null);
 }
 
 type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;

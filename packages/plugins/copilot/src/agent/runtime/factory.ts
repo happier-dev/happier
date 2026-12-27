@@ -16,7 +16,7 @@ import type {
 import { buildCopilotAcpArgv } from '../acp/callbacks.js';
 import { COPILOT_ACP_RUNTIME_DEFINITION, projectCopilotOutputDiagnostic, projectCopilotTerminalEvidence } from '../acp/definition.js';
 import { COPILOT_ACP_COMMAND } from '../acp/preflight.js';
-import { prepareCopilotConnectedAccount } from './connectedAccount.js';
+import { COPILOT_PROVIDERS_CONFIG_ENV_KEY, prepareCopilotConnectedAccount } from './connectedAccount.js';
 import { createCopilotSessionQuotaReader } from './sessionQuota.js';
 import { prepareOpenedCopilotTranscriptSource } from '../externalSessions/source.js';
 
@@ -75,6 +75,11 @@ async function prepareCopilot(
   try {
     let options: AgentAcpRuntimeOptions & Pick<ReturnType<typeof createCopilotAcpOptions>, 'transport'> = createCopilotAcpOptions(
       request.configuration, context.session ? createCopilotSessionQuotaReader(prepared.request, context) : undefined, prepared);
+    if (prepared.emptyProvidersFile) {
+      // Only the private empty registry is launch policy. The Provider still supplies the credentials.
+      options = { ...options, hostPolicyEnvKeys: [COPILOT_PROVIDERS_CONFIG_ENV_KEY],
+        requiredFiles: [prepared.emptyProvidersFile] };
+    }
     const servers = Object.entries(request.mcpServers ?? {});
     if (servers.length > 0) {
       sessionHome = createSecureTempDirectorySync({ prefix: 'copilot-session' });
@@ -92,7 +97,7 @@ async function prepareCopilot(
       }) });
       options = { ...options, transport: { ...options.transport,
         args: [...options.transport.args, '--additional-mcp-config', `@${configPath}`],
-      }, requiredFiles: [configPath] };
+      }, requiredFiles: [...(options.requiredFiles ?? []), configPath] };
     }
     return { options, request: { launchEnvironment: limitCopilotEnvironment({ ...request, launchEnvironment: prepared.request.launchEnvironment }) }, dispose };
   } catch (error) { dispose(); throw error; }

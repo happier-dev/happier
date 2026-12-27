@@ -36,7 +36,8 @@ export async function selectRequiredAgentLaunchFiles(input: Readonly<{
     return source && isAbsolute(source) && isAbsolute(target) && source !== target
       && withinTarget(target) ? [{ source, target }] : [];
   }).sort((a, b) => b.source.length - a.source.length);
-  const argSet = new Set(input.args);
+  // Some programs read a file argument as @path.
+  const argSet = new Set(input.args.map(arg => arg.startsWith('@') ? arg.slice(1) : arg));
   const envValueSet = new Set(Object.values(input.environment));
   const generatedRoots = new Map<string, string>();
   const paths = new Map<string, string>();
@@ -114,7 +115,8 @@ export async function selectRequiredAgentLaunchFiles(input: Readonly<{
     if (/^\s*[\[{]/u.test(value)) {
       try { return JSON.stringify(rewriteJson(JSON.parse(value))); } catch { /* An opaque non-JSON value is preserved. */ }
     }
-    return rewritePath(value);
+    const atPath = value.startsWith('@') ? paths.get(value.slice(1)) : undefined;
+    return atPath ? `@${atPath}` : rewritePath(value);
   };
   return { args: input.args.map(rewriteValue),
     environment: Object.fromEntries(Object.entries({ ...input.environment, ...input.nativeEnvironment })

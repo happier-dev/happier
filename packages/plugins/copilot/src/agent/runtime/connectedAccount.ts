@@ -49,10 +49,12 @@ async function writePrivateEmptyProvidersFile(): Promise<Readonly<{ path: string
   return { path, dispose: directory.cleanup };
 }
 
+export const COPILOT_PROVIDERS_CONFIG_ENV_KEY = 'COPILOT_PROVIDERS_CONFIG';
+
 function withProvidersFile<T extends CopilotAccountRequest>(request: T, path: string): T {
-  const values = { ...request.launchEnvironment?.values, COPILOT_PROVIDERS_CONFIG: path };
+  const values = { ...request.launchEnvironment?.values, [COPILOT_PROVIDERS_CONFIG_ENV_KEY]: path };
   return { ...request, launchEnvironment: { values,
-    unset: (request.launchEnvironment?.unset ?? []).filter(key => key !== 'COPILOT_PROVIDERS_CONFIG') } };
+    unset: (request.launchEnvironment?.unset ?? []).filter(key => key !== COPILOT_PROVIDERS_CONFIG_ENV_KEY) } };
 }
 
 /**
@@ -68,7 +70,7 @@ function withGuestGithubCli<T extends CopilotAccountRequest>(request: T): T {
     unset: (request.launchEnvironment?.unset ?? []).filter(key => key !== 'GH_TOKEN') } };
 }
 
-type PreparedCopilotAccount<T> = Readonly<{ request: T; models?: AgentAcpModelControls; connectedServiceId?: string; dispose(): void }>;
+type PreparedCopilotAccount<T> = Readonly<{ request: T; models?: AgentAcpModelControls; connectedServiceId?: string; emptyProvidersFile?: string; dispose(): void }>;
 
 export async function prepareCopilotConnectedAccount<T extends CopilotAccountRequest>(
   ...input: Parameters<typeof prepareSelectedAccount<T>>
@@ -123,7 +125,7 @@ async function prepareSelectedAccount<T extends CopilotAccountRequest>(
     return { request: withProvidersFile(github ? withAccountEnvironment(request, githubEnvironment) : request, providers.path),
       // Native BYOK choices also lack an exact-account catalog observation.
       models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' as const },
-      dispose: providers.dispose };
+      emptyProvidersFile: providers.path, dispose: providers.dispose };
   }
   if (!modelSource) {
     return { request: github ? withAccountEnvironment(request, githubEnvironment) : request, dispose() {} };

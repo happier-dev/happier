@@ -24,7 +24,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
 import { describeWorkerUpdateHeadline, isContentFreeWorkerUpdateHeadline, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionRuntimeIssue, readExecutionRunIssueReason, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readableRuntimeIssue } from '@/components/sessions/presentation/visitorRuntimeIssue';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
@@ -79,7 +79,8 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         ...(resultIsFailure && runtimeIssue === update.runtimeIssueV1 ? { failureText: update.result } : {}),
     });
     // Why, where the worker carries the Agent's reason; a known cause keeps its own words.
-    const issueText = (runtimeIssue ? readUnexplainedTurnReason(issue, runtimeIssue) : null)
+    const readIssueReason = update.workerKind === 'execution_run' ? readExecutionRunIssueReason : readUnexplainedTurnReason;
+    const issueText = (runtimeIssue ? readIssueReason(issue, runtimeIssue) : null)
         ?? (issue.unexplained && issue.details === runtimeIssue?.code ? `${issue.summary} ${t('approvals.failureNoReason')}` : issue.summary);
     const event = classifyWorkerUpdateEventV1(update);
     const workflowEvent = update.workerKind === 'workflow_run' ? event : null;

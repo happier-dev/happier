@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -101,6 +101,31 @@ it.skipIf(process.platform !== 'linux')('reuses selected native bytes without a 
       expect(Buffer.from(frame.selectedMaterials[0]!.contentBase64, 'base64')).toEqual(binary);
       expect(frame.environment.CONFIG_ROOT).toBe(nativeRoot);
       expect(JSON.parse(frame.environment.CONFIG_JSON!)).toEqual({ plugins: [nativeRoot], nested: { file: native } });
+    } finally { await launch.release(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.skipIf(process.platform !== 'linux')('selects a required file that an argument names as @path beside one named by the environment', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'required-at-path-'));
+  try {
+    const mcp = join(root, 'mcp.json');
+    const registry = join(root, 'providers.json');
+    await writeFile(mcp, '{"mcpServers":{}}');
+    await writeFile(registry, '{}');
+    const launch = await authorizeResolvedProjectExecLaunchForHost({
+      launch: { command: process.execPath, args: ['--additional-mcp-config', `@${mcp}`, '@someone'], requiredFiles: [registry, mcp],
+        cwd: root, env: { CONFIG_ROOT: registry } },
+      agentIsolation: context(root, []), requesterIdentity, agentLaunchKind: 'workspaceExec',
+      signal: new AbortController().signal, assertCurrent() {},
+    });
+    try {
+      const frame = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
+      const contentsAt = (path: string) => Buffer.from(frame.selectedMaterials
+        .find(file => join(frame.runtimeHome, file.relativePath) === path)!.contentBase64, 'base64').toString();
+      expect(frame.args[1]).toMatch(/^@/u);
+      expect(contentsAt(frame.args[1]!.slice(1))).toBe('{"mcpServers":{}}');
+      expect(contentsAt(frame.environment.CONFIG_ROOT!)).toBe('{}');
+      expect(frame.args[2]).toBe('@someone');
     } finally { await launch.release(); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
