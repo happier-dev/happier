@@ -665,7 +665,7 @@ Fatal startup marker: ${launchKey}
       }),
     } satisfies AgentSessionOpenRequest, boundary.context);
     openedSessions.push(session);
-    expect(run.mock.calls.filter(([request]) => request.args?.includes('--version'))).toHaveLength(source === 'managed' ? 1 : 0);
+    expect(run.mock.calls.filter(([request]) => request.args?.includes('--version'))).toHaveLength(1);
 
     const args = boundary.spawn.mock.calls[0]?.[0].launch.args;
     expect(args).toContain('--session');
