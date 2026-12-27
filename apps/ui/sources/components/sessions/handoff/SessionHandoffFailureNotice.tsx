@@ -9,18 +9,21 @@ import { openObservedSessionHandoffProgressModal } from './openSessionHandoffPro
 export function SessionHandoffFailureNotice({ scope, sessionId }: Readonly<{ scope: ServerAccountScope; sessionId: string }>) {
     const handoff = useLatestUnseenSessionHandoffFailure({ ...scope, sessionId });
     if (!handoff) return null;
+    const { requestId } = handoff;
 
     return (
         <ComposerAuxiliaryFrame>
             <WarningActionBanner
                 testID="session-handoff-failure-notice"
                 title={t('sessionHandoff.failure.title')}
-                actionTestID="session-handoff-failure-details"
-                actionLabel={t('common.details')}
-                actionAccessibilityLabel={t('common.details')}
-                onActionPress={() => {
-                    openObservedSessionHandoffProgressModal({ ...scope, sessionId, requestId: handoff.requestId });
-                }}
+                {...(requestId ? {
+                    actionTestID: 'session-handoff-failure-details',
+                    actionLabel: t('common.details'),
+                    actionAccessibilityLabel: t('common.details'),
+                    onActionPress: () => {
+                        openObservedSessionHandoffProgressModal({ ...scope, sessionId, requestId });
+                    },
+                } : {})}
             />
         </ComposerAuxiliaryFrame>
     );

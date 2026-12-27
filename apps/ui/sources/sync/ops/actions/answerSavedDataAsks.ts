@@ -29,7 +29,7 @@ export function observeSavedDataAsks(account: LazyActionAccountContext): () => v
             const machineId = header?.machineId;
             const current = waiting.get(artifact.id);
             if (header?.askedForSavedData !== true || artifact.ownerAccountId !== accountId
-                || !sessionId || !machineId || tried.has(artifact.id)) {
+                || typeof sessionId !== 'string' || !sessionId || typeof machineId !== 'string' || !machineId || tried.has(artifact.id)) {
                 if (current) stopWaiting(artifact.id);
                 continue;
             }
