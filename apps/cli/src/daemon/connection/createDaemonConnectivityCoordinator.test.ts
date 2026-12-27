@@ -20,6 +20,28 @@ function buildState(
 }
 
 describe('createDaemonConnectivityCoordinator', () => {
+  it('keeps quota work paused when an earlier Follow recovery finishes after disconnect', async () => {
+    const followRecovery = Promise.withResolvers<void>();
+    let quotaRunning = false;
+    const coordinator = createDaemonConnectivityCoordinator({
+      resources: [
+        { name: 'follow', pause: () => {}, resume: () => followRecovery.promise },
+        {
+          name: 'quota',
+          pause: () => { quotaRunning = false; },
+          resume: () => { quotaRunning = true; },
+        },
+      ],
+    });
+
+    const reconnect = coordinator.applyState(buildState('online', 'initial_connect'));
+    await coordinator.applyState(buildState('offline', 'server_unreachable'));
+    followRecovery.resolve();
+    await reconnect;
+
+    expect(quotaRunning).toBe(false);
+  });
+
   it('pauses managed resources until the machine socket is online', async () => {
     const pause = vi.fn(async () => {});
     const resume = vi.fn(async () => {});

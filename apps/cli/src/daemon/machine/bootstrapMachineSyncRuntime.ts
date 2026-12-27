@@ -2525,6 +2525,9 @@ export async function bootstrapMachineSyncRuntime(
     });
 
     daemonConnectivityCoordinator = createDaemonConnectivityCoordinator({
+      onTransitionError: (resourceName, error) => {
+        logger.warn('[DAEMON RUN] Failed to apply daemon connectivity state', { resourceName }, error);
+      },
       resources: [
         ...(activeAutomationWorker
           ? [
@@ -2593,9 +2596,7 @@ export async function bootstrapMachineSyncRuntime(
           logger.warn('[DAEMON RUN] Failed to refresh reconnect-owned daemon work', error);
         });
       } else onlinePreparation = null;
-      void daemonConnectivityCoordinator!.applyState(state).catch((error) => {
-        logger.warn('[DAEMON RUN] Failed to apply daemon connectivity state', error);
-      });
+      void daemonConnectivityCoordinator!.applyState(state);
     });
     let didCleanupMachineConnectionState = false;
     let stopWatchingCliUpdateRecord: (() => void) | null = null;

@@ -17,22 +17,21 @@ function shouldBePaused(phase: ManagedConnectionState['phase']): boolean {
 
 export function createDaemonConnectivityCoordinator(params: Readonly<{
   resources: ReadonlyArray<ManagedDaemonConnectivityResource>;
+  onTransitionError?: (resourceName: string, error: unknown) => void;
 }>): DaemonConnectivityCoordinator {
   const resources = [...params.resources];
   let paused = false;
   let initialized = false;
 
   async function applyTransition(nextPaused: boolean): Promise<void> {
-    if (nextPaused) {
-      for (const resource of resources) {
-        await resource.pause();
+    await Promise.all(resources.map(async resource => {
+      try {
+        await (nextPaused ? resource.pause() : resource.resume());
+      } catch (error) {
+        if (!params.onTransitionError) throw error;
+        params.onTransitionError(resource.name, error);
       }
-      return;
-    }
-
-    for (const resource of resources) {
-      await resource.resume();
-    }
+    }));
   }
 
   return {
