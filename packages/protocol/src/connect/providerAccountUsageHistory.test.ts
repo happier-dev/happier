@@ -7,6 +7,7 @@ import { ConnectedServiceQuotaGetResultV1Schema, QualifiedProviderAccountUsageHi
   buildProviderAccountUsagePageProjectionV1, packProviderAccountUsagePageProjectionV1 } from './providerAccountUsageHistory.js';
 import { QualifiedProviderAccountUsageRecordResponseV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
 import { buildProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
+import * as quotaPace from './deriveProviderAccountUsagePace.js';
 
 describe('opened accepted provider history', () => {
   const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
@@ -124,7 +125,16 @@ describe('opened accepted provider history', () => {
     const recentHistory = { entries: history.entries.slice(-1), nextCursor: null };
     const full = projectProviderAccountUsageQuotaReadV1({ input, current, ...exact, nowMs: 1250 });
     const recent = projectProviderAccountUsageQuotaReadV1({ input, current, recentHistory, nowMs: 1250 });
-    const mixed = projectProviderAccountUsageQuotaReadV1({ input, current, ...exact, recentHistory, nowMs: 1250 });
+    const deriveCurves = vi.spyOn(quotaPace, 'deriveProviderAccountUsageEarlierWindowCurves');
+    const mixed = (() => {
+      try {
+        const result = projectProviderAccountUsageQuotaReadV1({ input, current, ...exact, recentHistory, nowMs: 1250 });
+        expect(deriveCurves).toHaveBeenCalledTimes(current.meters.length);
+        return result;
+      } finally {
+        deriveCurves.mockRestore();
+      }
+    })();
     expect(full.pageFacts?.earlierCurves[0]?.value).toMatchObject({ status: 'available', curves: [{ points: [
       { elapsedFraction: .1, usedFraction: .1 }, { elapsedFraction: .5, usedFraction: .2 }, { elapsedFraction: 1, usedFraction: .4 },
     ] }] });
@@ -132,6 +142,10 @@ describe('opened accepted provider history', () => {
     expect(mixed.pageFacts?.earlierCurves).toEqual(full.pageFacts?.earlierCurves);
     expect(mixed.pace).toEqual(recent.pace);
     expect(recent.pageFacts?.earlierCurves[0]?.value).toEqual({ status: 'unavailable', reason: 'not_loaded' });
+    expect(projectProviderAccountUsageQuotaReadV1({ input, current, history: { ...history, entries: [] }, recentHistory, nowMs: 1250 })
+      .pageFacts?.earlierCurves[0]?.value).toEqual({ status: 'available', curves: [], excluded: [] });
+    expect(projectProviderAccountUsageQuotaReadV1({ input, current, ...exact, recentHistory, pageFacts: recent.pageFacts, nowMs: 1250 })
+      .pageFacts?.earlierCurves).toEqual(full.pageFacts?.earlierCurves);
     expect(recent.unusedCapacity).toEqual({ historyStatus: 'not_loaded', windows: [] });
     expect(mixed.pageFacts?.resetWitness).toEqual(recent.pageFacts?.resetWitness);
     const incompleteDaily = projectProviderAccountUsageQuotaReadV1({ input, current, ...exact,

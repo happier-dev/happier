@@ -7,7 +7,7 @@ import { ProviderAccountUsageReadErrorV1, serializeProviderAccountUsageSnapshotM
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from './legacyConnectedServiceCompatibility.js';
 export { ProviderAccountUsageHistoryCursorV1Schema, ProviderAccountUsageHistoryWitnessV1Schema } from './providerAccountUsagePrimitives.js';
 import { QualifiedProviderAccountUsageRecordResponseV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
-import { deriveProviderAccountUsageEarlierWindowCurves, deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, ProviderAccountUsageDerivationOperands, resolveProviderAccountUsagePaceWindow,
+import { deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, ProviderAccountUsageDerivationOperands, resolveProviderAccountUsagePaceWindow,
   type ProviderAccountUsageRecentHistoryRangesV1 } from './deriveProviderAccountUsagePace.js';
 import type { UsagePacingTargetsV1Schema } from '../account/settings/usagePacingPreferencesV1.js';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
@@ -94,16 +94,12 @@ export function projectProviderAccountUsageQuotaReadV1(input: Readonly<{ input: 
   // outward Action boundary validates serialized results.
   if (input.daySummaries || recentRead) {
     result.pageFacts = getProviderAccountUsageQuotaPageFactsV1({ ...result,
-      history: recentRead ? exactHistory ?? { entries: [], nextCursor: null } : history }, operands, input.daySummaries, range);
+      history: recentRead ? exactHistory ?? { entries: [], nextCursor: null } : history }, operands, input.daySummaries, range,
+    recentRead ? { history: requestedSnapshots } : undefined);
     if (result.pageFacts) {
       result.pageFacts = { ...result.pageFacts, historyStatus: partial ? 'partial' : 'complete',
         ...(missingDailySummary ? { historyCoverageCause: 'provider_account_usage_day_summary_pending' as const } : {}),
-        ...(recentRead ? {
-          // Earlier curves consume only the separately requested exact history.
-          earlierCurves: (input.current?.meters ?? []).map(meter => ({ meterId: meter.meterId,
-            value: deriveProviderAccountUsageEarlierWindowCurves({ current: input.current!, meterId: meter.meterId, history: requestedSnapshots }, operands) })),
-          ...(range ? { dayQuotaHistory: result.pageFacts.dayQuotaHistory?.filter(day => day.dayStartAtMs < range.endAtMs && day.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS > range.startAtMs) } : {}),
-        } : {}),
+        ...(recentRead && range ? { dayQuotaHistory: result.pageFacts.dayQuotaHistory?.filter(day => day.dayStartAtMs < range.endAtMs && day.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS > range.startAtMs) } : {}),
       };
     }
   }
