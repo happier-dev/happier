@@ -882,6 +882,50 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } finally { await api.dispose(); }
   }, 120_000);
 
+  it.each([{ kind: 'disabled' }, { kind: 'unavailable', code: 'provisioning_unavailable' }] as const)(
+    'reviews a Join with a protected key when the owner switched Agent isolation off ($kind)', async status => {
+      const selected = builtin(true);
+      const f = await journey('external', [], {
+        authoredProvider: createDockerNetworkAuthoredProvider(false, true),
+        providerSelection: selected, builtinTailscale: true,
+      });
+      const dependencies = f.dependencies(f.context());
+      const review = parseReachabilityInspectResult(await inspectMachineReachability({
+        serverId: 'generic-home', machineId,
+        change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+      }, {
+        ...dependencies,
+        agentIsolation: { read: () => ({ enabled: false, status, workspaceRoots: [] }) },
+      }));
+      expect(review.plan?.basis.credentialFileReview).toMatchObject({ purpose: 'network.join',
+        path: expect.any(String), ownerUid: 0, groupGid: 0, mode: 0o600 });
+      expect(f.home.secretMaterialReads).toEqual([]);
+      expect(f.hostNative.tailscaleMutations).toEqual([]);
+    });
+
+  it.each(['missing', 'unread', 'ineffective'] as const)('refuses keyed Join with %s Agent isolation before any protected work', async policy => {
+    const selected = builtin(true);
+    const f = await journey('external', [], {
+      authoredProvider: createDockerNetworkAuthoredProvider(false, true),
+      providerSelection: selected, builtinTailscale: true,
+    });
+    const dependencies = f.dependencies(f.context());
+    const snapshot = dependencies.agentIsolation.read();
+    if (!snapshot) throw new Error('Expected the effective baseline policy');
+    await expect(inspectMachineReachability({
+      serverId: 'generic-home', machineId,
+      change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+    }, {
+      ...dependencies,
+      agentIsolation: { read: () => policy === 'missing' ? undefined : policy === 'unread'
+        ? { ...snapshot, enabled: false, status: { kind: 'unavailable', code: 'metadata_unavailable' } }
+        : { ...snapshot, status: { kind: 'disabled' } } },
+    })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+    expect(f.home.secretMaterialReads).toEqual([]);
+    expect(f.elevation.launches).toEqual([]);
+    expect(f.hostNative.tailscaleMutations).toEqual([]);
+  });
+
   describe('with a selected key', () => {
     let prepared: Awaited<ReturnType<typeof fixture>>;
     beforeEach(async () => { prepared = await fixture(true); }, 120_000);

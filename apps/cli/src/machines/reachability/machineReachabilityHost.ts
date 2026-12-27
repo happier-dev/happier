@@ -21,7 +21,7 @@ import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/mac
 import { captureNativeCaddyFirewallScope, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isHostAgentIsolationPolicyUnread, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readAgentIsolationNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readNativeDockerEffectEngines } from '@/daemon/local/services/launch/nativeComposeEngine';
@@ -103,15 +103,21 @@ function providerHost(deps: MachineReachabilityHostDependencies, actionId: strin
 }
 
 async function readCredentialPreparation(deps: MachineReachabilityHostDependencies) {
-  const isolation = deps.agentIsolation.read();
-  if (!isolation?.enabled || isolation.status.kind !== 'effective') return refuse('agent_isolation_unavailable');
+  const readIsolationEnabled = () => {
+    const snapshot = deps.agentIsolation.read();
+    if (!snapshot || isHostAgentIsolationPolicyUnread(snapshot)
+      || (snapshot.enabled && snapshot.status.kind !== 'effective')) return refuse('agent_isolation_unavailable');
+    return snapshot.enabled;
+  };
+  const isolationEnabled = readIsolationEnabled();
   const observation = await deps.elevation.observe();
-  const identity = await readAgentIsolationNativeIdentity(deps.context.signal, undefined, observation.daemonPrimaryGroup ?? undefined);
-  if (!observation.daemonUsername || observation.daemonUid === null || !observation.daemonPrimaryGroup
-    || identity.agentUid === observation.daemonUid || !identity.groups
-    || identity.groups.agentGroupIds.includes(identity.groups.daemonGroupId)) return refuse('agent_isolation_unavailable');
-  const stillIsolated = deps.agentIsolation.read();
-  if (!stillIsolated?.enabled || stillIsolated.status.kind !== 'effective') return refuse('agent_isolation_unavailable');
+  if (isolationEnabled) {
+    const identity = await readAgentIsolationNativeIdentity(deps.context.signal, undefined, observation.daemonPrimaryGroup ?? undefined);
+    if (!observation.daemonUsername || observation.daemonUid === null || !observation.daemonPrimaryGroup
+      || identity.agentUid === observation.daemonUid || !identity.groups
+      || identity.groups.agentGroupIds.includes(identity.groups.daemonGroupId)) return refuse('agent_isolation_unavailable');
+  }
+  if (readIsolationEnabled() !== isolationEnabled) return refuse('agent_isolation_unavailable');
   const review: NonNullable<MachineReachabilityPlanBasisV1['credentialFileReview']> = {
     purpose: 'network.join', path: credentialFilePath(deps.target.installationId),
     owner: 'root', group: 'root', mode: 0o600, ownerUid: 0, groupGid: 0,
