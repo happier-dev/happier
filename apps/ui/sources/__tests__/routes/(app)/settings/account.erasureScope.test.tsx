@@ -315,11 +315,13 @@ describe('Delete account deployment recovery dialog', () => {
         graph_dependencies: { references: { environmentId: workerBlocker.environmentId }, message: 'resolve the deployment references' },
         foreign_automation: { references: { environmentId: workerBlocker.environmentId }, message: 'Ask the Automation’s owner to delete the Automation' },
     };
-    const cases = [...AccountErasureDeploymentBlockerV1Schema.shape.reason.options.map(reason => {
+    const cases: {
+        blocker: AccountErasureDeploymentBlockerV1 | null; message: string; route?: string; canReadProject?: boolean;
+    }[] = [...AccountErasureDeploymentBlockerV1Schema.shape.reason.options.map(reason => {
         const { references, ...expected } = casesByReason[reason];
         return { ...expected, blocker: { ...references, reason } };
     }), { blocker: null, message: 'Could not identify which deployment is blocking deletion' },
-        { blocker: { reason: 'source_sharing' as const, projectSourceId }, message: projectSourceId, canReadProject: false }];
+        { blocker: { reason: 'source_sharing', projectSourceId }, message: projectSourceId, canReadProject: false }];
 
     it.each(cases)('renders the Home’s refusal and recovery (%j)', async ({ blocker, message, ...testCase }) => {
         const projectReadDenied = 'canReadProject' in testCase && testCase.canReadProject === false;

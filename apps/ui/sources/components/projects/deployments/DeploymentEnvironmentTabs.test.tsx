@@ -3,6 +3,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDeploymentReadControllerV1,
+  type DeploymentEnvironmentReadDetailV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -10,6 +11,7 @@ import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import {
@@ -1892,7 +1894,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const serving = createDeploymentReceiptDetailV1();
     const attempt = createDeploymentReceiptHeaderV1({ id: 'next-attempt', requestedAtMs: 2000, startedAtMs: 2001,
       state: 'running', settledAtMs: undefined });
-    let newest = serving.deployment;
+    let newest: DeploymentReceiptHeaderV1 = serving.deployment;
     const reply = (healthy: boolean) => {
       const bytes = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [{
         serviceId: 'app/web', name: 'Web', authority: 'project', lifecyclePurpose: 'deployment',
@@ -1936,7 +1938,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const health = () => screen.findByTestId('project-deployments.environment.facts.health');
     const run = () => screen.findByTestId('project-deployments.environment.run');
     const rowHealth = () => collection.getSnapshot().value?.items[0]?.healthAggregate?.status;
-    const publishAttempt = async (next: typeof newest) => {
+    const publishAttempt = async (next: DeploymentReceiptHeaderV1) => {
       newest = next;
       await act(async () => controller.invalidate({ environmentId, deploymentId: next.id }));
     };
@@ -2357,10 +2359,11 @@ describe('Environment → Settings: checks, backups, previews', () => {
       listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
       readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
     } });
-    const readInitial = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
-    let changeDetail: React.Dispatch<React.SetStateAction<typeof readInitial>> = () => {};
+    type ReadDetail = DeploymentEnvironmentReadDetailV1 & { content: typeof initial.content };
+    const readInitial: ReadDetail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+    let changeDetail: React.Dispatch<React.SetStateAction<ReadDetail>> = () => {};
     function Harness() {
-      const [detail, setDetail] = React.useState(readInitial);
+      const [detail, setDetail] = React.useState<ReadDetail>(readInitial);
       changeDetail = setDetail;
       return <PreviewTemplateRows detail={detail} controller={controller} demand={shown} machineName={id => id}
         onSave={() => {}} saving={false} inspect={null} prepareDefaults={null}
