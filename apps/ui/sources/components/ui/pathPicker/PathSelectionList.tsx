@@ -304,7 +304,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
     const handleChangeInputValue = React.useCallback((nextValue: string) => {
         setHasUserEditedInput(true);
         setInputValue(nextValue);
-        onChangeDraftPath?.(nextValue);
+        onChangeDraftPath?.(nextValue.trim());
     }, [onChangeDraftPath]);
 
     // Bug 4e fix: when the parent swaps `initialValue` (e.g. the user
@@ -761,13 +761,12 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             onSelect={() => {}}
             // The target filesystem owns home expansion after selecting its user.
             onCommitInputValue={(value) => {
-                const commitValue = value.trim().length > 0
-                    ? value
-                    : resolvePathSelectionEmptyInputPath({
-                        initialValue,
-                        initialSuggestionMode,
-                        machineHomeDir,
-                    });
+                const enteredPath = hasUserEditedInput ? value.trim() : value;
+                const commitValue = enteredPath || resolvePathSelectionEmptyInputPath({
+                    initialValue,
+                    initialSuggestionMode,
+                    machineHomeDir,
+                });
                 onCommit(commitValue);
             }}
             onRequestClose={onRequestClose}

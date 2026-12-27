@@ -192,8 +192,9 @@ async function flushPathSelectionDynamicResolver() {
 }
 
 describe('PathSelectionList', () => {
-    it.each(['~', '~\\projects/child', ''])('keeps authored home intent %s through folder Enter and target preflight', async (intent) => {
-        const expectedIntent = intent || '~';
+    it.each(['~', '~\\projects/child', '', '/member/project '])('commits authored path %j through folder Enter and target preflight', async (intent) => {
+        const expectedIntent = intent.trim() || '~';
+        const onChangeDraftPath = vi.fn();
         const { PathSelectionList } = await import('./PathSelectionList');
         const { useNewSessionDirectoryPreflight } = await import('../hooks/screenModel/useNewSessionDirectoryPreflight');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -218,7 +219,7 @@ describe('PathSelectionList', () => {
             return <>
                 <PathSelectionList initialValue="" initialSuggestionMode="history" favorites={[]} recents={[]}
                     machineHomeDir="/home/happier.guest" machineId="member-machine" serverId={serverId}
-                    machinePlatform="unix" onCommit={setPath} onRequestClose={() => {}} />
+                    machinePlatform="unix" onCommit={setPath} onChangeDraftPath={onChangeDraftPath} onRequestClose={() => {}} />
                 <Text>{path && preflight.ready ? 'folder-ready' : 'folder-pending'}</Text>
             </>;
         }
@@ -236,6 +237,7 @@ describe('PathSelectionList', () => {
             await act(async () => {
                 screen.changeTextByTestId('path-selection-list:header:input', intent);
             });
+            if (intent) expect(onChangeDraftPath).toHaveBeenLastCalledWith(intent.trim());
             await act(async () => {
                 inputTarget.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
             });

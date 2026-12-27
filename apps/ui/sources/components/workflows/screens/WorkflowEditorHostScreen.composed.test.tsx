@@ -41,7 +41,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { readWorkflowAgentRevision, storeWorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
-import { storeNewSessionAutomationHandoffSeed } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
+import { buildNewSessionAutomationHandoffSeed, storeNewSessionAutomationHandoffSeed } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
+import { buildNewSessionAuthoringDraftFromResolvedInputs } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { captureWorkflowDiscussionV1 } from '@happier-dev/protocol/workflows';
@@ -968,25 +969,33 @@ it('redraws the canvas cards that a rename, a moved step and Undo concern', asyn
     await screen.unmount();
 });
 
-it('restores the prompt, selected agent and schedule from New Session', async () => {
+it.each(['/repo/ review', '/repo/ review '])('runs the Workflow in the folder %j carried over from New Session', async (directory) => {
+    await prepareRunAdmissionFixture();
+    const machineId = 'machine-1';
+    setEditorMachines([createMachineFixture({ id: machineId, activeAt: Date.now() })]);
     const prompt = 'Summarize outstanding review requests';
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget } });
-    const first = definition.blocks[0]!;
-    if (first.kind !== 'step') throw new Error('Expected a step');
     const trigger = { kind: 'schedule' as const, enabled: true,
         schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'UTC' } };
-    const seedId = storeNewSessionAutomationHandoffSeed({
-        name: 'Weekday reviews', description: null, enabled: true,
-        draft: buildWorkflowEditorDraftFromDefinition({ draftId: 'new-session-weekdays', name: 'Weekday reviews',
-            definition: { ...definition, blocks: [{ ...first, document: { ...first.document, text: prompt } }] } }),
-        project: { machineId: 'machine-a', directory: '/repo' },
-        triggers: [{ clientId: 'weekday-reviews', definition: trigger }],
-    });
-    await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', newSessionDraftSeedId: seedId }} />);
-    const body = readBodyProps()!;
-    expect(body.draftStore.get()).toMatchObject({ defaults: { agentTarget }, blocks: [{ document: { text: prompt } }] });
-    expect(body.hasTriggerRow!('weekday-reviews')).toBe(true);
+    const authoring = buildNewSessionAuthoringDraftFromResolvedInputs({ prompt, agentTarget, directory,
+        executionTarget: { kind: 'machine', target: { serverId: 'server-a', machineId } },
+        checkoutCreationDraft: null, connectedServices: null });
+    const seed = buildNewSessionAutomationHandoffSeed({ draftId: 'new-session-weekdays', authoring, automation: {
+        name: 'Weekday reviews', description: '', enabled: true, triggers: [{ clientId: 'weekday-reviews', definition: trigger }],
+    } });
+    if (seed.kind !== 'ready') throw new Error(seed.reason);
+    const seedId = storeNewSessionAutomationHandoffSeed(seed);
+    const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', newSessionDraftSeedId: seedId }} />);
+    try {
+        const body = readBodyProps()!;
+        expect(body.draftStore.get()).toMatchObject({ defaults: { agentTarget }, blocks: [{ document: { text: prompt } }] });
+        expect(body.hasTriggerRow!('weekday-reviews')).toBe(true);
+        await act(async () => body.onRunNow!());
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+        expect(runStartSpy.mock.calls[0]?.[1]).toMatchObject({
+            externalActionTarget: { kind: 'machine', machineId, project: { directory } },
+        });
+    } finally { await screen.unmount(); }
 });
 
 // Owner 12-14: a step says which approval profile it really gets, from every way this Workflow starts.

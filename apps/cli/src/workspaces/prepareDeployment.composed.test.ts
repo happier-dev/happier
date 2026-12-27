@@ -1010,12 +1010,18 @@ describe('Prepare native workspace to normal Session handoff', () => {
     expect(f.launches).toHaveLength(1);
   });
 
-  it.skipIf(process.platform === 'win32')('refuses Prepare when draft parsing changes the selected checkout to its unspaced sibling', async () => {
+  it.skipIf(process.platform === 'win32')('prepares the selected checkout with a trailing space beside its unspaced sibling', async () => {
     const f = fixture({ trailingSpace: true });
+    const siblingDraft = { ...f.input.sessionDraft, directory: { kind: 'path' as const, path: f.rootPath.trimEnd() } };
 
-    expect(await f.execute()).toEqual({ ok: true, result: { kind: 'conflict', reason: 'input_changed' } });
+    expect(await f.execute({ ...f.input, sessionDraft: siblingDraft }))
+      .toEqual({ ok: true, result: { kind: 'conflict', reason: 'input_changed' } });
     expect(f.launches).toEqual([]);
     expect(f.accepted).toEqual([]);
+
+    expect(await f.execute()).toMatchObject({ ok: true, result: { kind: 'handedOff' } });
+    expect(f.launches).toMatchObject([{ directory: f.rootPath }]);
+    expect(f.accepted).toHaveLength(1);
   });
 
   it('retains Home original-Action refusal cause and no-effect metadata in the approved Prepare receipt', async () => {

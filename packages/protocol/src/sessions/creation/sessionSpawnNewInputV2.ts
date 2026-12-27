@@ -465,10 +465,6 @@ export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<t
   z.superRefine(refineDiscussionParticipantSpawn),
   z.superRefine(refineSessionPlacementSpawn),
   z.superRefine(refineCloudSessionPlacement),
-  // Server Start authors a directory string instead of transporting a native selected folder.
-  z.overwrite(input => input.directory.kind === 'path'
-    ? { ...input, directory: { ...input.directory, path: input.directory.path.trim() } }
-    : input),
 ));
 
 export function projectSessionServerStartSpawnDraftV1(input: SessionSpawnNewInputV2): SessionServerStartSpawnDraftV1 {
