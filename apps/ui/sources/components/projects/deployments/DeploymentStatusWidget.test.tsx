@@ -89,7 +89,7 @@ it('shows loading in the summary and row while fitted health is pending and a se
   expect(screen.findByTestId('status.coverage-loading-spinner')).not.toBeNull();
   expect(screen.getTextContent()).toContain(`Production · ${loading}`);
 
-  const healthAggregate = { ...item.healthAggregate!, status: 'unknown' as const, savedChecksUnavailable: true, members: [] };
+  const healthAggregate = { ...item.healthAggregate!, status: 'unknown' as const, savedChecksUnavailable: true as const, members: [] };
   const settled = await render(false, 8, [{ ...item, healthAggregate }]);
   expect(settled.screen.getTextContent()).toContain(unknown);
   expect(settled.screen.getTextContent()).not.toContain(loading);

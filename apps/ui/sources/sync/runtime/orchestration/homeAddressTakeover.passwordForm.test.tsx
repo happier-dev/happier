@@ -136,8 +136,7 @@ describe('An open password page of a saved plain-HTTP Home', () => {
         stranger = await startMachine(STRANGER);
         const address = `http://127.0.0.1:${stranger.port}`;
         const signIn = (serverIdentityId: string) => loginEmailPassword({ email: EMAIL, password: PASSWORD, credentialTarget: 'account_directory',
-            target: { endpointUrl: address, canonicalServerUrl: address, addressAnchorUrl: address, serverId: serverIdentityId, serverIdentityId,
-                certificateTarget: { status: 'unavailable', reason: 'no_approved_application_origin' } } }).catch((error: unknown) => error);
+            target: { endpointUrl: address, canonicalServerUrl: address, addressAnchorUrl: address, serverId: serverIdentityId, serverIdentityId } }).catch((error: unknown) => error);
         await signIn(STRANGER);
         expect(stranger.requestedPaths()).toContain('/v1/auth/email/login');
         stranger.forgetRequests();
