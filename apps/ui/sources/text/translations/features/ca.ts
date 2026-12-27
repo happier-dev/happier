@@ -14570,7 +14570,7 @@ const machineDetailPageTranslations = { ca: translated({
                 unsupported: ({ machine, service }) => `${machine} no pot fer això amb ${service}.`,
             },
             facts: { health: 'Salut', port: 'Port', memory: 'Memòria', limits: 'Límits', replicas: 'Rèpliques', replicasDeclared: ({ count }) => `${count} declarades`, restartPolicy: 'Política de reinici', restart: { never: 'Mai', always: 'Sempre', onFailure: 'En fallar', unlessStopped: 'Tret que s’aturi' }, notReported: 'No informat' },
-            health: { noCheck: 'sense comprovació de salut', notVerified: 'salut no verificada', failing: 'la comprovació de salut falla', degraded: 'degradat', running: ({ health }) => `En marxa, ${health}` },
+            health: { noCheck: 'sense comprovació de salut integrada', notVerified: 'salut no verificada', failing: 'la comprovació de salut falla', degraded: 'degradat', running: ({ health }) => `En marxa, ${health}` },
             logs: {
                 title: "Registres",
                 description: ({ service }) => `Les darreres línies de ${service}.`,
@@ -24676,7 +24676,7 @@ const ca: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Revisa de manera independent la correcció de ${subject}. Informa de les ordres de validació executades, els codis de sortida, els resultats i les comprovacions omeses amb els motius. Distingeix entre una PR creada, proves superades, un efecte desplegat i una recuperació observada per la font de salut autoritativa; les proves absents continuen sent desconegudes. No fusionis ni tornis a desplegar automàticament.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Una automatització a ${subject} ha acabat. El resultat és a la teva safata d’entrada.`,
-        starterState: 'Sense configurar',
+        starterState: 'Configuració suggerida',
         starter: {
             addCheck: "Afegeix una comprovació",
             healthFailed: "Investigar quan falli la salut",

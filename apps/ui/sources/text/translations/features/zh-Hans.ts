@@ -14465,7 +14465,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 unsupported: ({ machine, service }) => `${machine} 无法对 ${service} 执行此操作。`,
             },
             facts: { health: '健康', port: '端口', memory: '内存', limits: '限制', replicas: '副本', replicasDeclared: ({ count }) => `已声明 ${count} 个`, restartPolicy: '重启策略', restart: { never: '从不', always: '始终', onFailure: '失败时', unlessStopped: '除非已停止' }, notReported: '未报告' },
-            health: { noCheck: '无健康检查', notVerified: '健康未验证', failing: '健康检查失败', degraded: '降级', running: ({ health }) => `运行中，${health}` },
+            health: { noCheck: '无内置健康检查', notVerified: '健康未验证', failing: '健康检查失败', degraded: '降级', running: ({ health }) => `运行中，${health}` },
             logs: {
                 title: '日志',
                 description: ({ service }) => `${service} 的最新几行。`,
@@ -24535,7 +24535,7 @@ const zhHans: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `独立审查 ${subject} 的修复。报告实际执行的验证命令、退出码、结果，以及未执行的检查和原因。区分已创建 PR、测试通过、已部署的变更，以及权威健康状态来源观察到的恢复；缺少证据时保持未知。不要自动合并或重新部署。`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `${subject} 上的自动化已完成。结果在你的收件箱中。`,
-        starterState: '尚未设置',
+        starterState: '建议设置',
         starter: {
             addCheck: "添加检查",
             healthFailed: "健康检查失败时调查",

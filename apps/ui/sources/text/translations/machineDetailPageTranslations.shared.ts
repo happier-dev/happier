@@ -2830,7 +2830,7 @@ export const english = {
             unsupported: ({ machine, service }: { machine: string; service: string }) => `${machine} can’t do that for ${service}.`,
         },
         facts: { health: 'Health', port: 'Port', memory: 'Memory', limits: 'Limits', replicas: 'Replicas', replicasDeclared: ({ count }: { count: string }) => `${count} declared`, restartPolicy: 'Restart policy', restart: { never: 'Never', always: 'Always', onFailure: 'On failure', unlessStopped: 'Unless stopped' }, notReported: 'Not reported' },
-        health: { noCheck: 'no health check', notVerified: 'health not verified', failing: 'health check failing', degraded: 'degraded', running: ({ health }: { health: string }) => `Running, ${health}` },
+        health: { noCheck: 'no built-in health check', notVerified: 'health not verified', failing: 'health check failing', degraded: 'degraded', running: ({ health }: { health: string }) => `Running, ${health}` },
         logs: {
             title: 'Logs',
             description: ({ service }: { service: string }) => `The latest lines from ${service}.`,

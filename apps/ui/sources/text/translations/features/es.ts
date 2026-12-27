@@ -14465,7 +14465,7 @@ const machineDetailPageTranslations = { es: translated({
                 unsupported: ({ machine, service }) => `${machine} no puede hacer eso con ${service}.`,
             },
             facts: { health: 'Salud', port: 'Puerto', memory: 'Memoria', limits: 'Límites', replicas: 'Réplicas', replicasDeclared: ({ count }) => `${count} declaradas`, restartPolicy: 'Política de reinicio', restart: { never: 'Nunca', always: 'Siempre', onFailure: 'Si falla', unlessStopped: 'Salvo si se detiene' }, notReported: 'Sin datos' },
-            health: { noCheck: 'sin comprobación de salud', notVerified: 'salud no verificada', failing: 'la comprobación de salud falla', degraded: 'degradado', running: ({ health }) => `En marcha, ${health}` },
+            health: { noCheck: 'sin comprobación de salud integrada', notVerified: 'salud no verificada', failing: 'la comprobación de salud falla', degraded: 'degradado', running: ({ health }) => `En marcha, ${health}` },
             logs: {
                 title: "Registros",
                 description: ({ service }) => `Las últimas líneas de ${service}.`,
@@ -24598,7 +24598,7 @@ const es: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Revisa de forma independiente la corrección de ${subject}. Informa de los comandos de validación ejecutados, códigos de salida y resultados, y de las comprobaciones omitidas con sus motivos. Distingue entre una PR creada, pruebas superadas, un efecto desplegado y una recuperación observada por la fuente de salud autoritativa; las pruebas ausentes siguen siendo desconocidas. No fusiones ni vuelvas a desplegar automáticamente.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Una automatización en ${subject} ha terminado. El resultado está en tu bandeja de entrada.`,
-        starterState: 'Sin configurar',
+        starterState: 'Configuración sugerida',
         starter: {
             addCheck: "Añadir una comprobación",
             healthFailed: "Investigar cuando falle la salud",

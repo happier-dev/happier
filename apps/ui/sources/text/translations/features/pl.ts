@@ -14605,7 +14605,7 @@ const machineDetailPageTranslations = { pl: translated({
                 unsupported: ({ machine, service }) => `${machine} nie może tego zrobić dla ${service}.`,
             },
             facts: { health: 'Stan', port: 'Port', memory: 'Pamięć', limits: 'Limity', replicas: 'Repliki', replicasDeclared: ({ count }) => `Zadeklarowane: ${count}`, restartPolicy: 'Zasada ponownego uruchamiania', restart: { never: 'Nigdy', always: 'Zawsze', onFailure: 'Po błędzie', unlessStopped: 'Chyba że zatrzymano' }, notReported: 'Brak danych' },
-            health: { noCheck: 'brak kontroli stanu', notVerified: 'stan niepotwierdzony', failing: 'kontrola stanu nie przechodzi', degraded: 'ograniczony', running: ({ health }) => `Działa, ${health}` },
+            health: { noCheck: 'brak wbudowanej kontroli stanu', notVerified: 'stan niepotwierdzony', failing: 'kontrola stanu nie przechodzi', degraded: 'ograniczony', running: ({ health }) => `Działa, ${health}` },
             logs: {
                 title: 'Logi',
                 description: ({ service }) => `Najnowsze wiersze z ${service}.`,
@@ -24687,7 +24687,7 @@ const pl: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Niezależnie sprawdź poprawkę dla ${subject}. Podaj rzeczywiście wykonane polecenia weryfikacji, kody wyjścia i wyniki oraz pominięte sprawdzenia z powodami. Rozróżniaj utworzenie PR, zaliczenie testów, wdrożony efekt i odzyskanie sprawności zaobserwowane przez autorytatywne źródło stanu; brakujące dowody pozostają nieznane. Nie scalaj ani nie wdrażaj ponownie automatycznie.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Automatyzacja na ${subject} zakończyła się. Wynik jest w twojej skrzynce.`,
-        starterState: 'Nie skonfigurowano',
+        starterState: 'Sugerowana konfiguracja',
         starter: {
             addCheck: "Dodaj sprawdzenie",
             healthFailed: "Zbadaj, gdy kontrola stanu zawiedzie",

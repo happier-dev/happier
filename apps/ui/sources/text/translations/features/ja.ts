@@ -14525,7 +14525,7 @@ const machineDetailPageTranslations = { ja: translated({
                 unsupported: ({ machine, service }) => `${machine} は ${service} に対してその操作を行えません。`,
             },
             facts: { health: '状態', port: 'ポート', memory: 'メモリ', limits: '制限', replicas: 'レプリカ', replicasDeclared: ({ count }) => `${count} 個を宣言`, restartPolicy: '再起動ポリシー', restart: { never: 'しない', always: '常に', onFailure: '失敗時', unlessStopped: '停止するまで' }, notReported: '報告なし' },
-            health: { noCheck: 'ヘルスチェックなし', notVerified: 'ヘルス未確認', failing: 'ヘルスチェック失敗', degraded: '低下', running: ({ health }) => `実行中、${health}` },
+            health: { noCheck: '組み込みヘルスチェックなし', notVerified: 'ヘルス未確認', failing: 'ヘルスチェック失敗', degraded: '低下', running: ({ health }) => `実行中、${health}` },
             logs: {
                 title: 'ログ',
                 description: ({ service }) => `${service} の最新の行。`,
@@ -24595,7 +24595,7 @@ const ja: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `${subject} の修正を独立してレビューしてください。実際に実行した検証コマンド、終了コード、結果、および未実行の確認と理由を報告してください。PRの作成、テストの成功、デプロイされた変更、正規のヘルス情報で観測された復旧を区別し、証拠がなければ不明のままにしてください。自動的にマージや再デプロイをしないでください。`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `${subject} の自動化が完了しました。結果は受信トレイにあります。`,
-        starterState: '未設定',
+        starterState: '設定の提案',
         starter: {
             addCheck: "チェックを追加",
             healthFailed: "ヘルス失敗時に調査",

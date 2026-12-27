@@ -14485,7 +14485,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 unsupported: ({ machine, service }) => `${machine} 無法對 ${service} 執行此操作。`,
             },
             facts: { health: '健康', port: '連接埠', memory: '記憶體', limits: '限制', replicas: '副本', replicasDeclared: ({ count }) => `已宣告 ${count} 個`, restartPolicy: '重新啟動策略', restart: { never: '從不', always: '始終', onFailure: '失敗時', unlessStopped: '除非已停止' }, notReported: '未回報' },
-            health: { noCheck: '無健康檢查', notVerified: '健康未驗證', failing: '健康檢查失敗', degraded: '降級', running: ({ health }) => `執行中，${health}` },
+            health: { noCheck: '無內建健康檢查', notVerified: '健康未驗證', failing: '健康檢查失敗', degraded: '降級', running: ({ health }) => `執行中，${health}` },
             logs: {
                 title: '日誌',
                 description: ({ service }) => `${service} 的最新幾行。`,
@@ -24555,7 +24555,7 @@ const zhHant: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `獨立審查 ${subject} 的修復。回報實際執行的驗證命令、結束代碼、結果，以及未執行的檢查和原因。區分已建立 PR、測試通過、已部署的變更，以及權威健康狀態來源觀察到的復原；缺少證據時保持未知。不要自動合併或重新部署。`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `${subject} 上的自動化已完成。結果在你的收件匣中。`,
-        starterState: '尚未設定',
+        starterState: '建議設定',
         starter: {
             addCheck: "新增檢查",
             healthFailed: "健康檢查失敗時調查",

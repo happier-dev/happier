@@ -14613,7 +14613,7 @@ const machineDetailPageTranslations = { ru: translated({
                 unsupported: ({ machine, service }) => `${machine} не может сделать это для ${service}.`,
             },
             facts: { health: 'Состояние', port: 'Порт', memory: 'Память', limits: 'Лимиты', replicas: 'Реплики', replicasDeclared: ({ count }) => `Объявлено: ${count}`, restartPolicy: 'Политика перезапуска', restart: { never: 'Никогда', always: 'Всегда', onFailure: 'При сбое', unlessStopped: 'Пока не остановлен' }, notReported: 'Нет данных' },
-            health: { noCheck: 'нет проверки состояния', notVerified: 'состояние не подтверждено', failing: 'проверка состояния не проходит', degraded: 'с ограничениями', running: ({ health }) => `Работает, ${health}` },
+            health: { noCheck: 'нет встроенной проверки состояния', notVerified: 'состояние не подтверждено', failing: 'проверка состояния не проходит', degraded: 'с ограничениями', running: ({ health }) => `Работает, ${health}` },
             logs: {
                 title: 'Логи',
                 description: ({ service }) => `Последние строки ${service}.`,
@@ -24698,7 +24698,7 @@ const ru: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Независимо проверь исправление для ${subject}. Сообщи фактически выполненные команды проверки, коды завершения и результаты, а также пропущенные проверки с причинами. Различай созданный PR, пройденные тесты, развёрнутое изменение и восстановление, наблюдаемое авторитетным источником состояния; при отсутствии свидетельств результат остаётся неизвестным. Не выполняй автоматическое слияние или повторное развёртывание.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Автоматизация на ${subject} завершилась. Результат во входящих.`,
-        starterState: 'Не настроено',
+        starterState: 'Предлагаемая настройка',
         starter: {
             addCheck: "Добавить проверку",
             healthFailed: "Разобраться при сбое проверки",

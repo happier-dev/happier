@@ -14579,7 +14579,7 @@ const machineDetailPageTranslations = { de: translated({
                 unsupported: ({ machine, service }) => `${machine} kann das für ${service} nicht tun.`,
             },
             facts: { health: 'Zustand', port: 'Port', memory: 'Speicher', limits: 'Limits', replicas: 'Replikate', replicasDeclared: ({ count }) => `${count} deklariert`, restartPolicy: 'Neustart-Richtlinie', restart: { never: 'Nie', always: 'Immer', onFailure: 'Bei Fehler', unlessStopped: 'Außer wenn gestoppt' }, notReported: 'Nicht gemeldet' },
-            health: { noCheck: 'kein Health-Check', notVerified: 'Zustand nicht bestätigt', failing: 'Health-Check schlägt fehl', degraded: 'eingeschränkt', running: ({ health }) => `Läuft, ${health}` },
+            health: { noCheck: 'kein integrierter Health-Check', notVerified: 'Zustand nicht bestätigt', failing: 'Health-Check schlägt fehl', degraded: 'eingeschränkt', running: ({ health }) => `Läuft, ${health}` },
             logs: {
                 title: 'Logs',
                 description: ({ service }) => `Die neuesten Zeilen von ${service}.`,
@@ -24175,7 +24175,7 @@ const de: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Prüfe die Korrektur für ${subject} unabhängig. Berichte tatsächlich ausgeführte Prüfkommandos, Exitcodes und Ergebnisse sowie ausgelassene Prüfungen mit Gründen. Unterscheide zwischen erstellter PR, bestandenen Tests, bereitgestellter Wirkung und durch die maßgebliche Zustandsquelle beobachteter Erholung; fehlende Belege bleiben unbekannt. Führe kein automatisches Zusammenführen oder erneutes Bereitstellen aus.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Eine Automatisierung auf ${subject} ist fertig. Das Ergebnis ist in deinem Posteingang.`,
-        starterState: 'Noch nicht eingerichtet',
+        starterState: 'Vorgeschlagene Einrichtung',
         starter: {
             addCheck: "Prüfung hinzufügen",
             healthFailed: "Untersuchen, wenn Health fehlschlägt",

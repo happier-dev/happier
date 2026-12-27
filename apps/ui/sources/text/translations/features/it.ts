@@ -14578,7 +14578,7 @@ const machineDetailPageTranslations = { it: translated({
                 unsupported: ({ machine, service }) => `${machine} non può farlo per ${service}.`,
             },
             facts: { health: 'Salute', port: 'Porta', memory: 'Memoria', limits: 'Limiti', replicas: 'Repliche', replicasDeclared: ({ count }) => `${count} dichiarate`, restartPolicy: 'Criterio di riavvio', restart: { never: 'Mai', always: 'Sempre', onFailure: 'In caso di errore', unlessStopped: 'Salvo se fermato' }, notReported: 'Non riportato' },
-            health: { noCheck: 'nessun controllo di salute', notVerified: 'salute non verificata', failing: 'controllo di salute non superato', degraded: 'degradato', running: ({ health }) => `In esecuzione, ${health}` },
+            health: { noCheck: 'nessun controllo di salute integrato', notVerified: 'salute non verificata', failing: 'controllo di salute non superato', degraded: 'degradato', running: ({ health }) => `In esecuzione, ${health}` },
             logs: {
                 title: 'Log',
                 description: ({ service }) => `Le ultime righe di ${service}.`,
@@ -24659,7 +24659,7 @@ const it: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Esamina in modo indipendente la correzione per ${subject}. Riporta i comandi di validazione effettivamente eseguiti, i codici di uscita e i risultati, e i controlli saltati con i motivi. Distingui tra PR creata, test superati, effetto distribuito e ripristino osservato dalla fonte di stato autorevole; le prove mancanti restano sconosciute. Non unire né ridistribuire automaticamente.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Un’automazione su ${subject} è terminata. Il risultato è nella tua posta in arrivo.`,
-        starterState: 'Non configurata',
+        starterState: 'Configurazione suggerita',
         starter: {
             addCheck: "Aggiungi un controllo",
             healthFailed: "Indaga quando la salute fallisce",

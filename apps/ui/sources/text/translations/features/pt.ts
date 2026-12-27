@@ -14564,7 +14564,7 @@ const machineDetailPageTranslations = { pt: translated({
                 unsupported: ({ machine, service }) => `${machine} não pode fazer isso com ${service}.`,
             },
             facts: { health: 'Saúde', port: 'Porta', memory: 'Memória', limits: 'Limites', replicas: 'Réplicas', replicasDeclared: ({ count }) => `${count} declaradas`, restartPolicy: 'Política de reinício', restart: { never: 'Nunca', always: 'Sempre', onFailure: 'Em caso de falha', unlessStopped: 'Exceto se parado' }, notReported: 'Não informado' },
-            health: { noCheck: 'sem verificação de saúde', notVerified: 'saúde não verificada', failing: 'verificação de saúde a falhar', degraded: 'degradado', running: ({ health }) => `Em execução, ${health}` },
+            health: { noCheck: 'sem verificação de saúde integrada', notVerified: 'saúde não verificada', failing: 'verificação de saúde a falhar', degraded: 'degradado', running: ({ health }) => `Em execução, ${health}` },
             logs: {
                 title: 'Logs',
                 description: ({ service }) => `As linhas mais recentes de ${service}.`,
@@ -24644,7 +24644,7 @@ const pt: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Revise de forma independente a correção de ${subject}. Relate os comandos de validação realmente executados, códigos de saída e resultados, e as verificações não executadas com seus motivos. Diferencie PR criada, testes aprovados, efeito implantado e recuperação observada pela fonte de saúde autoritativa; evidências ausentes continuam desconhecidas. Não faça merge nem reimplante automaticamente.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Uma automação em ${subject} terminou. O resultado está na sua caixa de entrada.`,
-        starterState: 'Não configurada',
+        starterState: 'Configuração sugerida',
         starter: {
             addCheck: "Adicionar uma verificação",
             healthFailed: "Investigar quando a saúde falhar",

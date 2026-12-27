@@ -14603,7 +14603,7 @@ const machineDetailPageTranslations = { fr: translated({
                 unsupported: ({ machine, service }) => `${machine} ne peut pas faire cela pour ${service}.`,
             },
             facts: { health: 'Santé', port: 'Port', memory: 'Mémoire', limits: 'Limites', replicas: 'Réplicas', replicasDeclared: ({ count }) => `${count} déclarés`, restartPolicy: 'Politique de redémarrage', restart: { never: 'Jamais', always: 'Toujours', onFailure: 'En cas d’échec', unlessStopped: 'Sauf si arrêté' }, notReported: 'Non communiqué' },
-            health: { noCheck: 'pas de contrôle de santé', notVerified: 'santé non vérifiée', failing: 'contrôle de santé en échec', degraded: 'dégradé', running: ({ health }) => `En marche, ${health}` },
+            health: { noCheck: 'pas de contrôle de santé intégré', notVerified: 'santé non vérifiée', failing: 'contrôle de santé en échec', degraded: 'dégradé', running: ({ health }) => `En marche, ${health}` },
             logs: {
                 title: "Journaux",
                 description: ({ service }) => `Les dernières lignes de ${service}.`,
@@ -24736,7 +24736,7 @@ const fr: WorkflowTriggersCopy = {
             chainReview: ({ subject }: { subject: string }) => `Examine indépendamment la correction pour ${subject}. Indique les commandes de validation réellement exécutées, leurs codes de sortie et résultats, ainsi que les vérifications ignorées et leurs raisons. Distingue PR créée, tests réussis, effet déployé et rétablissement observé par la source de santé faisant autorité ; toute preuve absente reste inconnue. Ne fusionne pas et ne redéploie pas automatiquement.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `Une automatisation sur ${subject} est terminée. Le résultat est dans ta boîte de réception.`,
-        starterState: 'Pas encore configurée',
+        starterState: 'Configuration suggérée',
         starter: {
             addCheck: "Ajouter une vérification",
             healthFailed: "Enquêter quand la santé échoue",
