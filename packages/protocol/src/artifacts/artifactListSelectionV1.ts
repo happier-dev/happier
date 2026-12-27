@@ -229,8 +229,8 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   }
   // Received discovery is a demanded structural page, including when a private
   // search is sparse. Its frontier belongs to transport, never a logical fill
-  // or legacy-inventory walk. Explicit size ordering uses the header walk below.
-  if (received && options.sort !== 'size_desc') {
+  // or legacy-inventory walk. Other sort orders use the header walk below.
+  if (received && updatedOrder) {
     const page = await readPage({ audience: 'received', limit: Math.min(options.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1),
       ...(options.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: options.sharedWithTeamId, teamResourceKind: options.teamResourceKind }),
       ...(options.cursor ? { cursor: options.cursor } : {}),

@@ -111,6 +111,22 @@ describe('Artifact coarse selection', () => {
     expect(requests.every(page => page?.audience === audience && page?.includeBody !== true)).toBe(true);
   });
 
+  it.each(['title_asc', 'created_desc'] as const)('sorts received headers by %s before returning a logical page', async sort => {
+    const newestUpdate = { artifactId: 'updated', header: { title: 'Zulu' }, createdAt: 1, updatedAt: 4 };
+    const firstBySort = { artifactId: 'selected', header: { title: 'Alpha' }, createdAt: 2, updatedAt: 3 };
+    const list = (cursor?: string) => listArtifactHeadersV1({
+      options: artifactActionListSelectionV1(ArtifactListInputV1Schema.parse({ audience: 'received', sort, limit: 1, cursor })),
+      encodeCursor,
+      readPage: async page => page?.cursor === newestUpdate.artifactId
+        ? { items: [firstBySort], kindCoverage: completeKindCoverage }
+        : { items: [newestUpdate], nextCursor: newestUpdate.artifactId, kindCoverage: completeKindCoverage },
+    });
+    const first = await list();
+    expect(first.items).toEqual([firstBySort]);
+    expect(first.nextCursor).toBe(firstBySort.artifactId);
+    expect((await list(first.nextCursor)).items).toEqual([newestUpdate]);
+  });
+
   it('selects exact header identities separately from inventory selectors', () => {
     expect(ArtifactListInputV1Schema.parse({ artifactIds: ['review-a', 'review-b'] }))
       .toEqual({ artifactIds: ['review-a', 'review-b'] });
