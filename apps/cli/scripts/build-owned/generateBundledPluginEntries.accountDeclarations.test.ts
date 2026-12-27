@@ -1,5 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { ModuleKind, transpileModule } from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -31,6 +33,14 @@ function sourceBetween(startMarker: string, endMarker: string, source: string): 
 }
 
 describe('bundled Account declaration publication', () => {
+  it('loads before the App server has a Protocol to resolve', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ui-declarations-'));
+    try {
+      const copy = join(root, 'uiDeclarations.mjs');
+      copyFileSync(fileURLToPath(new URL('./bundledPlugins/uiDeclarations.mjs', import.meta.url)), copy);
+      await expect(import(/* @vite-ignore */ pathToFileURL(copy).href)).resolves.toHaveProperty('projectBundledPluginUiDeclaration');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   it('publishes the GitHub declaration in a form Home can admit for a Collection writer claim', async () => {
     const { PLUGIN_MANIFEST } = await import('../../../../packages/plugins/scm-github/src/manifest');
     const full = await projectBundledPluginUiDeclaration({ packageName: '@happier-dev/plugins-scm-github',

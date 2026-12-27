@@ -1,5 +1,3 @@
-import { compactActionSchemas } from './actionSchemas.ts';
-
 /** Semantic bundled UI projection. The app inventory supplies compiler facts,
  * while the build-owned declaration projector owns their interpretation. */
 export async function projectBundledPluginUiDeclaration({ packageName, packageVersion, manifest, artifactGraphs }) {
@@ -7,6 +5,7 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
   const { normalizePluginAccountCollectionContractsV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
   const { normalizeStrictJsonValue } = await import('@happier-dev/protocol/json/strictJsonValue');
+  const { compactActionSchemas } = await import('./actionSchemas.ts');
   const declaration = PluginPortableReleaseManifestV1Schema.safeParse(manifest);
   if (!declaration.success) {
     const issues = declaration.error.issues.map(({ path, message }) =>
