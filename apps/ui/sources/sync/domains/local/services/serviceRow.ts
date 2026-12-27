@@ -60,6 +60,8 @@ export type ServiceRow = Readonly<{
     internal: boolean;
     /** Present only when canonical inventory proves this listener is currently listening. */
     listeningListenerKey?: string;
+    /** The port's other bindings this one row stands for, each with its own target. */
+    foldedBindings?: readonly ServiceRow[];
 }>;
 
 type UnknownRecord = Record<string, unknown>;
@@ -329,7 +331,8 @@ function dedupeLocalBindings(entries: readonly Readonly<{
             const row = named && named !== kept
                 ? { ...kept!.row, title: named.row.title, internal }
                 : internal !== kept!.row.internal ? { ...kept!.row, internal } : kept!.row;
-            return { row, index: kept!.index };
+            const foldedBindings = group.filter((entry) => entry !== kept).map((entry) => entry.row);
+            return { row: foldedBindings.length ? { ...row, foldedBindings } : row, index: kept!.index };
         });
     });
 }
@@ -431,16 +434,19 @@ export function buildLocalServiceRows(input: Readonly<{
 }
 
 /**
- * The row a detected listener belongs to (a Processes port chip names it by inventory entry). One
- * port's bindings fold into one row, so a binding the fold absorbed still finds its row by port.
+ * The row of a detected listener. A Processes port chip names it by inventory entry and gets exactly
+ * that binding, also one the fold absorbed: another program may listen on the same port at another
+ * address, and Open or Stop must not reach it. A caller that knows only the port gets the folded row.
  */
 export function selectLocalServiceRowForInventoryEntry(
     rows: readonly ServiceRow[],
     entry: Readonly<{ inventoryEntryId?: string; port: number }>,
 ): ServiceRow | null {
-    return rows.find((row) => inventoryIdFromTarget(row.target) === entry.inventoryEntryId)
-        ?? rows.find((row) => row.target.source === 'inventory_entry' && row.portLabel === `:${entry.port}`)
-        ?? null;
+    if (entry.inventoryEntryId !== undefined) {
+        return rows.flatMap((row) => [row, ...(row.foldedBindings ?? [])])
+            .find((row) => inventoryIdFromTarget(row.target) === entry.inventoryEntryId) ?? null;
+    }
+    return rows.find((row) => row.target.source === 'inventory_entry' && row.portLabel === `:${entry.port}`) ?? null;
 }
 
 /**

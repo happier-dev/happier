@@ -81,7 +81,7 @@ describe('selectLocalServiceRowForInventoryEntry', () => {
             sessionId: null, scope: 'machine' });
         expect(rows[0]?.target.id).toBe(unrelated.id);
         expect(selectLocalServiceRowForInventoryEntry(rows, { port: 5173 })?.target).toBe(listener);
-        // Processes still uses the exact inventory binding before the absorbed-binding port fallback.
+        // Processes names the exact inventory binding, whatever the port says.
         expect(selectLocalServiceRowForInventoryEntry(rows, { port: 9999, inventoryEntryId: 'entry-a' })?.target).toBe(listener);
         expect(selectLocalServiceRowForInventoryEntry(rows, { port: 8888 })).toBeNull();
     });
@@ -493,6 +493,21 @@ describe('buildLocalServiceRows', () => {
         // The daemon's subtitle is the entry's address label; the title falls back to it.
         return openableTarget({ id: `inventory:${id}`, sourceClass: { kind: 'inventory_entry', inventoryEntryId: id }, title, subtitle: undefined, sessionId: undefined });
     }
+
+    it('gives each of two programs on one port its own listener, and never the other one', () => {
+        const targets = [boundTarget('first', '127.0.0.1:5173'), boundTarget('second', '127.0.0.2:5173')];
+        const rows = buildLocalServiceRows({
+            inventoryRows: [boundEntry('first', '127.0.0.1', 5173, 'vite'), boundEntry('second', '127.0.0.2', 5173, 'python')],
+            launchTargets: targets, sessionId: null, scope: 'machine',
+        });
+        expect(rows).toHaveLength(1);
+        for (const [index, inventoryEntryId] of ['first', 'second'].entries()) {
+            const row = selectLocalServiceRowForInventoryEntry(rows, { port: 5173, inventoryEntryId });
+            expect(row?.target).toBe(targets[index]);
+        }
+        expect(selectLocalServiceRowForInventoryEntry(rows, { port: 5173, inventoryEntryId: 'gone' })).toBeNull();
+        expect(selectLocalServiceRowForInventoryEntry(rows, { port: 5173 })?.target).toBe(targets[0]);
+    });
 
     it('shows one row per port however many addresses it is bound to (::, 0.0.0.0, 127.0.0.1)', () => {
         const rows = buildLocalServiceRows({
