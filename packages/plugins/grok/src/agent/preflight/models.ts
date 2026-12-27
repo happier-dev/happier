@@ -49,7 +49,8 @@ export function parseGrokModelsOutput(outputRaw: string): readonly GrokPreflight
     seen.add(modelId);
     models.push(Object.freeze({ id: modelId, name: formatModelName(modelId) }));
   }
-  return models.length > 0 ? Object.freeze(models) : null;
+  // The native command can exit successfully with only its signed-out placeholder.
+  return models.some((model) => model.id !== 'default') ? Object.freeze(models) : null;
 }
 
 function readSelectedMode(probe: AgentPreflightSessionControlsProbeInputV1): GrokConnectedAccountMode | undefined {
