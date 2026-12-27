@@ -778,6 +778,6 @@ export function buildUiFeatureToggleChange(settings: FeatureToggleSettings, feat
 /** Turning experiments on seeds the registry defaults, just as the rendered control does. */
 export function buildUiFeatureExperimentsChange(settings: FeatureToggleSettings, enabled: boolean) {
     return { experiments: enabled, ...(enabled ? {
-        featureToggles: { ...settings.featureToggles, ...buildUiFeatureToggleDefaults({ experimentalOnly: true }) },
+        featureToggles: { ...buildUiFeatureToggleDefaults({ experimentalOnly: true }), ...settings.featureToggles },
     } : {}) };
 }

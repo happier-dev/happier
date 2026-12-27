@@ -300,6 +300,21 @@ describe('portable coupled Account setting mutations', () => {
             'voice.agent': true, 'voice.daemonInference': true, 'zen.navigation': true, custom: true,
         });
     });
+    it('restores explicit experimental choices and seeds only unset defaults when re-enabled', () => {
+        const owner = binding('features.experimentalFeatures');
+        const initial = accountSettingsParse({
+            experiments: true,
+            featureToggles: { 'app.ui.liveActivities': true, 'zen.navigation': false },
+        });
+        expect(resolveUiFeatureToggleEnabled(initial, 'app.ui.liveActivities')).toBe(true);
+        const off = accountSettingsParse({ ...initial, ...owner.mutate(initial, false) });
+        expect(resolveUiFeatureToggleEnabled(off, 'app.ui.liveActivities')).toBe(false);
+
+        const reenabled = accountSettingsParse({ ...off, ...owner.mutate(off, true) });
+        expect(resolveUiFeatureToggleEnabled(reenabled, 'app.ui.liveActivities')).toBe(true);
+        expect(resolveUiFeatureToggleEnabled(reenabled, 'zen.navigation')).toBe(false);
+        expect(reenabled.featureToggles['app.ui.homeScreenWidgets']).toBe(false);
+    });
     it('leaves autonomous exchange transport support to the Home rather than an Account experiment toggle', () => {
         const settings = accountSettingsParse({ experiments: false });
         expect(resolveUiFeatureToggleEnabled(settings, 'sessions.autonomousExchange')).toBe(true);
