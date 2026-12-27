@@ -31,7 +31,7 @@ const liveListing = { status: 'live' } as const;
 type Unavailable = typeof notFound | { status: 'restricted'; reason: string };
 type Conditional<T> = Unavailable | { status: 'not_modified'; etag: string } | { status: 'ready'; etag: string; value: T };
 type IfNoneMatch = string | string[] | undefined;
-type ListingProjection = Readonly<{ includeCreatorProfile?: boolean; includeListingDetails?: boolean }>;
+type ListingProjection = Readonly<{ creatorProfileEnv?: NodeJS.ProcessEnv; includeListingDetails?: boolean }>;
 
 function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
@@ -68,8 +68,8 @@ export async function readFollowedCommunityIndexListings(followerAccountId: stri
     }));
 }
 
-async function readCommunityIndexCreatorProfile(tx: Tx, publisherAccountId: string) {
-    const profile = await readPublicProfileForAccount(publisherAccountId, process.env, publicProfileServerDependencies, tx);
+async function readCommunityIndexCreatorProfile(tx: Tx, publisherAccountId: string, env: NodeJS.ProcessEnv) {
+    const profile = await readPublicProfileForAccount(publisherAccountId, env, publicProfileServerDependencies, tx);
     if (profile.kind !== 'published') return undefined;
     return {
         profileUrl: profile.view.urls.page,
@@ -100,7 +100,7 @@ export async function readCommunityIndexEngagement(accountId: string, slug: stri
 }
 
 export async function readCommunityIndexListing(
-    slug: string, ifNoneMatch: IfNoneMatch, { includeCreatorProfile, includeListingDetails }: ListingProjection = {},
+    slug: string, ifNoneMatch: IfNoneMatch, { creatorProfileEnv, includeListingDetails }: ListingProjection = {},
 ) {
     return inReadSnapshot(async tx => {
         const listing = await tx.communityIndexListing.findUnique({
@@ -115,8 +115,8 @@ export async function readCommunityIndexListing(
         const unavailable = availability(listing);
         const latest = listing?.versions[0];
         if (unavailable || !listing || !latest) return unavailable ?? notFound;
-        const creatorProfile = includeCreatorProfile && listing.publisherAccountId
-            ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId)
+        const creatorProfile = creatorProfileEnv && listing.publisherAccountId
+            ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId, creatorProfileEnv)
             : undefined;
         const themeMetadata = await readSelectedThemeMetadata(tx, [{ kind: listing.kind, versions: [latest] }]);
         return conditional({
@@ -166,7 +166,7 @@ function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
 
 export async function readCommunityIndexVersion(
     slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch,
-    { includeCreatorProfile, includeListingDetails }: ListingProjection = {},
+    { creatorProfileEnv, includeListingDetails }: ListingProjection = {},
 ): Promise<Conditional<RegistryItemV1>> {
     return inReadSnapshot(async tx => {
         const eagerPayload = ifNoneMatch === undefined;
@@ -188,9 +188,9 @@ export async function readCommunityIndexVersion(
         if (!exact || (version !== undefined && exact.version !== version)) return notFound;
         const summary = summaryForVersion(listing, exact);
         // Refresh cached Workflow responses produced before the current portable projection.
-        const projection = listing.kind === 'workflow' ? ['portable-schedules', 'portable-action-inputs'] : [];
-        const creatorProfile = includeCreatorProfile && listing.publisherAccountId
-            ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId)
+        const projection = listing.kind === 'workflow' ? ['portable-schedules', 'portable-action-inputs', 'portable-environment'] : [];
+        const creatorProfile = creatorProfileEnv && listing.publisherAccountId
+            ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId, creatorProfileEnv)
             : undefined;
         if (creatorProfile) projection.push(JSON.stringify(creatorProfile));
         const listingDetails = includeListingDetails ? CommunityIndexListingDetailsV1Schema.parse({

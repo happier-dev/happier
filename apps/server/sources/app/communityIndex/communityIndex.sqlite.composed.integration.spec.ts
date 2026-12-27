@@ -640,12 +640,41 @@ describe('Community Index through the server API', () => {
             });
             expect(disclosed.json().creatorProfile).not.toHaveProperty('verified');
 
+            const planetPublication = { ...publicProfilePublication(), metadata: { avatar: { kind: 'planet' as const } } };
+            expect(await publishPublicProfile(creator.id, planetPublication, process.env, publicProfileServerDependencies))
+                .toMatchObject({ kind: 'updated' });
+            const planet = await app.inject(`${path}?creatorProfile=1`);
+            expect(planet.json().creatorProfile).toEqual({ profileUrl: 'https://profiles.example.test/@creator_profile' });
+            const exactPlanet = await readExact(optedInExactPath, exactDisclosed.response.headers.etag);
+            expect(exactPlanet.response.statusCode).toBe(200);
+            expect(exactPlanet.response.json().creatorProfile).toEqual(planet.json().creatorProfile);
+
+            expect(await publishPublicProfile(creator.id, publicProfilePublication(), process.env, publicProfileServerDependencies))
+                .toMatchObject({ kind: 'updated' });
             const avatarHidden = structuredClone(DEFAULT_PUBLIC_PROFILE_POLICY_V1);
             avatarHidden.fields.avatar = false;
             expect(await updatePublicProfile(creator.id, { policy: avatarHidden })).toMatchObject({ kind: 'updated' });
             const hidden = await app.inject(`${path}?creatorProfile=1`);
             expect(hidden.json().creatorProfile).toEqual({ profileUrl: 'https://profiles.example.test/@creator_profile' });
             const exactHidden = await readExact(optedInExactPath, exactDisclosed.response.headers.etag);
+
+            // The Home's own switch decides, not only the deployment's.
+            const deploymentSwitch = process.env.HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED;
+            const readOptedIn = (etags: readonly (string | undefined)[] = []) => Promise.all(
+                [path, `${path}/versions`, exactPath].map((url, index) => app.inject({
+                    url: `${url}?creatorProfile=1`, headers: etags[index] ? { 'if-none-match': etags[index] } : {},
+                })));
+            const beforeSwitch = await readOptedIn();
+            delete process.env.HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED;
+            await db.homeSettings.create({ data: { id: 'home', revision: 1, values: {
+                HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED: false,
+            } } });
+            const switchedOff = await readOptedIn(beforeSwitch.map(response => response.headers.etag));
+            expect(beforeSwitch.map(response => response.json().creatorProfile !== undefined)).toEqual([true, true, true]);
+            expect(switchedOff.map(response => response.statusCode)).toEqual([200, 200, 200]);
+            for (const response of switchedOff) expect(response.json()).not.toHaveProperty('creatorProfile');
+            await db.homeSettings.delete({ where: { id: 'home' } });
+            process.env.HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED = deploymentSwitch;
 
             expect(await pausePublicProfile(creator.id)).toMatchObject({ kind: 'updated' });
             const paused = await app.inject(`${path}?creatorProfile=1`);

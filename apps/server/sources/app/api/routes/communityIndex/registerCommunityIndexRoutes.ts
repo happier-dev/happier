@@ -1,4 +1,4 @@
-import type { FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 as action, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -113,9 +113,9 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'share.public.read') },
     };
     const params = CommunityIndexSlugParamsV1Schema;
-    const listingProjection = (query: z.infer<typeof CommunityIndexListingReadQueryV1Schema>) => ({
-        includeCreatorProfile: query.creatorProfile === '1',
-        includeListingDetails: query.listingDetails === '1',
+    const listingProjection = async (request: FastifyRequest<{ Querystring: z.infer<typeof CommunityIndexListingReadQueryV1Schema> }>) => ({
+        ...(request.query.creatorProfile === '1' ? { creatorProfileEnv: await readRequestHomeEnv(request) } : {}),
+        includeListingDetails: request.query.listingDetails === '1',
     });
 
     app.get(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, {
@@ -132,19 +132,19 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         schema: { params, querystring: CommunityIndexListingReadQueryV1Schema,
             response: { 200: CommunityIndexListingReadV1Schema, ...publicReadRefusals } },
     }, async (request, reply) => sendPublicRead(reply,
-        await readCommunityIndexListing(request.params.slug, request.headers['if-none-match'], listingProjection(request.query))));
+        await readCommunityIndexListing(request.params.slug, request.headers['if-none-match'], await listingProjection(request))));
     app.get(`${listing}/versions`, {
         preHandler: [publicGate],
         schema: { params, querystring: CommunityIndexListingReadQueryV1Schema,
             response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
     }, async (request, reply) => sendPublicRead(reply,
-        await readCommunityIndexVersion(request.params.slug, undefined, request.headers['if-none-match'], listingProjection(request.query))));
+        await readCommunityIndexVersion(request.params.slug, undefined, request.headers['if-none-match'], await listingProjection(request))));
     app.get(`${listing}/versions/:version`, {
         preHandler: [publicGate],
         schema: { params: CommunityIndexVersionParamsV1Schema, querystring: CommunityIndexListingReadQueryV1Schema,
             response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
     }, async (request, reply) => sendPublicRead(reply,
-        await readCommunityIndexVersion(request.params.slug, request.params.version, request.headers['if-none-match'], listingProjection(request.query))));
+        await readCommunityIndexVersion(request.params.slug, request.params.version, request.headers['if-none-match'], await listingProjection(request))));
     registerExactAssetReadRoutes(app, readPublishedCommunityAssetMemberInTx, readCommunityIndexListingMediaInTx);
 
     app.post(homeDomainActionPathForMethod(action.publish, 'POST'), { ...publisher, schema: {
