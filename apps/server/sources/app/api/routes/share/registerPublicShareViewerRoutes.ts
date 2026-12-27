@@ -1,6 +1,7 @@
 import { z } from "zod/mini";
 import type { Fastify } from "../../types";
-import { resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { createHomeCommunitySourceV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { resolveConfiguredPublicServerUrl, resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { resolveStoredContentPublicShareDelivery } from '@/app/share/storedContentPublicShareOrigin';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { ARTIFACT_HTML_SHELL_CSP_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
@@ -59,9 +60,12 @@ export function registerPublicShareViewerRoutes(app: Fastify): void {
             reply.header("Content-Security-Policy", csp);
             reply.header("Cross-Origin-Opener-Policy", "same-origin");
             reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
-            // Only the static script digest enters the asset URL. Neither the share
-            // lookup nor the fragment or plaintext content is embedded.
-            const html = renderPublicShareViewerLandingHtml({ entryUrl, delivery: delivery.mode, appUrl: resolveEffectiveWebappBaseUrl(configEnv) });
+            // Issued from the same public address the Store uses for this Home's catalog.
+            const publicUrl = resolveConfiguredPublicServerUrl(configEnv);
+            const html = renderPublicShareViewerLandingHtml({
+                entryUrl, delivery: delivery.mode, appUrl: resolveEffectiveWebappBaseUrl(configEnv),
+                ...(publicUrl ? { homeCommunitySourceId: createHomeCommunitySourceV1({ indexUrl: publicUrl, title: '' }).id } : {}),
+            });
             return reply.type("text/html; charset=utf-8").send(html);
         });
     }

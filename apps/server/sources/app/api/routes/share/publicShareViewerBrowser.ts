@@ -17,7 +17,10 @@ if (root) {
         appUrl: root.getAttribute('data-public-share-app') ?? undefined,
         loadArtifactViewer,
         renderText: renderPublicTextHtml,
-        review: { fetch: globalThis.fetch.bind(globalThis), origin: location.origin, storage, randomBytes },
+        review: {
+            fetch: globalThis.fetch.bind(globalThis), origin: location.origin, storage, randomBytes,
+            homeCommunitySourceId: root.getAttribute('data-home-community-source') ?? undefined,
+        },
     };
     const guestSecret = (lookupId: string) => readPublicShareGuestSecret(storage, lookupId, randomBytes);
     let consent = false;

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deriveBoxPublicKeyFromSeed, openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, createHomeCommunitySourceV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
@@ -141,6 +142,43 @@ describe('public share guest review client', () => {
             { id: 'reply-1', opened: { name: 'Owner', text: 'Ready :ship-it: now', pin: null } },
         ] } });
         expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens a self-hosted published sticker on the review origin without forwarding guest credentials', async () => {
+        const origin = 'https://isolated-review.example.test';
+        const home = createHomeCommunitySourceV1({ indexUrl: 'https://public-home.example.test', title: 'Home' });
+        const foreign = createHomeCommunitySourceV1({ indexUrl: 'https://unrelated-home.example.test', title: 'Other Home' });
+        const review = encryptedReview();
+        const parts = [home, foreign].map(source => ({
+            t: 'expression',
+            attachment: {
+                v: 1, instanceId: source.id, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'ship-it',
+                value: { kind: 'pack_asset', packId: `${source.id}/release-pack`, assetId: 'ship-it', version: '2', label: 'ship-it' },
+                presentation: { label: 'ship-it', typeLabel: 'Sticker' },
+            },
+        }));
+        const c = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts, publicReview: { name: 'Owner' } }, reviewKey));
+        const exactUrl = new URL(`${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/release-pack/versions/2/ship-it`, origin).href;
+        const fetch = vi.fn<BrowserFetch>(async target => String(target) === exactUrl
+            ? new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { headers: { 'content-type': 'image/png' } })
+            : json({ ...review, comments: [{ id: 'reply', replyTo: 'guest-thread', author: 'owner', mine: false,
+                createdAt: 1, content: { t: 'encrypted', c } }], nextBeforeSeq: null }));
+        const result = await createPublicShareReviewClient({
+            origin, homeCommunitySourceId: home.id, lookupId: 'link', guestSecret, fragmentSecret,
+            consent: false, encrypted: true, review, fetch, randomBytes,
+        }).list();
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(result.failure);
+        const rendered = result.value.comments[0]?.opened?.parts;
+        expect(rendered).toEqual([{ fallback: ':ship-it:', label: 'ship-it', readImage: expect.any(Function) }, ':ship-it:']);
+        const sticker = rendered?.[0];
+        if (!sticker || typeof sticker === 'string') throw new Error('Expected a published sticker');
+        expect(await sticker.readImage(new AbortController().signal)).toBe('data:image/png;base64,iVBORw==');
+        expect(fetch).toHaveBeenCalledTimes(2);
+        const [target, init] = fetch.mock.calls[1]!;
+        expect(String(target)).toBe(exactUrl);
+        expect(init?.credentials).toBe('omit');
+        expect(new Headers(init?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBeNull();
     });
 
     it('presents closed failures for a turned-off link, a revoked link and an unreachable Home', async () => {

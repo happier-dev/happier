@@ -88,7 +88,7 @@ function reactionKey(reaction: MessageReactionV1): string {
 
 /** The guest's comment requests on one admitted link: the same credential-free fetch as the content read, plus the guest secret. */
 export function createPublicShareReviewClient(input: Readonly<{
-    origin: string; lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
+    origin: string; homeCommunitySourceId?: string; lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
     review: PublicShareReviewOpenV1; fetch: typeof fetch; randomBytes: (length: number) => Uint8Array;
 }>): PublicShareReviewClient {
     let review = input.review;
@@ -215,8 +215,13 @@ export function createPublicShareReviewClient(input: Readonly<{
             const fallback = formatExpressionFallbackV1(expression);
             const address = expression.kind === 'pack_asset' ? readRegistryPublishedAssetMemberAddressV1(expression) : null;
             // Anonymous visitors can use the share's Home and the built-in public catalog.
-            if (!address || (address.sourceId !== null && address.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID)) return [fallback];
-            const url = new URL(address.path, address.sourceId === null ? input.origin : resolveBuildAccountServiceUrl()).href;
+            if (!address) return [fallback];
+            const { sourceId } = address;
+            const sourceOrigin = sourceId === null || sourceId === input.homeCommunitySourceId
+                ? input.origin
+                : sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? resolveBuildAccountServiceUrl() : null;
+            if (!sourceOrigin) return [fallback];
+            const url = new URL(address.path, sourceOrigin).href;
             return [{
                 fallback,
                 label: expression.label,
