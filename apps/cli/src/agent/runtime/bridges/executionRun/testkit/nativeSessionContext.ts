@@ -224,6 +224,7 @@ export function createVoiceSessionContextLease(params: Readonly<{
     signal: AbortSignal;
     dispose: () => Promise<void>;
     sessionHooks?: HostSessionHooksOwner;
+    subagents?: Parameters<typeof createNativeAgentSessionHostServices>[0]['subagents'];
 }>): Readonly<{ context: AgentSessionRuntimeContext; dispose(): Promise<void> }> {
     const sessionServices = createNativeAgentSessionHostServices({
         owners: {
@@ -239,6 +240,7 @@ export function createVoiceSessionContextLease(params: Readonly<{
             models: { bind: () => ({ dispose() {} }) },
             activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
         },
+        subagents: params.subagents,
         readToolExecutionCapability: () => null,
         // The fixture offers only the transport services reached by this corridor.
     } as never);

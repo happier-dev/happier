@@ -2,7 +2,11 @@ import type { SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessi
 
 import type { WorkItem, WorkStateGroups } from './workProjection';
 
-export type SessionCrewTreeStart = Readonly<{ item: WorkItem; statusOnly: boolean }>;
+export type SessionCrewTreeStart = Readonly<{
+    item: WorkItem;
+    statusOnly: boolean;
+    runHelpers?: readonly WorkItem[];
+}>;
 
 export type SessionCrewTreeRow = Readonly<{
     row: SessionCrewRowV1;
@@ -24,13 +28,23 @@ export function projectSessionCrewTree(input: Readonly<{
         if (siblings) siblings.push(row);
         else childrenByParent.set(row.parentRowId, [row]);
     }
+    const runHelpersByParent = new Map<string, WorkItem[]>();
+    for (const items of [groups.needsYou, groups.working, groups.recent]) {
+        for (const item of items) {
+            if (item.kind !== 'agent' || item.parentKey === null) continue;
+            const siblings = runHelpersByParent.get(item.parentKey);
+            if (siblings) siblings.push(item);
+            else runHelpersByParent.set(item.parentKey, [item]);
+        }
+    }
     const startsByRow = new Map<string, SessionCrewTreeStart[]>();
     function groupStarts(items: readonly WorkItem[], statusOnly: boolean): void {
         for (const item of items) {
             const rowId = rowIdByItemKey.get(item.key);
             if (rowId === undefined) continue;
             const starts = startsByRow.get(rowId);
-            const start = { item, statusOnly };
+            const runHelpers = item.kind === 'background_run' ? runHelpersByParent.get(item.key) : undefined;
+            const start = { item, statusOnly, ...(runHelpers ? { runHelpers } : {}) };
             if (starts) starts.push(start);
             else startsByRow.set(rowId, [start]);
         }
@@ -41,6 +55,7 @@ export function projectSessionCrewTree(input: Readonly<{
     groupStarts(groups.archived, false);
 
     const claimed = new Set<string>();
+    const claimedHelpers = new Set<string>();
     function buildRows(parentRowId: string | undefined, parentKeys: ReadonlySet<string | null>): readonly SessionCrewTreeRow[] {
         return (childrenByParent.get(parentRowId) ?? []).map(row => {
             const starts = (startsByRow.get(row.rowId) ?? []).filter(({ item }) => {
@@ -48,7 +63,13 @@ export function projectSessionCrewTree(input: Readonly<{
                 // On a computer shared with this person, a Session row runs inside its lead.
                 return row.as === 'session' || item.kind === 'background_run';
             });
-            for (const { item } of starts) claimed.add(item.key);
+            for (const { item, runHelpers } of starts) {
+                claimed.add(item.key);
+                for (const helper of runHelpers ?? []) {
+                    claimed.add(helper.key);
+                    claimedHelpers.add(helper.key);
+                }
+            }
             return {
                 row,
                 starts,
@@ -61,6 +82,11 @@ export function projectSessionCrewTree(input: Readonly<{
     const excludeRoster = (items: readonly WorkItem[]) => items.filter(item => !claimed.has(item.key));
     return {
         roots,
-        groups: { needsYou: groups.needsYou, working: excludeRoster(groups.working), recent: excludeRoster(groups.recent), archived: excludeRoster(groups.archived) },
+        groups: {
+            needsYou: claimedHelpers.size === 0 ? groups.needsYou : groups.needsYou.filter(item => !claimedHelpers.has(item.key)),
+            working: excludeRoster(groups.working),
+            recent: excludeRoster(groups.recent),
+            archived: excludeRoster(groups.archived),
+        },
     };
 }

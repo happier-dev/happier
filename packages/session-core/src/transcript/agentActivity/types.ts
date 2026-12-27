@@ -97,6 +97,7 @@ export const NO_SESSION_AGENT_ACTIVITY_ATTENTION: readonly SessionAgentActivityA
 const WIRE_KIND_COVERAGE: Record<AgentActivityKindV1, AgentActivityEntryKind> = {
     workflow_run: 'workflow_run',
     workflow_agent: 'workflow_agent',
+    subagent: 'subagent',
 };
 
 /** Map a wire kind into the merged vocabulary. Total by construction. */

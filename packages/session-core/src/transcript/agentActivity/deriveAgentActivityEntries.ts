@@ -1,5 +1,5 @@
 import { isSessionOwnedActivityUnobserved } from './isSessionOwnedActivityUnobserved.js';
-import { isTerminalAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
+import { isInProgressAgentActivityStatus, isTerminalAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import type { SessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 
 import {
@@ -204,7 +204,8 @@ export function deriveAgentActivityEntries(params: Readonly<{
     for (const local of params.local) {
         const match = headlineById.get(local.id)
             ?? (local.handle !== null ? headlineByHandle.get(local.handle) : undefined);
-        if (!match || consumedHeadlineIds.has(match.id)) {
+        if (!match || consumedHeadlineIds.has(match.id)
+            || (match.kind === 'subagent' && local.kind !== 'subagent')) {
             entries.push(toLocalOnlyEntry(local));
             observations.push({ id: local.id, updatedAtMs: local.updatedAtMs });
             continue;
@@ -238,13 +239,28 @@ export function deriveAgentActivityEntries(params: Readonly<{
         observations.push({ id: headlineEntry.id, updatedAtMs: headlineEntry.updatedAtMs });
     }
 
+    const runsById = new Map<string, AgentActivityEntry>();
+    for (const entry of entries) {
+        if (entry.kind === 'execution_run' && entry.runId !== null) runsById.set(entry.runId, entry);
+    }
     const evidenceAtMsById = buildAgentActivityEvidenceIndex(observations);
     return {
-        entries: entries.map((entry) => entry.kind !== 'execution_run'
-            && !isTerminalAgentActivityStatus(entry.status) && entry.status !== 'unknown'
-            && isSessionOwnedActivityUnobserved(params.runtimeLostSinceMs, evidenceAtMsById.get(entry.id))
-            ? { ...entry, status: 'unknown', attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION }
-            : entry),
+        entries: entries.map((entry) => {
+            if (entry.kind === 'subagent' && entry.runId !== null && entry.provenance !== 'local') {
+                const run = runsById.get(entry.runId);
+                const row = run ? { ...entry, parentId: run.id } : entry;
+                if (!isTerminalAgentActivityStatus(row.status)
+                    && (!run || run.isActive === false || !isInProgressAgentActivityStatus(run.status))) {
+                    return { ...row, status: 'unknown', isActive: false, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION };
+                }
+                return row;
+            }
+            return entry.kind !== 'execution_run'
+                && !isTerminalAgentActivityStatus(entry.status) && entry.status !== 'unknown'
+                && isSessionOwnedActivityUnobserved(params.runtimeLostSinceMs, evidenceAtMsById.get(entry.id))
+                ? { ...entry, status: 'unknown', attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION }
+                : entry;
+        }),
         evidenceAtMsById,
         diagnostics: {
             statusDivergenceCount,

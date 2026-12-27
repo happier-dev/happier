@@ -70,7 +70,7 @@ describe('agent-activity status vocabulary', () => {
 });
 
 describe('agent-activity kind vocabulary', () => {
-  it('publishes exactly the supported workflow activity kinds', () => {
-    expect([...AGENT_ACTIVITY_KINDS_V1].sort()).toEqual(['workflow_agent', 'workflow_run']);
+  it('publishes the supported owner activity kinds', () => {
+    expect([...AGENT_ACTIVITY_KINDS_V1].sort()).toEqual(['subagent', 'workflow_agent', 'workflow_run']);
   });
 });

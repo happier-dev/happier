@@ -255,6 +255,29 @@ describe('useSessionAgentActivity — the narrow width', () => {
         expect(hook.getCurrent().readExecutionRunEntry('missing')).toBeNull();
     });
 
+    it('shows a helper as ended when its Run is absent after reopening', async () => {
+        sessionState.current = sessionWithHeadline(4_000);
+        sessionState.current.metadata!.sessionAgentActivityHeadlineV1!.activeEntries.push({
+            entryId: 'subagent:expired-run:helper',
+            kind: 'subagent',
+            title: 'Search',
+            runId: 'expired-run',
+            status: 'running',
+            updatedAt: 3_000,
+        });
+        sourceMessagesState.current = [];
+
+        const hook = await renderHook(() => useSessionAgentActivityRoster({ sessionId: 's1' }));
+
+        const entry = hook.getCurrent().entries.find(row => row.id === 'subagent:expired-run:helper');
+        expect(entry).toMatchObject({ title: 'Search', status: 'unknown', isActive: false });
+        expect(resolveSessionAgentActivityPresentation({ entry: entry! }).statusLabel).toBe(t('usage.board.howYouWork.ended'));
+        expect(hook.getCurrent().readSubagentForEntry('subagent:expired-run:helper')).toMatchObject({
+            display: { title: 'Search' },
+            capabilities: { canOpen: false, canSend: false, canStop: false },
+        });
+    });
+
     it('does not subscribe to the transcript, while the roster width does', async () => {
         sessionState.current = sessionWithHeadline(4_000);
 
@@ -354,4 +377,25 @@ describe('useSessionAgentActivity — the narrow width', () => {
         // The disagreement is counted rather than quietly reconciled.
         expect(state.diagnostics.statusDivergenceCount).toBe(1);
     });
+});
+
+it('reuses the helper row when its Run transcript arrives', async () => {
+    sessionState.current = sessionWithHeadline(1_000);
+    const id = 'subagent:run_parent:child-thread';
+    sessionState.current.metadata.sessionAgentActivityHeadlineV1.activeEntries = [
+        { entryId: id, kind: 'subagent', runId: 'run_parent', title: 'Scout', status: 'running', updatedAt: 1_000 },
+    ];
+    runningRunsState.current = [{ runId: 'run_parent', status: 'running', runClass: 'bounded', intent: 'delegate' }];
+    const hook = await renderHook(() => useSessionAgentActivityRoster({ sessionId: 's1' }));
+    const rows = () => hook.getCurrent().entries.filter(entry => entry.kind === 'subagent');
+    const parent = hook.getCurrent().readExecutionRunEntry('run_parent');
+    expect(parent).not.toBeNull();
+    expect(rows()).toMatchObject([{ id, parentId: parent?.id, status: 'running', detailState: 'unloaded' }]);
+
+    const launch = toolCallMessage({ id: 'msg-helper', toolId: 'provider-tool-id', state: 'running', createdAt: 1_001 });
+    if (launch.kind !== 'tool-call') throw new Error('Expected tool call fixture');
+    sourceMessagesState.current = [{ ...launch, tool: { ...launch.tool, name: 'SubAgent', input: { sidechainId: 'child-thread', nickname: 'Scout' } } }];
+    await hook.rerender();
+    expect(rows()).toMatchObject([{ id, parentId: parent?.id, status: 'running', detailState: 'loaded' }]);
+    expect(hook.getCurrent().readSubagentForEntry(id)?.capabilities.canOpen).toBe(true);
 });

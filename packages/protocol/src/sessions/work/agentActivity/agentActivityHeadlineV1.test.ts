@@ -55,6 +55,7 @@ describe('agent-activity headline bounding', () => {
     const headline = buildSessionAgentActivityHeadline({
       backendId: 'claude',
       updatedAt: 4_000,
+      priorOmittedCount: 3,
       entries,
       recentEntriesLimit: 2,
     });
@@ -64,7 +65,7 @@ describe('agent-activity headline bounding', () => {
       'workflow_agent:wf_1:t2',
       'workflow_agent:wf_1:t3',
     ]);
-    expect(headline.truncated).toEqual({ reason: 'entry_limit', omittedCount: 1 });
+    expect(headline.truncated).toEqual({ reason: 'entry_limit', omittedCount: 4 });
   });
 
   it('keeps an ambiguous entry in the roster instead of filing it as finished history', () => {

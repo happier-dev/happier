@@ -489,7 +489,8 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             title: entry.title,
             agentId: null,
             facts: entry.metaDetail ? [entry.metaDetail] : [],
-            parentKey: null,
+            parentKey: entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null
+                ? `agent:${entry.parentId}` : null,
             level: 0,
             status,
             progress: null,
@@ -644,18 +645,34 @@ type LiveWorkStateGroupKey = Exclude<keyof WorkStateGroups, 'archived'>;
 export function groupWorkByState(projection: WorkProjection, previous?: WorkStateGroups | null): WorkStateGroups {
     const groups: Record<LiveWorkStateGroupKey, WorkItem[]> = { needsYou: [], working: [], recent: [] };
     const placed = new Map<string, Readonly<{ group: LiveWorkStateGroupKey; level: number }>>();
+    const runHelpersByParent = new Map<string, WorkItem[]>();
     for (const item of [...projection.sessions, ...projection.backgroundRuns, ...projection.workflows, ...projection.agents, ...projection.projectCommands]) {
         const group = item.status.bucket === 'needs_you' && !isWorkNeedsYouStatus(item.status)
             ? 'recent' : readSessionWorkStateGroupV1(item.status.bucket);
         const parent = item.parentKey ? placed.get(item.parentKey) : undefined;
+        if (item.kind === 'agent' && item.parentKey && parent) {
+            const helpers = runHelpersByParent.get(item.parentKey);
+            const child = { ...item, level: parent.level + 1 };
+            if (helpers) helpers.push(child);
+            else runHelpersByParent.set(item.parentKey, [child]);
+            continue;
+        }
         const level = parent && parent.group === group ? parent.level + 1 : 0;
         placed.set(item.key, { group, level });
         groups[group].push(level === item.level ? item : { ...item, level });
     }
+    const withRunHelpers = (items: readonly WorkItem[]): readonly WorkItem[] => {
+        if (items.length === 0) return EMPTY_ITEMS;
+        if (runHelpersByParent.size === 0) return items;
+        return items.flatMap((item) => {
+            const helpers = runHelpersByParent.get(item.key);
+            return helpers ? [item, ...helpers] : [item];
+        });
+    };
     const next = {
-        needsYou: groups.needsYou.length === 0 ? EMPTY_ITEMS : groups.needsYou,
-        working: groups.working.length === 0 ? EMPTY_ITEMS : groups.working,
-        recent: groups.recent.length === 0 ? EMPTY_ITEMS : groups.recent,
+        needsYou: withRunHelpers(groups.needsYou),
+        working: withRunHelpers(groups.working),
+        recent: withRunHelpers(groups.recent),
         archived: projection.archivedSessions,
     };
     if (!previous) return next;

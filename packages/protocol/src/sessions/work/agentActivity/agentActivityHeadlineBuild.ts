@@ -79,6 +79,8 @@ export type BuildSessionAgentActivityHeadlineInput = Readonly<{
   /** Every currently-known entry, live and terminal, in any order. */
   entries: readonly SessionAgentActivityEntryV1[];
   recentEntriesLimit?: number;
+  /** Terminal history already omitted by the input sources. */
+  priorOmittedCount?: number;
 }>;
 
 /**
@@ -91,7 +93,7 @@ export type BuildSessionAgentActivityHeadlineInput = Readonly<{
 export function buildSessionAgentActivityHeadline(
   input: BuildSessionAgentActivityHeadlineInput,
 ): SessionAgentActivityHeadlineV1 {
-  const { active, recent, omittedCount } = partitionActivityHeadlineEntries({
+  const { active, recent, omittedCount: newlyOmitted } = partitionActivityHeadlineEntries({
     entries: input.entries,
     accessors: AGENT_ACTIVITY_ENTRY_ACCESSORS,
     isTerminal: (entry) => isTerminalAgentActivityStatus(entry.status),
@@ -109,6 +111,7 @@ export function buildSessionAgentActivityHeadline(
   };
   if (input.agentId) headline.agentId = input.agentId;
   if (recent.length > 0) headline.recentEntries = recent;
+  const omittedCount = (input.priorOmittedCount ?? 0) + newlyOmitted;
   if (omittedCount > 0) headline.truncated = { reason: 'entry_limit', omittedCount };
   return headline;
 }

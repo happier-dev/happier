@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +21,7 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
     /** Drop the prompt connection after OpenCode has read the prompt, without answering it. */
     resetPromptConnection?: boolean;
     cwd?: string;
+    childMessages?: Readonly<Record<string, readonly unknown[]>>;
 }>) {
     const lifetime = new AbortController();
     // Named so the exported fixture type can refer to the global AbortSignal.
@@ -36,12 +37,20 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
     const observedExit = createDeferred();
     const requestsAfterExit: string[] = [];
     let processExited = false;
+    const eventStreams = new Set<ServerResponse>();
+    const eventStreamReady = createDeferred();
+    const childMessagesRead: string[] = [];
     const server = createServer(async (request, response) => {
         const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+        const childId = /^\/session\/([^/]+)\/message$/.exec(path)?.[1];
+        const childMessages = childId ? options?.childMessages?.[childId] : undefined;
         const json = (value: unknown, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
         if (path === '/event' || path === '/global/event') {
             response.writeHead(200, { 'content-type': 'text/event-stream' });
             response.write('data: {"type":"server.connected","properties":{}}\n\n');
+            eventStreams.add(response);
+            response.once('close', () => eventStreams.delete(response));
+            eventStreamReady.resolve();
         } else if (path === '/global/health' || path === '/health') {
             json({ healthy: true, version: '1.18.25' });
         } else if (path === '/session' || path === `/session/${nativeSessionId}`) {
@@ -67,6 +76,9 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
                 await inventoryResponse.promise;
                 json({ message: 'PRIVATE_NATIVE_INVENTORY_FAILURE' }, 503);
             }
+        } else if (childId && childMessages && request.method === 'GET') {
+            childMessagesRead.push(childId);
+            json(childMessages);
         } else if (path === '/session/status') {
             json({});
         } else {
@@ -148,6 +160,13 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
     };
     return { cwd, nativeSessionId, services, signal, submissions, requestsAfterExit,
         inventoryRequested: inventoryRequested.promise,
+        childMessagesRead,
+        async emitEvents(events: readonly Readonly<{ type: string; properties: object }>[]) {
+            await eventStreamReady.promise;
+            for (const stream of eventStreams) {
+                for (const event of events) stream.write(`data: ${JSON.stringify(event)}\n\n`);
+            }
+        },
         releaseInventory: () => inventoryResponse.resolve(),
         promptReceived: promptReceived.promise,
         async exitProcess() {

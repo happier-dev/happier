@@ -47,6 +47,14 @@ describe('agent-activity entry ids', () => {
     });
   });
 
+  it('round-trips an attached helper and exposes the transcript join handle', () => {
+    const helper = { kind: 'subagent', runId: 'run:one', agentId: 'child:thread' } as const;
+    const entryId = buildAgentActivityEntryId(helper);
+    expect(entryId).toBe('subagent:run%3Aone:child%3Athread');
+    expect(parseAgentActivityEntryId(entryId)).toEqual(helper);
+    expect(resolveAgentActivityEntryAgentHandle(entryId)).toBe(helper.agentId);
+  });
+
   it('keeps the escape reversible when a component contains a percent sign', () => {
     const entryId = buildAgentActivityEntryId({ kind: 'workflow_run', runId: 'a%3Ab' });
     expect(parseAgentActivityEntryId(entryId)).toEqual({ kind: 'workflow_run', runId: 'a%3Ab' });

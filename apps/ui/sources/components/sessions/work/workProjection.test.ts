@@ -711,3 +711,14 @@ describe('projectWork', () => {
         expect(groups.working[0]).toBe(projection.sessions[0]);
     });
 });
+
+it('shows a completed helper directly below its still-working Run', () => {
+    const run = agentEntry({ id: 'run-row', kind: 'execution_run', runId: 'run-a', status: 'running' });
+    const helper = agentEntry({ id: 'child-row', kind: 'subagent', runId: 'run-a', parentId: run.id, status: 'succeeded' });
+    const groups = groupWorkByState(projectWork(input({ agentEntries: [helper, run] })));
+    expect(groups.working).toMatchObject([
+        { key: 'agent:run-row', kind: 'background_run', level: 0 },
+        { key: 'agent:child-row', kind: 'agent', level: 1, title: helper.title },
+    ]);
+    expect(groups.recent).toEqual([]);
+});

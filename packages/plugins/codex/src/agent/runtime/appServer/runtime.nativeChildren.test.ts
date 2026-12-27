@@ -10,7 +10,11 @@ import { createCodexAppServerRuntime, startCodexAppServerRuntime, waitForCodexAp
 
 // Codex 0.160.0's generated v2 schema: thread provenance and turn status/error.
 // Only the provider JSON-RPC transport and host publication boundary are replaced.
-function fixture(codeModePreference?: CodexCodeModePreference, ui?: AgentSessionRuntimeContext['services']['interactions']) {
+function fixture(
+  codeModePreference?: CodexCodeModePreference,
+  ui?: AgentSessionRuntimeContext['services']['interactions'],
+  observationPending?: Promise<void>,
+) {
   const handlers = new Map<string, (params: unknown) => void | Promise<void>>();
   const requestHandlers = new Map<string, (params: unknown, message: Readonly<{ id?: unknown }>) => unknown>();
   const observations: AgentSessionSubagentObservation[] = [];
@@ -33,6 +37,7 @@ function fixture(codeModePreference?: CodexCodeModePreference, ui?: AgentSession
   };
   const subagents = { observe: vi.fn(async (input: AgentSessionSubagentObservation) => {
     observations.push(input);
+    await observationPending;
     return { id: input.observationId, parentSessionId: 'session', status: input.status, updatedAtMs: 1 };
   }) } satisfies AgentSessionSubagentObservationPublisher;
   const runtime = createCodexAppServerRuntime({
@@ -167,7 +172,31 @@ describe('managed Codex native children', () => {
     } finally { await f.runtime.dispose(); }
   });
 
-  it('publishes the native nickname on its first child transcript anchor only', async () => {
+  it('commits child text while the lifecycle receipt is pending', async () => {
+    const observation = Promise.withResolvers<void>();
+    const f = fixture(undefined, undefined, observation.promise);
+    let notifications: Promise<void> | undefined;
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+      await f.notify('thread/started', { thread: { id: 'child', parentThreadId: 'parent' } });
+      notifications = (async () => {
+        await f.notify('turn/started', { threadId: 'child', turn: { id: 'child-turn' } });
+        await f.notify('item/agentMessage/delta', { threadId: 'child', turnId: 'child-turn', itemId: 'answer', delta: 'Child answer' });
+        await f.notify('item/completed', { threadId: 'child', turnId: 'child-turn', item: { id: 'answer', type: 'agentMessage', text: 'Child answer' } });
+        await f.notify('turn/completed', { threadId: 'child', turn: { id: 'child-turn', status: 'completed' } });
+      })();
+      await vi.waitFor(() => expect(f.nativeEvents).toContainEqual(expect.objectContaining({
+        kind: 'transcript-message-committed', sidechainId: 'child', text: 'Child answer',
+      })));
+    } finally {
+      observation.resolve();
+      await notifications;
+      await f.runtime.dispose();
+    }
+  });
+
+  it('keeps the native nickname in every receipt and only the first transcript anchor', async () => {
     const f = fixture();
     try {
       await startCodexAppServerRuntime(f.runtime);
@@ -185,6 +214,11 @@ describe('managed Codex native children', () => {
       expect(roots.map(event => event.kind === 'tool-call' ? event.input : null)).toEqual([
         expect.objectContaining({ nickname: 'Scout' }),
         expect.not.objectContaining({ nickname: expect.anything() }),
+      ]);
+      expect(f.observations).toMatchObject([
+        { status: 'running', nativeChild: { vendorSessionId: 'child', label: 'Scout' } },
+        { status: 'completed', nativeChild: { vendorSessionId: 'child', label: 'Scout' } },
+        { status: 'running', nativeChild: { vendorSessionId: 'child', label: 'Scout' } },
       ]);
     } finally { await f.runtime.dispose(); }
   });

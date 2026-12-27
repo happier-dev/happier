@@ -45,6 +45,18 @@ describe('projectSessionCrewTree', () => {
         expect(tree.roots[2]?.starts).toEqual([]);
     });
 
+    it('keeps a native helper under its Crew Run and out of the flat roster', () => {
+        const run = item('review-run', 'background_run');
+        const helper: WorkItem = { ...item('helper', 'background_run', run.key), kind: 'agent' };
+        const tree = projectSessionCrewTree({
+            rows: [row('reviewer', 'subagent')],
+            rowIdByItemKey: new Map([[run.key, 'reviewer']]),
+            groups: { needsYou: [run, helper], working: [], recent: [], archived: [] },
+        });
+        expect(tree.roots[0]?.starts[0]).toMatchObject({ item: run, statusOnly: true, runHelpers: [helper] });
+        expect(tree.groups.needsYou).toEqual([run]);
+    });
+
     it('retains each start when the same admitted row is started more than once', () => {
         const first = item('first', 'background_run');
         const second = item('second', 'background_run');

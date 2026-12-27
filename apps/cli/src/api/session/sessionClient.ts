@@ -9,7 +9,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, onHostedSessionHandover, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { applySessionRoleChange, createPermissionModeIntentFact, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionOwnerRuntimeFacts, applySessionRoleChange, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { SessionRoleConfigurationV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -3104,6 +3104,20 @@ export class ApiSessionClient extends EventEmitter {
         this.roleChangedBeforeAgentOpen = undefined;
         if (changed) void publish({ sessionRoles: changed }).catch(error => logger.warn(
             '[API] The daemon could not drop the Role this Session started with', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) }));
+    }
+
+    async publishRunHelperActivity(
+        fact: NonNullable<SessionOwnerRuntimeFacts['runHelperActivity']>,
+        isCurrent: () => boolean = () => true,
+    ): Promise<void> {
+        if (!isCurrent()) return;
+        const facts = { runHelperActivity: fact };
+        await writeSessionOwnerRuntimeFacts({
+            session: this,
+            facts,
+            publishToDaemon: this.ownerRuntimeFactsPublisher,
+            writeLocally: () => this.updateMetadata(current => isCurrent() ? applySessionOwnerRuntimeFacts(current, facts) : current),
+        });
     }
 
     getStopReason(): SessionLifecycleStateReason | null {

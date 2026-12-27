@@ -36,6 +36,7 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     serverId?: string | null;
     row: SessionAgentActivityRow;
     activityPreview?: string | null;
+    level?: number;
     /** Where this work came from ("from Relay retry plan"), when the host resolved it. */
     originLabel?: string | null;
     /** The Session's own Agent, for the mark of work that does not name its own backend. */
@@ -61,10 +62,12 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         sessionId: props.sessionId,
         serverId: props.serverId,
         subagent,
-        onOpenFull: props.onOpenFull,
+        onOpenFull: entry.detailState === 'unloaded' ? null : props.onOpenFull,
         onOpenAdvanced: props.onOpenAdvanced,
     });
-    const { onPress } = props;
+    const handlePress = () => {
+        if (entry.detailState !== 'unloaded') props.onPress();
+    };
 
     const body = (
         <>
@@ -93,7 +96,8 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
             accessibilityLabel={presentation.accessibilityLabel}
             selected={props.selected ?? props.expanded}
             expanded={props.expanded}
-            onPress={onPress}
+            level={props.level ?? (entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null ? 1 : undefined)}
+            onPress={handlePress}
             {...gestures}
             theme={workTheme}
         >

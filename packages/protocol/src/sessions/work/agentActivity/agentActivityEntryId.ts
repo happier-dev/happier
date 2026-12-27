@@ -34,12 +34,13 @@ export const AGENT_ACTIVITY_ENTRY_ID_SEPARATOR = ':';
  */
 export type AgentActivityEntryRefV1 =
   | Readonly<{ kind: 'workflow_run'; runId: string }>
-  | Readonly<{ kind: 'workflow_agent'; runId: string; agentId: string }>;
+  | Readonly<{ kind: 'workflow_agent' | 'subagent'; runId: string; agentId: string }>;
 
-const ENTRY_ID_PREFIX_BY_KIND: Record<AgentActivityKindV1, string> = {
+const ENTRY_ID_PREFIX_BY_KIND = {
   workflow_run: 'workflow_run',
   workflow_agent: 'workflow_agent',
-};
+  subagent: 'subagent',
+} as const satisfies Record<AgentActivityKindV1, string>;
 
 /**
  * Escape a component so the id splits into a fixed number of parts.
@@ -74,6 +75,7 @@ export function buildAgentActivityEntryId(ref: AgentActivityEntryRefV1): string 
       return [prefix, encodeAgentActivityIdComponent(ref.runId, 'runId')]
         .join(AGENT_ACTIVITY_ENTRY_ID_SEPARATOR);
     case 'workflow_agent':
+    case 'subagent':
       return [
         prefix,
         encodeAgentActivityIdComponent(ref.runId, 'runId'),
@@ -104,11 +106,11 @@ export function parseAgentActivityEntryId(entryId: string): AgentActivityEntryRe
     return runId.length > 0 ? { kind: 'workflow_run', runId } : null;
   }
 
-  if (prefix === ENTRY_ID_PREFIX_BY_KIND.workflow_agent && parts.length === 3) {
+  if ((prefix === ENTRY_ID_PREFIX_BY_KIND.workflow_agent || prefix === ENTRY_ID_PREFIX_BY_KIND.subagent) && parts.length === 3) {
     const runId = decodeIdComponent(parts[1]!).trim();
     const agentId = decodeIdComponent(parts[2]!).trim();
     if (runId.length === 0 || agentId.length === 0) return null;
-    return { kind: 'workflow_agent', runId, agentId };
+    return { kind: prefix, runId, agentId };
   }
 
   return null;
@@ -126,6 +128,7 @@ export function resolveAgentActivityEntryAgentHandle(entryId: string): string | 
   if (ref === null) return null;
   switch (ref.kind) {
     case 'workflow_agent':
+    case 'subagent':
       return ref.agentId;
     case 'workflow_run':
       return null;

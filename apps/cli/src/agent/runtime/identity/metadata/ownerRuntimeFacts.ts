@@ -57,7 +57,16 @@ import {
   type SessionWorkStateSourcePublication,
 } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkStateMerge';
 import { applyCapabilitySelectionApply, CapabilitySelectionApplyFactSchema } from '@/agent/runtime/capabilitySelectionApply';
-import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
+import {
+  parseSessionAgentActivityHeadlineV1,
+  readSessionAgentActivityHeadlineFromMetadata,
+  SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY,
+  type SessionAgentActivityHeadlineV1,
+} from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { buildSessionAgentActivityHeadline } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineBuild';
+import { SessionAgentActivityEntryV1Schema } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityEntryV1';
+import { isTerminalAgentActivityStatus } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import {
   SessionActivityHeadlineBundleV1Schema,
   type SessionActivityHeadlineBundleV1,
@@ -112,6 +121,20 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   ])),
   /** The Agent's compact activity headlines; both keys are replaced together. */
   activityHeadline: z.optional(asHostProtocolZod(SessionActivityHeadlineBundleV1Schema)),
+  runHelperActivity: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('observe'),
+      backendId: z.string().check(z.trim(), z.minLength(1)),
+      entry: asHostProtocolZod(SessionAgentActivityEntryV1Schema).check(z.refine(
+        entry => entry.kind === 'subagent' && Boolean(entry.runId),
+      )),
+    }),
+    z.strictObject({
+      kind: z.literal('settle'),
+      runId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
+      updatedAt: z.number().check(z.int(), z.nonnegative()),
+    }),
+  ])),
   /** Ranges a conversation rollback just removed; the daemon appends them. */
   rollbackRanges: z.optional(z.strictObject({
     ranges: z.array(asHostProtocolZod(SessionRollbackRangeV1Schema)).check(z.minLength(1)),
@@ -316,7 +339,9 @@ export function applySessionOwnerRuntimeFacts(
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
   if (facts.usageLimitRecovery) next = applyUsageLimitRecoveryFact(next, facts.usageLimitRecovery, publishedTurn);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
-  if (facts.activityHeadline) next = applySessionActivityHeadlines(next, facts.activityHeadline);
+  if (facts.activityHeadline || facts.runHelperActivity) {
+    next = applySessionActivityHeadlines(next, facts.activityHeadline, facts.runHelperActivity);
+  }
   if (facts.capabilitySelectionApply) next = applyCapabilitySelectionApply(next, facts.capabilitySelectionApply);
   return next;
 }
@@ -361,13 +386,79 @@ export async function writeSessionOwnerRuntimeFacts(input: Readonly<{
   return 'kept';
 }
 
-/** ONE merge, both keys; the workflow key keeps its exact released name and shape. */
-export function applySessionActivityHeadlines(metadata: Metadata, bundle: SessionActivityHeadlineBundleV1): Metadata {
-  // Both are flat owner keys the Metadata view doesn't declare; their readers parse them by name.
+function headlineEntries(headline: SessionAgentActivityHeadlineV1 | null) {
+  return headline ? [...headline.activeEntries, ...(headline.recentEntries ?? [])] : [];
+}
+
+function applyRunHelperActivity(
+  helpers: SessionAgentActivityHeadlineV1 | null,
+  fact: NonNullable<SessionOwnerRuntimeFacts['runHelperActivity']>,
+): SessionAgentActivityHeadlineV1 | null {
+  const entries = headlineEntries(helpers);
+  if (fact.kind === 'observe') {
+    const { entry } = fact;
+    const previous = entries.find(candidate => candidate.entryId === entry.entryId);
+    if (previous && (previous.updatedAt > entry.updatedAt || (
+      previous.status === entry.status && previous.title === entry.title
+    ))) return helpers;
+    return buildSessionAgentActivityHeadline({
+      backendId: fact.backendId,
+      updatedAt: Math.max(entry.updatedAt, helpers?.updatedAt ?? 0),
+      entries: [
+        ...entries.filter(candidate => candidate.entryId !== entry.entryId),
+        previous?.startedAt === undefined ? entry : { ...entry, startedAt: previous.startedAt },
+      ],
+      priorOmittedCount: helpers?.truncated?.omittedCount ?? 0,
+    });
+  }
+  if (!helpers?.activeEntries.some(entry => entry.runId === fact.runId)) return helpers;
+  return buildSessionAgentActivityHeadline({
+    backendId: helpers.backendId,
+    updatedAt: Math.max(fact.updatedAt, helpers.updatedAt),
+    entries: entries.map(entry => entry.runId === fact.runId && !isTerminalAgentActivityStatus(entry.status)
+      ? { ...entry, status: 'cancelled', updatedAt: Math.max(fact.updatedAt, entry.updatedAt) }
+      : entry),
+    priorOmittedCount: helpers.truncated?.omittedCount ?? 0,
+  });
+}
+
+/** Merge activity at the owner; the separate workflow key retains its released shape. */
+export function applySessionActivityHeadlines(
+  metadata: Metadata,
+  bundle?: SessionActivityHeadlineBundleV1,
+  helperFact?: SessionOwnerRuntimeFacts['runHelperActivity'],
+): Metadata {
+  const work = readRecord(metadata.work);
+  const sources = readRecord(work?.agentActivitySourcesV1);
+  const previousHelpers = parseSessionAgentActivityHeadlineV1(sources?.helpers);
+  const helpers = helperFact ? applyRunHelperActivity(previousHelpers, helperFact) : previousHelpers;
+  if (!bundle && helpers === previousHelpers) return metadata;
+  if (!helpers) return {
+    ...metadata,
+    ...(bundle && {
+      sessionWorkflowActivityHeadlineV1: bundle.workflow,
+      [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: bundle.agentActivity,
+    }),
+  };
+
+  const workflow = bundle?.agentActivity ?? (previousHelpers
+    ? parseSessionAgentActivityHeadlineV1(sources?.workflow)
+    : readSessionAgentActivityHeadlineFromMetadata(metadata));
+  // The flat headline is an owner compatibility key outside the narrow Metadata view.
   const next = {
     ...metadata,
-    sessionWorkflowActivityHeadlineV1: bundle.workflow,
-    [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: bundle.agentActivity,
+    ...(bundle && { sessionWorkflowActivityHeadlineV1: bundle.workflow }),
+    work: {
+      ...work,
+      agentActivitySourcesV1: { helpers, ...(workflow && { workflow }) },
+    },
+    [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: buildSessionAgentActivityHeadline({
+      backendId: workflow?.backendId ?? helpers.backendId,
+      ...(workflow?.agentId && { agentId: workflow.agentId }),
+      updatedAt: Math.max(workflow?.updatedAt ?? 0, helpers.updatedAt),
+      entries: [...headlineEntries(workflow), ...headlineEntries(helpers)],
+      priorOmittedCount: (workflow?.truncated?.omittedCount ?? 0) + (helpers.truncated?.omittedCount ?? 0),
+    }),
   };
   return next;
 }

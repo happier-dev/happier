@@ -143,7 +143,10 @@ function readEntrySetupWait(entry: AgentActivityEntry): RunSetupWait | null {
 
 /** A roster entry's status in the shared words, also where only its word and colour are drawn. */
 export function resolveAgentActivityEntryStatus(entry: AgentActivityEntry): ReturnType<typeof resolveAgentActivityStatusPresentation> {
-    return resolveAgentActivityStatusPresentation(entry.status, entry.isActive, undefined, readEntrySetupWait(entry));
+    const presentation = resolveAgentActivityStatusPresentation(entry.status, entry.isActive, undefined, readEntrySetupWait(entry));
+    if (entry.kind !== 'subagent' || entry.runId === null || entry.status !== 'unknown' || entry.isActive !== false) return presentation;
+    const label = t('usage.board.howYouWork.ended');
+    return { ...presentation, label, workStatus: { ...presentation.workStatus, word: label } };
 }
 
 /**

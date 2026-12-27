@@ -8,6 +8,7 @@ import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { SessionSubagentRow } from '@/components/sessions/agents/list/SessionSubagentRow';
 import { useSessionSubagentMenu } from '@/components/sessions/agents/actions/useSessionSubagentMenu';
 import { SessionCrewRowMark } from '@/components/sessions/agents/launch/SessionCrewRowMark';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
@@ -210,7 +211,7 @@ function CrewStart(props: CrewTreeControls & Readonly<{
     presented: boolean;
     place: TreePlace;
 }>) {
-    const { item, statusOnly } = props.start;
+    const { item, statusOnly, runHelpers } = props.start;
     const { row, children } = props.branch;
     const title = readSessionCrewRowTitleV1(row);
     const job = row.job;
@@ -227,9 +228,18 @@ function CrewStart(props: CrewTreeControls & Readonly<{
     };
     const status = <StatusWord word={item.status.word} tone={item.status.tone} />;
     if (item.open.kind !== 'session') {
-        return !statusOnly ? run ? <CrewRunRow {...header} run={run} sessionId={props.sessionId} serverId={props.serverId} rightElement={status} />
-            : <Item {...header} rightElement={status} onPress={() => props.onOpenItem(item)} />
-            : <Item {...header} rightElement={status} testID={`session-crew-status:${item.key}`} />;
+        return <>
+            {statusOnly ? <Item {...header} rightElement={status} testID={`session-crew-status:${item.key}`} />
+                : run ? <CrewRunRow {...header} run={run} sessionId={props.sessionId} serverId={props.serverId} rightElement={status} />
+                    : <Item {...header} rightElement={status} onPress={() => props.onOpenItem(item)} />}
+            {runHelpers?.map(helper => {
+                const child = props.readRun(helper);
+                return child ? <SessionSubagentRow key={helper.key}
+                    sessionId={props.sessionId} serverId={props.serverId} sessionAgentId={props.leadAgentId}
+                    level={props.place.depth + 1} row={child.row} activityPreview={child.activityPreview}
+                    onPress={child.onPress} onOpenFull={child.onOpenFull} onOpenAdvanced={child.onOpenAdvanced} /> : null;
+            })}
+        </>;
     }
     const sessionId = item.open.sessionId;
     if (item.status.state === 'archived') {

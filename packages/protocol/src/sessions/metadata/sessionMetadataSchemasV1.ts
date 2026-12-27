@@ -1,5 +1,6 @@
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
 import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
+import { AgentActivityKindV1Schema } from '../work/agentActivity/agentActivityKindV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { SessionForkV1Schema } from './sessionForkV1.js';
@@ -1332,7 +1333,7 @@ const SessionOwnerWorkflowRunHeadlineV1Schema = lazyZodSchema(() => z.strictObje
  */
 const SessionOwnerAgentActivityEntryV1Schema = lazyZodSchema(() => z.strictObject({
   entryId: BoundedIdentifierSchema,
-  kind: z.enum(['workflow_run', 'workflow_agent']),
+  kind: AgentActivityKindV1Schema,
   title: z.string().check(z.trim(), z.minLength(1), z.maxLength(200)),
   status: z.enum([
     'queued',
@@ -1352,6 +1353,23 @@ const SessionOwnerAgentActivityEntryV1Schema = lazyZodSchema(() => z.strictObjec
   runId: z.optional(BoundedIdentifierSchema),
   parentId: z.optional(BoundedIdentifierSchema),
   recordRevision: z.optional(BoundedIdentifierSchema),
+}));
+
+const SessionOwnerAgentActivityHeadlineV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  backendId: BoundedIdentifierSchema,
+  agentId: z.optional(BoundedIdentifierSchema),
+  updatedAt: TimestampSchema,
+  primaryEntryId: z.optional(OptionalOwnerIdentifierSchema),
+  // Active work is NEVER bounded by the producer; this cap is only an envelope-size guard, and it
+  // is deliberately the same 20_000 the workflow key already uses so neither key is the one that
+  // silently truncates a roster first.
+  activeEntries: z.array(SessionOwnerAgentActivityEntryV1Schema).check(z.maxLength(20_000)),
+  recentEntries: z.optional(z.array(SessionOwnerAgentActivityEntryV1Schema).check(z.maxLength(20_000))),
+  truncated: z.optional(z.strictObject({
+    reason: z.literal('entry_limit'),
+    omittedCount: z.number().check(z.int(), z.nonnegative()),
+  })),
 }));
 
 const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1385,21 +1403,10 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
       omittedCount: z.number().check(z.int(), z.nonnegative()),
     })),
   })),
-  sessionAgentActivityHeadlineV1: z.optional(z.strictObject({
-    v: z.literal(1),
-    backendId: BoundedIdentifierSchema,
-    agentId: z.optional(BoundedIdentifierSchema),
-    updatedAt: TimestampSchema,
-    primaryEntryId: z.optional(OptionalOwnerIdentifierSchema),
-    // Active work is NEVER bounded by the producer; this cap is only an envelope-size guard, and it
-    // is deliberately the same 20_000 the workflow key already uses so neither key is the one that
-    // silently truncates a roster first.
-    activeEntries: z.array(SessionOwnerAgentActivityEntryV1Schema).check(z.maxLength(20_000)),
-    recentEntries: z.optional(z.array(SessionOwnerAgentActivityEntryV1Schema).check(z.maxLength(20_000))),
-    truncated: z.optional(z.strictObject({
-      reason: z.literal('entry_limit'),
-      omittedCount: z.number().check(z.int(), z.nonnegative()),
-    })),
+  sessionAgentActivityHeadlineV1: z.optional(SessionOwnerAgentActivityHeadlineV1Schema),
+  agentActivitySourcesV1: z.optional(z.strictObject({
+    workflow: z.optional(SessionOwnerAgentActivityHeadlineV1Schema),
+    helpers: SessionOwnerAgentActivityHeadlineV1Schema,
   })),
 }));
 

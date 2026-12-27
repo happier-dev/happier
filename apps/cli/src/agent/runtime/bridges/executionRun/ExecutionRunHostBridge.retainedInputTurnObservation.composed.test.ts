@@ -15,6 +15,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/socketRpc';
+import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createDeferred } from '@/testkit/async/deferred';
 import { getAgentStaticModels } from '@happier-dev/agents';
@@ -64,6 +65,10 @@ import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { readScmDiffSummaryPublicationReceipt } from '../../../../../../ui/sources/sync/domains/scm/diffSummary/publicationReceipt';
 import { withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import type { ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
+import { createHostSubagentStore } from '@/session/subagents/hostSubagentStore';
+import { createPluginSubagentsService } from '@/session/subagents/pluginSubagentsService';
+import { createExecutionRunHelperObserver } from '@/agent/runtime/identity/metadata/executionRunHelperObservation';
+import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { projectExecutionRunSessionUpdateState } from './publicState';
 import { createOpenCodeManagedCustodyFixture } from './testkit/openCodeManagedCustody';
@@ -106,7 +111,8 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
         bindExecutionRunPendingInput: (binding: ExecutionRunPendingInputBinding) => import('./pending/executionRunPendingInputConsumer').ExecutionRunPendingInputPortLike;
         listExecutionRunPendingDeliveryStatuses?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['listExecutionRunPendingDeliveryStatuses'];
         blockExecutionRunPendingDelivery?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['blockExecutionRunPendingDelivery'];
-    }>) {
+    }>, sessionMetadata?: Pick<NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'],
+        'getMetadataSnapshot' | 'updateMetadata' | 'publishRunHelperActivity'>) {
     const admittedParts: { text: string; localId: string }[] = [];
     const replyMutations: unknown[] = [];
     let replyRefusal: 'conflict' | undefined;
@@ -178,8 +184,9 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
                     if (admissionFailure && admittedParts.length > 1) return { status: admissionFailure, code: 'admission_boundary_failure' };
                     return { status: 'accepted' as const, localId: input.localId };
                 },
-                getMetadataSnapshot: () => null,
-                updateMetadata: vi.fn(),
+                getMetadataSnapshot: sessionMetadata?.getMetadataSnapshot ?? (() => null),
+                updateMetadata: sessionMetadata?.updateMetadata ?? vi.fn(),
+                publishRunHelperActivity: sessionMetadata?.publishRunHelperActivity,
                 updateAgentState: vi.fn(),
                 enqueueAgentMessageCommitted: vi.fn(async (_provider: string, body: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
                     transcriptPublications.push({ body, meta: options?.meta, localId: options.localId });
@@ -331,6 +338,94 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
 }
 
 describe('ExecutionRunHostBridge retained exact input observation', () => {
+    it.each([
+        { status: 'succeeded', outcome: { finish: 'stop' } },
+        { status: 'failed', outcome: { error: { name: 'UnknownError', data: { message: 'Fixture helper failed' } } } },
+        { status: 'cancelled', outcome: undefined },
+    ] as const)('publishes the OpenCode helper lifecycle under its Session Run in agent activity ($status)', async ({ status, outcome }) => {
+        const runId = 'run-1';
+        const childId = 'native-spruce';
+        const title = 'Spruce Helper';
+        const provider = await createOpenCodeManagedCustodyFixture({
+            accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1',
+        }, { childMessages: { [childId]: [{ info: {
+            id: 'native-result', sessionID: childId, role: 'assistant', ...outcome, time: { created: 1, completed: 2 },
+        } }] } });
+        let metadata = createTestMetadata({ path: provider.cwd });
+        const seen = new Map<string, string>();
+        const sessionMetadata = {
+            getMetadataSnapshot: () => metadata,
+            updateMetadata: async (update: (current: typeof metadata) => typeof metadata) => {
+                metadata = update(metadata);
+                const activity = readSessionAgentActivityHeadlineFromMetadata(metadata);
+                for (const entry of [...(activity?.activeEntries ?? []), ...(activity?.recentEntries ?? [])]) {
+                    if (entry.runId === runId && entry.title === title) seen.set(entry.status, entry.entryId);
+                }
+            },
+            publishRunHelperActivity: async (fact: NonNullable<SessionOwnerRuntimeFacts['runHelperActivity']>) => {
+                await sessionMetadata.updateMetadata(current => applySessionOwnerRuntimeFacts(current, { runHelperActivity: fact }));
+            },
+        };
+        let revision = 0;
+        const observer = createPluginSubagentsService({
+            store: createHostSubagentStore(),
+            identity: {
+                pluginId: 'happier.agent.opencode', contributionId: 'opencode', parentSessionId: 'session-1',
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-gen', installSource: 'npm' },
+            },
+            isCurrent: () => !provider.signal.aborted,
+            durableCustody: {
+                availability: () => ({ status: 'available' }),
+                normalizeGroupId: groupId => groupId,
+                list: async () => [],
+                async mutate(input) {
+                    return { id: input.subagentId, parentSessionId: 'session-1', revision: String(++revision),
+                        updatedAtMs: Date.now(), status: input.status, nativeChild: input.nativeChild };
+                },
+                async retire() {},
+            },
+        });
+        const subagents = createExecutionRunHelperObserver({
+            runId, backendId: 'opencode', observer, isCurrent: () => !provider.signal.aborted,
+            publish: sessionMetadata.publishRunHelperActivity,
+        });
+        const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+            agent: { id: 'opencode' }, signal: provider.signal });
+        const native = createNativeAgentSessionInteractionHostRuntime({
+            runtime, services: Promise.resolve(provider.services),
+            lease: { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode',
+                localAgentId: 'opencode', occurrenceId: 'opencode-run-helper', isCurrent: () => !provider.signal.aborted },
+            options: { cwd: provider.cwd, runId, scope: 'session_owned', backendId: 'opencode', permissionMode: 'read_only',
+                isolation: { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server' } },
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+            createSessionContext: ({ services, signal }) =>
+                createVoiceSessionContextLease({ services, signal, subagents, async dispose() {} }),
+        });
+        const backend = createLazyExecutionRunHostRuntime({ resolveRuntime: async () => native });
+        const fixture = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend, false, undefined, sessionMetadata);
+        try {
+            await backend.provisionRuntime();
+            await provider.emitEvents([
+                { type: 'session.created', properties: { info: { id: childId, parentID: provider.nativeSessionId, title } } },
+            ]);
+            await vi.waitFor(() => expect([...seen.keys()]).toEqual(['running']));
+            if (outcome) {
+                await provider.emitEvents([{ type: 'session.idle', properties: { sessionID: childId } }]);
+                await vi.waitFor(() => expect(provider.childMessagesRead).toContain(childId));
+            } else {
+                expect(await fixture.manager.stop(runId)).toMatchObject({ ok: true });
+            }
+            await vi.waitFor(() => expect([...seen.keys()]).toEqual(['running', status]));
+            expect(seen.get(status)).toBe(seen.get('running'));
+        } finally {
+            try {
+                await fixture.attachment.release();
+                await backend.dispose();
+            } finally { await provider.dispose(); }
+        }
+    });
+
     it.each([
         { first: 'Session', localInputId: 'named-input' }, { first: 'Session', localInputId: undefined },
         { first: 'direct sender', localInputId: 'named-input' }, { first: 'direct sender', localInputId: undefined },

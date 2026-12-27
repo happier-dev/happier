@@ -121,7 +121,7 @@ export type SessionAgentActivityState = Readonly<{
 const EMPTY_ENTRIES: readonly AgentActivityEntry[] = Object.freeze([]);
 const EMPTY_MESSAGES = Object.freeze([]) as readonly Message[];
 
-function readEntryKey(entry: AgentActivityEntry): string {
+function readEntryKey(entry: Readonly<{ id: string }>): string {
     return entry.id;
 }
 
@@ -336,11 +336,28 @@ function useMergedSessionAgentActivity(params: Readonly<{
         [entries],
     );
 
+    const unloadedHelpers = React.useMemo(() => entries.flatMap((entry): SessionSubagent[] => {
+        if (entry.kind !== 'subagent' || entry.runId === null || entry.detailState !== 'unloaded') return [];
+        const status = entry.status === 'starting' || entry.status === 'queued'
+            || entry.status === 'blocked' || entry.status === 'waiting' ? 'running' : entry.status;
+        return [{
+            id: entry.id,
+            kind: 'subagent_sidechain',
+            status,
+            display: { title: entry.title },
+            transcript: {},
+            recipient: null,
+            capabilities: { canOpen: false, canSend: false, canStop: false, canLaunchChild: false, canDelete: false, canOpenAdvancedRun: false },
+            timestamps: {},
+        }];
+    }), [entries]);
+    const stableUnloadedHelpers = useReconciledStableRows(unloadedHelpers, readEntryKey);
     const subagentById = React.useMemo(() => {
         const bySubagentId = new Map<string, SessionSubagent>();
         for (const subagent of subagents) bySubagentId.set(subagent.id, subagent);
+        for (const helper of stableUnloadedHelpers) bySubagentId.set(helper.id, helper);
         return bySubagentId;
-    }, [subagents]);
+    }, [stableUnloadedHelpers, subagents]);
 
     const subagentIdByEntryId = React.useMemo(() => {
         const byEntryId = new Map<string, string>();

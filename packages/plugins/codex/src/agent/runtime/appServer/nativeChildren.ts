@@ -26,7 +26,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
 }>) {
   // Provider lineage admits a child. Foreign threads observed on a shared server do not.
   const nativeChildControl = { stop: true } as const;
-  const nativeChildren = new Map<string, { parentThreadId: string; nickname?: string | null }>();
+  const nativeChildren = new Map<string, { parentThreadId: string; nickname?: string }>();
   // The model each child reports for itself, by child thread. It can precede or follow the child's first turn.
   const childModels = new Map<string, string>();
   type NativeChildTurn = {
@@ -58,13 +58,12 @@ export function createCodexNativeChildObserver(params: Readonly<{
       if (!child.terminal) publishCard(child);
     }
   };
-  const publishNativeChildStatus = async (child: NativeChildTurn, status: 'running' | 'completed' | 'failed' | 'aborted', error?: string): Promise<void> => {
+  const publishNativeChildStatus = (child: NativeChildTurn, status: 'running' | 'completed' | 'failed' | 'aborted', error?: string): void => {
     const toolCallId = child.key;
     const transcript = { sidechainId: child.threadId, threadId: child.threadId, providerTurnId: child.turnId };
+    const nickname = nativeChildren.get(child.threadId)?.nickname;
     if (status === 'running') {
-      const provenance = nativeChildren.get(child.threadId);
-      if (provenance?.nickname) child.nickname = provenance.nickname;
-      if (provenance) provenance.nickname = null;
+      if (nickname && nativeChildTurns.get(child.threadId)?.size === 1) child.nickname = nickname;
       publishCard(child);
     } else {
       params.publish({ kind: 'tool-result', toolCallId,
@@ -72,22 +71,23 @@ export function createCodexNativeChildObserver(params: Readonly<{
         ...(status === 'failed' ? { isError: true } : {}),
       });
     }
-    if (!params.subagents) return;
-    try {
-      await params.subagents.observe({
-        observationId: child.key,
-        groupId: child.threadId,
-        status,
-        nativeChild: { vendorSessionId: child.threadId, sidechainId: child.threadId },
-        detail: { parentProviderSessionId: child.parentThreadId, providerTurnId: child.turnId, ...(error ? { error } : {}) },
-      });
-    } catch (error) {
-      // Durable observation is independent of the live child turn on this connection.
+    // Keep ordered provider notifications moving while the host records the observation.
+    void params.subagents?.observe({
+      observationId: child.key,
+      groupId: child.threadId,
+      status,
+      nativeChild: {
+        vendorSessionId: child.threadId,
+        sidechainId: child.threadId,
+        ...(nickname ? { label: nickname } : {}),
+      },
+      detail: { parentProviderSessionId: child.parentThreadId, providerTurnId: child.turnId, ...(error ? { error } : {}) },
+    }).catch((error: unknown) => {
       params.logger.warn('Codex native child lifecycle publication failed', {
         threadId: child.threadId, turnId: child.turnId, status,
         errorName: error instanceof Error ? error.name : typeof error,
       });
-    }
+    });
   };
   const registerProvenance = (method: string, notificationParams: unknown): void => {
     let childThreadId: string | null;
@@ -115,7 +115,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
     if (parentThreadId !== params.parentThreadId() && !nativeChildren.has(parentThreadId)) return;
     if (method === 'thread/started') observeChildModel(childThreadId, model);
     const existing = nativeChildren.get(childThreadId);
-    if (existing && (existing.parentThreadId !== parentThreadId || existing.nickname !== undefined || !nickname)) return;
+    if (existing && (existing.parentThreadId !== parentThreadId || existing.nickname || !nickname || nativeChildTurns.has(childThreadId))) return;
     nativeChildren.set(childThreadId, { parentThreadId, ...(nickname ? { nickname } : {}) });
   };
   const observe = (method: string, notificationParams: unknown): Promise<void> | null => {
@@ -179,7 +179,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
         nativeChildTurns.set(childThreadId, turnsForThread);
       }
       turnsForThread.set(childTurnId, child);
-      await publishNativeChildStatus(child, 'running');
+      publishNativeChildStatus(child, 'running');
     }
     const key = child.key;
     if (child.terminal) return;
@@ -204,7 +204,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
       const outcome = readCodexTerminalOutcome(method, notificationParams);
       child.terminal = true;
       await child.projector.flush(outcome === 'completed' ? 'turn-end' : 'abort');
-      await publishNativeChildStatus(child, outcome === 'interrupted' ? 'aborted' : outcome,
+      publishNativeChildStatus(child, outcome === 'interrupted' ? 'aborted' : outcome,
         outcome === 'failed' ? params.readFailureMessage(notificationParams) : undefined);
       return;
     }

@@ -3301,7 +3301,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         sendAcp: this.sendAcp,
         enqueueMarkerWrite: this.enqueueMarkerWrite.bind(this),
         terminalMarkerWritePromises: this.terminalMarkerWritePromises,
-        settleRequests: this.settleRunRequests.bind(this),
+        settleRequests: (run, controller) => {
+          const session = this.sessionInteractionHost?.session;
+          if (session?.sessionId === run.sessionId) {
+            void session.publishRunHelperActivity?.({
+              kind: 'settle', runId: run.runId, updatedAt: next.finishedAtMs,
+            }).catch(() => logger.warnLocalFile('[ExecutionRun] Could not settle helper activity', { runId: run.runId }));
+          }
+          return this.settleRunRequests(run, controller);
+        },
         onWorkerUpdateRetained: async (input) => {
           this.workerUpdates.set(input.localId, input);
           await this.publishWorkerUpdate(input);

@@ -18,10 +18,8 @@ export type SessionAgentActivityRow = Readonly<{
 /**
  * The renderable rows behind a slice of the merged roster, in that slice's order.
  *
- * A headline-only entry has no subagent yet — its transcript page has not arrived — and is skipped
- * rather than drawn from an invented row: every control on a row (open, send, stop) needs a real
- * route, recipient or run id, and a row synthesised to fill the gap would announce controls that
- * lead nowhere. The entry is not lost: it still exists in the merge and still counts.
+ * The roster supplies a read-only row for a Run helper whose transcript detail is unloaded.
+ * Other entries without row detail stay in the roster's counts.
  */
 export function readSessionAgentActivityRows(
     entries: readonly AgentActivityEntry[],

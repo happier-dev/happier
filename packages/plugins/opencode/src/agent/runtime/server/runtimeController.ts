@@ -2121,7 +2121,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     providerNativeChildSessions.set(childSessionId, { info, status, attentionAbortController });
     const title = normalizeString(info.title);
     const agentKind = readNonBlankOpaqueIdentifier(info?.agent);
-    await params.ctx.sessions.current.subagents?.observe({
+    void params.ctx.sessions.current.subagents?.observe({
       observationId: childSessionId,
       status,
       nativeChild: {
@@ -2131,7 +2131,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         ...(params.scope.kind === 'session' ? { sidechainId: childSessionId } : {}),
       },
       detail: { parentProviderSessionId: parentSessionId },
-    }, { signal: params.ctx.abort.signal });
+    }, { signal: params.ctx.abort.signal }).catch(() => {
+      params.ctx.logger.warn('[OpenCodeServer] Could not record native child activity', { status });
+    });
     if (status !== 'running') await publishBackgroundLaunchOutcome(childSessionId, status, options?.outcomeMissing);
   };
 

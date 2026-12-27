@@ -149,6 +149,8 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
     > & Partial<Pick<ApiSessionClient,
         | 'getServerBinding'
         | 'publishUsageObservation'
+        | 'hasOwnerMetadataAuthority'
+        | 'publishRunHelperActivity'
         | 'fetchCommittedTranscriptLocalIdBaseline'
         | 'enqueueUserTextMessageCommitted'
         | 'enqueueSessionEventCommitted'

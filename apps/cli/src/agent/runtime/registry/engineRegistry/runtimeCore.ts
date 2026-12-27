@@ -34,6 +34,8 @@ import {
     resolveAgentSessionMcpLaunchConfigs,
     readConfiguredExternalSessionProviderOps,
 } from './nativeAgentSession';
+import { createExecutionRunHelperObserver } from '@/agent/runtime/identity/metadata/executionRunHelperObservation';
+import { readPluginSessionsSubagentObservation } from '@/session/services/pluginSessionsInventory';
 import { createNativeAgentSessionHostServiceOwners } from './nativeAgentSessionHostServiceOwners';
 import { createNativeAgentSessionPublications } from './nativeAgentSessionPublications';
 import {
@@ -923,6 +925,16 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             sourceEnvironment: options.isolation?.env ?? {},
                                         });
                                         const nativeLaunch = issueAgentNativeLaunchQualifierForHost(invocationServices.exec);
+                                        const publisher = host.session.hasOwnerMetadataAuthority?.()
+                                            ? host.session.publishRunHelperActivity?.bind(host.session)
+                                            : undefined;
+                                        const observer = runId && publisher
+                                            ? readPluginSessionsSubagentObservation(invocationServices.sessions)
+                                            : undefined;
+                                        const subagents = runId && publisher && observer ? createExecutionRunHelperObserver({
+                                            runId, backendId: nativeIdentity.agentId, observer, publish: publisher,
+                                            isCurrent: () => !signal.aborted && nativeIdentity.isCurrent(),
+                                        }) : undefined;
                                         const sessionServices = Object.freeze({ ...createNativeAgentSessionHostServices({
                                             owners: sessionOwners,
                                             ...(runScope?.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
@@ -951,6 +963,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                 return { failure: result.binding.failure, dispose: async () => { active = false; await result.binding.dispose(); } };
                                             },
                                             publications: publications.services,
+                                            ...(subagents ? { subagents } : {}),
                                             readToolExecutionCapability: () => (
                                                 nativeAgentRuntime.toolExecution?.capability ?? null
                                             ),
