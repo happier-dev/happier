@@ -275,7 +275,7 @@ function projectEnsuredEndpoint(
             // A rejoin never repeats the creating response's one-time secret.
             oneTimeCredentialDisclosureLost: row.routingKind === "accountEndpoint" && row.setupKind !== "capabilityUrlV1"
                 && !usesProviderWebhookSigningSecretV1(row.route.verifierKind),
-            receiptOnly: row.handlerActionId === null,
+            handlerActionId: row.handlerActionId,
         }),
     });
 }
@@ -447,7 +447,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 readiness: projectPluginWebhookEndpointReadinessV1({ endpointEnabled: existingHeartbeat.enabled,
                     endpointRevokedAt: existingHeartbeat.revokedAt, routeEnabled: existingHeartbeat.route.enabled,
                     routeRevokedAt: existingHeartbeat.route.revokedAt, targetStatus: "current", providerConfirmedAt: existingHeartbeat.providerConfirmedAt,
-                    oneTimeCredentialDisclosureLost: false, receiptOnly: existingHeartbeat.handlerActionId === null }) };
+                    oneTimeCredentialDisclosureLost: false, handlerActionId: existingHeartbeat.handlerActionId }) };
         }
     }
     const requestFingerprint = ensureFingerprint(params);
@@ -604,7 +604,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     providerConfirmedAt: endpoint.providerConfirmedAt,
                     // The creating response is the one that discloses the secret.
                     oneTimeCredentialDisclosureLost: false,
-                    receiptOnly: params.contribution.handlerActionLocalId === null,
+                    handlerActionId: params.contribution.handlerActionLocalId,
                 }),
                 ...(credential ? { oneTimeGeneratedSecret: credential.secret } : {}),
             });
@@ -709,7 +709,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             targetStatus,
             providerConfirmedAt: endpoint.providerConfirmedAt,
             oneTimeCredentialDisclosureLost: false,
-            receiptOnly: endpoint.handlerActionId === null,
+            handlerActionId: endpoint.handlerActionId,
         }),
         ...(routingPolicy === null ? {} : { routingPolicy: PluginWebhookRoutingPolicyV1Schema.parse(routingPolicy) }),
         ...(senderPolicyKind ? { senderPolicyKind } : {}),

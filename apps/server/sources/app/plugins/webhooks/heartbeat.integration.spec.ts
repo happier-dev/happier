@@ -18,6 +18,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { createPluginWebhookEndpointActionsV1 } from './endpointActions';
 import { ingestPluginWebhookV1 } from './ingest';
 import { ensurePluginWebhookEndpointV1 } from './endpointStore';
+import { readPluginWebhookAccountStatusV1 } from './statusStore';
 
 const accountId = 'heartbeat-account';
 const pluginId = 'acme.heartbeat';
@@ -100,14 +101,36 @@ describe('record-only heartbeat ingress', () => {
 
     it('stores capability URL monitor bodies on the ordinary delivery path and revokes subsequent requests', async () => {
         const actions = createPluginWebhookEndpointActionsV1();
-        const ensured = await actions.ensure({ accountId, input: { ...input,
+        const monitorInput = { ...input,
             webhookContribution: { pluginId, localId: 'monitor' },
-            setup: { kind: 'capabilityUrlV1', checkId: 'monitor' }, idempotencyKey: 'monitor-ensure-0001' } });
+            setup: { kind: 'capabilityUrlV1', checkId: 'monitor' } as const, idempotencyKey: 'monitor-ensure-0001' };
+        const ensured = await actions.ensure({ accountId, input: monitorInput });
+        const webhookEndpointId = ensured.webhookEndpointId;
+        const readReadiness = async () => {
+            const status = await readPluginWebhookAccountStatusV1({
+                accountId, input: { pageSize: 50, deadLetterPageSize: 50 }, projection: 'safe',
+            });
+            const read = await actions.read({ accountId, input: { webhookEndpointId } });
+            const correspondence = await actions.checkCorrespondence({ accountId, callerPluginId: pluginId, input: {
+                webhookEndpointId, webhookContribution: monitorInput.webhookContribution,
+                targetMaterialization: monitorInput.targetMaterialization, sourceInstanceId: monitorInput.sourceInstanceId,
+                setup: monitorInput.setup,
+            } });
+            return {
+                read: read.readiness,
+                status: status.endpoints.find(endpoint => endpoint.webhookEndpointId === webhookEndpointId)?.readiness,
+                correspondence: correspondence.kind === 'ready' ? correspondence.readiness : correspondence.code,
+            };
+        };
+        expect(ensured.readiness).toBe('providerConfirmationRequired');
+        expect(await readReadiness()).toEqual({
+            read: 'providerConfirmationRequired', status: 'providerConfirmationRequired', correspondence: 'providerConfirmationRequired',
+        });
         const path = new URL(ensured.publicUrl).pathname;
         const payload = { heartbeat: { monitorID: 7, status: 0, time: '2026-11-10 10:00:00' }, monitor: { id: 7 } };
-        expect(await ingestPluginWebhookV1({ opaqueRouteId: path.split('/').at(-1)!,
-            rawBody: new TextEncoder().encode(JSON.stringify(payload)), headers: { 'content-type': 'application/json' } }))
-            .toMatchObject({ kind: 'accepted' });
+        expect((await app.inject({ method: 'GET', url: path })).statusCode).toBe(405);
+        expect((await app.inject({ method: 'POST', url: path, payload })).statusCode).toBe(202);
+        expect(await readReadiness()).toEqual({ read: 'ready', status: 'ready', correspondence: 'ready' });
         expect((await app.inject({ method: 'POST', url: path, payload })).statusCode).toBe(202);
         const deliveries = await db.pluginWebhookDelivery.findMany({ where: { endpointId: ensured.webhookEndpointId } });
         expect(deliveries).toHaveLength(2);

@@ -406,6 +406,7 @@ describe("plugin webhook endpoint store", () => {
             targetStatus: "current",
             providerConfirmedAt: null,
             oneTimeCredentialDisclosureLost: false,
+            handlerActionId: "handle-webhook",
         } as const;
 
         expect(projectPluginWebhookEndpointReadinessV1(base)).toBe("providerConfirmationRequired");

@@ -148,7 +148,7 @@ export async function readPluginWebhookAccountStatusV1(
                 revokedAt: true,
                 releasedAt: true,
                 providerConfirmedAt: true,
-                setupKind: true,
+                handlerActionId: true,
                 createdAt: true,
                 targetMachineId: true,
                 targetMachineInstallationId: true,
@@ -319,7 +319,7 @@ export async function readPluginWebhookAccountStatusV1(
                     targetStatus,
                     providerConfirmedAt: row.providerConfirmedAt,
                     oneTimeCredentialDisclosureLost: false,
-                    receiptOnly: row.setupKind === "capabilityUrlV1",
+                    handlerActionId: row.handlerActionId,
                 }),
                 targetStatus,
                 ...(publicBaseUrl ? {

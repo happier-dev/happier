@@ -284,7 +284,7 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
     }
     if (privateCredential) return null;
     if (params.verifierKind === "capabilityUrl_v1" || params.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
-        return credentialVersionId === undefined ? { current: false } : null;
+        return credentialVersionId === undefined ? { current: params.verifierKind === "capabilityUrl_v1" } : null;
     }
     if (credentialVersionId === undefined) return null;
     if (currentCredential?.credentialVersionId === credentialVersionId) return { current: true };
@@ -611,18 +611,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
         if (params.sep3415ReplayCursor !== undefined) {
             await writeSep3415ReplayCursorTx(tx, endpoint.id, params.sep3415ReplayCursor);
         }
-        // The one canonical readiness fact: this delivery reached durable
-        // custody under the route's *current* credential, which proves the
-        // provider is configured with the secret every later delivery must
-        // also use. Retention compacting the delivery rows cannot regress it,
-        // and only credential rotation clears it. A delivery whose signature
-        // verified but which this transaction then refused (target
-        // unavailable, quota, encryption mismatch) does not confirm the
-        // endpoint, so a first delivery that arrives while the target machine
-        // is away leaves the binding unconfirmed until the next one lands. Nor
-        // does one still signed with a superseded secret inside the rotation
-        // overlap: it says nothing about the credential the provider now has
-        // to be reconfigured with.
+        // Confirmation follows durable custody of a delivery authenticated by
+        // the capability URL or current credential. Refused deliveries and
+        // deliveries signed with a superseded secret leave it unchanged.
         await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
             endpointId: endpoint.id,
             providerConfirmedAt: endpoint.providerConfirmedAt,

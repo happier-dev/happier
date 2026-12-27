@@ -185,7 +185,7 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
                     targetStatus: "current",
                     providerConfirmedAt: endpoint.providerConfirmedAt,
                     oneTimeCredentialDisclosureLost: false,
-                    receiptOnly: input.setup?.kind === "capabilityUrlV1",
+                    handlerActionId: contribution.handlerActionLocalId,
                 }),
             }
             : UNAVAILABLE);
