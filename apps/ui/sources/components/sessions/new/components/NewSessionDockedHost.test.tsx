@@ -61,6 +61,7 @@ const {
   interceptNewSessionEntry,
   NewSessionShellHostProvider,
   useNewSessionDockBlocksComposerFocus,
+  useNewSessionEntryRouter,
   useNewSessionShellHost,
   useOpenNewSession,
 } = await import('../navigation/newSessionEntry');
@@ -174,6 +175,27 @@ it('focuses the presented Home composer for an ordinary entry but docks a seeded
   } finally {
     unregister();
     standardCleanup();
+    await account.reset();
+  }
+});
+
+it('keeps the entry router the Session list and the open Session hold while the dock opens', async () => {
+  await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+  boundary.pathname = '/session/s-existing';
+  const EntryRouter = () => React.createElement('EntryRouter', { router: useNewSessionEntryRouter() });
+  const screen = await renderScreen(<Journey route={<EntryRouter />} />);
+  const router = () => screen.tree.root.findByType('EntryRouter' as never).props.router;
+  const dockVisible = () => screen.tree.root.findByType('DockState' as never).props.visible;
+  try {
+    const first = router();
+    await screen.pressByTestIdAsync('open-dock');
+    expect(dockVisible()).toBe(true);
+    expect(router()).toBe(first);
+    await screen.pressByTestIdAsync('close-dock');
+    await act(async () => { first.push('/new?prompt=Hello'); });
+    expect(dockVisible()).toBe(true);
+  } finally {
+    await screen.unmount();
     await account.reset();
   }
 });

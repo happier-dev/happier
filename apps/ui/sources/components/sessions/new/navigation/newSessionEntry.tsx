@@ -247,11 +247,10 @@ export function useNewSessionPickerReturnHost(): NewSessionShellHost['returnToHo
 
 export function useNewSessionEntryRouter(): ReturnType<typeof useRouter> {
     const router = useRouter();
-    const shell = React.useContext(ShellHostContext);
     return React.useMemo(() => ({ ...router,
         push: ((href, options) => { if (!interceptNewSessionEntry(href)) router.push(href, options); }) as ImperativeRouter['push'],
         replace: ((href, options) => { if (!interceptNewSessionEntry(href)) router.replace(href, options); }) as ImperativeRouter['replace'],
-    }), [router, shell?.open]);
+    }), [router]);
 }
 
 export function useOpenNewSession(): (options?: Readonly<{ forceFresh?: boolean; opener?: FocusReturnTarget }>) => void {
