@@ -14787,22 +14787,23 @@ export async function startDaemonSessionControlRuntime(
               }
             };
             const requester = trackedSession?.requesterSessionRuntimeContext;
-            // A scoped Session runs for a person with no runtime on this Machine: of the person's facts its runner reads
-            // only the custom Agent launch this daemon admitted from their signed start, and the prompts and Skills that start brought.
-            if (!requester && trackedSession?.scopedSessionRequester && operation.kind === 'admitted_facts.read'
-              && (operation.demand.kind === 'configured_acp_launch' || operation.demand.kind === 'session_prompt_sources'
-                || operation.demand.kind === 'selected_mcp'
-                || operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body')) {
+            // A runner can read its admitted ACP launch. A scoped start also carries its own prompts and Skills.
+            const scopedRequester = trackedSession?.scopedSessionRequester;
+            if (!requester && trackedSession && operation.kind === 'admitted_facts.read'
+              && (operation.demand.kind === 'configured_acp_launch' || (scopedRequester
+                && (operation.demand.kind === 'session_prompt_sources' || operation.demand.kind === 'selected_mcp'
+                  || operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body')))) {
               if (request.context.executionRunSnapshotId || trackedSession.happySessionId !== sessionId) return unavailable;
               const isCurrent = async () => !context.signal?.aborted
                 && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent();
               if (operation.demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
+              if (!scopedRequester) return unavailable;
               if (operation.demand.kind === 'selected_mcp') {
                 if (!await isCurrent()) return unavailable;
                 const [{ refuseStartToolServers }, { publishLocalSessionCapabilityNotice }] = await Promise.all([
                   import('../agentRuntime/prepareAdmittedSessionMcp'), import('@/session/transport/rpc/localSessionRpcChannel')]);
                 return { ok: true, result: { kind: 'admitted_facts', facts: await refuseStartToolServers(
-                  trackedSession.scopedSessionRequester.startValues?.mcp, notice => publishLocalSessionCapabilityNotice({
+                  scopedRequester.startValues?.mcp, notice => publishLocalSessionCapabilityNotice({
                     sessionId, notice, expectedHostPid: trackedSession.pid, signal: context.signal ?? new AbortController().signal })) } };
               }
               if (operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body') {
@@ -14815,7 +14816,7 @@ export async function startDaemonSessionControlRuntime(
                 return { ok: true, result: { kind: 'admitted_facts', facts: { kind: operation.demand.kind, outcome } } };
               }
               const { readBroughtPromptSources } = await import('../agentRuntime/readAdmittedSessionPromptSources');
-              const sources = readBroughtPromptSources(trackedSession.scopedSessionRequester.startValues?.prompts);
+              const sources = readBroughtPromptSources(scopedRequester.startValues?.prompts);
               return await isCurrent() ? { ok: true, result: { kind: 'admitted_facts', facts: {
                 kind: 'session_prompt_sources', project: null, sources } } } : unavailable;
             }

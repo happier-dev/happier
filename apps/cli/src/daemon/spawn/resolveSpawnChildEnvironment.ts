@@ -18,7 +18,7 @@ import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/provide
 import { readCanonicalSpawnRuntimeSelection } from '@/rpc/handlers/spawnRuntimeSelection';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { sanitizeEnvVarRecord } from '@/terminal/runtime/envVarSanitization';
-import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import {
   createDaemonSpawnToolResolutionContext,
   type DaemonSpawnHooks,
@@ -168,8 +168,10 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
       input.options.profileId, input.processEnv, input.allowNativeAccountCredentials,
     ) : {};
   const resolutionOptions = {
-    processEnv: { ...input.processEnv, ...profileEnv,
-      ...(input.happyHomeDir ? { HAPPIER_HOME_DIR: input.happyHomeDir } : {}) },
+    processEnv: mergeProcessEnv({ baseEnv: input.processEnv, explicitEnv: {
+      ...profileEnv,
+      ...(input.happyHomeDir ? { HAPPIER_HOME_DIR: input.happyHomeDir } : {}),
+    } }),
     ...(input.pluginRuntimeRegistry ? { catalogSnapshot: input.pluginRuntimeRegistry.contributes } : {}),
   };
   if (input.memberAgentCliLaunch && input.pluginRuntimeRegistry
@@ -687,8 +689,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     // As at a Session's birth, the program is looked up on this computer: the start's own sign-in
     // may bring a home of its own, and nothing is installed there.
     const agentCliValidation = await validateAgentCliLaunch(resolvedAgentId, {
-      ...params.processEnv,
-      ...extraEnv,
+      ...mergeProcessEnv({ baseEnv: params.processEnv, explicitEnv: extraEnv }),
       ...(params.memberAgentCliLaunch ? {}
         : Object.fromEntries(Object.keys(literalAuthEnv).map((name) => [name, params.processEnv[name]]))),
       ...(params.happyHomeDir ? { HAPPIER_HOME_DIR: params.happyHomeDir } : {}),

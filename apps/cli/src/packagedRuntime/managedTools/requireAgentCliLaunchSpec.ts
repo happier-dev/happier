@@ -35,7 +35,7 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   if (!configured) return declaration?.runtimeSpec ? resolveAgentCliLaunchSpec(agentId, launchOptions) : null;
   // One resolution: the daemon keeps the admitted result for the runner it launches.
   return await resolveAdmittedConfiguredAcpLaunchSpec(agentId, configured,
-    await configured.admitLaunch({ cwd: opts.options.directory }), launchOptions);
+    await configured.admitLaunch({ cwd: launchOptions.cwd, processEnv: launchOptions.processEnv }), launchOptions);
 }
 
 type ConfiguredAcpLaunchOwner = NonNullable<Awaited<ReturnType<

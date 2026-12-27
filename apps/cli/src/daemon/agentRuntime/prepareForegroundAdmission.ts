@@ -86,7 +86,10 @@ import {
   HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY,
   serializeProviderBindingLaunchHandoffForEnv,
 } from '@/plugins/runtime/providerBindings/handoff';
-import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { expandSpawnProfileEnvironment, resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
+import { buildScopedProcessEnv, mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import type { AdmittedConfiguredAcpLaunch } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 import { bindAgentCliLaunchSpec, type AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { prepareForegroundAgentRuntimeBootstrapForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
@@ -918,7 +921,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
     }
     // Bind the selected Account row through the same launch owner as daemon
     // and direct Session execution before creating foreground bootstrap files.
-    // Its one admission (after Machine policy) serves the bootstrap, the claim and the runner's Open.
+    // The bootstrap carries its facts, and the claim resolves the executable in the launch environment.
     const configuredAcp = selectedAgent?.identity ? await resolveAccountConfiguredAcpLaunchForAgent({
       identity: selectedAgent.identity,
       agentTarget: request.agentTarget,
@@ -956,8 +959,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
     const permissionMode = organizationAdmission.permissionMode ?? requestedPermissionMode;
     const permissionModeUpdatedAt = organizationAdmission.permissionModeUpdatedAt
       ?? (requestedPermissionMode === undefined ? undefined : request.permissionModeUpdatedAt);
-    // Admitting can install a managed ACP and read Saved Secrets, so it waits until Machine policy has said yes.
-    const admittedConfiguredAcp = configuredAcp ? await configuredAcp.admitLaunch({ cwd: request.directory }) : undefined;
     // A target-only request uses the admitted definition's descriptor to carry its facts to the runner.
     const launchRuntimeDescriptorV1 = request.runtimeDescriptorV1 ?? configuredAcp?.runtimeDescriptorV1;
     // Machine admission precedes Provider IO. Provider refusals still settle
@@ -993,7 +994,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
         start?.ok ? start.fields.capabilitySelection ?? undefined : undefined),
       ...(launchRuntimeDescriptorV1 ? { launch: { runtimeDescriptorV1: launchRuntimeDescriptorV1,
         ...projectAgentIsolationSessionBootstrap(dependencies.agentIsolation, agentLaunchMaterials),
-        ...(admittedConfiguredAcp ? { configuredAcp: admittedConfiguredAcp.facts } : {}),
+        ...(configuredAcp ? { configuredAcp: configuredAcp.facts } : {}),
       } } : {}),
     });
     const registration = lease.registry.agentRuntimesByAgentId.get(
@@ -1834,9 +1835,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
             });
             // The terminal keeps what the person exported there, except beside a sign-in this launch picked.
             const presetVariables = !profile ? [] : isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables;
+            const presetEnvironment = Object.fromEntries(presetVariables.map(({ name, value }) => [name, value]));
             const signInNames = readProviderNamesOfPickedLaunch([selectedAgent], {});
             const signInPicked = picksAgentSignIn([selectedAgent], {
-              plain: Object.fromEntries(presetVariables.map(({ name, value }) => [name, value])),
+              plain: presetEnvironment,
               secretNames: [...sensitiveEnvironmentVariableNames, ...Object.keys(mergedEnvironment.environment)],
             });
             const presetNames = [...sensitiveEnvironmentVariableNames,
@@ -1847,12 +1849,22 @@ export async function prepareForegroundAgentRuntimeAdmission(
             const providerModel = activeProviderLaunch?.kind === 'managedPurpose'
               ? activeProviderLaunch.selection
               : activeProviderLaunch?.kind === 'runnerManagedPurpose' ? activeProviderLaunch.admission.selection : request.selection?.ref;
-            // The final pass reuses the definition admitted above; it never re-selects one outside the requester.
-            const configuredAcpLaunchSpec = configuredAcp && admittedConfiguredAcp && !memberAgentCliLaunch
-              ? await resolveAdmittedConfiguredAcpLaunchSpec(request.agentId, configuredAcp, admittedConfiguredAcp, {
-                  cwd: request.directory, processEnv: { ...hostEnvironment, ...mergedEnvironment.environment,
-                    HAPPIER_HOME_DIR: configuration.happyHomeDir } })
-              : undefined;
+            let admittedConfiguredAcp: AdmittedConfiguredAcpLaunch | undefined;
+            let configuredAcpLaunchSpec: AgentCliLaunchSpec | undefined;
+            if (configuredAcp) {
+              const profileEnvironment = expandSpawnProfileEnvironment(stripSessionControlEnvOverrides(presetEnvironment),
+                request.profileId, hostEnvironment, allowsNativeAccountCredentials(dependencies));
+              const processEnv = buildScopedProcessEnv({
+                baseEnv: mergeProcessEnv({ baseEnv: hostEnvironment, explicitEnv: profileEnvironment }),
+                explicitEnv: { ...mergedEnvironment.environment, HAPPIER_HOME_DIR: configuration.happyHomeDir },
+                unsetEnvKeys: mergedEnvironment.unsetEnvironmentVariableNames,
+              });
+              admittedConfiguredAcp = await configuredAcp.admitLaunch({ cwd: request.directory, processEnv });
+              if (!memberAgentCliLaunch) {
+                configuredAcpLaunchSpec = await resolveAdmittedConfiguredAcpLaunchSpec(
+                  request.agentId, configuredAcp, admittedConfiguredAcp, { cwd: request.directory, processEnv });
+              }
+            }
             if (admittedConfiguredAcp && admittedConfiguredAcp.secretValues.length > 0) {
               transcriptSecretValues = Object.freeze([...new Set([...transcriptSecretValues, ...admittedConfiguredAcp.secretValues])]);
               const redaction = registerSensitiveDiagnosticValues([...admittedConfiguredAcp.secretValues]);

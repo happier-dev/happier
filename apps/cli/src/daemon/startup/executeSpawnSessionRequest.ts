@@ -2103,9 +2103,8 @@ export async function executeSpawnSessionRequest(
                 }
             }
             const agentLaunchMaterials = childEnvironment.agentLaunchMaterials;
-            // A protected requester's runner can't open its Account ACP definition, and a scoped start's runner can't read
-            // the definition its start brought: it composes the one this daemon admitted, and reads the material from here at Open.
-            const admittedConfiguredAcp = requesterRuntime || suppliedAcpDefinition
+            // The runner composes this launch from the definition and executable the daemon admitted.
+            const admittedConfiguredAcp = runnerAgentSessionDescriptor
                 ? childEnvironment.spawnEnvironment.agentCliLaunchSpec?.configuredAcp : undefined;
             if (admittedConfiguredAcp) providerDiagnosticRedactionLease.add([...admittedConfiguredAcp.secretValues]);
             // Resolve/validate the Agent early, but write its private launch
