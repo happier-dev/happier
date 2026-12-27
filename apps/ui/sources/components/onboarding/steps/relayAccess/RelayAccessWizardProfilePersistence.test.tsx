@@ -3,13 +3,13 @@ import { createBuiltinRelayAccessSelection } from '@happier-dev/cli-common/relay
 import renderer from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { t } from '@/text';
-import { getActiveServerId, getServerProfileById, removeServerProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerId, getServerProfileById, removeServerProfile, setActiveServerId, subscribeServerProfiles, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 
 type WizardPrimaryState = {
     onPress: (() => void) | (() => Promise<void>);
@@ -90,6 +90,7 @@ function createRunnerHarness() {
             onResult: (payload: unknown) => void;
         }>();
         const startedSpecs: unknown[] = [];
+        const subscriptions = new Set<() => void>();
 
         const runner = createSystemTaskRunner({
             bridge: {
@@ -103,6 +104,7 @@ function createRunnerHarness() {
                 },
                 async subscribe(taskId, listenerSet) {
                     listeners.set(taskId, listenerSet);
+                    for (const notify of subscriptions) notify();
                     return () => {
                         listeners.delete(taskId);
                     };
@@ -113,7 +115,20 @@ function createRunnerHarness() {
         });
 
         return {
-            listeners,
+            async deliverResult(taskId: string, payload: unknown) {
+                const listener = await waitForTestEvent(
+                    notify => {
+                        subscriptions.add(notify);
+                        return () => { subscriptions.delete(notify); };
+                    },
+                    () => listeners.get(taskId),
+                    entry => entry !== undefined,
+                );
+                if (!listener) throw new Error(`Missing system task listener for ${taskId}`);
+                await renderer.act(async () => {
+                    listener.onResult(payload);
+                });
+            },
             runner,
             startedSpecs,
         };
@@ -141,25 +156,21 @@ describe('relay access wizard detail steps', () => {
             }),
         );
 
-        await vi.waitFor(() => expect(harness.listeners.has('task_1:relay.access.status.v1')).toBe(true));
-        await renderer.act(async () => {
-            harness.listeners.get('task_1:relay.access.status.v1')?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId: 'task_1:relay.access.status.v1',
-                ok: true,
-                data: {
-                    configured: true,
-                    providerId: 'lan',
-                    selection: createBuiltinRelayAccessSelection('lan', { url: 'https://relay.lan.example.test' }),
-                    status: {
-                        state: 'enabled',
-                        shareUrl: 'https://relay.lan.example.test',
-                        details: null,
-                    },
+        await harness.deliverResult('task_1:relay.access.status.v1', {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId: 'task_1:relay.access.status.v1',
+            ok: true,
+            data: {
+                configured: true,
+                providerId: 'lan',
+                selection: createBuiltinRelayAccessSelection('lan', { url: 'https://relay.lan.example.test' }),
+                status: {
+                    state: 'enabled',
+                    shareUrl: 'https://relay.lan.example.test',
+                    details: null,
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
         expect(screen.findByTestId('relay-access-lan-url')?.props.value).toBe('https://relay.lan.example.test');
         expect((primary as WizardPrimaryState)?.disabled).toBe(false);
@@ -190,33 +201,27 @@ describe('relay access wizard detail steps', () => {
             }),
         );
 
-        await renderer.act(async () => {});
-
-        await renderer.act(async () => {
-            harness.listeners.get('task_1:relay.access.status.v1')?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId: 'task_1:relay.access.status.v1',
-                ok: true,
-                data: {
-                    configured: false,
-                    providerId: null,
-                    selection: null,
-                    status: {
-                        state: 'disabled',
-                        shareUrl: null,
-                        details: null,
-                    },
+        await harness.deliverResult('task_1:relay.access.status.v1', {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId: 'task_1:relay.access.status.v1',
+            ok: true,
+            data: {
+                configured: false,
+                providerId: null,
+                selection: null,
+                status: {
+                    state: 'disabled',
+                    shareUrl: null,
+                    details: null,
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
         const input = screen.findByTestId('relay-access-lan-url');
         expect(input).toBeTruthy();
         await renderer.act(async () => {
             input?.props.onChangeText?.('https://relay.lan.example.test');
         });
-        await renderer.act(async () => {});
 
         expect((primary as WizardPrimaryState)?.disabled).toBe(false);
         await renderer.act(async () => {
@@ -234,25 +239,27 @@ describe('relay access wizard detail steps', () => {
         });
 
         const taskId = 'task_2:relay.access.configure.v1';
-        await renderer.act(async () => {
-            harness.listeners.get(taskId)?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId,
-                ok: true,
-                data: {
-                    configured: true,
-                    providerId: 'lan',
-                    selection: createBuiltinRelayAccessSelection('lan', { url: 'https://relay.lan.example.test' }),
-                    status: {
-                        state: 'enabled',
-                        shareUrl: 'https://relay.lan.example.test',
-                        details: null,
-                    },
+        await harness.deliverResult(taskId, {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId,
+            ok: true,
+            data: {
+                configured: true,
+                providerId: 'lan',
+                selection: createBuiltinRelayAccessSelection('lan', { url: 'https://relay.lan.example.test' }),
+                status: {
+                    state: 'enabled',
+                    shareUrl: 'https://relay.lan.example.test',
+                    details: null,
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
+        await waitForTestEvent(
+            subscribeServerProfiles,
+            () => getServerProfileById(candidateProfileId),
+            profile => profile?.shareableServerUrl === 'https://relay.lan.example.test',
+        );
         expect(getServerProfileById(candidateProfileId)).toMatchObject({
             shareableServerUrl: 'https://relay.lan.example.test',
             shareableServerUrlValidatedAgainstServerUrl: 'http://127.0.0.1:3005',
@@ -281,24 +288,21 @@ describe('relay access wizard detail steps', () => {
             }),
         );
 
-        await renderer.act(async () => {
-            harness.listeners.get('task_1:relay.access.status.v1')?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId: 'task_1:relay.access.status.v1',
-                ok: true,
-                data: {
-                    configured: false,
-                    providerId: null,
-                    selection: null,
-                    status: {
-                        state: 'disabled',
-                        shareUrl: null,
-                        details: null,
-                    },
+        await harness.deliverResult('task_1:relay.access.status.v1', {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId: 'task_1:relay.access.status.v1',
+            ok: true,
+            data: {
+                configured: false,
+                providerId: null,
+                selection: null,
+                status: {
+                    state: 'disabled',
+                    shareUrl: null,
+                    details: null,
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
         await renderer.act(async () => {
             screen.findByTestId('relay-access-lan-url')?.props.onChangeText?.('https://relay.lan.example.test');
@@ -308,24 +312,21 @@ describe('relay access wizard detail steps', () => {
         });
 
         const taskId = 'task_2:relay.access.configure.v1';
-        await renderer.act(async () => {
-            harness.listeners.get(taskId)?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId,
-                ok: true,
-                data: {
-                    configured: true,
-                    providerId: 'lan',
-                    selection: createBuiltinRelayAccessSelection('lan', { url: 'https://relay.lan.example.test' }),
-                    status: {
-                        state: 'enabled',
-                        shareUrl: 'https://relay.lan.example.test',
-                        details: null,
-                    },
+        await harness.deliverResult(taskId, {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId,
+            ok: true,
+            data: {
+                configured: true,
+                providerId: 'lan',
+                selection: createBuiltinRelayAccessSelection('lan', { url: 'https://relay.lan.example.test' }),
+                status: {
+                    state: 'enabled',
+                    shareUrl: 'https://relay.lan.example.test',
+                    details: null,
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
         expect(onRequestAdvance).toHaveBeenCalledTimes(1);
     });
@@ -352,27 +353,23 @@ describe('relay access wizard detail steps', () => {
 
         expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.accessibilityHint)
             .toBe(t('settings.relayAccess.missingHostname'));
-        await vi.waitFor(() => expect(harness.listeners.has('task_1:relay.access.status.v1')).toBe(true));
-        await renderer.act(async () => {
-            harness.listeners.get('task_1:relay.access.status.v1')?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId: 'task_1:relay.access.status.v1',
-                ok: true,
-                data: {
-                    configured: true,
-                    providerId: 'cloudflareNamed',
-                    selection: createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'relay.example.com' }, cloudflareCredentialRefs),
-                    status: {
-                        state: 'enabled',
-                        shareUrl: 'https://relay.example.com',
-                        details: {
-                            managed: false,
-                        },
+        await harness.deliverResult('task_1:relay.access.status.v1', {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId: 'task_1:relay.access.status.v1',
+            ok: true,
+            data: {
+                configured: true,
+                providerId: 'cloudflareNamed',
+                selection: createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'relay.example.com' }, cloudflareCredentialRefs),
+                status: {
+                    state: 'enabled',
+                    shareUrl: 'https://relay.example.com',
+                    details: {
+                        managed: false,
                     },
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
         expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.value).toBe('relay.example.com');
         expect(screen.findByTestId('relay-access-cloudflare-token')).toBeNull();
@@ -404,31 +401,25 @@ describe('relay access wizard detail steps', () => {
             }),
         );
 
-        await renderer.act(async () => {});
-
-        await renderer.act(async () => {
-            harness.listeners.get('task_1:relay.access.status.v1')?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId: 'task_1:relay.access.status.v1',
-                ok: true,
-                data: {
-                    configured: true,
-                    providerId: 'cloudflareNamed',
-                    selection: createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'previous.example.com' }, cloudflareCredentialRefs),
-                    status: {
-                        state: 'disabled',
-                        shareUrl: null,
-                        details: null,
-                    },
+        await harness.deliverResult('task_1:relay.access.status.v1', {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId: 'task_1:relay.access.status.v1',
+            ok: true,
+            data: {
+                configured: true,
+                providerId: 'cloudflareNamed',
+                selection: createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'previous.example.com' }, cloudflareCredentialRefs),
+                status: {
+                    state: 'disabled',
+                    shareUrl: null,
+                    details: null,
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
         await renderer.act(async () => {
             screen.findByTestId('relay-access-cloudflare-hostname')?.props.onChangeText?.('relay.example.com');
         });
-        await renderer.act(async () => {});
 
         expect((primary as WizardPrimaryState)?.disabled).toBe(false);
         await renderer.act(async () => {
@@ -446,25 +437,27 @@ describe('relay access wizard detail steps', () => {
         });
 
         const taskId = 'task_2:relay.access.configure.v1';
-        await renderer.act(async () => {
-            harness.listeners.get(taskId)?.onResult({
-                protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-                taskId,
-                ok: true,
-                data: {
-                    configured: true,
-                    providerId: 'cloudflareNamed',
-                    selection: createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'relay.example.com' }, cloudflareCredentialRefs),
-                    status: {
-                        state: 'enabled',
-                        shareUrl: 'https://relay.example.com',
-                        details: null,
-                    },
+        await harness.deliverResult(taskId, {
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+            taskId,
+            ok: true,
+            data: {
+                configured: true,
+                providerId: 'cloudflareNamed',
+                selection: createBuiltinRelayAccessSelection('cloudflareNamed', { hostname: 'relay.example.com' }, cloudflareCredentialRefs),
+                status: {
+                    state: 'enabled',
+                    shareUrl: 'https://relay.example.com',
+                    details: null,
                 },
-            });
+            },
         });
-        await renderer.act(async () => {});
 
+        await waitForTestEvent(
+            subscribeServerProfiles,
+            () => getServerProfileById(candidateProfileId),
+            profile => profile?.shareableServerUrl === 'https://relay.example.com',
+        );
         expect(getServerProfileById(candidateProfileId)).toMatchObject({
             shareableServerUrl: 'https://relay.example.com',
             shareableServerUrlValidatedAgainstServerUrl: 'http://127.0.0.1:3005',
