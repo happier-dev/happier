@@ -19,6 +19,9 @@ import { useSessionWorkOpeners } from './useSessionWorkOpeners';
 import type { WorkItem } from './workProjection';
 import { isWorkflowRunPeekDetailsResource } from './createWorkflowRunPeekDetailsTab';
 
+// The page host loads the Session's scope lazily; without it the page is still empty after the first render.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
+
 const report = {
     key: 'session:report', kind: 'session', title: 'Report', agentId: null,
     facts: [], parentKey: null, level: 0, progress: null,
