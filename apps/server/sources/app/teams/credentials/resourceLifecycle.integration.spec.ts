@@ -449,6 +449,43 @@ describe("Team credential resource lifecycle", () => {
         expect(many.queryCount).toBe(one.queryCount);
     });
 
+    it.each(["activity", "usage"] as const)("doesn't create a resource under an id that already has %s", async (kept) => {
+        const teamWithOwner = async (name: string) => {
+            const owner = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+            const team = await db.team.create({ data: { name } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+            return { owner, team };
+        };
+        const first = await teamWithOwner("First Team");
+        const second = await teamWithOwner("Second Team");
+        const resourceId = crypto.randomUUID();
+        const create = ({ owner, team }: typeof first) => inTx(tx => createTeamCredentialResourceInTx(tx, {
+            ...EMPTY_CREATE_CONFIGURATION, actorAccountId: owner.id, authentication: TEST_AUTHENTICATION, teamId: team.id, resourceId,
+            displayName: plainPrivateLabel("Shared key"), deliveryPolicy: { preferredAllowedModes: ["brokered"] },
+            source: TeamCredentialSourceBindingV1Schema.parse({
+                v: 1, kind: "provider_connection", connectionId: "kept-history-source",
+                connectionSecurityFingerprint: "connection-security:v1:kept-history", credentialSlotId: "apiKey",
+            }),
+        }));
+        await expect(create(first)).resolves.toEqual({ ok: true, resourceId, revision: 0 });
+        if (kept === "activity") {
+            await expect(inTx(tx => deleteTeamCredentialResourceInTx(tx, {
+                actorAccountId: first.owner.id, resourceId, expectedRevision: 0, authentication: TEST_AUTHENTICATION,
+            }))).resolves.toEqual({ ok: true });
+        } else {
+            // A Team that ends takes its activity with it; a former member's usage stays on their Account.
+            await db.usageEvent.create({ data: {
+                accountId: first.owner.id, observedAt: new Date(), agentId: "codex", source: "codex_app_server", scope: "turn_delta",
+                totalTokens: 1, teamCredentialResourceId: resourceId, teamCredentialActorAccountId: first.owner.id, credentialDeliveryMode: "brokered",
+            } });
+            await db.team.delete({ where: { id: first.team.id } });
+            await expect(db.teamCredentialActivityEvent.count({ where: { resourceId } })).resolves.toBe(0);
+        }
+
+        await expect(create(second)).resolves.toEqual({ ok: false, error: "not_found_or_not_visible" });
+        await expect(db.teamCredentialResource.count({ where: { id: resourceId } })).resolves.toBe(0);
+    });
+
     it("creates the complete usable draft atomically and leaves no rows when audience validation fails", async () => {
         const actor = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const team = await db.team.create({ data: { name: "Atomic resource team" } });

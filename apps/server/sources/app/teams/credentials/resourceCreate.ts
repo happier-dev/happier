@@ -110,6 +110,12 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
             ? { ok: true, resourceId: existing.id, revision: existing.revision }
             : { ok: false, error: "resource_changed" };
     }
+    // Activity and usage are read by this id alone and stay after a deletion. Usage also outlives a Team that ended.
+    if (await tx.teamCredentialActivityEvent.findFirst({
+        where: { subjectKind: 'team_credential', ownerAccountId: null, resourceId: body.resourceId }, select: { id: true },
+    }) || await tx.usageEvent.findFirst({ where: { teamCredentialResourceId: body.resourceId }, select: { id: true } })) {
+        return { ok: false, error: "not_found_or_not_visible" };
+    }
     const source = await resolveTeamCredentialResourceSourceInTx(tx, { custodianAccountId: input.actorAccountId, source: body.source });
     if (source.status !== "current") return { ok: false, error: "source_replaced_or_missing" };
     const requestsDirect = (body.source.kind === 'connected_account' && body.source.providerPurpose !== undefined
