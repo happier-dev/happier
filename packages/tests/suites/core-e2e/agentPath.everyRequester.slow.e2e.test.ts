@@ -424,7 +424,8 @@ describe('one message from the person who asks to the Agent and back', () => {
       let resumeKey = key;
       let rotatedSecret: { secretId: string; updatedAt: number } | undefined;
       if ('secretReferenceOverlay' in selectedKey && selectedKey.secretReferenceOverlay) {
-        const binding = selectedKey.secretReferenceOverlay.bindings.ANTHROPIC_API_KEY;
+        const { bindings } = (selectedKey as Awaited<ReturnType<typeof selectOwnAgentKey>>).secretReferenceOverlay;
+        const binding = bindings.ANTHROPIC_API_KEY;
         if (!binding) throw new Error('Picked Saved Secret is absent');
         const parsed = parseSavedSecretRefV1(binding.ref);
         if (parsed.kind !== 'shared_resource') throw new Error('Picked Saved Secret has no resource');
