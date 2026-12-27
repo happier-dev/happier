@@ -92,6 +92,42 @@ describe('registered Grok native history', () => {
     }
   });
 
+  it('reads legacy assistant text with model and tool call metadata', async () => {
+    const f = await setup();
+    await f.writeRecords([{
+      type: 'assistant',
+      content: 'The build is ready.',
+      model_id: 'grok-code-fast-1',
+      tool_calls: [{ id: 'call-1', name: 'shell', arguments: '{"command":"build output"}' }],
+      reasoning_effort: 'high',
+    }]);
+
+    await expect(f.reader.pageTranscript({ ...f.request, remoteSessionId: f.id, direction: 'older' }))
+      .resolves.toMatchObject({ ok: true, value: { truncated: false, items: [{
+        createdAtMs: 0,
+        raw: { role: 'agent', content: { data: { message: 'The build is ready.' } } },
+      }] } });
+    await expect(f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'build is ready' }))
+      .resolves.toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: f.id }], contentCoverage: 'complete' } });
+    await expect(f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'build output' }))
+      .resolves.toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
+  });
+
+  it('omits synthetic Grok user rows from transcript and content search', async () => {
+    const f = await setup();
+    await f.writeRecords([
+      { type: 'user', content: [{ type: 'text', text: 'Run the build.' }], prompt_index: 1 },
+      { type: 'user', content: [{ type: 'text', text: 'Refresh workspace context.' }], synthetic_reason: 'system_reminder' },
+    ]);
+
+    await expect(f.reader.pageTranscript({ ...f.request, remoteSessionId: f.id, direction: 'older' }))
+      .resolves.toMatchObject({ ok: true, value: { truncated: false, items: [
+        { raw: { role: 'user', content: { type: 'text', text: 'Run the build.' } } },
+      ] } });
+    await expect(f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'workspace context' }))
+      .resolves.toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
+  });
+
   it('searches complete decoded prose, preserves literal tags, excludes tool input and lands on stable transcript locators', async () => {
     const f = await setup();
     const page = await f.reader.pageTranscript({ ...f.request, remoteSessionId: f.id, direction: 'older' });
@@ -140,14 +176,14 @@ describe('registered Grok native history', () => {
     expect(await f.reader.pageTranscript({ ...f.request, remoteSessionId: f.id, direction: 'older', cursor: first.value.nextCursor! })).toMatchObject({ ok: false, code: 'source_invalid' });
   });
 
-  it('returns explicit partial coverage for unknown dialects, unknown records and unreadable history', async () => {
+  it('returns explicit partial coverage for mismatched summaries, unknown records and unreadable history', async () => {
     const f = await setup();
     await f.writeRecords([...f.records, { type: 'future_history_rewrite', content: 'hidden phrase' }]);
     expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'missing' }))
       .toMatchObject({ ok: true, value: { contentCoverage: 'partial' } });
     const page = await f.reader.pageTranscript({ ...f.request, remoteSessionId: f.id, direction: 'older' });
     expect(page.ok && page.value.truncated).toBe(true);
-    await writeFile(f.summaryPath, JSON.stringify({ ...f.summary, version: 'future-v99' }));
+    await writeFile(f.summaryPath, JSON.stringify({ ...f.summary, info: { ...f.summary.info, id: '22222222-2222-4222-8222-222222222222' } }));
     expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'body-only' }))
       .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
     await writeFile(f.summaryPath, JSON.stringify(f.summary)); await rm(f.historyPath);

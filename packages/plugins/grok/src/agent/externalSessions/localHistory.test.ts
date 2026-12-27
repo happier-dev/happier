@@ -36,7 +36,12 @@ function readerFor(home: string) {
 
 async function writeSelected(_home: string, file: string) {
   await writeFile(file, '[]');
-  await writeFile(join(dirname(file), 'summary.json'), JSON.stringify({ info: { id: idAt(0), cwd: '/repo' }, generated_title: 'Selected title' }));
+  await writeFile(join(dirname(file), 'summary.json'), JSON.stringify({
+    info: { id: idAt(0), cwd: '/repo', workspace_label: 'Workspace' },
+    generated_title: 'Selected title',
+    title_is_manual: true,
+    extra_metadata: { label: 'Selected session' },
+  }));
 }
 
 function historyPath(home: string, id: string) {
