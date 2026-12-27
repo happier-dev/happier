@@ -3638,6 +3638,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.comesFromTheTemplateFor'
     | 'plugins.design.ui.comment'
     | 'plugins.design.ui.commentByOn'
+    | 'plugins.design.ui.commentModeChanged'
     | 'plugins.design.ui.commentOnDesign'
     | 'plugins.design.ui.commentShort'
     | 'plugins.design.ui.commentThread'
@@ -4398,6 +4399,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.pinToRightRail'
     | 'plugins.design.ui.placedComponentsStayLinkedTo'
     | 'plugins.design.ui.placementsInThisDesignAre'
+    | 'plugins.design.ui.plainCommentNotice'
     | 'plugins.design.ui.play'
     | 'plugins.design.ui.playTheFlow'
     | 'plugins.design.ui.pluginRunsOn'
@@ -4528,6 +4530,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.replaced'
     | 'plugins.design.ui.replacesItEverywhere'
     | 'plugins.design.ui.replies'
+    | 'plugins.design.ui.replyModeChanged'
     | 'plugins.design.ui.replyOrMention'
     | 'plugins.design.ui.repo'
     | 'plugins.design.ui.repoDesignMdTokensCss'
@@ -15364,6 +15367,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.comesFromTheTemplateFor",
   "plugins.design.ui.comment",
   "plugins.design.ui.commentByOn",
+  "plugins.design.ui.commentModeChanged",
   "plugins.design.ui.commentOnDesign",
   "plugins.design.ui.commentShort",
   "plugins.design.ui.commentThread",
@@ -16124,6 +16128,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.pinToRightRail",
   "plugins.design.ui.placedComponentsStayLinkedTo",
   "plugins.design.ui.placementsInThisDesignAre",
+  "plugins.design.ui.plainCommentNotice",
   "plugins.design.ui.play",
   "plugins.design.ui.playTheFlow",
   "plugins.design.ui.pluginRunsOn",
@@ -16254,6 +16259,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.replaced",
   "plugins.design.ui.replacesItEverywhere",
   "plugins.design.ui.replies",
+  "plugins.design.ui.replyModeChanged",
   "plugins.design.ui.replyOrMention",
   "plugins.design.ui.repo",
   "plugins.design.ui.repoDesignMdTokensCss",

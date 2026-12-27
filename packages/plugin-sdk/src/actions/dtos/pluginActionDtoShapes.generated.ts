@@ -20626,30 +20626,6 @@ export type ActionDtoShape_538e96ea0eaaa7cb = [
 export type ActionDtoShape_539c789f7e2e0d0c = [
     undefined | ActionDtoShape_3ddd6c03c78504f3
 ][0];
-export type ActionDtoShape_539ddf333d0f5977 = [
-    {
-        header: Record<string, JsonValue>;
-        createdAt: number;
-        updatedAt: number;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        seq: number;
-        artifactId: string;
-        publicAudience: 'none' | 'retained' | 'unknown';
-        body: ActionDtoShape_c1e23f91831b23bd;
-        revision: ActionDtoShape_968a7793d24a089b;
-        availability?: ActionDtoShape_43ff8ea337fa3619;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        owner?: ActionDtoShape_7329bd0273040256;
-        ownerAccountId?: string | undefined;
-        canManageGrants?: boolean | undefined;
-        canDelete?: boolean | undefined;
-        ownerDisplayName?: null | string | undefined;
-        storedSizeBytes?: number | undefined;
-        hasBinaryBody?: true | undefined;
-        provenance?: ActionDtoShape_13967b31fb9c1bf7;
-        shared?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_53a1f2403f9bbb3b = [
     {
         validation: 'failed' | 'passed';
@@ -29770,6 +29746,31 @@ export type ActionDtoShape_79fd25951aacbb7a = [
 export type ActionDtoShape_79fdaf8457d5d6e5 = [
     ActionDtoShape_f15ef0003d6b167d & {
         clientId?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_7a01037e0c550cce = [
+    {
+        header: Record<string, JsonValue>;
+        createdAt: number;
+        updatedAt: number;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        seq: number;
+        artifactId: string;
+        publicAudience: 'none' | 'retained' | 'unknown';
+        body: ActionDtoShape_c1e23f91831b23bd;
+        revision: ActionDtoShape_968a7793d24a089b;
+        availability?: ActionDtoShape_43ff8ea337fa3619;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        owner?: ActionDtoShape_7329bd0273040256;
+        ownerAccountId?: string | undefined;
+        canManageGrants?: boolean | undefined;
+        canDelete?: boolean | undefined;
+        ownerDisplayName?: null | string | undefined;
+        storedSizeBytes?: number | undefined;
+        hasBinaryBody?: true | undefined;
+        storageMode?: 'e2ee' | 'plain' | undefined;
+        provenance?: ActionDtoShape_13967b31fb9c1bf7;
+        shared?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_7a02057ea3d30295 = [
@@ -59435,6 +59436,15 @@ export type ActionDtoShape_f5d58bfa7cd181db = [
         newText: string;
     }
 ][0];
+export type ActionDtoShape_f5d63382960a94ca = [
+    {
+        message: ActionDtoShape_abe898fa5ddde110;
+        messageSeq: number;
+        v: 1;
+        serverId: string;
+        encryptionMode?: 'e2ee' | 'plain' | undefined;
+    }
+][0];
 export type ActionDtoShape_f5d883072f32068b = [
     undefined | ActionDtoShape_3e8c81703cfb7d91
 ][0];
@@ -59523,14 +59533,6 @@ export type ActionDtoShape_f633363f68839f17 = [
         method?: 'connected' | 'native' | undefined;
         serviceId?: string | undefined;
         launchId?: 'device_code' | 'primary' | undefined;
-    }
-][0];
-export type ActionDtoShape_f6353770bcdba850 = [
-    {
-        message: ActionDtoShape_abe898fa5ddde110;
-        messageSeq: number;
-        v: 1;
-        serverId: string;
     }
 ][0];
 export type ActionDtoShape_f6358eaa2a9d6821 = [
