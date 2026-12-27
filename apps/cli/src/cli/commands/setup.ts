@@ -978,7 +978,11 @@ export async function handleSetupCommand(
                         : {}),
                 },
             );
-            if (choice === 'retry') result = await result.retry();
+            if (choice === 'exit') {
+                process.exitCode = 1;
+                return;
+            }
+            result = await result.retry();
         }
         // A Directory/Account Service failure before a Home credential is
         // committed is recoverable setup state, not a terminal setup error.

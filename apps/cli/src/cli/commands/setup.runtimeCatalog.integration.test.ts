@@ -17,6 +17,7 @@ import { AUTHENTICATION_DECLINED_EXIT_CODE } from './auth/exitCodes';
 import { reconcileCreatedPersonalHome } from './home/createLocalPersonalHome';
 import { handleHomeCommand, type HomeCommandDeps } from './home';
 import type { CliAccountServiceSetupEntryInput } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import { runCliAccountServiceHomeEntry } from '@/auth/accountService/cliAccountServiceHomeEntry';
 
 const { validateStoredAuthTokenAgainstActiveServerMock } = vi.hoisted(() => ({
   validateStoredAuthTokenAgainstActiveServerMock: vi.fn<
@@ -2469,6 +2470,120 @@ function withoutAgentCliPathOverrides(): () => void {
         expect(accountServiceEntry).toHaveBeenCalledOnce();
         expect(retry).toHaveBeenCalledOnce();
         expect(childCalls).toEqual([]);
+      });
+    });
+
+    it('stops when the person exits the Home material check', async () => {
+      await withTempDir('happier-setup-account-service-material-exit-', async (homeDir) => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        const prompts: string[] = [];
+        const laterWork: string[] = [];
+
+        await handleSetupCommand(['--skip-providers'], {
+          readCredentialsFn: async () => null,
+          readMachineRegistrationFn: async () => ({}),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async (prompt) => {
+            prompts.push(prompt);
+            return prompt.includes('How would you like to set up this computer?') ? 'f' : 'x';
+          },
+          runAccountServiceHomeEntryFn: async () => ({
+            kind: 'failure',
+            stage: 'material',
+            homeServerIdentityId: 'srv_home_studio',
+            profileId: 'studio',
+            homeCredentialCommitted: true,
+            recovery: 'retry_stage',
+            retry: async () => {
+              laterWork.push('retry');
+              return { kind: 'failed' };
+            },
+          }),
+          prepareServerSelectionFromArgsFn: async () => {
+            laterWork.push('select');
+            return { rest: ['--skip-providers'], profileId: 'studio' };
+          },
+          useHomeProfileFn: async (profileId) => {
+            laterWork.push('focus');
+            return { id: profileId } as never;
+          },
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
+          runHappyCliStepFn: async (argv) => {
+            laterWork.push(argv.join(' '));
+            return 0;
+          },
+        });
+
+        expect(prompts.filter((prompt) => prompt.includes('Retry the Home material check'))).toHaveLength(1);
+        expect(prompts).toHaveLength(2);
+        expect(laterWork).toEqual([]);
+        expect(process.exitCode).toBe(1);
+      });
+    });
+
+    it('stops when the person declines the service replacement after entering the Home', async () => {
+      await withTempDir('happier-setup-account-service-replacement-declined-', async (homeDir) => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://old-home.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        const prompts: string[] = [];
+        const laterWork: string[] = [];
+
+        await handleSetupCommand(['--skip-providers'], {
+          readCredentialsFn: async () => null,
+          readMachineRegistrationFn: async () => ({}),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async (prompt) => {
+            prompts.push(prompt);
+            return prompt.includes('How would you like to set up this computer?') ? 'f' : 'n';
+          },
+          runAccountServiceHomeEntryFn: async (input) => await runCliAccountServiceHomeEntry({
+            service: { endpoint: 'https://accounts.example.test' },
+            existingAuthentication: {
+              kind: 'authenticated',
+              target: { endpoint: 'https://accounts.example.test', serverIdentityId: 'srv_accounts' },
+              credential: { token: 'account-service-token' },
+            },
+          }, {
+            authenticateExactMethod: async () => ({ kind: 'failed' }),
+            runDirectoryJourney: async () => ({
+              kind: 'home_entered', homeServerIdentityId: 'srv_new_home', profileId: 'new-home', selection: 'sole',
+            }),
+            openSelectedHome: async () => ({ kind: 'opened' }),
+            continueMachineAndService: input.continueMachineAndService!,
+          }),
+          prepareServerSelectionFromArgsFn: async () => {
+            laterWork.push('select');
+            return { rest: ['--skip-providers'], profileId: 'new-home' };
+          },
+          useHomeProfileFn: async (profileId) => {
+            laterWork.push('focus');
+            return { id: profileId } as never;
+          },
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
+            conflictingServices: [{
+              label: 'com.happier.cli.daemon.stable.default',
+              releaseChannel: 'stable',
+              targetMode: 'pinned',
+              running: true,
+              serverUrl: 'https://other.example.test',
+              happierHomeDir: homeDir,
+            }],
+            shouldPromptForServiceReplacement: true,
+          }),
+          runHappyCliStepFn: async (argv) => {
+            laterWork.push(argv.join(' '));
+            return 0;
+          },
+        });
+
+        // The way to set up, then the one replacement question.
+        expect(prompts).toHaveLength(2);
+        expect(laterWork).toEqual([]);
+        expect(process.exitCode).toBe(1);
+        expect(stripAnsi(output.logs.join('\n'))).not.toContain('Finishing machine registration');
       });
     });
 

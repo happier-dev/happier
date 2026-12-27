@@ -233,6 +233,8 @@ async function finalizeHomeEntered(
     if (error instanceof CredentialRequestRedirectError) throw error;
     return committedEnterFailure(home);
   }
+  // The person's own decline ends the entry; only a cut-short continuation is a failure to repair.
+  if (continued.kind === 'cancelled' && !signal.aborted) return continued;
   if (continued.kind !== 'continued') {
     return committedEnterFailure(home);
   }
