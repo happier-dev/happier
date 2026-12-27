@@ -262,6 +262,18 @@ describe('workflow Action refusal classification', () => {
     expect(normalizeWorkflowActionThrownError(Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' })))
       .toMatchObject({ errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'selection_unavailable' } });
   });
+  it('explains a missing folder in the Workflow start Action result', async () => {
+    const details = { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode: 'workspace_unavailable' } as const;
+    const actions = createActionExecutor({ workflowAction: executor(false,
+      Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details })) } as unknown as ActionExecutorDeps);
+    await expect(actions.execute('workflow.run.start', {
+      runId: definitionId,
+      source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } },
+    }, { surface: 'cli' }))
+      .resolves.toMatchObject({
+        ok: false, errorCode: 'target_unavailable', details, error: expect.stringMatching(/folder.*choose an accessible folder/i),
+      });
+  });
   it('imports a document through the Action seam as unsaved content without persistence or execution', async () => {
     const actions = createActionExecutor({ workflowAction: executor() } as unknown as ActionExecutorDeps);
     const json = JSON.stringify({ kind: 'happier.workflow', version: 1, definition });

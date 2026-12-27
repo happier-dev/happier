@@ -1132,6 +1132,7 @@ const workflowProblemCopy = {
   approvalWantedBody: { key: 'workflows.run.approvalWantedBody', text: "This Action needs approval before it can continue." },
   authenticationFailed: { key: 'errors.authenticationFailed', text: "Authentication failed. Sign in to the Home again." },
   admission_unavailable: { key: 'session.startFailure.cause.admission_unavailable', text: "The requested work cannot be admitted right now." },
+  workspaceUnavailable: { key: 'workflows.problem.workspaceUnavailable', text: 'The selected folder is missing or cannot be accessed on this machine. Choose an accessible folder.' },
   sessionWorkspaceRequired: { key: 'workflows.problem.preExecution.sessionWorkspaceRequired', text: 'This command can only run from a Session with a managed workspace.' },
   subtreeDenied: { key: 'workflows.problem.subtreeDenied', text: "An agent can only start work in its own session or in sessions it leads." },
   roleTargetUnavailable: { key: 'workflows.problem.roleTargetUnavailable', text: "The selected Role is unavailable. Choose an available Role." },
@@ -1318,9 +1319,9 @@ export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorC
         return workflowSelectionProblemCopy[details.reason];
     }
   }
-  if (code === 'target_unavailable' && details && typeof details === 'object'
-    && 'errorCode' in details && details.errorCode === 'workspace_target_unavailable') {
-    return workflowProblemCopy.sessionWorkspaceRequired;
+  if (code === 'target_unavailable' && details && typeof details === 'object' && 'errorCode' in details) {
+    if (details.errorCode === 'workspace_target_unavailable') return workflowProblemCopy.sessionWorkspaceRequired;
+    if (details.errorCode === 'workspace_unavailable') return workflowProblemCopy.workspaceUnavailable;
   }
   if (code === PQ_ACCOUNT_FOREIGN_MACHINE) {
     return { key: 'errors.pqAccountForeignMachine', text: PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } as const;
