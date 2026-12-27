@@ -12,6 +12,7 @@ describe('Temporary computer launch dismissal', () => {
             expect(resolveTemporaryComputerLaunchDismissal({
                 status: 'waiting_for_computer',
                 projectionState,
+                canReturnToEditing: false,
             })).toBe('leave_composer' satisfies TemporaryComputerLaunchDismissal);
         }
     });
@@ -20,10 +21,12 @@ describe('Temporary computer launch dismissal', () => {
         expect(resolveTemporaryComputerLaunchDismissal({
             status: 'preparing',
             projectionState: null,
+            canReturnToEditing: false,
         })).toBe('leave_composer');
         expect(resolveTemporaryComputerLaunchDismissal({
             status: 'reconciling',
             projectionState: null,
+            canReturnToEditing: false,
         })).toBe('leave_composer');
     });
 
@@ -31,17 +34,16 @@ describe('Temporary computer launch dismissal', () => {
         expect(resolveTemporaryComputerLaunchDismissal({
             status: 'failed',
             projectionState: 'closed',
+            canReturnToEditing: false,
         })).toBe('acknowledge_terminal');
     });
 
-    // Nothing reached the Home, so Escape or Back is the same "return to the
-    // composer" the surface action performs — not a route change that would
-    // leave the request behind in the Drafts group.
-    it('returns a deterministic authoring incompatibility to the composer', () => {
-        for (const status of ['profile_changed', 'profile_environment_unavailable'] as const) {
+    it('returns to the composer after the controller settles a refusal before activation', () => {
+        for (const status of ['profile_changed', 'profile_environment_unavailable', 'failed'] as const) {
             expect(resolveTemporaryComputerLaunchDismissal({
                 status,
                 projectionState: null,
+                canReturnToEditing: true,
             })).toBe('acknowledge_terminal' satisfies TemporaryComputerLaunchDismissal);
         }
     });
@@ -50,6 +52,7 @@ describe('Temporary computer launch dismissal', () => {
         expect(resolveTemporaryComputerLaunchDismissal({
             status: 'idle',
             projectionState: null,
+            canReturnToEditing: false,
         })).toBe('none');
     });
 
@@ -57,6 +60,7 @@ describe('Temporary computer launch dismissal', () => {
         expect(resolveTemporaryComputerLaunchDismissal({
             status: 'succeeded',
             projectionState: 'materialized',
+            canReturnToEditing: false,
         })).toBe('leave_composer');
     });
 });

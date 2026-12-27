@@ -102,6 +102,11 @@ export function isTemporaryComputerLaunchErrorRetryable(error: unknown): boolean
 
 export type TemporaryComputerPublicActivationRef = TemporaryComputerActivationRefV1;
 
+function isDefinitivePreActivationHomeRefusal(error: unknown, existingPublicRef: TemporaryComputerPublicActivationRef | null): boolean {
+    return existingPublicRef === null && error instanceof RunnerActivationClientError
+        && error.serverCode !== null && !error.retryable;
+}
+
 export type TemporaryComputerPreparedActivation = Readonly<{
     request: RunnerActivationCreateRequestV1;
     createdOnDeviceLabel: string;
@@ -114,6 +119,7 @@ export type TemporaryComputerLaunchController = Readonly<{
     status: TemporaryComputerLaunchStatus;
     projection: RunnerActivationProjectionV1 | null;
     error: unknown;
+    canReturnToEditing: boolean;
     start: () => Promise<void>;
     retry: () => Promise<void>;
     cancel: () => Promise<void>;
@@ -699,12 +705,9 @@ export function useTemporaryComputerLaunch(input: Readonly<{
                 setError(caught);
                 setStatus(incompatibility ?? 'failed');
             }
-            // A deterministic authoring incompatibility is fully owned here: the
-            // local custody is abandoned above, the draft is unfrozen, and the
-            // surface states the exact selection with its one real recovery. The
-            // Send caller has nothing left to report, so re-throwing would only
-            // add a second, generic presentation of the same handled outcome.
-            if (incompatibility !== null) return;
+            // These refusals abandon the local custody and are presented on the
+            // launch surface with a path back to the draft.
+            if (incompatibility !== null || isDefinitivePreActivationHomeRefusal(caught, input.existingPublicRef)) return;
             throw caught;
         } finally {
             preparationAbortControllerRef.current = null;
@@ -712,7 +715,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
             inFlightRef.current = false;
         }
         });
-    }, [acceptProjection, input.client, input.draftId, input.draftLaunchOperationKey, input.onAbandoned, input.persistPublicRef, input.prepareActivation, input.serverId]);
+    }, [acceptProjection, input.client, input.draftId, input.draftLaunchOperationKey, input.existingPublicRef, input.onAbandoned, input.persistPublicRef, input.prepareActivation, input.serverId]);
 
     const cancel = React.useCallback(async () => {
         if (inFlightRef.current) {
@@ -802,13 +805,11 @@ export function useTemporaryComputerLaunch(input: Readonly<{
         else await start();
     }, [acceptProjection, cancel, completeMaterialized, error, projection, refresh, start, status]);
 
+    const canReturnToEditing = projection === null && (isLaunchProfileIncompatibility(status)
+        || (status === 'failed' && isDefinitivePreActivationHomeRefusal(error, input.existingPublicRef)));
     const dismissTerminal = React.useCallback(() => {
         if (projection === null) {
-            // A deterministic authoring incompatibility never reached the Home,
-            // so there is no activation to acknowledge. Custody was already
-            // abandoned and the draft unfrozen when the attempt refused, which
-            // makes this acknowledgement exactly "return to the composer".
-            if (!isLaunchProfileIncompatibility(status)) return;
+            if (!canReturnToEditing) return;
             setError(null);
             setStatus('idle');
             return;
@@ -818,7 +819,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
         setProjection(null);
         setError(null);
         setStatus('idle');
-    }, [projection, status]);
+    }, [canReturnToEditing, projection]);
 
     const requestReplacementLaunch = input.requestReplacementLaunch;
     const replaceTerminal = React.useCallback(async () => {
@@ -848,6 +849,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
         status: effectiveStatus,
         projection,
         error,
+        canReturnToEditing,
         start,
         retry,
         cancel,

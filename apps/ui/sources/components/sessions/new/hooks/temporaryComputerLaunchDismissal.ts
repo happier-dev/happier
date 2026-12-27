@@ -1,6 +1,5 @@
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 
-import { isLaunchProfileIncompatibility } from '../modules/profileHelpers';
 import type { TemporaryComputerLaunchStatus } from './useTemporaryComputerLaunch';
 
 /**
@@ -21,16 +20,12 @@ export type TemporaryComputerLaunchDismissal =
 export function resolveTemporaryComputerLaunchDismissal(input: Readonly<{
     status: TemporaryComputerLaunchStatus;
     projectionState: RunnerActivationProjectionV1['state'] | null;
+    canReturnToEditing: boolean;
 }>): TemporaryComputerLaunchDismissal {
     if (input.status === 'idle') return 'none';
     // A server-acknowledged close has nothing left to preserve; dismissing it is
     // the same acknowledgement the surface's Done action performs.
     if (input.projectionState === 'closed') return 'acknowledge_terminal';
-    // A deterministic authoring incompatibility never produced a package either,
-    // so the gesture performs the same Return to editing the surface offers
-    // rather than navigating away from a request the user still has to fix.
-    if (input.projectionState === null && isLaunchProfileIncompatibility(input.status)) {
-        return 'acknowledge_terminal';
-    }
+    if (input.canReturnToEditing) return 'acknowledge_terminal';
     return 'leave_composer';
 }

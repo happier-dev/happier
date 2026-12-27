@@ -104,7 +104,7 @@ function useTemporaryComputerLaunchSurface(options: NewSessionTemporaryComputerL
     }, [canExport, projection, requestExport]);
     const dismiss = () => {
         const decision = resolveTemporaryComputerLaunchDismissal({
-            status: controller.status, projectionState: projection?.state ?? null,
+            status: controller.status, projectionState: projection?.state ?? null, canReturnToEditing: controller.canReturnToEditing,
         });
         if (decision === 'acknowledge_terminal') controller.dismissTerminal();
         else if (decision !== 'none') options?.onLeave();

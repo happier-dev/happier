@@ -2,7 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
-import type { TemporaryComputerLaunchController } from '../hooks/useTemporaryComputerLaunch';
+import { TemporaryComputerMaterializationResultError, type TemporaryComputerLaunchController } from '../hooks/useTemporaryComputerLaunch';
+import { isLaunchProfileIncompatibility } from '../modules/profileHelpers';
 
 const modalMock = vi.hoisted(() => ({
     confirm: vi.fn(async () => true),
@@ -46,6 +47,7 @@ function controller(
 ): TemporaryComputerLaunchController {
     return {
         status,
+        canReturnToEditing: !projectionState && isLaunchProfileIncompatibility(status),
         projection: projectionState
             ? { state: projectionState, closeReason: closeReason ?? null, activationExpiresAt } as never
             : null,
@@ -281,6 +283,20 @@ describe('TemporaryComputerLaunchSurface', () => {
         expect(screen.findByTestId('temporary-computer-retry')).not.toBeNull();
         expect(screen.findByTestId('temporary-computer-cancel')).not.toBeNull();
         expect(screen.findByTestId('temporary-computer-return-to-editing')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('shows the Home refusal while a failed materialization still has a package to close', async () => {
+        const { TemporaryComputerLaunchSurface } = await import('./TemporaryComputerLaunchSurface');
+        const screen = await renderScreen(<TemporaryComputerLaunchSurface controller={{
+            ...controller('failed', 'consented'),
+            error: new TemporaryComputerMaterializationResultError({ status: 'unavailable', reason: 'creator_unavailable' }),
+        }} />);
+
+        expect(screen.findByTestId('temporary-computer-launch-status')?.props.children)
+            .toBe('newSession.requesterCredentialsUnavailableBody');
+        expect(screen.findByTestId('temporary-computer-cancel')).not.toBeNull();
+        expect(screen.findByTestId('temporary-computer-retry')).toBeNull();
         await screen.unmount();
     });
 

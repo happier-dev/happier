@@ -23,6 +23,7 @@ import {
     type TemporaryComputerLaunchController,
 } from '../hooks/useTemporaryComputerLaunch';
 import { isLaunchProfileIncompatibility } from '../modules/profileHelpers';
+import { describeTemporaryComputerLaunchFailure } from '../hooks/temporaryComputerCopy';
 import { describeRunnerArtifactTarget } from '../hooks/temporaryComputerTargetPresentation';
 import type { TemporaryComputerWaitingTarget } from '../hooks/temporaryComputerWaitingTarget';
 
@@ -78,7 +79,7 @@ export function TemporaryComputerLaunchSurface(props: Readonly<{
             exportPressInFlightRef.current = false;
         }
     }, [props.onExportPackage]);
-    const { status } = props.controller;
+    const { status, canReturnToEditing } = props.controller;
     const packageExportFailed = props.packageExportState?.status === 'failed';
     // A server-acknowledged terminal activation has nothing left to cancel; only
     // the local cleanup retry is a real action there. Never render a dead control.
@@ -90,7 +91,10 @@ export function TemporaryComputerLaunchSurface(props: Readonly<{
     const presentedStatus = observingDependency && props.controller.projection
         ? projectTemporaryComputerLaunchStatus(props.controller.projection)
         : status;
-    const statusLabel = t(`newSession.temporaryComputer.status.${presentedStatus}` as Parameters<typeof t>[0]);
+    const defaultStatusLabel = t(`newSession.temporaryComputer.status.${presentedStatus}` as Parameters<typeof t>[0]);
+    const statusLabel = status === 'failed' && !terminalCloseReason
+        ? describeTemporaryComputerLaunchFailure(props.controller.error, defaultStatusLabel)
+        : defaultStatusLabel;
     // Never is the product default, and "no expiry" is the single most consequential
     // thing this surface can say about a package that is about to leave the device.
     // Silence read as "probably fine"; an exact local date reads as the truth.
@@ -141,12 +145,12 @@ export function TemporaryComputerLaunchSurface(props: Readonly<{
     // Nothing is waiting any more once the request has settled, so the expiry of a
     // package that can no longer be claimed is noise rather than information. A
     // refused authoring incompatibility never produced a package to expire.
-    const showExpiry = !terminalProjection && status !== 'succeeded' && !authoringIncompatible;
+    const showExpiry = !terminalProjection && status !== 'succeeded' && !canReturnToEditing;
     // Reconciling is deliberately absent: until the canonical projection answers
     // we do not know whether there is anything to cancel, and guessing either way
     // is worse than waiting a moment.
     const canCancel = ['preparing', 'waiting_for_computer', 'review_unavailable', 'waiting_for_approval', 'connected', 'installing_agent', 'checking_ai_access', 'preparing_encryption', 'creating_session', 'materialization_unavailable', 'failed', 'cancel_failed'].includes(status)
-        && !terminalProjection;
+        && !terminalProjection && !canReturnToEditing;
     // A claimed activation is bound to the computer that claimed it. Re-sending
     // the same package cannot produce a second endpoint, so export is refused
     // here rather than generating another activation identity for one attempt.
@@ -267,7 +271,7 @@ export function TemporaryComputerLaunchSurface(props: Readonly<{
                         onPress={() => { void requestPackageExport(); }}
                     />
                 ) : null}
-                {authoringIncompatible ? (
+                {canReturnToEditing ? (
                     <Action
                         testID="temporary-computer-return-to-editing"
                         label={t('newSession.temporaryComputer.returnToEditing')}
@@ -275,7 +279,7 @@ export function TemporaryComputerLaunchSurface(props: Readonly<{
                     />
                 ) : null}
                 {retryableFailure ? <Action testID="temporary-computer-retry" label={t('common.retry')} onPress={() => void props.controller.retry()} /> : null}
-                {props.onContinueLater && (!terminalProjection || materializedRecoveryFailure) && status !== 'succeeded' ? (
+                {props.onContinueLater && !canReturnToEditing && (!terminalProjection || materializedRecoveryFailure) && status !== 'succeeded' ? (
                     <Action
                         testID="temporary-computer-continue-later"
                         label={t('newSession.temporaryComputer.continueLater')}

@@ -1,8 +1,36 @@
+import { RunnerActivationClientError } from '@/sync/api/ephemeralRunner/runnerActivationClient';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 
 import type { TemporaryComputerLaunchBlock } from './temporaryComputerLaunchReadiness';
 import { waitsForTemporaryComputerRateLimitReset, type TemporaryComputerAvailability } from './useTemporaryComputerAvailability';
+import { TemporaryComputerMaterializationResultError } from './useTemporaryComputerLaunch';
+
+export function describeTemporaryComputerLaunchFailure(error: unknown, fallback: string): string {
+    if (error instanceof TemporaryComputerMaterializationResultError) {
+        switch (error.reason) {
+            case 'creator_unavailable': return t('newSession.requesterCredentialsUnavailableBody');
+            case 'binding_mismatch':
+            case 'manifest_mismatch': return t('newSession.startTargetChanged');
+            case 'encryption_mismatch': return t('secrets.catalog.status.recipient_mode_unsupported');
+            case 'identity_taken': return t('errors.actionTargetUnavailable');
+            case 'session_create_rejected': return t('newSession.failedToStart');
+            default: return fallback;
+        }
+    }
+    if (error instanceof RunnerActivationClientError) {
+        switch (error.serverCode) {
+            case 'runner_artifact_not_published': return t('newSession.temporaryComputer.unavailable.notPublished');
+            case 'runner_artifact_target_not_published': return t('newSession.temporaryComputer.unavailable.platformRetired');
+            case 'runner_artifact_identity_mismatch': return t('newSession.startTargetChanged');
+            case 'credential_authentication_evidence_unavailable': return t('newSession.requesterCredentialsUnavailableBody');
+            case 'not_found': return t('errors.actionTargetUnavailable');
+        }
+        return resolveActionExecutionErrorMessage({ code: error.serverCode, status: error.status }, fallback, { closedCodesOnly: true });
+    }
+    return fallback;
+}
 
 /**
  * The one place a Temporary-computer destination or launch problem becomes copy.
