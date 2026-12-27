@@ -540,7 +540,13 @@ describe("qualified Connected Account usage stored identity", () => {
             const firstRefusal = await readChange();
             expect(firstRefusal).toMatchObject({ hint: change.hint });
             expect(firstRefusal?.cursor ?? 0).toBeGreaterThan(beforeRefusal?.cursor ?? 0);
-            await publish(ref, credential.credentialRevision, false, initialObservedAt + 1_000);
+            const writes: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
+                if ((model === 'QualifiedConnectedAccountUsageRefusal' || model === 'ServiceAccountToken' || model === 'AccountChange')
+                    && /^(create|update|upsert|delete)/.test(action)) writes.push(`${model}.${action}`);
+            } });
+            await publish(ref, credential.credentialRevision, false, initialObservedAt + 1_000).finally(stopObserving);
+            expect(writes).toEqual([]);
             expect((await readChange())?.cursor).toBe(firstRefusal?.cursor);
             const listing = await app.inject({ method: 'GET', url: '/v4/connect/qualified/accounts',
                 headers: { 'x-test-user-id': account.id }, query: { service: JSON.stringify(service) } });

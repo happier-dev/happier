@@ -993,8 +993,7 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
         if (!(error instanceof ConnectedServiceUsageSourceOwnershipError) || error.kind !== "unproven") {
             throw error;
         }
-        await beforeWrite();
-        if (await rememberQualifiedUsageOwnershipRefusal(tx, refusalKey(binding))) {
+        if (await rememberQualifiedUsageOwnershipRefusal(tx, refusalKey(binding), beforeWrite)) {
             await markAccountChanged(tx, {
                 accountId: params.accountId,
                 ...buildConnectedServicesAccountChangeV1(source.ref.service),
