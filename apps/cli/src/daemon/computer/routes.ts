@@ -196,19 +196,22 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (standaloneVoice && !privateSelectionRead && !requestedSourceId) {
         return failure('computer_target_selection_required');
       }
-      const recoverySource = recovery && requestedSourceId
-        ? input.registry.list().find(entry => entry.computer && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)
-          && entry.computer.desktopKey === desktopKey && entry.sourceId === requestedSourceId)?.computer
-        : undefined;
+      // An open share keeps the driver that opened it; a newly chosen default applies from the next share.
+      const openSources = requestedProvider ? [] : input.registry.list().flatMap(entry => entry.computer
+        && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)
+        && entry.computer.desktopKey === desktopKey ? [entry.computer] : []);
+      const openSource = openSources.find(source => source.sourceId === requestedSourceId)
+        ?? openSources.find(source => source.provider === resolveComputerProviderId({ settings })) ?? openSources[0];
+      const namedProvider = requestedProvider ?? openSource?.provider;
       let provider: ComputerProviderIdV1;
       let executablePath: string | undefined;
       try {
         if (recovery) {
           // Selection reads bind the later Action without re-evaluating availability.
           // A retained source also owns stop/status after its provider is removed.
-          provider = resolveComputerProviderId({ provider: requestedProvider ?? recoverySource?.provider, settings });
+          provider = resolveComputerProviderId({ provider: namedProvider, settings });
         } else {
-          ({ provider, executablePath } = await resolveComputerProvider({ provider: requestedProvider, settings, executablePath: input.executablePath }));
+          ({ provider, executablePath } = await resolveComputerProvider({ provider: namedProvider, settings, executablePath: input.executablePath }));
         }
       } catch (error) { return computerNativeFailure(error, actionId); }
       const createDriver = async (connection: Awaited<ReturnType<typeof resolveConnection>>) => {

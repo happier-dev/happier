@@ -461,6 +461,29 @@ describe('native computer route authority', () => {
     } finally { await routes.dispose(); }
   });
 
+  it('stops the open share after another driver became the default', async () => {
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const settings = { enabledProviders: ['cua', 'agent-desktop'] as const, defaultProvider: 'agent-desktop' as const };
+    const source = createComputerCaptureSource({ sessionId: 'session', provider: 'cua',
+      target: { kind: 'display', displayId: ':fixture' }, executablePath: '/managed/provider' });
+    registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
+      capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'], inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
+    const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
+      resolveProviderSettings: () => ({ ...settings, enabledProviders: [...settings.enabledProviders] }) });
+    const person = { ...agentContext, authority: 'present_user' as const, surface: 'ui' as const };
+    try {
+      expect(await routes.dispatch('computer.control.interrupt', { machineId: 'machine' }, person))
+        .toMatchObject({ status: 'interrupted', provider: 'cua', sourceId: source.sourceId });
+      expect(await routes.dispatch('computer.target.close', { machineId: 'machine', provider: 'agent-desktop' }, person))
+        .toMatchObject({ ok: false, errorCode: 'computer_target_not_open' });
+      expect(await routes.dispatch('computer.target.close', { machineId: 'machine' }, person))
+        .toMatchObject({ status: 'dispatched', provider: 'cua', sourceId: source.sourceId });
+      expect(source.isClosed()).toBe(true);
+      expect(registry.list()).toHaveLength(0);
+      expect(await routes.dispatch('computer.target.get', { machineId: 'machine' }, person)).toMatchObject({ provider: 'agent-desktop' });
+    } finally { await routes.dispose(); }
+  });
+
   it('lets an Agent close only its own target directly and honors saved Ask', async () => {
     const registry = createMachineLiveStreamCaptureRegistry();
     selectUnsupportedTarget(registry);
