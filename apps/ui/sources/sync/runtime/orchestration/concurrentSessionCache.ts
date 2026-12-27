@@ -1552,6 +1552,7 @@ async function connectManagedServer(
         // its last published phase until a real list observation lands and flips it to `ready`.
         if (previousPhase !== 'online') {
             schedulePushTokenReconciliationForHome(entry.id);
+            queueRefresh(entry);
         }
 
         if (!entry.socketSupervisor) {
@@ -1594,7 +1595,8 @@ async function connectManagedServer(
                         ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
                         ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
                     }),
-                    isCurrent: () => isManagedServerActive(entry) && entry.socket === socket && entry.credentials === credentials,
+                    isCurrent: () => socket.connected && isManagedServerActive(entry)
+                        && entry.socket === socket && entry.credentials === credentials,
                 }) : null;
                 entry.accountEncryptionObservation = accountEncryptionObservation;
                 const captureSessionRealtimeScope = async () => {
@@ -2190,14 +2192,6 @@ async function reconcileConcurrentHome(
         serverId: target.id,
         scopedTransport: irohLease,
     });
-    if (!started || requestRevision !== reconcileRequestRevision) {
-        // The entry was published before feature acquisition so the
-        // synchronous reachability owner can initialize it. A newer
-        // reconcile may retain this same entry or replace it; stale work
-        // therefore has no disposal authority by server id.
-        return;
-    }
-    queueRefresh(next);
 }
 
 function scheduleReconcile(): void {
