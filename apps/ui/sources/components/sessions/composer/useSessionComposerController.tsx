@@ -7795,6 +7795,7 @@ export function useSessionComposerController({
                 modelRoutingHint={modelRoutingHint}
                 armedContinuationTarget={armedContinuationTarget}
                 sendMenuModes={canChooseComposerSendActions ? composerSendActions.modes : undefined}
+                sendMenuSteeringUnsupported={canChooseComposerSendActions && composerSendActions.steeringUnsupported}
                 alternateSendMode={composerSendActions.alternateMode}
                 canSendNextQueued={canChooseComposerSendActions}
                 armedRouteContinuation={armedRouteContinuation}

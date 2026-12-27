@@ -11872,6 +11872,7 @@ export const zhHans: TranslationStructure = {
           title: "发送选项",
           sendAndStartAnother: "发送并开始另一个",
           sendAndOpen: "发送并打开会话",
+          steeringUnsupported: "此智能体在回复时无法接收消息。",
           queue: "加入队列",
           hint: "长按选择发送方式",
       },

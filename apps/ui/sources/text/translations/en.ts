@@ -13104,6 +13104,7 @@ const enAgentInput = {
         title: "Send options",
         sendAndStartAnother: "Send and start another",
         sendAndOpen: "Send and open session",
+        steeringUnsupported: "This agent can’t take a message while it’s answering.",
         queue: "Queue",
         hint: "Hold to choose how to send",
     },

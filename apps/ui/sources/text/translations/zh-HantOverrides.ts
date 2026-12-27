@@ -10138,6 +10138,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             title: "傳送選項",
             sendAndStartAnother: "傳送並開始另一個",
             sendAndOpen: "傳送並開啟工作階段",
+            steeringUnsupported: "此代理程式在回覆時無法接收訊息。",
             queue: "加入佇列",
             hint: "長按選擇傳送方式",
         },

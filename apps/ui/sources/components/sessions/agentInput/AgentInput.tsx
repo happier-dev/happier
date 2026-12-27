@@ -502,6 +502,7 @@ interface AgentInputProps {
     onSend?: (options?: AgentInputSendOptions) => void;
     permissionRedirect?: MountedPermissionComposer;
     sendMenuModes?: readonly MessageSendMode[];
+    sendMenuSteeringUnsupported?: boolean;
     /**
      * A new-session composer that can choose what follows Send: the resolved default. Its send menu
      * and second send key then offer the other choice. Absent where only one outcome exists.
@@ -1641,11 +1642,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }), [keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1]);
     const sendMenuItems = React.useMemo(() => buildAgentInputSendMenuItems({
         modes: props.sendMenuModes,
+        steeringUnsupported: props.sendMenuSteeringUnsupported,
         shortcuts: sendMenuShortcuts,
         newSessionAfterSendMode: props.newSessionAfterSendMode,
         afterSendShortcut: props.newSessionAfterSendMode ? afterSendShortcut : undefined,
         permissionRedirect: redirectTargets !== null,
-    }), [afterSendShortcut, props.newSessionAfterSendMode, props.sendMenuModes, redirectTargets, sendMenuShortcuts]);
+    }), [afterSendShortcut, props.newSessionAfterSendMode, props.sendMenuModes, props.sendMenuSteeringUnsupported, redirectTargets, sendMenuShortcuts]);
     // Dictation edits this exact composer, so it consumes the same edit authority as
     // the text input. A submit-only lock deliberately remains editable; read-only and
     // edit+submit locks do not. Retained Session editors keep their draft tree mounted

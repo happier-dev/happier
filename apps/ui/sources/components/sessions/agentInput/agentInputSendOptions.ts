@@ -30,8 +30,10 @@ export type AgentInputSendMenuItem = Readonly<{
     id: string;
     title: string;
     shortcut?: string;
-    options: AgentInputSendIntentOptions;
-}>;
+} & (
+    | { options: AgentInputSendIntentOptions; subtitle?: never }
+    | { options?: never; subtitle: string }
+)>;
 
 export function resolveComposerDeliveryLabel(kind: PendingRequestedActionV1['kind']): string {
     if (kind === 'send_now') return t('settingsSessionPages.composer.stopAndSend');
@@ -49,6 +51,7 @@ const SESSION_SEND_MENU_ACTION = {
 /** The one list behind the send menu and its tooltip: delivery modes in a Session, what follows in a new one. */
 export function buildAgentInputSendMenuItems(input: Readonly<{
     modes?: readonly MessageSendMode[];
+    steeringUnsupported?: boolean;
     shortcuts?: Partial<Record<MessageSendMode, string>>;
     newSessionAfterSendMode?: NewSessionAfterSendMode;
     afterSendShortcut?: string;
@@ -63,7 +66,7 @@ export function buildAgentInputSendMenuItems(input: Readonly<{
             options: { afterSend },
         }];
     }
-    return (input.modes ?? []).filter(mode => !input.permissionRedirect || mode !== 'agent_queue').map((mode) => ({
+    const items: AgentInputSendMenuItem[] = (input.modes ?? []).filter(mode => !input.permissionRedirect || mode !== 'agent_queue').map((mode) => ({
         id: mode,
         title: input.permissionRedirect && mode !== 'agent_queue'
             ? t(mode === 'interrupt' ? 'agentInput.permissionRedirect.stopAndSend' : 'agentInput.permissionRedirect.queueUntilAnswer')
@@ -71,4 +74,12 @@ export function buildAgentInputSendMenuItems(input: Readonly<{
         shortcut: input.shortcuts?.[mode],
         options: { deliveryIntent: mode },
     }));
+    if (input.steeringUnsupported && !input.permissionRedirect) {
+        items.unshift({
+            id: 'agent_queue',
+            title: resolveComposerDeliveryLabel(SESSION_SEND_MENU_ACTION.agent_queue),
+            subtitle: t('agentInput.sendOptions.steeringUnsupported'),
+        });
+    }
+    return items;
 }

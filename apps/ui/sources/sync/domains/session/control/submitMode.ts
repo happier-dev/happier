@@ -58,6 +58,7 @@ export type SessionMessageDeliveryDecision = Readonly<{
 type SessionSubmitRuntimeState = Readonly<{
     localControlBlocksDirectSubmit: boolean;
     isBusy: boolean;
+    inFlightSteerSupported: boolean;
     inputReadinessDisposition: 'accepts_next_turn' | 'steer_available' | 'blocked' | 'offline';
     /** Running state from the input readiness owner (`isSessionRuntimeRunning`). */
     isRunning: boolean;
@@ -95,6 +96,7 @@ function deriveSubmitRuntimeState(session: Session | null, nowMs: number): Sessi
     return {
         localControlBlocksDirectSubmit,
         isBusy: inputReadiness.isInputBusy,
+        inFlightSteerSupported,
         inputReadinessDisposition: inputReadiness.disposition,
         isRunning: inputReadiness.disposition !== 'offline',
     };
@@ -448,10 +450,13 @@ export function chooseForceImmediateSubmitMode(opts: {
     return decideSessionMessageDelivery({ ...opts, forceImmediate: true }).mode;
 }
 
-export function canSteerUserMessageNow(opts: { session: Session | null; nowMs?: number }): boolean {
-    const state = deriveSubmitRuntimeState(opts.session, opts.nowMs ?? Date.now());
-    return opts.session?.agentState?.controlledByUser !== true && !state.localControlBlocksDirectSubmit
+function canSteerWithRuntimeState(session: Session | null, state: SessionSubmitRuntimeState): boolean {
+    return session?.agentState?.controlledByUser !== true && !state.localControlBlocksDirectSubmit
         && state.inputReadinessDisposition === 'steer_available';
+}
+
+export function canSteerUserMessageNow(opts: { session: Session | null; nowMs?: number }): boolean {
+    return canSteerWithRuntimeState(opts.session, deriveSubmitRuntimeState(opts.session, opts.nowMs ?? Date.now()));
 }
 
 export function supportsInFlightSteerUserMessage(opts: { session: Session | null }): boolean {
@@ -470,14 +475,16 @@ export function resolveSessionComposerSendActions(opts: {
     busySteerSendPolicy?: BusySteerSendPolicy;
     session: Session | null;
     nowMs?: number;
-}): Readonly<{ alternateMode: MessageSendMode; modes: readonly MessageSendMode[] }> {
+}): Readonly<{ alternateMode: MessageSendMode; modes: readonly MessageSendMode[]; steeringUnsupported: boolean }> {
     const decision = decideSessionMessageDelivery(opts);
     const queueAvailable = getPendingQueueSubmitSupportState(opts.session) === 'supported';
-    const steerAvailable = canSteerUserMessageNow(opts);
+    const state = deriveSubmitRuntimeState(opts.session, opts.nowMs ?? Date.now());
+    const steerAvailable = canSteerWithRuntimeState(opts.session, state);
     return {
         alternateMode: queueAvailable && (decision.requestedAction?.kind === 'steer_if_active' || decision.requestedAction?.kind === 'steer_now')
             ? 'server_pending' : 'agent_queue',
         modes: queueAvailable ? (steerAvailable ? COMPOSER_SEND_MODES : COMPOSER_SEND_MODES_WITHOUT_STEER)
             : steerAvailable ? COMPOSER_STEER_ONLY : NO_COMPOSER_SEND_MODES,
+        steeringUnsupported: queueAvailable && state.isBusy && !state.inFlightSteerSupported,
     };
 }

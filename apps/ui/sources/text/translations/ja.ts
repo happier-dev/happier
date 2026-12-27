@@ -12515,6 +12515,7 @@ localTailscale: {
           title: "送信オプション",
           sendAndStartAnother: "送信して次を開始",
           sendAndOpen: "送信してセッションを開く",
+          steeringUnsupported: "このエージェントは応答中にメッセージを受け取れません。",
           queue: "キューに追加",
           hint: "長押しして送信方法を選択",
       },
