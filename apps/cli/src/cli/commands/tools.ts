@@ -293,6 +293,13 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
         result = { ...result, ...projectActionFailureForAgentV1(result) };
       }
 
+      const isError = source !== 'happier'
+        && result.ok
+        && typeof result.result === 'object'
+        && result.result !== null
+        && 'isError' in result.result
+        && result.result.isError === true;
+
       if (json) {
         if (result.ok) {
           await printJsonEnvelope({
@@ -301,10 +308,10 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
             data: {
               source,
               tool: toolName,
-              isError: false,
+              isError,
               output: result.result,
             },
-          }, { exitCode: 0 });
+          }, { exitCode: isError ? 1 : 0 });
         } else {
           const candidates = 'candidates' in result && Array.isArray(result.candidates)
             ? result.candidates
@@ -331,6 +338,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
 
       if (!result.ok) throw new Error(result.error);
       await writeJsonStdout(result.result, { pretty: true });
+      if (isError) process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
       return;
     }
 

@@ -364,6 +364,37 @@ describe('happier tools --json', () => {
     }
   });
 
+  it.each([
+    { json: false, isError: false }, { json: true, isError: false },
+    { json: false, isError: true }, { json: true, isError: true },
+  ])('prints the full custom tool answer (json: $json, peer error: $isError)', async ({ json, isError }) => {
+    prepareCustomCallCatalog();
+    const peerAnswer = {
+      content: [{ type: 'text', text: isError ? 'The peer refused the call' : 'The peer accepted the call' }],
+      structuredContent: { received: true },
+      ...(isError ? { isError: true } : {}),
+    };
+    callToolAtBoundary = async () => peerAnswer;
+    const output = captureStdoutJsonOutput<unknown>();
+    const priorExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await handleToolsCommand(['call', '--session-id', 'session-1', '--source', 'call-source',
+        '--tool', 'perform_effect', '--args-json', '{}', ...(json ? ['--json'] : [])], {
+        readCredentials: createBaseDeps().readCredentials,
+        bootstrapAccountSettingsContext: bootstrapToolSettings(),
+      });
+      expect(outwardCalls).toEqual(['perform_effect']);
+      expect.soft(JSON.parse(output.chunks.join(''))).toEqual(json ? {
+        v: 1, ok: true, kind: 'tools_call', data: { source: 'call-source', tool: 'perform_effect', isError, output: peerAnswer },
+      } : peerAnswer);
+      expect(process.exitCode ?? 0).toBe(isError ? 1 : 0);
+    } finally {
+      output.restore();
+      process.exitCode = priorExitCode;
+    }
+  });
+
   it('preserves the acknowledged custom tool call after the original Account retires without replay', async () => {
     prepareCustomCallCatalog();
     let markDispatched!: () => void;

@@ -69,7 +69,10 @@ export async function openSessionMcpBoundary(useHappierOwner = false, actionExec
     mcp.setRequestHandler('tools/call', async request => {
       calls.push(request.params);
       if (request.params._meta?.['happier/tool-source'] === 'selected-custom') {
-        const result = { content: [{ type: 'text' as const, text: JSON.stringify(request.params.arguments) }] };
+        const result = {
+          content: [{ type: 'text' as const, text: JSON.stringify(request.params.arguments) }],
+          ...(request.params.arguments?.refuse === true ? { isError: true, structuredContent: { retryable: false } } : {}),
+        };
         return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, result }) }], structuredContent: { ok: true, result } };
       }
       if (request.params.name === 'action_execute') {

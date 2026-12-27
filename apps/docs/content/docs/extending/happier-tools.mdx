@@ -342,7 +342,7 @@ happier tools call --session-id <session-id> --source happier --tool <tool-name>
 
 Use `list` when you want to inspect the current built-in and custom tool surface.
 
-Use `call` when you want to invoke one built-in Happier tool or one configured custom MCP tool directly.
+Use `call` when you want to invoke one built-in Happier tool or one configured custom MCP tool directly. If a custom MCP tool reports an error, the CLI prints the full tool response and exits with status 1. With `--json`, `data.isError` is `true` and `data.output` contains that response.
 
 ## Common workflows
 

@@ -475,6 +475,25 @@ describe('Agent tools Session MCP authority', () => {
     } finally { output.restore(); process.exitCode = previousExitCode; await boundary.close(); }
   });
 
+  it.runIf(process.platform === 'linux')('prints a custom MCP error from the authenticated Session peer', async () => {
+    const boundary = await openSessionMcpBoundary();
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await handleToolsCommand(['call', '--agent-bridge', '--source', 'selected-custom', '--tool', 'echo',
+        '--args-json', '{"refuse":true}', '--json']);
+      expect.soft(JSON.parse(output.chunks.join('')).data).toEqual({
+        source: 'selected-custom', tool: 'echo', isError: true,
+        output: {
+          isError: true, structuredContent: { retryable: false },
+          content: [{ type: 'text', text: '{"refuse":true}' }],
+        },
+      });
+      expect(process.exitCode ?? 0).toBe(1);
+    } finally { output.restore(); process.exitCode = previousExitCode; await boundary.close(); }
+  });
+
   it.runIf(process.platform === 'linux')('uses the authenticated host profile for custom sources without Account credentials', async () => {
     const boundary = await openSessionMcpBoundary();
     const readCredentials = vi.fn(async () => { throw new Error('stored Account credentials must not be read'); });
