@@ -60,22 +60,27 @@ export async function authenticateSelectedAccountServiceWithKey(input: Readonly<
     }
 }
 
+type GeneratedAccountServiceKeyAuthOutcome =
+    | Exclude<AccountServiceKeyAuthOutcome, { kind: 'authenticated' }>
+    | (Extract<AccountServiceKeyAuthOutcome, { kind: 'authenticated' }> & Readonly<{ recoverySecret: Uint8Array }>);
+
 export async function authenticateSelectedAccountServiceWithGeneratedKey(input: Readonly<{
     service: VerifiedAccountServiceAuthority;
     signal?: AbortSignal;
     transport?: AccountDirectoryAuthTransport;
-}>): Promise<AccountServiceKeyAuthOutcome> {
+}>): Promise<GeneratedAccountServiceKeyAuthOutcome> {
     if (input.signal?.aborted) return { kind: 'cancelled' };
     const secret = await getRandomBytesAsync(32);
     try {
         if (input.signal?.aborted) return { kind: 'cancelled' };
-        return await authenticateSelectedAccountServiceWithKey({
+        const outcome = await authenticateSelectedAccountServiceWithKey({
             service: input.service,
             secret,
             action: 'provision',
             signal: input.signal,
             transport: input.transport,
         });
+        return outcome.kind === 'authenticated' ? { ...outcome, recoverySecret: secret.slice() } : outcome;
     } finally {
         secret.fill(0);
     }

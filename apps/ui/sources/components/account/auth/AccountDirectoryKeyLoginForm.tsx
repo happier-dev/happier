@@ -15,6 +15,7 @@ import { SecretKeyEntryForm } from '@/components/account/restore/SecretKeyEntryF
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AccountServiceContinuation } from './AccountServiceContinuation';
+import { discloseProvisionedRecoveryKey } from './completeHomeCredentialAuthentication';
 import { describeAccountServiceFailure, describeSignInError, type AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
 import {
     completeAccountServicePostAuth,
@@ -198,11 +199,26 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                     if (!abortController.signal.aborted) props.onBack();
                     return;
                 }
-                const result = await completeAuthentication(await authenticateSelectedAccountServiceWithGeneratedKey({
+                const auth = await authenticateSelectedAccountServiceWithGeneratedKey({
                     service: props.service,
                     signal: abortController.signal,
                     transport: props.transport,
-                }));
+                });
+                if (auth.kind === 'authenticated') {
+                    // Sign-up is already saved. The backup must outlive the form that started it.
+                    const decision = await discloseProvisionedRecoveryKey(
+                        auth.recoverySecret,
+                        { kind: 'account_service', serverIdentityId: auth.service.serverIdentityId },
+                        true,
+                    );
+                    if (decision === 'interrupted') {
+                        const active = !abortController.signal.aborted;
+                        abortController.abort();
+                        if (active) props.onBack();
+                        return;
+                    }
+                }
+                const result = await completeAuthentication(auth);
                 if (result.kind === 'cancelled' && !abortController.signal.aborted) props.onBack();
                 const failure = describeKeySignInFailure(result);
                 if (failure) setProvisionFailure(failure);

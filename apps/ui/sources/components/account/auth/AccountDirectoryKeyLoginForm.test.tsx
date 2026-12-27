@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
-import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { cancelPendingDirectoryHomeEnrollment } from '@/sync/ops/accountDirectory/enrollDirectoryHome';
@@ -12,23 +12,26 @@ import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
+import type { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 installTokenStorageWebPlatformMocks();
-const keyLoginSecret = vi.hoisted(() => new Uint8Array(32));
+installTokenStorageTestIsolation('account_directory_key_form');
+const keyLoginSecret = new Uint8Array(32);
+const generatedSecret = vi.hoisted(() => new Uint8Array(32).fill(7));
 // Only generated key randomness is fixed; login, credential custody and label opening stay real.
 vi.mock('@/platform/cryptoRandom', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/platform/cryptoRandom')>(),
-    getRandomBytesAsync: async () => keyLoginSecret.slice(),
+    getRandomBytesAsync: async () => generatedSecret.slice(),
 }));
 const boundary = vi.hoisted(() => ({ request: vi.fn() }));
-const modalBoundary = vi.hoisted(() => ({ show: vi.fn(() => 'generated-key-backup') }));
+const modalBoundary = vi.hoisted(() => ({ show: vi.fn<typeof import('@/modal').Modal.show>(() => 'generated-key-backup') }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async () => {
-    const module = (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module;
+    const module = (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module;
     return { ...module, Modal: { ...module.Modal, show: modalBoundary.show } };
 });
 
@@ -117,22 +120,6 @@ it('retains the chosen Home through exact Account reauthentication', async () =>
     await vi.waitFor(() => expect(onResult).toHaveBeenLastCalledWith({ kind: 'explicit_target_not_linked', homeServerIdentityId: fixture.home.homeServerIdentityId }));
 });
 
-it('authenticates a generated key and continues without an extra success tap', async () => {
-    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: keyLoginSecret });
-    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
-        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
-        if (path === '/v1/auth/account-directory') return Response.json({ token: fixture.directoryToken });
-        return fixture.request(endpoint, path, init);
-    });
-    const onResult = vi.fn();
-    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory" mode="provision"
-        intent={{ kind: 'enter', target: { kind: 'automatic' } }} onBack={() => {}} onResult={onResult} />);
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ kind: 'approval_required' })));
-    expect(modalBoundary.show).not.toHaveBeenCalled();
-    expect(screen.findByTestId('account-service-continuation-approval_required')).not.toBeNull();
-    expect(boundary.request.mock.calls.every(([endpoint]) => endpoint === fixture.service.endpointUrl || endpoint === fixture.home.canonicalServerUrl)).toBe(true);
-});
-
 it('keeps an account-only success visible for the invoking surface to acknowledge', async () => {
     const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: keyLoginSecret });
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
@@ -147,8 +134,10 @@ it('keeps an account-only success visible for the invoking surface to acknowledg
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText('A'.repeat(43)); });
     await screen.pressByTestIdAsync('restore-manual-submit');
 
-    await vi.waitFor(() => expect(onResult).toHaveBeenLastCalledWith({ kind: 'account_connected' }));
-    expect(screen.findByTestId('account-service-continuation-account_connected')).not.toBeNull();
+    await vi.waitFor(() => {
+        expect(onResult).toHaveBeenLastCalledWith({ kind: 'account_connected' });
+        expect(screen!.findByTestId('account-service-continuation-account_connected')).not.toBeNull();
+    });
 });
 
 it('signs a person in to the service and its own Home with a replaced recovery key, entered once', async () => {
@@ -186,4 +175,80 @@ it('signs a person in to the service and its own Home with a replaced recovery k
         recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey,
         encryptionOffAtMs: expect.any(Number),
     });
+});
+
+it.each(['approval_required', 'home_enrolled', 'modal_host_closed'] as const)('backs up a generated key before Home continuation (%s)', async (continuation) => {
+    const sameServiceHome = continuation === 'home_enrolled';
+    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: generatedSecret, sameServiceHome });
+    if (sameServiceHome) {
+        fixture.state.approval = 'approved';
+        fixture.state.mode = 'e2ee';
+    }
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        if (path === '/v1/auth/account-directory') return Response.json({ token: fixture.directoryToken });
+        if (path === '/v1/auth/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        if (path === '/v1/auth') return Response.json({ token: fixture.token });
+        return fixture.request(endpoint, path, init);
+    });
+    const onResult = vi.fn();
+    const onBack = vi.fn();
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory" mode="provision"
+        intent={sameServiceHome ? { kind: 'enroll', homeServerIdentityId: fixture.home.homeServerIdentityId }
+            : { kind: 'enter', target: { kind: 'automatic' } }} onBack={onBack} onResult={onResult} />);
+    await vi.waitFor(() => expect(modalBoundary.show).toHaveBeenCalledTimes(1));
+    expect(onResult).not.toHaveBeenCalled();
+    const modal = modalBoundary.show.mock.calls[0][0];
+    const backup = modal.props as React.ComponentProps<typeof SecretKeyBackupModal>;
+    if (continuation === 'modal_host_closed') {
+        await screen.unmount();
+        screen = undefined;
+        await act(async () => { modal.onHostUnmount!(); });
+        expect(onBack).not.toHaveBeenCalled();
+        expect(onResult).not.toHaveBeenCalled();
+        expect((backup.secret as Uint8Array).every(byte => byte === 0)).toBe(true);
+        return;
+    }
+    await act(async () => { await backup.onSaved!(); });
+
+    await vi.waitFor(() => {
+        expect(onResult).toHaveBeenLastCalledWith(expect.objectContaining({ kind: continuation }));
+        expect(screen!.findByTestId(`account-service-continuation-${continuation}`)).not.toBeNull();
+    });
+    if (sameServiceHome) {
+        expect(await TokenStorage.getCredentialsForServerUrl(fixture.service.endpointUrl, { serverId: fixture.service.serverIdentityId }))
+            .toMatchObject({ token: fixture.token, secret: encodeBase64(generatedSecret, 'base64url') });
+    }
+    expect(modalBoundary.show).toHaveBeenCalledTimes(1);
+    expect(boundary.request.mock.calls.every(([endpoint]) => endpoint === fixture.service.endpointUrl || endpoint === fixture.home.canonicalServerUrl)).toBe(true);
+});
+
+it.each(['onSaved', 'onDefer'] as const)('shows the generated key when the form retires during sign-up, then cancels on %s', async (acknowledge) => {
+    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: generatedSecret });
+    const signUp = createDeferred<Response>();
+    let current = true;
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        if (path === '/v1/auth/account-directory') return signUp.promise;
+        return fixture.request(endpoint, path, init);
+    });
+    const onResult = vi.fn();
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+        mode="provision" intent={{ kind: 'refresh' }} isCurrent={() => current} onBack={vi.fn()} onResult={onResult} />);
+    await vi.waitFor(() => expect(boundary.request).toHaveBeenCalledWith(
+        fixture.service.endpointUrl, '/v1/auth/account-directory', expect.anything(),
+    ));
+    current = false;
+    await act(async () => { signUp.resolve(Response.json({ token: fixture.directoryToken })); });
+
+    await vi.waitFor(() => expect(modalBoundary.show).toHaveBeenCalledTimes(1));
+    expect(onResult).not.toHaveBeenCalled();
+    const backup = modalBoundary.show.mock.calls[0][0].props as React.ComponentProps<typeof SecretKeyBackupModal>;
+    expect(backup.secret).toEqual(generatedSecret);
+    await screen.unmount();
+    screen = undefined;
+    await act(async () => { await backup[acknowledge]!(); });
+
+    expect(onResult.mock.calls).toEqual([[{ kind: 'cancelled' }]]);
+    expect(fixture.state.calls.some(({ path }) => path === '/v1/account-directory/homes')).toBe(false);
 });

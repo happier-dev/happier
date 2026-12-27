@@ -78,6 +78,11 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
     splitStreamingRevealTextParts: () => { throw new Error('Account Service settings do not render streaming markdown'); },
 }));
 
+import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
+import { formatRecoveryKeyForDisplay } from '@/auth/recovery/secretKeyBackup';
+import { AuthenticatedAccountEntryRouteSurface } from '@/components/navigation/accountEntry/AuthenticatedAccountEntryRouteSurface';
+import { parseAuthenticatedAccountEntryRoute, type AuthenticatedAccountEntryHref } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
+
 import { AccountServiceSettingsSection } from './AccountServiceSettingsSection';
 
 /** Non-secret binding to the Account credential a continuation was created under. */
@@ -691,6 +696,84 @@ describe('Account Service settings continuation composition', () => {
             accountServiceIdentity: fixture.service.serverIdentityId,
             accountIntent: JSON.stringify({ kind: 'refresh' }),
         }) }));
+    });
+
+    it('shows the generated key before refreshing an Account Service without Homes and accepts the saved key after disconnect', async () => {
+        const { service, state } = fixture;
+        const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+        await TokenStorage.accountDirectoryAuthCredentials.logout(target);
+        state.homes = [];
+        state.preferredHomeServerIdentityId = null;
+        state.me = { ...state.me, encryptionMode: 'e2ee', recoveryKey: 'key_only' };
+        let registeredPublicKey: string | undefined;
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (path === '/v1/auth/entry') return Response.json({
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [
+                    { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Account key' } },
+                    { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Account key' } },
+                ],
+            });
+            if (path === '/v1/auth/account-directory/challenge') return Response.json(keyChallengeV2Fixture({
+                challengeId: 'directory-challenge', nonce: 'nonce',
+                audience: { origin: service.canonicalServerUrl, serverIdentityId: service.serverIdentityId },
+            }));
+            if (path === '/v1/auth/account-directory') {
+                const { proofSuite, publicKey } = JSON.parse(String(init?.body));
+                if (proofSuite !== 'ed25519' || (registeredPublicKey && publicKey !== registeredPublicKey)) {
+                    return Response.json({ error: 'Invalid signature' }, { status: 401 });
+                }
+                registeredPublicKey = publicKey;
+                return Response.json({ token: fixture.directoryToken });
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        const backupModals = () => vi.mocked(Modal.show).mock.calls
+            .map(([config]) => config)
+            .filter(({ component }) => component === SecretKeyBackupModal);
+        vi.mocked(Modal.show).mockClear();
+
+        const openFromSettings = async (action: 'provision' | 'login') => {
+            const testId = `settings-account-service-method-key_challenge-${action}-keyed`;
+            await vi.waitFor(() => expect(screen!.findByTestId(testId)).not.toBeNull());
+            await screen!.pressByTestIdAsync(testId);
+            const { params } = vi.mocked(router.push).mock.lastCall![0] as AuthenticatedAccountEntryHref;
+            await screen!.unmount();
+            screen = await renderScreen(<AuthenticatedAccountEntryRouteSurface request={parseAuthenticatedAccountEntryRoute(params)!}
+                routeParams={params} onExit={() => {}} />);
+            const routeMethod = `account-service-auth-key_challenge-${action}-keyed`;
+            await vi.waitFor(() => expect(screen!.findByTestId(routeMethod)).not.toBeNull());
+            await screen.pressByTestIdAsync(routeMethod);
+        };
+        const connected = 'account-service-continuation-account_connected_no_homes';
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        await openFromSettings('provision');
+        await vi.waitFor(() => expect(backupModals().length === 1 || screen!.findByTestId(connected) !== null).toBe(true));
+        expect(backupModals()).toHaveLength(1);
+        expect(screen.findByTestId(connected)).toBeNull();
+        expect(state.calls.some(({ path }) => path === '/v1/account-directory/homes')).toBe(false);
+
+        const backup = backupModals()[0];
+        const props = backup.props as React.ComponentProps<typeof SecretKeyBackupModal>;
+        const savedKey = formatRecoveryKeyForDisplay(props.secret);
+        await act(async () => { await props.onSaved!(); });
+        expect(await TokenStorage.getRecoveryKeyReminderDismissed({
+            kind: 'account_service', serverIdentityId: service.serverIdentityId,
+        })).toBe(true);
+        await vi.waitFor(() => expect(screen!.findByTestId(connected)).not.toBeNull());
+
+        await screen.unmount();
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const disconnect = () => screen!.findAllByType(ItemRowActions)
+            .flatMap(node => node.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>)
+            .find(action => action.id === 'settings-account-service-disconnect')?.onPress;
+        await vi.waitFor(() => expect(disconnect()).toBeDefined());
+        await act(async () => { disconnect()!(); });
+        await openFromSettings('login');
+        await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', savedKey); });
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        await vi.waitFor(() => expect(screen!.findByTestId(connected)).not.toBeNull());
+        expect(backupModals()).toHaveLength(1);
     });
 
     it('automatically resumes a visible exact pending enrollment through the shared scheduler', async () => {
