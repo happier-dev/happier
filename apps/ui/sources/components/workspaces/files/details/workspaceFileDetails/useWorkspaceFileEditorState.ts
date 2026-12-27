@@ -39,6 +39,7 @@ type Input = Readonly<{
     refreshAll(options?: Readonly<{ background?: boolean; allowFileReuse?: boolean }>): Promise<void>; readFileForSave?(): Promise<WorkspaceFileDetailsFileContent | null>;
     publishSavedFile?(value: SavedWorkspaceFileDetails): void;
     persistedDraft?: WorkspaceFileEditorDraft | null;
+    readPersistedDraft?(): unknown;
     persistDraft?(draft: WorkspaceFileEditorDraft | null, options?: Readonly<{ persist?: boolean }>): void;
     active?: boolean;
     /** Restore the selected mode without persisting a clean buffer as a dirty draft. */
@@ -77,6 +78,16 @@ function presentWriteFailure(failure: Readonly<{ error: string; errorCode?: stri
     return resolveActionExecutionFailureMessage({ ok: false, errorCode: failure.errorCode, error: failure.error }, failure.error) ?? failure.error;
 }
 
+function readEditingDraft(value: unknown, accountId: string | null): WorkspaceFileEditorDraft | null {
+    const draft = readWorkspaceFileEditorDraft(value, accountId);
+    return draft?.isEditingFile ? draft : null;
+}
+
+function readEditorBase(input: Input, draft: WorkspaceFileEditorDraft | null): Base {
+    if (draft && draft.editorOriginalHash !== input.fileHash) return { text: null, hash: draft.editorOriginalHash };
+    return { text: input.fileText, hash: input.fileHash, encoding: input.encoding };
+}
+
 export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorState {
     const ownerKey = JSON.stringify([input.accountId, buildWorkspaceCacheKey(input.scope), input.filePath]);
     const latest = React.useRef(input);
@@ -85,12 +96,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     const currentOwner = React.useRef(ownerKey); currentOwner.current = ownerKey;
     const isCurrentOwner = React.useCallback(() => currentOwner.current === ownerKey, [ownerKey]);
     const [stateOwner, setStateOwner] = React.useState(ownerKey);
-    const draft = readWorkspaceFileEditorDraft(input.persistedDraft, input.accountId);
+    const draft = readEditingDraft(input.persistedDraft, input.accountId);
     const [isEditingFile, setIsEditingFile] = React.useState(draft?.isEditingFile === true);
     const editing = React.useRef(isEditingFile);
-    const initialBase: Base = { text: draft && draft.editorOriginalHash !== input.fileHash ? null : input.fileText,
-        hash: draft ? draft.editorOriginalHash : input.fileHash,
-        encoding: draft && draft.editorOriginalHash !== input.fileHash ? undefined : input.encoding };
+    const initialBase = readEditorBase(input, draft);
     const [base, setBase] = React.useState<Base>(initialBase);
     const baseRef = React.useRef(base);
     const text = React.useRef(draft?.editorText ?? input.fileText ?? '');
@@ -168,6 +177,8 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         publishDebounce.flush();
         persist();
     }, [isCurrentOwner, persist, publishDebounce]);
+    // Checkpoint while the outgoing engine's handle still owns the exact buffer.
+    React.useLayoutEffect(() => checkpoint, [checkpoint]);
     useWebLifecycleFlush(Platform.OS === 'web', checkpoint);
     React.useEffect(() => {
         if (Platform.OS === 'web') return;
@@ -199,9 +210,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                     editorOriginalHash: baseRef.current.hash, editorText: previousText } };
         }
         saving.current?.abort(); saving.current = null; autoSave.cancel(); publishDebounce.cancel(); setStateOwner(ownerKey);
-        const nextBase: Base = { text: draft && draft.editorOriginalHash !== input.fileHash ? null : input.fileText,
-            hash: draft ? draft.editorOriginalHash : input.fileHash,
-            encoding: draft && draft.editorOriginalHash !== input.fileHash ? undefined : input.encoding };
+        const nextBase = readEditorBase(input, draft);
         baseRef.current = nextBase; setBase(nextBase); text.current = draft?.editorText ?? input.fileText ?? '';
         editing.current = draft?.isEditingFile === true; setIsEditingFile(editing.current); setEditorSeedText(text.current);
         setEditorDirty(editing.current && text.current !== nextBase.text);
@@ -223,8 +232,8 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     React.useEffect(() => { liveValue.publish(text.current); }, [liveValue, ownerKey]);
     React.useEffect(() => () => {
         saving.current?.abort(); saving.current = null; autoSave.cancel(); publishDebounce.flush(); publishDebounce.cancel();
-        checkpoint(); setAside.current = null; retirePresentationNotice(noticeKey);
-    }, [autoSave, noticeKey, checkpoint, publishDebounce]);
+        setAside.current = null; retirePresentationNotice(noticeKey);
+    }, [autoSave, noticeKey, publishDebounce]);
     React.useEffect(() => subscribePresentationNotices(() => {
         if (!readPresentationNotices().some(notice => notice.key === noticeKey && notice.undo)) setAside.current = null;
     }), [noticeKey]);
@@ -241,6 +250,21 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         text.current = value; setEditorSeedText(value); liveValue.publish(value); setEditorResetKey(key => key + 1);
         setEditorDirty(editing.current && value !== baseRef.current.text);
     }, [history, liveValue]);
+    React.useLayoutEffect(() => {
+        const target = latest.current;
+        if (!target.readPersistedDraft) return;
+        // A responsive replacement can render before the outgoing editor checkpoints.
+        // Read once after that cleanup so an already-open editor keeps its own buffer.
+        const rendered = readEditingDraft(target.persistedDraft, target.accountId);
+        const current = readEditingDraft(target.readPersistedDraft(), target.accountId);
+        if (current?.editorText === rendered?.editorText && current?.editorOriginalHash === rendered?.editorOriginalHash) return;
+        editing.current = current !== null;
+        setIsEditingFile(editing.current);
+        updateBase(readEditorBase(target, current));
+        reseed(current?.editorText ?? target.fileText ?? '');
+        setPendingStart(target.initialEditing === true && !current);
+        updateRefusal(current && target.unreachable ? { kind: 'unreachable' } : null);
+    }, [ownerKey, reseed, updateBase, updateRefusal]);
     const rebaseMergedDraft = React.useCallback(async (value: string, shown?: Omit<EditorComparisonResolution, 'text'>) => {
         if (!editing.current || !await flushEditor() || !editing.current) return;
         const disk = latest.current;

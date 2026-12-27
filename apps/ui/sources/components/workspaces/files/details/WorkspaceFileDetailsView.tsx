@@ -91,6 +91,7 @@ import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { AppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { useDestinationFocus } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import {
@@ -714,6 +715,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const tabKey = workspaceFileDetailsTabKey(props.filePath, props.initialView?.rootPath, props.scopeId);
     const pane = useAppPaneScope(props.scopeId, React.useCallback((scopeState: PaneScopeState | null) => selectWorkspaceFilePaneFacts(scopeState, tabKey), [tabKey]));
     const paneFacts = pane.scopeState;
+    const paneContext = React.useContext(AppPaneContext);
     const destinationFocused = useDestinationFocus();
     const getAskTargetContext = useAskSelectionTargetContext(React.useCallback(() => ({ openDetailsTab: pane.openDetailsTab }), [pane.openDetailsTab]));
     const editorAccountScope = useActiveServerAccountScope(props.scope?.serverId ?? null);
@@ -753,6 +755,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const rememberReadingLine = React.useCallback((scrollLine: number) => patchFileView({ scrollLine }), [patchFileView]);
     const readingMemory = React.useMemo(() => ({ identity: `${props.scopeId}:${tabKey}`, line: fileView.scrollLine, active: isActive, remember: rememberReadingLine }), [props.scopeId, tabKey, fileView.scrollLine, isActive, rememberReadingLine]);
     const persistedDraft = evidenceOnly ? null : readWorkspaceFileEditorDraft(paneFacts?.tabState, editorAccountScope?.accountId ?? null);
+    const readPersistedDraft = React.useCallback(() => paneContext?.getSnapshot().getReadState().scopes[props.scopeId]?.details.tabState[tabKey],
+        [paneContext, props.scopeId, tabKey]);
     // Mirrors the editor state (declared below, after the content it needs) for the loader's diff request.
     const [diffWhileEditing, setDiffWhileEditing] = React.useState(persistedDraft?.isEditingFile === true);
     const persistDraft = React.useCallback((draft: WorkspaceFileDetailsPersistedDraft | null, options?: Readonly<{ persist?: boolean }>) => {
@@ -1102,7 +1106,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         filesEditorAutoSave: filesEditorAutoSave === true,
         filesEditorFormatOnSave,
         filesEditorChangeDebounceMs: DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS,
-        mountedRef, refreshAll, readFileForSave, publishSavedFile, persistedDraft: persistedDraft ?? null, persistDraft,
+        mountedRef, refreshAll, readFileForSave, publishSavedFile, persistedDraft, persistDraft,
+        readPersistedDraft: !evidenceOnly && paneContext ? readPersistedDraft : undefined,
         initialEditing: !evidenceOnly && fileView.mode === 'edit', onStopEditing: stopEditing,
         panePersistenceFailed: pane.persistenceFailed, agentName: editorAttribution.agentName,
         requestApproval: approval.requestApproval,
