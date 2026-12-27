@@ -2,7 +2,7 @@ import { GUEST_CLI_LIBATOMIC_MISSING, readGuestCliLibatomicInstallCommand } from
 
 import { t } from '@/text';
 
-export function resolveSshSignInFailureCopy(code: unknown): string | undefined {
+export function resolveSshSignInFailureCopy(code: unknown, message?: unknown): string | undefined {
     switch (code) {
         case GUEST_CLI_LIBATOMIC_MISSING: {
             const command = readGuestCliLibatomicInstallCommand(message);
