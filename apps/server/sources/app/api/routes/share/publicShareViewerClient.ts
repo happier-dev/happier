@@ -28,8 +28,10 @@ import { readPublishedSessionTranscript } from '@happier-dev/session-core/transc
 import { normalizeToolCallForRendering, resolveToolRowPresentation, type ToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import type { ArtifactReadOnlyViewerInputV1, ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
 
+const RATE_LIMITED_COPY = "Too many requests. Try again in a moment.";
+
 export type PublicSessionVisualResult = { status: 'ready'; item: SessionSurfaceItemV1; networkOff: boolean }
-    | { status: 'unavailable' | 'invalid_content' | 'network_error' };
+    | { status: 'unavailable' | 'invalid_content' | 'network_error' | 'rate_limited' };
 export type PublicSessionOpenedMessage = Readonly<{
     id: string; publishedSessionId: string; seq: number; localId: string | null; createdAt: number; raw: unknown;
     reference: SessionTranscriptSurfaceItemReferenceInputV1 | null;
@@ -181,6 +183,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                 try { response = await input.fetch(visualUrl.toString(), { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store',
                     headers: { 'x-public-share-messages-access-token': share.messagesAccessToken! }, ...(signal ? { signal } : {}) }); }
                 catch { return { status: 'network_error' }; }
+                if (response.status === 429) return { status: 'rate_limited' };
                 if (!response.ok) return { status: response.status === 503 ? 'network_error' : 'unavailable' };
                 try {
                     const visual = StoredContentPublicShareVisualReadResponseV1Schema.parse(await response.json());
@@ -426,9 +429,14 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
                     target.loading = false;
                     target.loaded = true;
                     if (result.status !== 'ready') {
-                        target.body.textContent = result.status === 'network_error' ? 'This visual could not be reached.'
-                            : result.status === 'invalid_content' ? 'This visual could not be opened.' : 'This visual is no longer available in this shared Session.';
-                        if (result.status === 'network_error') offerOpen('Try again', true);
+                        const copy = {
+                            network_error: 'This visual could not be reached.',
+                            rate_limited: RATE_LIMITED_COPY,
+                            invalid_content: 'This visual could not be opened.',
+                            unavailable: 'This visual is no longer available in this shared Session.',
+                        };
+                        target.body.textContent = copy[result.status];
+                        if (result.status === 'network_error' || result.status === 'rate_limited') offerOpen('Try again', true);
                         return;
                     }
                     const { item } = result;
@@ -790,7 +798,7 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             invalid_content: "This content could not be opened. Ask the owner for a new link.",
             consent_required: "Opening this link records a visit with the owner. Continue to view the shared content.",
             network_error: "The shared content could not be reached. Try again.",
-            rate_limited: "Too many requests. Try again in a moment.",
+            rate_limited: RATE_LIMITED_COPY,
             metadata_privacy_upgrade_required: "This link is being updated by its owner. Ask them to open Happier, then try this link again.",
         };
         content = document.createElement('p');

@@ -763,14 +763,14 @@ describe("isolated public viewer browser boundary", () => {
         expect(await result.messages![0].loadVisual!()).toEqual({ status: 'invalid_content' });
         expect(await result.messages![0].loadVisual!()).toEqual({ status: 'unavailable' });
     });
-    it('keeps both admitted visuals between the surrounding prose while loading earlier messages', async () => {
+    it('retries a rate-limited visual in place and preserves its neighbors while paging', async () => {
         const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
         const item = (title: string) => ({ v: 1, destination: 'transcript', title, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
             source: { kind: 'hostedHtml', source: { v: 1, entrypoint: 'index.html', files: {
                 'index.html': { mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode(`<h1>${title}</h1>`)) },
             } } } });
         const origin = { v: 1, serverId: 'home', sessionId: 'parent', sourceMessageId: 'original-result', sourceSeq: 2 };
-        const ids = ['first', 'second'];
+        const ids = ['first', 'second', 'missing'];
         const calls = ids.map(id => ({ type: 'tool_use', id, name: 'session_board_item_upsert',
             input: { itemId: id, expectedItemRevision: null, destination: 'transcript', item: item(id) } }));
         const results = ids.map(id => ({ type: 'tool_result', tool_use_id: id, content: JSON.stringify({ v: 1,
@@ -792,12 +792,15 @@ describe("isolated public viewer browser boundary", () => {
                     prose(5, 'After the visuals')],
                 hasMore: true, nextBeforeSeq: 2 } };
         const older = Promise.withResolvers<Response>();
+        let firstPreviewAttempts = 0;
         const fetch = vi.fn<BrowserFetchBoundary>().mockImplementation(async url => {
             const parsed = new URL(String(url));
             if (parsed.pathname.endsWith('/content')) {
                 return parsed.searchParams.has('beforeSeq') ? older.promise : Response.json(payload);
             }
             const index = Number(parsed.searchParams.get('referenceIndex'));
+            if (index === 0 && firstPreviewAttempts++ === 0) return new Response(null, { status: 429 });
+            if (index === 2) return new Response(null, { status: 404 });
             const member = reference.references[index];
             return new Response(JSON.stringify({ messageId: 'native-result', encryptionMode: 'plain', networkOff: true, reference: member,
                 record: { id: `record-${index}`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: member.itemId },
@@ -814,14 +817,25 @@ describe("isolated public viewer browser boundary", () => {
         expect(fetch).toHaveBeenCalledTimes(1);
         const row = elements.find(element => element.attributes['data-message-id'] === 'native-result')!;
         for (const button of attachedElements([row]).filter(element => element.tag === 'button')) button.click?.();
-        await vi.waitFor(() => expect(attachedElements(elements).filter(element => element.tag === 'iframe')).toHaveLength(2));
+        const attached = () => attachedElements([row]);
+        await vi.waitFor(() => {
+            expect(attached().filter(element => element.tag === 'iframe').map(frame => frame.title)).toEqual(['child-second']);
+            expect(attached().filter(element => element.textContent?.includes('no longer available in this shared Session'))).toHaveLength(1);
+            expect(attached().some(element => element.textContent?.includes('Too many requests'))).toBe(true);
+        });
+        const [retry, ...otherRetries] = attached().filter(element => element.tag === 'button' && element.textContent === 'Try again');
+        expect(otherRetries).toHaveLength(0);
+        expect(retry).toBeDefined();
+        retry!.click?.();
+        await vi.waitFor(() => expect(attached().filter(element => element.tag === 'iframe').map(frame => frame.title))
+            .toEqual(['child-first', 'child-second']));
         const frames = attachedElements([row]).filter(element => element.tag === 'iframe');
         const conversation = () => elements.flatMap(element => element === row
             ? attachedElements([element]).filter(child => child.tag === 'iframe').map(frame => frame.title)
             : openedTexts([element]));
         const expected = ['Before the visuals', 'child-first', 'child-second', 'After the visuals'];
         elements.find(element => element.tag === 'button')?.click?.();
-        expect(new URL(String(fetch.mock.calls[3]?.[0])).searchParams.get('beforeSeq')).toBe('2');
+        expect(new URL(String(fetch.mock.calls[5]?.[0])).searchParams.get('beforeSeq')).toBe('2');
         expect(conversation()).toEqual(expected);
         older.resolve(Response.json({ ...payload, content: { ...payload.content,
             messages: [prose(1, 'Earlier message')], hasMore: false, nextBeforeSeq: null } }));
@@ -831,7 +845,7 @@ describe("isolated public viewer browser boundary", () => {
         expect(conversation()).toEqual(['Earlier message', ...expected]);
         expect(attachedElements([row]).filter(element => element.tag === 'iframe')).toEqual(frames);
         expect(detached).not.toContain('native-result');
-        expect(fetch.mock.calls.slice(1, 3).map(([url]) => new URL(String(url)).searchParams.get('referenceIndex'))).toEqual(['0', '1']);
+        expect(fetch.mock.calls.slice(1, 5).map(([url]) => new URL(String(url)).searchParams.get('referenceIndex'))).toEqual(['0', '1', '2', '0']);
         expect(JSON.stringify(fetch.mock.calls)).not.toContain('parent');
     });
     it("opens explicit HTML kind as a document bundle while ordinary content stays text", async () => {
