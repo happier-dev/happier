@@ -57,6 +57,29 @@ describe('MCP import preparation', () => {
             .toMatchObject({ ok: false, code: 'missing_values' });
     });
 
+    it('asks for the variable of a pasted registry header and preserves its prefix on save', async () => {
+        const imported = parseMcpServerImportV1(JSON.stringify({
+            name: 'dev.example/one', description: 'One', version: '1.2.3',
+            remotes: [{ type: 'streamable-http', url: 'https://mcp.example.test/mcp', headers: [
+                { name: 'Authorization', value: 'Bearer {token}', variables: {
+                    token: { isRequired: true, isSecret: true, description: 'Server token' },
+                } },
+            ] }],
+        }));
+        const preview = prepareMcpServerImportV1({ ...base, parsed: imported });
+        const inputId = 'dev.example/one:header:token';
+        expect(preview.missingValues).toMatchObject([{ inputId, title: 'token', secret: true, description: 'Server token' }]);
+        expect(preview.missingValues).toHaveLength(1);
+        expect(JSON.stringify(preview)).not.toContain('Bearer {token}');
+        const saved = await materializeMcpServerImportV1({ ...base, parsed: imported, values: { [inputId]: {
+            t: 'savedSecret', secretId: 'chosen-ref',
+        } } });
+        expect(saved.ok && saved.entries[0]?.remote?.headers.Authorization).toEqual({
+            t: 'template', template: `Bearer {${inputId}}`, vars: { [inputId]: { t: 'savedSecret', secretId: 'chosen-ref' } },
+        });
+        expect(saved.ok && saved.movedSecrets).toEqual([]);
+    });
+
     it('accepts explicit machine and literal choices and produces the exact current entry schema', async () => {
         const result = await materializeMcpServerImportV1({ ...base, values: {
             'one:env:API_KEY': { t: 'literal', v: '${API_KEY}' }, 'one:env:MODE': { t: 'literal', v: 'read' },
