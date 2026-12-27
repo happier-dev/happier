@@ -1506,6 +1506,61 @@ it.each(['before Preview', 'after Preview', 'to a replacement after Preview'] as
     } finally { await screen.unmount(); }
 });
 
+it.each(['unselected', 'offline'] as const)('chooses a Machine and retries the same Git draft when the target is %s', async target => {
+    const source = { locator: 'https://github.com/acme/example-compute', subdirectory: 'plugins/compute' };
+    const { hook, publishMachine, actionRequests } = await renderRemovalOwner('disable', [], {
+        noTarget: target === 'unselected',
+        secondMachine: true,
+        gitActionResult: async () => ({ ok: true, result: {
+            ok: true, source, resolvedCommit: 'a'.repeat(40),
+            release: { kind: 'stableRelease', tag: 'v1.2.3' },
+            summary: { sourceId: 'git-preview', kind: 'plugin', itemId: 'example.compute', title: 'Example compute' },
+        } }),
+    });
+    const { ModalProvider } = await import('@/modal');
+    const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const screen = await renderSettingsView(React.createElement(ModalProvider, null,
+        React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen))),
+    { wrapper: CatalogPresentation });
+    const expectDraft = () => {
+        expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(source.locator);
+        expect(screen.findByTestId('plugins.add.git.subdirectory')?.props.value).toBe(source.subdirectory);
+    };
+    const failure = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'plugins.add.git.previewFailed');
+    try {
+        await screen.pressByTestIdAsync('settings.plugins.add');
+        await waitForControl(screen, 'plugins.add:collection');
+        const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0]!;
+        await screen.pressByTestIdAsync(gitTab.props.testID);
+        await waitForControl(screen, 'plugins.add.git.url');
+        await act(async () => {
+            screen.changeTextByTestId('plugins.add.git.url', source.locator);
+            screen.changeTextByTestId('plugins.add.git.subdirectory', source.subdirectory);
+            if (target === 'offline') publishMachine({ active: false });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBeNull());
+        await screen.pressByTestIdAsync('plugins.add.git.preview');
+        await waitForControl(screen, 'plugins.add.git.previewFailed');
+        const failureTitle = failure()?.props.title;
+        expect(failureTitle).toBeTruthy();
+        expect(actionRequests.filter(request => request.actionId === 'plugins.git.preview')).toEqual([]);
+
+        expect(screen.findByTestId('plugins.add.git.machine.chip')).not.toBeNull();
+        await screen.pressByTestIdAsync('plugins.add.git.machine.chip');
+        await waitForControl(screen, 'plugins.add.git.machine.picker-option:controller-2');
+        await screen.pressByTestIdAsync('plugins.add.git.machine.picker-option:controller-2');
+        await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBe('controller-2'));
+        expectDraft();
+        expect(failure()?.props.title).toBe(failureTitle);
+        await screen.pressByTestIdAsync('plugins.add.git.previewFailed-action');
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.review')?.props.disabled).toBe(false));
+        expectDraft();
+        expect(actionRequests.filter(request => request.actionId === 'plugins.git.preview').map(request => request.envelope.input))
+            .toEqual([{ machineId: 'controller-2', source }]);
+    } finally { await screen.unmount(); }
+});
+
 describe('Add from Git preview refusal through the Machine Action boundary', () => {
     async function openPreview(options: Parameters<typeof renderRemovalOwner>[2]) {
         const { hook, actionRequests } = await renderRemovalOwner('disable', [], options);

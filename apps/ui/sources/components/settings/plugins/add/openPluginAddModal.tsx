@@ -226,9 +226,13 @@ function PluginGitSourceInput({ ctx, draft, onDraftChange, onAccepted, onPreview
     });
 }
 
-function GitPreviewFailureCard({ failure, onRetry }: Readonly<{ failure: PluginGitPreviewFailure; onRetry: () => void }>) {
+function GitPreviewFailureCard({ failure, onRetry, retryDisabled }: Readonly<{
+    failure: PluginGitPreviewFailure;
+    onRetry: () => void;
+    retryDisabled?: boolean;
+}>) {
     return <SurfaceStateCard testID={`${TEST_ID}.git.previewFailed`} kind="error" size="line" title={failure.message}
-        {...(failure.retryable ? { action: { label: t('common.retry'), onPress: onRetry } } : {})} />;
+        {...(failure.retryable ? { action: { label: t('common.retry'), onPress: onRetry, disabled: retryDisabled } } : {})} />;
 }
 
 /** Git recovery uses the Store's exact Machine selection while keeping the link in the open dialog. */
@@ -248,17 +252,16 @@ function PluginGitMachineRecovery({ account, failure, onRetry }: Readonly<{
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     if (!current) return null;
-    if (!selection.selectedTarget || selection.state.kind === 'offline') {
+    if (!selection.selectedTarget && selection.candidates.length === 0) {
         return <GitPreviewFailureCard failure={failure} onRetry={onRetry} />;
     }
     const machineLabel = t('settingsPlugins.administrationMachineTitle');
-    return <View testID={`${TEST_ID}.git.previewFailed`} style={gitStyles.fields}>
+    return <View style={gitStyles.fields}>
         <HappierField label={machineLabel} theme={pluginTheme}>
             <MachineAdministrationTargetSelector presentation="field" selection={selection}
                 testIDPrefix={`${TEST_ID}.git.machine`} chipLabel={machineLabel} />
         </HappierField>
-        <RoundButton testID={`${TEST_ID}.git.previewFailed-action`} size="normal" display="secondary"
-            title={t('common.retry')} disabled={!selection.canExecute} onPress={onRetry} />
+        <GitPreviewFailureCard failure={failure} onRetry={onRetry} retryDisabled={!selection.canExecute} />
     </View>;
 }
 
