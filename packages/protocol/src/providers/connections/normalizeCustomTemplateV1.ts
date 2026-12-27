@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1, type ProviderWireProtocol } from '../capabilities/v1.js';
 import { BundledProviderCatalogParserV1Schema, type BundledProviderCatalogParserV1 } from '../catalog/descriptorV1.js';
+import { ProviderSendablePublicHeadersV1Schema } from '../publicHeadersSchema.js';
 import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js';
 import { CustomProviderTemplateV1Schema, type CustomProviderTemplateV1 } from './customTemplateV1.js';
 
@@ -91,7 +92,7 @@ export type CustomProviderSimpleFormV1 = z.infer<typeof CustomProviderSimpleForm
 const CustomProviderAdvancedEndpointFormV1Schema = z.strictObject({
   protocol: CustomProviderAuthoringProtocolV1Schema,
   baseUrl: z.string().check(z.trim(), z.minLength(1)),
-  publicHeaders: z.optional(z.record(z.string(), z.string())),
+  publicHeaders: z.optional(ProviderSendablePublicHeadersV1Schema),
   credentialStyle: z.optional(CustomProviderCredentialStyleV1Schema),
   credentialHeader: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }).check(z.superRefine((value, ctx) => {

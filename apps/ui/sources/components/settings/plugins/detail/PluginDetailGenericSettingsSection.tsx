@@ -194,7 +194,8 @@ export function PluginSettingTextField(props: Readonly<{
 }>) {
     const styles = stylesheet;
     const isSecret = isRedactedField(props.field);
-    const multiline = props.field.control === 'textarea';
+    const multiline = props.field.control === 'textarea'
+        || (props.field.control === 'json' && props.field.valueType === 'string');
     const testID = `settings.plugins.detail.${props.pluginId}.settings.${props.group.id}.${props.field.key}.input`;
     const saveLabel = t(props.saveFailed ? 'common.retry' : 'common.save');
     const placeholder = localizedPresentationText(props.field.presentation?.placeholder) || undefined;

@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { DaemonPluginSettingsMutationSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+import { isOptionalJsonObjectText } from '@happier-dev/protocol/json/isOptionalJsonObjectText';
+
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readReleasedFlatPluginSettingValue } from '@/sync/domains/settings/releasedFlatPluginSettings';
@@ -397,6 +399,13 @@ function parseDeclaredFieldDraft(
             return { ok: false };
         }
         return { ok: true, value };
+    }
+    if (field.control === 'json' && field.valueType === 'string') {
+        const { maxLength } = field.valueSchema;
+        if ((maxLength !== undefined && draft.trim().length > maxLength) || !isOptionalJsonObjectText(draft)) {
+            return { ok: false };
+        }
+        return { ok: true, value: draft };
     }
     if (field.control === 'json' || ['object', 'array', 'null'].includes(field.valueType)) {
         try {

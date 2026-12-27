@@ -1,4 +1,5 @@
 import { useState, type ReactElement } from 'react';
+import { providerPublicHeaderValuesAreSendable, PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR } from '@happier-dev/protocol/providers/credential-headers';
 
 import { CountedDisclosureFrame } from './CountedDisclosureItem.js';
 import { HappierDisclosureCaret } from './DisclosureCaret.js';
@@ -69,6 +70,7 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
   const missing = names.filter((name) => (values?.[name] ?? inherited[name] ?? '') === '');
   const changedCount = Object.keys(values ?? {}).length;
   const [expanded, setExpanded] = useState(() => changedCount > 0 || missing.length > 0);
+  const [invalidHeader, setInvalidHeader] = useState<string | null>(null);
   if (names.length === 0) return null;
   const summary = missing.length > 0
     ? copy.needs(missing.join(', '))
@@ -76,8 +78,13 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
       // A draft has only its own changes; a saved layer says which layer holds them.
       ? props.layer === 'draft' ? copy.changedCount(changedCount) : `${copy.set} · ${copy.changedCount(changedCount)}`
       : copy.inherited;
-  const commit = (name: string, draft: string): string => {
+  const commit = (name: string, draft: string): string | void => {
     const value = draft.trim();
+    if (!providerPublicHeaderValuesAreSendable({ [name]: value })) {
+      setInvalidHeader(name);
+      return;
+    }
+    setInvalidHeader(current => current === name ? null : current);
     const next: Record<string, string> = { ...values };
     if (value === '' || value === inherited[name]) delete next[name];
     else next[name] = value;
@@ -120,7 +127,8 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
                 presentation="field"
                 label={name}
                 value={own ?? inherited[name] ?? ''}
-                onChange={() => undefined}
+                error={invalidHeader === name ? PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR : undefined}
+                onChange={() => setInvalidHeader(current => current === name ? null : current)}
                 onCommit={(draft) => commit(name, draft)}
                 allowEmpty
                 monospace
@@ -138,7 +146,10 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
           title={copy.reset}
           subtitle={copy.resetDescription}
           disabled={props.disabled}
-          onPress={() => props.onChange(null)}
+          onPress={() => {
+            setInvalidHeader(null);
+            props.onChange(null);
+          }}
         />
       ) : null}
     </CountedDisclosureFrame>

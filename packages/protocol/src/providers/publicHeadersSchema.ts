@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { normalizeProviderPublicHeaders } from './safety/headers.js';
+import { normalizeProviderPublicHeaders, providerPublicHeaderValuesAreSendable, PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR } from './safety/headers.js';
 
 export const ProviderPublicHeadersV1Schema = lazyZodSchema(() => {
   const headers = z.record(z.string(), z.string());
@@ -15,3 +15,9 @@ export const ProviderPublicHeadersV1Schema = lazyZodSchema(() => {
   }
   return z.codec(headers, headers, { decode: parse, encode: parse });
 });
+
+export const ProviderSendablePublicHeadersV1Schema = lazyZodSchema(() =>
+  ProviderPublicHeadersV1Schema.check(z.refine(
+    providerPublicHeaderValuesAreSendable,
+    PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR,
+  )));

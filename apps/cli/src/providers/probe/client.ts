@@ -10,7 +10,7 @@ import { classifyProviderProbeHttpStatus, readProviderProbeRetryAfterMs, validat
 import { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
 import { collectProviderCatalogPages, mergeSupplementalProviderCatalog } from '@happier-dev/protocol/providers/catalog/response';
 import { ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
-import { normalizeProviderCredentialHeaderName, normalizeProviderPublicHeaders, normalizeProviderQueryParameterName } from '@happier-dev/protocol/providers/credential-headers';
+import { normalizeProviderCredentialHeaderName, normalizeProviderPublicHeaders, normalizeProviderQueryParameterName, providerPublicHeaderValuesAreSendable } from '@happier-dev/protocol/providers/credential-headers';
 import type { ProviderCatalogParserV1, AssessedProviderEndpoint, ProviderErrorCodeV1, ProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol';
 
 import { resolveProviderDispatchEndpoint } from '@/providers/registry/dnsEvidence';
@@ -178,6 +178,7 @@ export class ProviderProbeClientError extends Error {
     | 'provider_endpoint_unauthorized'
     | 'provider_credential_transport_unavailable'
     | 'provider_probe_response_invalid'
+    | 'provider_connection_invalid'
     | 'provider_contribution_unavailable'>;
   readonly retryAfterMs?: number;
   /** Exact response status for caller-owned recovery policy. No response or credential material is retained. */
@@ -529,6 +530,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
   ): Promise<Readonly<{ value: T; finalUrl: string; compatibilityDiagnostic: boolean }>> {
     throwIfCancelled(input.signal);
     const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
+    if (!providerPublicHeaderValuesAreSendable(publicHeaders)) throw new ProviderProbeClientError('provider_connection_invalid');
     const initialUrl = new URL(ProviderOriginRelativePathSchema.parse(input.path), input.endpointUrl).toString();
     let currentUrl = initialUrl;
     let redirectPublicHeaders: Readonly<Record<string, string>> = publicHeaders;
@@ -709,6 +711,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
       return withProbeCredential(input.resolveCredential, async (credentialScope) => {
         throwIfCancelled(input.signal);
         const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
+        if (!providerPublicHeaderValuesAreSendable(publicHeaders)) throw new ProviderProbeClientError('provider_connection_invalid');
         const path = ProviderOriginRelativePathSchema.parse(input.path);
         const currentUrl = new URL(path, input.endpointUrl).toString();
         const payload = input.instanceId === undefined

@@ -2,6 +2,7 @@ import { CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1, defaultCustomProviderCatalogPar
 import { isBundledProviderCatalogParserV1, type BundledProviderCatalogParserV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 import type { CustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/customTemplateV1';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { providerPublicHeaderValuesAreSendable, PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR } from '@happier-dev/protocol/providers/credential-headers';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
@@ -184,6 +185,15 @@ function parsePublicHeaders(value: string): Readonly<Record<string, string>> {
         result[name] = line.slice(separator + 1).trim();
     }
     return result;
+}
+
+export function readCustomProviderPublicHeadersError(value: string): string | null {
+    if (!value) return null;
+    try {
+        return providerPublicHeaderValuesAreSendable(parsePublicHeaders(value)) ? null : PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR;
+    } catch (error) {
+        return error instanceof TypeError ? error.message : null;
+    }
 }
 
 export function buildCustomProviderTemplate(draft: CustomProviderDraft): CustomProviderTemplateV1 {

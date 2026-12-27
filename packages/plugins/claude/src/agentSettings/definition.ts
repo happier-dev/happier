@@ -507,9 +507,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     },
     default: '',
     analytics: JSON_OBJECT_PRESENCE_ANALYTICS,
-    // The persisted compatibility value is a JSON-encoded string. The generic `json` control
-    // parses drafts into objects, so use a textarea and retain the exact released string key/shape.
-    presentation: { control: 'textarea' },
+    presentation: { control: 'json' },
   },
 ] satisfies PluginSettingsContribution['fields'];
 

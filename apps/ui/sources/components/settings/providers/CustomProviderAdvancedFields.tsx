@@ -7,7 +7,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { customProviderAdvancedEndpointHasProbe, readCustomProviderDefaultModelsPath, type CustomProviderAdvancedEndpointDraft, type CustomProviderDraft } from '@/providers/authoring/state';
+import { customProviderAdvancedEndpointHasProbe, readCustomProviderPublicHeadersError, readCustomProviderDefaultModelsPath, type CustomProviderAdvancedEndpointDraft, type CustomProviderDraft } from '@/providers/authoring/state';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
 import { t } from '@/text';
 
@@ -93,6 +93,7 @@ export const CustomProviderAdvancedFields = React.memo(function CustomProviderAd
                         testID={`settings-provider-authoring-public-headers:${endpoint.protocol}`}
                         title={t('settingsProviders.authoring.publicHeaders')}
                         value={endpoint.publicHeadersText}
+                        error={readCustomProviderPublicHeadersError(endpoint.publicHeadersText)}
                         placeholder={t('settingsProviders.authoring.publicHeadersPlaceholder')}
                         multiline
                         monospace

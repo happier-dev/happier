@@ -2,8 +2,13 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol';
+import { projectPluginSettingsContributionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+
+import { CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../../packages/plugins/claude/src/agentSettings/definition';
+import { resolveClaudeNativeLaunchSettings } from '../../../../../../../packages/plugins/claude/src/agent/runtime/launchSettings';
 import { createDeferred, renderScreen } from '@/dev/testkit';
-import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { mapV2EditableSettingsGroup, type PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 import type {
@@ -15,6 +20,7 @@ import type {
 import { createAccountScopedPluginSettingsTransport, createScopedPluginSettingsAdapter } from './scopedPluginSettingsAdapter';
 import {
     commitScopedPluginSettingsField,
+    projectScopedPluginSettingsFields,
     type ScopedPluginSettingsProjection,
     type ScopedPluginSettingsProjectionState,
     useScopedPluginSettingsProjection,
@@ -711,6 +717,67 @@ describe('useScopedPluginSettingsProjection', () => {
             values: { endpoint: 'https://changed.example.test' },
             revision: { kind: 'daemon', value: '1' },
         });
+    });
+
+    it('saves Claude advanced options as JSON text and applies them on the next launch', async () => {
+        const key = 'claudeRemoteAdvancedOptionsJson';
+        const pluginId = 'happier.agent.claude';
+        const definition = PluginSettingsContributionV2Schema.parse(CLAUDE_AGENT_SETTINGS_CONTRIBUTION);
+        const group = mapV2EditableSettingsGroup(projectPluginSettingsContributionV2({ pluginId, definition }));
+        const declaredFields = group.fields.filter(field => field.key === key);
+        const fields = projectScopedPluginSettingsFields(declaredFields);
+        let values: Readonly<Record<string, unknown>> = { [key]: '{old draft' };
+        let revision = 1;
+        const transport = createAccountScopedPluginSettingsTransport({
+            async readRecord() { return { status: 'present', revision, values }; },
+            async writeRecord(input) {
+                values = input.values;
+                return { status: 'updated', revision: ++revision };
+            },
+        });
+        const adapter = createScopedPluginSettingsAdapter({
+            accountRead: transport.read,
+            accountWrite: transport.write,
+            daemonGet: async () => { throw new Error('Wrong scope'); },
+            daemonSet: async () => { throw new Error('Wrong scope'); },
+        });
+        const launch = () => resolveClaudeNativeLaunchSettings({
+            settings: { snapshot: async () => ({ values }) },
+            launchEnv: {},
+            includeAdvancedOptions: true,
+        });
+        let projection: ScopedPluginSettingsProjection | null = projectionSlot();
+        function ClaudeSettings() {
+            projection = useScopedPluginSettingsProjection({
+                pluginId, scope: { kind: 'account' }, target: ACCOUNT_TARGET,
+                accountLifetime: CURRENT_TEST_ACCOUNT_LIFETIME, fields, declaredFields,
+                perActiveServerIdentityId: null, enabled: true, adapter,
+            });
+            return null;
+        }
+        await renderScreen(<ClaudeSettings />);
+        await flush();
+        const field = () => projection!.fieldModels[0]!;
+        const save = async (draft: string) => {
+            await act(async () => { await field().commit({ draft }); });
+        };
+
+        expect(field().draft).toBe('{old draft');
+        await save('{new draft');
+        expect(field()).toMatchObject({ draft: '{new draft', error: 'failed' });
+        expect(values[key]).toBe('{old draft');
+
+        const valid = '{ "maxBudgetUsd": 4.5 }';
+        await save(valid);
+        expect(values[key]).toBe(valid);
+        await expect(launch()).resolves.toMatchObject({ advancedOptions: { maxBudgetUsd: 4.5 } });
+
+        await save('[]');
+        expect(field().error).toBe('failed');
+        expect(values[key]).toBe(valid);
+        await save('');
+        expect(values[key]).toBe('');
+        await expect(launch()).resolves.toMatchObject({ advancedOptions: {} });
     });
 
     it('refuses the captured declaration source before Account CAS when the same record is replaced during its read', async () => {

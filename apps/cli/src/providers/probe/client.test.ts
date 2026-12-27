@@ -52,6 +52,28 @@ type MutableProbeModelFixture = {
 };
 
 describe('provider probe HTTP client', () => {
+  it('sends Latin-1 header values through the catalog probe', async () => {
+    const transport = vi.fn<ProviderProbeTransport>().mockResolvedValue(response());
+    const client = createProviderProbeHttpClient({
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport,
+    });
+    const input = {
+      endpointUrl: 'https://models.example/v1',
+      path: '/models',
+      parser: 'openai-models' as const,
+      ...authorizedDestination,
+    };
+    await expect(client.getCatalog({ ...input, publicHeaders: { 'x-client': '東京' } }))
+      .rejects.toMatchObject({ code: 'provider_connection_invalid' });
+    expect(transport).not.toHaveBeenCalled();
+    await expect(client.getCatalog({ ...input, publicHeaders: { 'x-client': 'Café' } }))
+      .resolves.toMatchObject({ catalog: { models: [{ id: 'model-a' }] } });
+    expect(transport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      headers: expect.objectContaining({ 'x-client': 'Café' }),
+    }));
+  });
+
   it('reads every declared catalog page through the same endpoint', async () => {
     const calls: string[] = [];
     const custody: string[] = [];

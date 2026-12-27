@@ -4,6 +4,7 @@ import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../plugins/kilo/src
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../plugins/deepseek/src/provider/contribution.js';
 import { OLLAMA_PROVIDER_CONTRIBUTION } from '../../../../plugins/ollama/src/provider/contribution.js';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../plugins/cliproxyapi/src/provider/contribution.js';
+import { CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../plugins/cloudflare-ai-gateway/src/provider/contribution.js';
 import { ProviderContributionV1Schema } from '../contributions/v1.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, parseProviderActionRequestV1 } from '../providerActionsV1.js';
 import { ProviderConnectionV1Schema } from './v1.js';
@@ -261,6 +262,135 @@ describe('shared Provider Account Action producer', () => {
       : { kind: 'declined', code: 'provider_endpoint_unavailable' });
     expect(listAccountCustomProviderBearerConnectionsV1(row.catalog, protocol)).toEqual(allowed
       ? [{ id: connectionId, displayName: 'Voice' }] : []);
+  });
+
+  it('reports the Claude gateway ready with both keys for its Messages route', async () => {
+    const contributionKey = 'happier.provider.cloudflare-ai-gateway/cloudflare-ai-gateway';
+    const connectionId = 'pc_claude_gateway';
+    const definition = ProviderContributionV1Schema.parse(CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION);
+    const definitions = [{ contributionKey, definition, provenance: 'first_party' as const }];
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: connectionId,
+      source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Gateway',
+      displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1,
+      endpointOverrides: [{ endpointTemplateId: 'cloudflare-anthropic',
+        baseUrl: 'https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic' }],
+    });
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] });
+    row.setDefinitions(definitions);
+    const bind = (credentialSlotId: string) => row.execute(parseProviderActionRequestV1('providers.connections.secrets.bind', {
+      action: 'bindSecret', scope: 'account', connectionId, credentialSlotId,
+      savedSecretId: formatSharedSavedSecretRefV1(credentialSlotId),
+    }), {});
+    const find = () => findAccountProviderConnectionForAgentV1({
+      catalog: row.catalog, definitions, machineId: 'machine-a', machineIsShared: false,
+      agentTargetKey: 'agent:happier.agent.claude/claude',
+      agent: { acceptsProtocols: ['anthropic'], required: { streaming: true, toolRoundTrips: true },
+        credentialSupport: { supportsNoAuth: true, supportsAdditionalCredentials: true,
+          apiKeyTransports: [{ protocol: 'anthropic', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } }] },
+        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] }, materialization: 'spawnEnv',
+        applyPolicy: 'live', supportsFreeformModelIds: true },
+    });
+    expect(await bind('apiKey')).toMatchObject({ ok: true });
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'account', connectionId, enabled: true,
+    }), {})).toMatchObject({ ok: true });
+    expect(find()).toBeNull();
+    expect(await bind('anthropicApiKey')).toMatchObject({ ok: true });
+    expect(find()).toEqual({ displayName: null });
+  });
+
+  it.each([true, false])('uses an available saved catalog route (second route available: %s)', async (available) => {
+    const connectionId = 'pc_catalog_routes';
+    const contributionKey = 'external.provider.example/example';
+    const definition = ProviderContributionV1Schema.parse({
+      ...DEEPSEEK_PROVIDER_CONTRIBUTION, id: 'example', legacyProfileMigrations: undefined,
+      credential: { ...DEEPSEEK_PROVIDER_CONTRIBUTION.credential, transports:
+        DEEPSEEK_PROVIDER_CONTRIBUTION.credential.transports.map(transport =>
+          available ? transport : { ...transport, uses: ['runtime'] }) },
+      catalog: { source: 'probe', manualModelPolicy: 'allowed', probes: [
+        { endpointTemplateId: 'deepseek-anthropic', parser: 'anthropic-models', path: '/v1/models' },
+        { endpointTemplateId: 'deepseek-openai-chat', parser: 'openai-models', path: '/models' },
+      ] },
+    });
+    const sent: string[] = [];
+    const row = accountRow(undefined, undefined, async request => {
+      sent.push(request.endpointUrl);
+      return { status: 'success', models: [{ id: 'available-model' }] };
+    });
+    row.setDefinitions([{ contributionKey, definition, provenance: 'external' }]);
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
+      action: 'createContribution', contributionKey, connectionId, displayName: 'Catalog',
+      savedSecretId: formatSharedSavedSecretRefV1('catalog-key'), enable: true,
+    }), {})).toMatchObject({ ok: true });
+    const result = await row.execute(parseProviderActionRequestV1('providers.probe', { scope: 'account', connectionId }), {});
+    if (available) {
+      expect(result).toMatchObject({ ok: true, result: { status: 'success', models: [{ id: 'available-model' }] } });
+      expect(sent).toEqual(['https://api.deepseek.com/v1']);
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'provider_credential_transport_unavailable' });
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it.each([['machine-b', 11436], [undefined, 11434]] as const)('copies Ollama addresses for scope %s', async (machineId, port) => {
+    const contributionKey = 'happier.provider.ollama/ollama';
+    const connectionId = 'pc_ollama_copy';
+    const endpointOverrides = (port: number) => OLLAMA_PROVIDER_CONTRIBUTION.endpointTemplates.map(endpoint => ({
+      endpointTemplateId: endpoint.id, baseUrl: 'http://127.0.0.1:' + port + (endpoint.protocol === 'ollama-native' ? '/' : '/v1'),
+    }));
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: connectionId,
+      source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Ollama',
+      displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1,
+      endpointOverrides: endpointOverrides(11434),
+      endpointOverridesByMachineId: { 'machine-a': endpointOverrides(11435), 'machine-b': endpointOverrides(11436) },
+    });
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] });
+    row.setDefinitions([{ contributionKey, definition: ProviderContributionV1Schema.parse(OLLAMA_PROVIDER_CONTRIBUTION),
+      provenance: 'first_party' }]);
+    const newConnectionId = 'pc_ollama_selected';
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.duplicate', {
+      action: 'duplicate', connectionId, newConnectionId, displayName: 'Ollama copy', mode: 'asCustom', ...(machineId ? { machineId } : {}),
+    }), {})).toMatchObject({ ok: true });
+    const copy = row.catalog.connections.find(candidate => candidate.id === newConnectionId);
+    expect(copy?.source).toMatchObject({ kind: 'custom', template: { endpointTemplates:
+      endpointOverrides(port).map(endpoint => ({ id: endpoint.endpointTemplateId, baseUrl: endpoint.baseUrl })),
+    } });
+  });
+
+  it('keeps saved header values editable and sends the corrected value', async () => {
+    const template = normalizeCustomProviderTemplateV1({ name: 'Catalog', protocol: 'openai-chat',
+      baseUrl: 'https://catalog.example/v1', catalog: 'probe', modelsPath: '/models' });
+    const [endpoint] = template.endpointTemplates;
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_catalog_headers',
+      source: { kind: 'custom', template }, role: 'named', displayName: 'Catalog', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1,
+      endpointOverrides: [{ endpointTemplateId: endpoint!.id, publicHeaders: { 'x-client': '東京' } }],
+    });
+    const sent: string[] = [];
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] }, undefined, async request => {
+      sent.push(new Headers(request.publicHeaders).get('x-client')!);
+      return { status: 'success', models: [] };
+    });
+    const connectionId = connection.id;
+    const set = (value: string) => ({ action: 'setEndpointOverride', scope: 'account', connectionId, expectedRevision: 0,
+      endpointTemplateId: endpoint!.id, publicHeaders: { 'x-client': value },
+    });
+    await expect(row.execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId }), {}))
+      .resolves.toMatchObject({ ok: true, result: { connections: [{ endpoints: [{ publicHeaders: { 'x-client': '東京' } }] }] } });
+    expect(PROVIDER_ACTION_INPUT_SCHEMAS_V1['providers.connections.endpoint.set'].safeParse(set('東京')).success).toBe(false);
+    const enable = () => row.execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'account', connectionId, enabled: true,
+    }), {});
+    await expect(enable()).resolves.toMatchObject({ ok: true });
+    await expect(row.execute(parseProviderActionRequestV1('providers.probe', { scope: 'account', connectionId }), {}))
+      .resolves.toMatchObject({ ok: false, errorCode: 'provider_connection_invalid' });
+    expect(sent).toEqual([]);
+    await expect(row.execute(parseProviderActionRequestV1('providers.connections.endpoint.set', set('Café')), {}))
+      .resolves.toMatchObject({ ok: true });
+    await expect(enable()).resolves.toMatchObject({ ok: true });
+    await expect(row.execute(parseProviderActionRequestV1('providers.probe', { scope: 'account', connectionId }), {}))
+      .resolves.toMatchObject({ ok: true, result: { status: 'success' } });
+    expect(sent).toEqual(['Café']);
   });
 
   it('removes only the selected Machine grant without reaching the Machine', async () => {

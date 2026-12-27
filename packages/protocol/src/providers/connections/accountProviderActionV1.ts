@@ -11,7 +11,7 @@ import type { ConnectedAccountHttpHeadersRequest } from '../../connect/connected
 import type { ConnectedServiceCredentialKind } from '../../connect/connectedServiceCredentialKind.js';
 import type { ProviderConnectedAccountUsageSourceV1 } from '../../rpc/providers.js';
 import { areProviderContributionKeysEqualV1, canonicalizeProviderContributionKeyV1, parseProviderContributionIdentityV1 } from '../contributionIdentityV1.js';
-import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorCodeV1 } from '../errors.js';
+import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1 } from '../errors.js';
 import { failProviderActionV1 } from '../refusalTextV1.js';
 import { canonicalizeFingerprintValue, createProviderFingerprintV1, isProviderDestinationGrantFingerprintV2 } from '../fingerprints.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1, type ProviderActionInputByIdV1 } from '../providerActionsV1.js';
@@ -30,6 +30,7 @@ import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnec
 import { DaemonProviderConnectionViewV1Schema, type DaemonProviderProbeResponseV1, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
 import { projectProviderManagedConnectedAccountPurposeV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1, isProviderConnectionCredentialSlotDeclaredV1, readProviderAdditionalCredentialSlotsV1, projectProviderCredentialBindingViewV1 } from './sourceFactsV1.js';
 import { assessProviderEndpoint, classifyProviderEndpointSyntaxScope, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
+import { providerPublicHeaderValuesAreSendable } from '../safety/headers.js';
 import { createProviderCustomCopyTemplateV1 } from './customCopyV1.js';
 import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
 import { chooseProviderGatewayContributionV1 } from '../gatewayContributionsV1.js';
@@ -274,6 +275,7 @@ export function findAccountProviderConnectionForAgentV1(input: Readonly<{
       endpoints: managed ? definition.endpointTemplates : compatibilityEndpoints(connection, definition, machineId),
       credential: definition.credential,
       runtimeCredentialConfigured: definition.credential?.required === false && isBound(definition.credential.slotId),
+      hasRuntimeCredentialCompanions: transport => managed || (transport.additionalCredentials ?? []).every(extra => isBound(extra.slotId)),
       ...('compatibilityOverrides' in definition ? { compatibilityOverrides: definition.compatibilityOverrides } : {}) });
     return projectProviderBindingCompatibilityForConnectionV1(result).status !== 'incompatible';
   });
@@ -508,14 +510,27 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       }
       const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
       let lastFailure: Extract<DaemonProviderProbeResponseV1, { status: 'error' }> | undefined;
+      let firstCandidateRefusal: ProviderErrorV1 | undefined;
       for (const candidate of candidates) {
         if (candidate.probe.supplemental) continue;
         const { endpoint, endpointUrl } = candidate;
         const publicHeaders = endpoint.publicHeaders;
+        if (!providerPublicHeaderValuesAreSendable(publicHeaders)) {
+          firstCandidateRefusal ??= createProviderErrorV1('provider_connection_invalid', { connectionId: connection.id });
+          continue;
+        }
         const primary = { path: candidate.probe.path, parser: candidate.probe.parser };
         const supplements = candidates.filter(supplement => supplement.probe.supplemental && supplement.endpoint === endpoint)
           .map(({ probe }) => ({ path: probe.path, parser: probe.parser }));
-        const credentials = probeCredentials(source.definition, endpoint.protocol, slots, connection.id);
+        let credentials: AccountProviderHttpRequestV1['credentials'];
+        try {
+          credentials = probeCredentials(source.definition, endpoint.protocol, slots, connection.id);
+        } catch (error) {
+          const refusal = ProviderErrorV1Schema.safeParse(error);
+          if (!refusal.success) throw error;
+          firstCandidateRefusal ??= refusal.data;
+          continue;
+        }
         context.signal?.throwIfAborted(); host.assertCurrent();
         const result = await probe({ connectionId: connection.id, contributionKey,
           endpointUrl, publicHeaders, primary, supplements, credentials, signal: context.signal });
@@ -523,6 +538,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           requestFingerprint: createProviderProbeRequestFingerprintV1({ ...primary, method: 'GET', endpointUrl, publicHeaders }) };
         lastFailure = result;
       }
+      if (firstCandidateRefusal) throw firstCandidateRefusal;
       return lastFailure ?? { status: 'error', error: createProviderErrorV1('provider_endpoint_unavailable', { connectionId: connection.id }) };
     };
     const requireRevision = (connection: ProviderConnectionV1, revision: number) => {
@@ -738,6 +754,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
               const endpoint = endpoints.find(candidate => candidate.endpointTemplateId === source.endpointTemplateId);
               if (!endpoint?.ready || !isAccountProviderHttpUrlV1(endpoint.baseUrl)) return fail('provider_endpoint_unavailable');
               const target = resolveProviderUsageRequestTargetV1(source, { normalizedUrl: endpoint.baseUrl, publicHeaders: endpoint.publicHeaders });
+              if (!providerPublicHeaderValuesAreSendable(target.publicHeaders)) return fail('provider_connection_invalid');
               const credentials: AccountProviderUsageReadV1['credentials'][number][] = [];
               if (billing && billingSecretId !== null) {
                 credentials.push({ savedSecretId: billingSecretId, destination: billing.destination });
@@ -907,8 +924,11 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         case 'providers.connections.duplicate': {
           const input = request.input; const previous = find(input.connectionId); const source = requireSource(previous);
           const template = input.mode === 'asCustom' ? createProviderCustomCopyTemplateV1({
-            connection: previous, definition: source.definition, displayName: input.displayName,
+            connection: previous, definition: source.definition, displayName: input.displayName, machineId: input.machineId,
           }) : null;
+          if (template?.endpointTemplates.some(endpoint => endpoint.publicHeaders && !providerPublicHeaderValuesAreSendable(endpoint.publicHeaders))) {
+            refuse('provider_connection_invalid', previous.id);
+          }
           const connection = ProviderConnectionV1Schema.parse({ ...previous, id: input.newConnectionId, role: 'named', displayName: input.displayName,
             displayNameMode: 'custom', revision: 0, createdAt: now, updatedAt: now,
             ...(template ? { source: { kind: 'custom', template }, deployment: { kind: 'external' }, purposeBindingDefaults: undefined,

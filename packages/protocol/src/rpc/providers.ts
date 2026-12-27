@@ -30,7 +30,7 @@ import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicati
 import { ProviderCredentialTransportV1Schema } from '../providers/credentials/v1.js';
 import { ProviderBindingAuthorizationTicketV1Schema, ProviderMachineGrantV1Schema } from '../providers/grants/v1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../providers/endpointUrlSchema.js';
-import { ProviderPublicHeadersV1Schema } from '../providers/publicHeadersSchema.js';
+import { ProviderPublicHeadersV1Schema, ProviderSendablePublicHeadersV1Schema } from '../providers/publicHeadersSchema.js';
 import { ProviderEndpointPolicyV1Shape } from '../providers/endpointPolicyV1.js';
 import { ProviderModelDescriptorV1Schema, ProviderModelUpstreamRefV1Schema } from '../models/descriptor.js';
 import {
@@ -87,11 +87,24 @@ const ProviderRpcIdentityV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: ProviderMachineIdSchema,
 }));
 
+const ProviderAuthoringCustomTemplateV1Schema = lazyZodSchema(() =>
+  CustomProviderTemplateV1Schema.check(z.superRefine((template, ctx) => {
+    template.endpointTemplates.forEach((endpoint, index) => {
+      if (endpoint.publicHeaders === undefined) return;
+      const parsed = ProviderSendablePublicHeadersV1Schema.safeParse(endpoint.publicHeaders);
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) {
+          ctx.addIssue({ code: 'custom', path: ['endpointTemplates', index, 'publicHeaders', ...issue.path], message: issue.message });
+        }
+      }
+    });
+  })));
+
 export const DaemonProviderDraftProbeRequestV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('draft'),
   draftConnectionId: ProviderConnectionIdSchema,
   machineId: ProviderMachineIdSchema,
-  template: CustomProviderTemplateV1Schema,
+  template: ProviderAuthoringCustomTemplateV1Schema,
   savedSecretId: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
 }).check(z.superRefine((value, ctx) => {
   if (value.template.credential === undefined && value.savedSecretId !== null) {
@@ -297,7 +310,9 @@ export const DaemonProviderModelLoadResponseV1Schema = lazyZodSchema(() => z.dis
 ]));
 export type DaemonProviderModelLoadResponseV1 = z.infer<typeof DaemonProviderModelLoadResponseV1Schema>;
 
-const ProviderAuthoringEndpointOverridesV1Schema = lazyZodSchema(() => z.array(ProviderEndpointOverrideV1Schema).check(z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration), z.superRefine((overrides, ctx) => {
+const ProviderAuthoringEndpointOverridesV1Schema = lazyZodSchema(() => z.array(z.safeExtend(ProviderEndpointOverrideV1Schema, {
+  publicHeaders: z.optional(ProviderSendablePublicHeadersV1Schema),
+})).check(z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration), z.superRefine((overrides, ctx) => {
     const endpointIds = new Set<string>();
     overrides.forEach((override, index) => {
       if (endpointIds.has(override.endpointTemplateId)) {
@@ -641,7 +656,7 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderConnectionMutationBaseV1Schema, {
     action: z.literal('createCustom'),
-    template: CustomProviderTemplateV1Schema,
+    template: ProviderAuthoringCustomTemplateV1Schema,
     savedSecretId: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     enable: z.boolean(),
     manualModels: z._default(z.array(ProviderManualModelInputV1Schema), []),
@@ -679,7 +694,7 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
     expectedRevision: z.number().check(z.int(), z.nonnegative()),
     displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     displayNameMode: z.optional(z.enum(['automatic', 'custom'])),
-    template: z.optional(CustomProviderTemplateV1Schema),
+    template: z.optional(ProviderAuthoringCustomTemplateV1Schema),
     modelSettings: z.optional(ProviderConnectionModelSettingsUpdateV1Schema),
     deployment: z.optional(DaemonProviderConnectionDeploymentUpdateV1Schema),
     gatewayPlacement: z.optional(z.nullable(ProviderGatewayPlacementV1Schema)),
@@ -691,7 +706,7 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
     scope: z.enum(['account', 'machine']),
     endpointTemplateId: ProviderEndpointOverrideV1Schema.shape.endpointTemplateId,
     baseUrl: z.optional(z.nullable(ProviderEndpointUrlSyntaxSchema)),
-    publicHeaders: z.optional(z.nullable(ProviderPublicHeadersV1Schema)),
+    publicHeaders: z.optional(z.nullable(ProviderSendablePublicHeadersV1Schema)),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderConnectionMutationBaseV1Schema, {
     action: z.literal('duplicate'),
