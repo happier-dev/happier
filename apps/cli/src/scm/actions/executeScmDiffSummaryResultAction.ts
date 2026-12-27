@@ -147,7 +147,7 @@ export async function executeScmDiffSummaryResultAction(params: Readonly<{
       : sameOriginalRoute ? originalSelection.connectedServices : undefined;
     const { investigateSurroundingFiles, outputLanguage: _savedLanguage, modelSelection: _savedSelection, ...engine } = generator;
     const initialInputId = randomUUID();
-    const explanationInputId = explanationRequest ? initialInputId : undefined;
+    const explanationInputId = explanationRequest ? randomUUID() : undefined;
     if (explanationInputId) {
       const begun = await store.beginInput({ ...scope, inputId: explanationInputId, expectedRevision: result.revision,
         outputs, ...(stopIds ? { stopIds } : {}), reviewExplanation: explanationRequest });

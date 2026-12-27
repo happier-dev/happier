@@ -14,6 +14,8 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/proto
 import { readMessageDisplayText } from '@happier-dev/session-core/messages';
 import { SessionMessageMetaSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import type { ExecutionRunProfilePrepareStartParams } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import { ScmDiffSummaryProfile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/ScmDiffSummaryProfile';
 import { publishSavedScmDiffSummaryTurn } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
 
 const cwd = '/saved/repository';
@@ -438,7 +440,9 @@ describe('saved SCM result Action boundary', () => {
       .toMatchObject({ ok: true, result: { success: false, errorCode: 'source_not_pending' } });
   });
   it.each(['discuss', 'refine', 'explain', 'seedExplain'] as const)('materializes selected current stop evidence and preserves the separate %s output contract', async (operation) => {
-    const selected = ScmDiffSummaryGenerateOutputSchema.parse({ ...output, comparison: { ...output.comparison,
+    const comparisonId = 'c'.repeat(64);
+    const selected = ScmDiffSummaryGenerateOutputSchema.parse({ ...output, sourceKey: comparisonId,
+      metadata: { ...output.metadata, sourceKey: comparisonId }, comparison: { ...output.comparison, id: comparisonId,
       inventory: { state: 'complete', reasons: [], files: [{ path: 'code.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
         evidence: { state: 'available', unifiedDiff: '@@ -2 +2 @@\n-old\n+saved code\n' },
         occurrences: [{ id: 'HOST-OCCURRENCE-SELECTED', alias: 'c1', path: 'code.ts', before: { startLine: 2, lineCount: 1 },
@@ -458,11 +462,11 @@ describe('saved SCM result Action boundary', () => {
         return { status: 'accepted', localId: request.localId! };
       },
     });
-    let seededInput: Record<string, unknown> | undefined;
+    let seededRequest: ExecutionRunProfilePrepareStartParams['request'] | undefined;
     const executeCanonicalAction: Parameters<ScmActionExecute>[0]['executeCanonicalAction'] = async (id, input) => {
       if (id === 'execution.run.get') return operation === 'seedExplain' ? { ok: false, errorCode: 'execution_run_not_found', error: 'Unavailable' } : { ok: true, result: { run } };
       if (id === 'execution.run.start') {
-        seededInput = (input as { intentInput: Record<string, unknown> }).intentInput;
+        seededRequest = input as ExecutionRunProfilePrepareStartParams['request'];
         return { ok: true, result: { runId: 'seeded', callId: 'call', sidechainId: 'side', status: 'running' } };
       }
       if (id !== 'session.message.send') throw new Error('Discussion must target saved generator');
@@ -477,12 +481,30 @@ describe('saved SCM result Action boundary', () => {
     }, workingDirectory: cwd, executeCanonicalAction, actionContext: { surface: 'rpc', authority: 'present_user' } }))
       .toMatchObject({ success: true, runId: operation === 'seedExplain' ? 'seeded' : run.runId });
     if (operation === 'seedExplain') {
-      expect(seededInput?.instructions).toBe('Explain finding');
-      expect(seededInput?.reviewExplanation).toBeUndefined();
-      expect(seededInput?.reviewExplanationInputId).toEqual(expect.any(String));
-      const pending = await scmDiffSummaryResultStore.readInput({ cwd, resultId: created.resultId,
-        inputIds: [String(seededInput?.reviewExplanationInputId)] });
+      if (!seededRequest?.localInputId) throw new Error('Expected the replacement Start request');
+      const seededInput = seededRequest.intentInput as Record<string, unknown>;
+      expect(seededInput.instructions).toBe('Explain finding');
+      expect(seededInput.reviewExplanation).toBeUndefined();
+      expect(seededInput.reviewExplanationInputId).toEqual(expect.any(String));
+      const scope = { cwd, sessionId: 'session', resultId: created.resultId };
+      const seedId = String(seededInput.reviewExplanationInputId);
+      const pending = await scmDiffSummaryResultStore.readInput({ ...scope, inputIds: [seedId] });
       expect(pending?.reviewExplanation).toMatchObject({ targets, requestedBy: { kind: 'user' } });
+      if (!selected.comparison || !selected.metadata) throw new Error('Expected captured evidence');
+      const prepared = await ScmDiffSummaryProfile.prepareStartParams?.({ cwd, sessionId: 'session', request: seededRequest,
+        capturedScmComparison: { comparison: selected.comparison, metadata: selected.metadata, files: [] } });
+      if (typeof prepared?.instructions !== 'string') throw new Error('Expected prepared replacement instructions');
+      const start = { ...run, runId: 'seeded', sessionId: 'session', backendId: 'codex',
+        instructions: prepared.instructions, intentInput: prepared?.intentInput };
+      const initial = await ScmDiffSummaryProfile.onStarted?.({ start, rawText: '', finishedAtMs: 1 });
+      const complete = await ScmDiffSummaryProfile.onTurnComplete?.({ start, finishedAtMs: 2, turnId: 'explanation-turn',
+        previousStructuredMeta: initial?.structuredMeta, inputIds: [seededRequest.localInputId],
+        rawText: JSON.stringify({ reviewExplanations: [{ stopId: 'stop', markdown: 'Replacement explanation' }] }) });
+      expect(complete?.toolResultOutput).toMatchObject({ outputs: { walkthrough: { value: { stops: [{
+        explanationMarkdown: 'Current manual reasoning', reviewExplanations: [{ markdown: 'Replacement explanation' }],
+      }] } } } });
+      expect(seedId).not.toBe(seededRequest.localInputId);
+      expect(await scmDiffSummaryResultStore.readInput({ ...scope, inputIds: [seedId, seededRequest.localInputId] })).toBeNull();
       return;
     }
     expect(sent?.message).toContain('Current manual reasoning');
