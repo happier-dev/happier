@@ -45,16 +45,16 @@ import { workflowActionTranslationsEnglish as workflowActionTranslations } from 
 const preExecutionProblemCopy = {
     machineCheckFailed: 'Happier couldn’t check the machine this workflow uses.',
     agentProbeFailed: 'Happier couldn’t check whether the selected agent can start.',
-    selectionUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'selection_unavailable' }).text,
+    selectionUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'selection_unavailable' }).text as string,
     actionUnavailable: 'This action is unavailable for the workflow’s target.',
-    sessionWorkspaceRequired: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_target_unavailable' }).text,
+    sessionWorkspaceRequired: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_target_unavailable' }).text as string,
     sessionCreationUnavailable: 'The selected agent cannot start a session for this workflow.',
     detachedExecutionUnavailable: 'The selected agent cannot run this workflow step in the background.',
     materializationUnavailable: 'Happier couldn’t prepare this workflow to start.',
     connectedAccountPreparationBlocked: "Happier couldn’t prepare the Connected Account for this Run.",
-    profileUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'profile_unavailable' }).text,
-    engineUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'engine_unavailable' }).text,
-    savedSecretUnavailable: readWorkflowOperationProblemCopyV1('saved_secret_unavailable').text,
+    profileUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'profile_unavailable' }).text as string,
+    engineUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'engine_unavailable' }).text as string,
+    savedSecretUnavailable: readWorkflowOperationProblemCopyV1('saved_secret_unavailable').text as string,
 };
 
 const prAdmissionReviewCopy = {
@@ -1399,7 +1399,7 @@ export const en = {
         },
         workspaceRestore: 'The workspace could not be restored. Nothing was changed.',
         stepPreparation: 'Happier couldn’t prepare this step. No input was sent to the agent.',
-        workspaceUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_unavailable' }).text,
+        workspaceUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_unavailable' }).text as string,
         workspaceConflict: 'The selected folder no longer matches this workspace. Choose the workspace again.',
         committedRevisionUnavailable: 'The required commit is unavailable in this repository. Make the commit available and try again.',
         projectFilesCopyUnavailable: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1.text as string,
