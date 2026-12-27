@@ -423,6 +423,10 @@ describe('useProviderAccountUsageSnapshots', () => {
         const reading = quotaTestProviderUsageSnapshot();
         boundary.usageRead.mockImplementation(async () => Response.json({ ...quotaTestProviderUsageResponse(reading),
             sources: [{ bindingKind: 'account', ref: quotaTestRef }] }));
+        // The connected Home finishes its own catch-up reads before the wake is counted.
+        for (const path of ['/v2/sessions', '/v1/account/project-rows/list']) {
+            await vi.waitFor(() => expect(boundary.requests.map(request => request.path)).toContain(path));
+        }
         blockModeHttp = true;
         const requests = boundary.requests.length;
         const result = readQualifiedConnectedAccountQuota(boundary.context(), reading.recordId);
