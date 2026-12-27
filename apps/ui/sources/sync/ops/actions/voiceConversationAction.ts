@@ -247,7 +247,7 @@ export async function executeVoiceConversationAction(
         if (!('target' in value) || !value.target || !('kind' in value.target)) return unavailable('invalid_voice_action_input');
         const target = value.target;
         const { attemptId } = current.voice;
-        if ((target.kind === 'session' || target.kind === 'run') && target.afterCall) {
+        if ('afterCall' in target && target.afterCall) {
             if (!attemptId || current.voice.status !== 'connected' || !voiceSessionManager.matchesAttempt(attemptId)) return unavailable('voice_watch_unavailable');
             const sessionId = target.sessionId ?? deps.run?.sessionId;
             if (!deps.run || !sessionId) return unavailable('session_unavailable');
