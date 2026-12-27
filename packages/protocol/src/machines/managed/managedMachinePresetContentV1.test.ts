@@ -1419,6 +1419,30 @@ describe('managed machine preset content envelope', () => {
       expect(own?.recipients.map(row => row.accountId)).toEqual(['owner']);
     });
 
+    it('preserves the typed reason when the author loses access to their recipient key before saving', async () => {
+      const { owner, sealed, randomBytes, actor } = await seal();
+      const params = {
+        ...actor, presetId, homeId, mode: 'e2ee' as const, owner: { kind: 'account' as const, accountId: 'owner' },
+        recipientCensus: [owner.census], randomBytes,
+        readXWingPublicKey: async () => null, content: { ...content, name: 'Edited preset' },
+      };
+      const projection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: 'owner' });
+      const refusal = { code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' };
+      const incumbentKey = await openPresetDataKey(owner)(sealed.recipients[0]!.envelope.encryptedDataKey);
+      if (!incumbentKey) throw new Error('Expected the incumbent to open');
+      const accountKey = new Uint8Array(32).fill(27);
+      const legacyRecipients = wrapHistoricalPresetDataKey(incumbentKey, [recipientCensus('owner', accountKey)], randomBytes);
+      await expect(managedPresetContent.replaceManagedMachinePresetAuthorContentV1({
+        ...params, projection, openDataKey: async () => incumbentKey,
+      })).rejects.toMatchObject(refusal);
+      expect(incumbentKey).toEqual(new Uint8Array(32));
+      await expect(managedPresetContent.replaceManagedMachinePresetAuthorContentV1({
+        ...params, accountKey, projection: projectManagedMachinePresetForRecipientV1({
+          content: sealed.content, recipients: legacyRecipients, recipientAccountId: 'owner',
+        }),
+      })).rejects.toMatchObject(refusal);
+    });
+
     it('hands on no key that opens another preset', async () => {
       const { later, sealed, handOn } = await seal('team-1', 'another-preset');
       expect(sealed.recipients.map(row => row.accountId)).toEqual(['owner']);

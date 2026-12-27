@@ -7,7 +7,7 @@ import {
   MachineSetupDesiredV1Schema,
   MachineSetupSourceV1Schema,
   mutateMachineSetupDesiredV1,
-  machineSetupItemKeyV1, machineSetupSourceOriginKeyV1, projectMachineSetupSourceChangeExecutionV1,
+  machineSetupItemKeyV1, machineSetupSourceOriginKeyV1, projectMachineSetupSourceChangeExecutionV1, selectMachineSetupRecipeItemsV1,
   type MachineSetupSourceEntryV1, type MachineSetupSourceV1,
 } from './machineSetupSourcesV1.js';
 import { mergeMachineSetupsV1 } from '../managed/machineSetupV1.js';
@@ -33,6 +33,18 @@ function publicationPort(initial: unknown) {
 }
 
 describe('Machine setup saved-copy publication', () => {
+  it('executes a shared pinned recipe once while keeping both source coordinates', () => {
+    const item = { kind: 'softwareRecipe' as const, selection: {
+      ref: { pluginId: 'fixture.recipes', recipeId: 'package', revision: '1' }, inputs: {},
+    } };
+    const setup = { items: [item] };
+    const expected = (firstExecutes: boolean) => [
+      { sourceIndex: 0, itemIndex: 0, item, execute: firstExecutes },
+      { sourceIndex: 1, itemIndex: 0, item, execute: !firstExecutes },
+    ];
+    expect(selectMachineSetupRecipeItemsV1([setup, setup], [])).toEqual(expected(true));
+    expect(selectMachineSetupRecipeItemsV1([setup, setup], [], [{}, setup])).toEqual(expected(false));
+  });
   it.each([
     { contentEncryptionMode: 'invalid' },
     { contentEncryptionMode: null },

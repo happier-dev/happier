@@ -217,6 +217,11 @@ describe('applyMachineSetup', () => {
     expect(await applyMachineSetup({ ...input, recipePlans: await preparePlans() })).toMatchObject({ ok: true });
     expect(installed).toEqual(new Set(['first', 'second']));
     expect(effects).toEqual(['first', 'second', 'second']);
+    installed.delete('first');
+    effects.length = 0;
+    expect(await applyMachineSetup({ ...input, setup: [{ items }, { items: [items[0]!] }],
+      recipePlans: await preparePlans() })).toMatchObject({ ok: true });
+    expect(effects).toEqual(['first']);
     expect(f.spawned).toHaveLength(0);
     expect(f.nativeRequests).toHaveLength(0);
   });

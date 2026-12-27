@@ -10,7 +10,8 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
   DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentRuntimeContentCasV1Schema } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { readMachineSetupAppIdentityV1, selectMachineSetupAgentItemsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { normalizeBundledAgentRoutingIdV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { machineSetupSourceOriginKeyV1, type MachineSetupAcceptedAppRunV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
@@ -142,12 +143,7 @@ export async function prepareMachineSetupApps(input: MachineSetupLocalPlanInputV
   context: ActionExecutorContext, host: MachineSetupAppPreparationHost): Promise<MachineSetupLocalPlanResultV1 | ActionExecuteFailure> {
   const apps = await observeApps(input, plan, context, host);
   if (context.signal?.aborted) return failure('cancelled');
-  const agentIds = new Set<string>();
-  const agents = plan.sources.flatMap((source, sourceIndex) => (source.setup.items ?? []).flatMap((item, itemIndex) => {
-    if (item.kind !== 'agent' || agentIds.has(item.agentId)) return [];
-    agentIds.add(item.agentId);
-    return [{ sourceIndex, itemIndex, agentId: item.agentId }];
-  }));
+  const agents = selectMachineSetupAgentItemsV1(plan.sources.map(source => source.setup));
   const candidates = [...apps, ...agents].sort((a, b) => a.sourceIndex - b.sourceIndex || a.itemIndex - b.itemIndex);
   const address = (value: { sourceIndex: number; itemIndex: number }) => `${value.sourceIndex}:${value.itemIndex}`;
   const positions = new Map(candidates.map((candidate, index) => [address(candidate), index]));
@@ -209,7 +205,7 @@ export async function prepareMachineSetupApps(input: MachineSetupLocalPlanInputV
   return { ...plan, ...(input.appChildren === undefined && !children.length ? {} : { appChildren: executable, appReviews: reviews }),
     support: plan.support.map(entry => {
       const item = plan.sources[entry.sourceIndex]?.setup.items?.[entry.itemIndex];
-      return preparedApps.has(address(entry)) || item?.kind === 'agent' && preparedAgents.has(item.agentId)
+      return preparedApps.has(address(entry)) || item?.kind === 'agent' && preparedAgents.has(normalizeBundledAgentRoutingIdV1(item.agentId))
         ? { sourceIndex: entry.sourceIndex, itemIndex: entry.itemIndex, status: 'drifted' as const } : entry;
     }),
     ...(plan.review ? { review: { ...plan.review, apps } } : {}) };

@@ -105,6 +105,19 @@ describe('plugin Settings administration action inputs', () => {
     }).success).toBe(false);
   });
 
+  it.each([
+    { kind: 'account' },
+    { kind: 'daemon', serverIdentityId: 'srv_settings_1', machineId: 'machine-1' },
+  ] as const)('returns all declared settings with defaults for the $kind scope', target => {
+    const fields = Array.from({ length: 257 }, (_, index) => ({
+      localId: `setting-${index}`, secret: false, value: true,
+    }));
+    expect(PluginSettingsAdministrationActionOutputV1Schema.safeParse({
+      ok: true, kind: 'plugins.settings.list',
+      data: { scope: { kind: target.kind }, target, revision: '1', fields },
+    })).toMatchObject({ success: true, data: { data: { fields } } });
+  });
+
   it('projects secret administration results through the safe status vocabulary only', () => {
     const safeStatus = {
       ok: true,

@@ -50,7 +50,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
         const digest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]);
         const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'panel', tier: 'hostedWeb', entry: relativePath,
             digest, files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.length }],
-            builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0' });
+            builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '1.0.0' });
         const author = definePlugin({ id: 'artifact.transfer', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
             ui: { renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' } }] } });
         const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,

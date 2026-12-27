@@ -606,6 +606,10 @@ export function replaceManagedMachinePresetAuthorContentV1(
 export function replaceManagedMachinePresetAuthorContentV1(
   params: ManagedMachinePresetAuthorContentReplacementParamsV1,
 ): ManagedMachinePresetContentSealV1 | null | Promise<ManagedMachinePresetContentSealV1 | null> {
+  const unavailable = (error: unknown): null => {
+    if (error instanceof AccountRecipientKeyUnavailableError) throw error;
+    return null;
+  };
   try {
     const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(params.projection);
     if (!projection.success || !hasStoredContentTagForMode(projection.data.content, params.mode)) return null;
@@ -642,12 +646,12 @@ export function replaceManagedMachinePresetAuthorContentV1(
       );
     };
     if (params.openDataKey) {
-      return params.openDataKey(recipientEnvelope.encryptedDataKey).then(dataKey => {
+      return params.openDataKey(recipientEnvelope.encryptedDataKey).catch(() => null).then(dataKey => {
         if (!dataKey) return null;
         try {
           return finish(openEncryptedPresetContentWithDataKey({ presetId: params.presetId, content: stored, dataKey }, false));
         } finally { dataKey.fill(0); }
-      }).catch(() => null);
+      }).catch(unavailable);
     }
     if (!params.accountKey) return null;
     const opened = openEncryptedPresetContentForRecipient({
@@ -656,10 +660,10 @@ export function replaceManagedMachinePresetAuthorContentV1(
     if (!opened) return null;
     try {
       const sealed = finish(opened.payload);
-      return sealed instanceof Promise ? sealed.catch(() => null) : sealed;
+      return sealed instanceof Promise ? sealed.catch(unavailable) : sealed;
     } finally { opened.dataKey.fill(0); }
-  } catch {
-    return null;
+  } catch (error) {
+    return unavailable(error);
   }
 }
 

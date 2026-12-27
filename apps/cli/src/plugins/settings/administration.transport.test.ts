@@ -510,6 +510,23 @@ describe('Plugin Settings administration declaration defaults', () => {
       ]);
   });
 
+  it('lists 257 daemon declarations from an empty Settings record', async () => {
+    const wrapped = projection.projection.settingsById['acme.settings/main'];
+    const fields = Array.from({ length: 257 }, (_, index) => projectedField({
+      id: `field-${index}`, valueSchema: { type: 'number' }, valueType: 'number',
+      control: 'number', displayKey: `Field ${index}`, defaultValue: index,
+    }));
+    daemonReply.mockImplementation(async ({ method }) =>
+      method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+        ? { ...projection, projection: { ...projection.projection,
+          settingsById: { 'acme.settings/main': { ...wrapped, fields } } } }
+        : { ...snapshot, values: {} });
+    const result = await executePluginSettingsAdministrationAction(listRequest);
+    if (!result.ok || result.kind !== 'plugins.settings.list') throw new Error(JSON.stringify(result));
+    expect(result.data.fields).toHaveLength(257);
+    expect(result.data.fields).toContainEqual({ localId: 'field-256', secret: false, value: 256 });
+  });
+
   it('accepts a late daemon Settings read under the caller lifetime', async () => {
     vi.useFakeTimers();
     daemonReply.mockImplementation((params: { method: string }) => new Promise((resolve) => {
@@ -662,8 +679,9 @@ it.each(['ordinary', 'channel'] as const)('lists, sets, and gets %s settings fro
   const fallback = 'https://declared.example/hook';
   const next = 'https://updated.example/hook';
   const endpoint = { id: 'endpoint', title: 'Endpoint', schema: { type: 'string' as const }, default: fallback };
+  const defaults = Array.from({ length: 256 }, (_, index) => ({ ...endpoint, id: `field-${index}` }));
   const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: {}, contributes: kind === 'ordinary'
-    ? { settings: [{ id: 'preferences', title: 'Preferences', scope: 'account', target: { kind: 'plugin' }, fields: [endpoint] }] }
+    ? { settings: [{ id: 'preferences', title: 'Preferences', scope: 'account', target: { kind: 'plugin' }, fields: [endpoint, ...defaults] }] }
     : { notificationChannels: [{ id: 'webhook', kind: 'webhook', title: 'Webhook', configurable: true, settings: [endpoint] }] } });
   const localId = kind === 'ordinary' ? 'endpoint' : 'webhook.endpoint';
   const availability = PluginAvailabilityActionHttpPathsV1;
@@ -701,9 +719,10 @@ it.each(['ordinary', 'channel'] as const)('lists, sets, and gets %s settings fro
   const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' } };
   const call = (actionId: 'plugins.settings.get' | 'plugins.settings.set' | 'plugins.settings.list', actionInput: unknown) =>
     executePluginSettingsAdministrationAction({ account: localAccount, happyHomeDir, actionId, input: actionInput });
-  await expect(call('plugins.settings.list', input)).resolves.toMatchObject({
-    ok: true, data: { revision: '7', fields: [{ localId, value: fallback }] },
-  });
+  const listed = await call('plugins.settings.list', input);
+  expect(listed).toMatchObject({ ok: true, data: { revision: '7', fields: expect.arrayContaining([expect.objectContaining({ localId, secret: false, value: fallback })]) } });
+  if (!listed.ok || listed.kind !== 'plugins.settings.list') throw new Error(JSON.stringify(listed));
+  expect(listed.data.fields).toHaveLength(kind === 'ordinary' ? 257 : 1);
   await expect(call('plugins.settings.set', { ...input, localId, value: next, expectedRevision: '7' }))
     .resolves.toMatchObject({ ok: true, data: { revision: '8' } });
   await expect(call('plugins.settings.get', { ...input, localId }))

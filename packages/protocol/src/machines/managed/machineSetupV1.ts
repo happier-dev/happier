@@ -8,6 +8,19 @@ import { MachineRecipeSelectionV1Schema, MachineRecipeImpactV1Schema, MachineSet
   type MachineRecipeReferenceV1, type MachineRecipeSelectionV1 } from '../setup/machineRecipeV1.js';
 import { StoredAppPresetInputV1Schema, type DeploymentTemplateRefV1, type StoredAppPresetInputV1 } from '../../deployments/storedAppInputV1.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
+import { normalizeBundledAgentRoutingIdV1 } from '../../plugins/contributionIdentity.js';
+
+/** Retain the first authored coordinate for each executable Agent identity. */
+export function selectMachineSetupAgentItemsV1(setups: readonly MachineSetupV1[]) {
+  const agents = new Set<string>();
+  return setups.flatMap((setup, sourceIndex) => (setup.items ?? []).flatMap((item, itemIndex) => {
+    if (item.kind !== 'agent') return [];
+    const agentId = normalizeBundledAgentRoutingIdV1(item.agentId);
+    if (agents.has(agentId)) return [];
+    agents.add(agentId);
+    return [{ sourceIndex, itemIndex, agentId }];
+  }));
+}
 
 export type MachinePresetItemV1 =
   | Readonly<{ kind: 'setupRecipe'; selection: MachineRecipeSelectionV1 }>
@@ -128,8 +141,9 @@ export function mergeMachineSetupsV1(setups: readonly MachineSetupV1[]):
         if (apps.has(key)) return conflict;
         apps.add(key);
       } else if (item.kind === 'agent') {
-        if (agents.has(item.agentId)) continue;
-        agents.add(item.agentId);
+        const agentId = normalizeBundledAgentRoutingIdV1(item.agentId);
+        if (agents.has(agentId)) continue;
+        agents.add(agentId);
       } else {
         const key = readMachineSetupRecipeIdentityV1(item.selection.ref);
         const previous = byRecipe.get(key);

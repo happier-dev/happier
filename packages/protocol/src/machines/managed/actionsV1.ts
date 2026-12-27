@@ -41,7 +41,7 @@ import { MachineSetupOpaquePresetSourceV1Schema, MachineSetupSourceApplyEntryV1S
   MachineSetupExclusionsV1Schema, MachineSetupSourceFactsMapV1Schema, MachineSetupAppOriginV1Schema,
   MachineSetupPresetCandidateV1Schema, MachineSetupRemovalKeysV1Schema, MachineSetupSourceProposalV1Schema,
   readMachineSetupAppOriginsV1, type MachineSetupAppOriginV1, type MachineSetupSourceV1 } from '../setup/machineSetupSourcesV1.js';
-import { readMachineSetupAppIdentityV1 } from './machineSetupV1.js';
+import { readMachineSetupAppIdentityV1, selectMachineSetupAgentItemsV1 } from './machineSetupV1.js';
 import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import type { DeploymentTemplateInstantiateInputV1 } from '../../deployments/deploymentTemplateInstantiationV1.js';
 import { MachineSetupObservationStatusV1Schema, MachineSetupObservationReasonV1Schema, MachineSetupUpdatesObservationV1Schema } from '../setup/machineSetupObservationV1.js';
@@ -453,19 +453,14 @@ export function deriveMachineSetupAppChildrenV1(params: Readonly<{
     });
   }
 
-  const agentIds = new Set<string>();
-  params.sources.forEach((source, sourceIndex) => {
-    (source.setup.items ?? []).forEach((item, itemIndex) => {
-      if (item.kind !== 'agent' || agentIds.has(item.agentId)) return;
-      agentIds.add(item.agentId);
-      children.push({
-        sourceIndex,
-        itemIndex,
-        actionId: 'machines.agents.install',
-        input: deriveMachineSetupAgentInstallInputV1(params.machineId, item.agentId),
-      });
+  for (const { sourceIndex, itemIndex, agentId } of selectMachineSetupAgentItemsV1(params.sources.map(source => source.setup))) {
+    children.push({
+      sourceIndex,
+      itemIndex,
+      actionId: 'machines.agents.install',
+      input: deriveMachineSetupAgentInstallInputV1(params.machineId, agentId),
     });
-  });
+  }
 
   children.sort((a, b) => a.sourceIndex - b.sourceIndex || a.itemIndex - b.itemIndex);
   return { complete, appChildren: children };

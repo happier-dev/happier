@@ -5,10 +5,10 @@ import { prepareMachineSetupApps } from './prepareMachineSetupApps';
 
 it('prepares each declared Agent once and refuses a changed reviewed install operand', async () => {
   const input = MachineSetupLocalPlanInputV1Schema.parse({ homeId: 'home', machineId: 'machine', mode: 'effects',
-    sources: [{ kind: 'direct', setup: { items: [{ kind: 'agent', agentId: 'catalog/agent' },
+    sources: [{ kind: 'direct', setup: { items: [{ kind: 'agent', agentId: 'happier.agent.claude/claude' },
       { kind: 'agent', agentId: 'catalog/other' }] } },
     { kind: 'bundledPreset', ref: { pluginId: 'com.example.catalog', localId: 'preset', revision: 'one' },
-      setup: { items: [{ kind: 'agent', agentId: 'catalog/agent' }] } }],
+      setup: { items: [{ kind: 'agent', agentId: 'claude' }] } }],
   });
   const current = await getMachineSetupDesiredV1({
     read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
@@ -19,7 +19,7 @@ it('prepares each declared Agent once and refuses a changed reviewed install ope
   const prepared = await prepareMachineSetupApps(input, plan, { surface: 'cli', authority: 'present_user' }, {});
   expect(prepared).toMatchObject({ appChildren: [
     { sourceIndex: 0, itemIndex: 0, actionId: 'machines.agents.install', input: {
-      machineId: 'machine', agentId: 'catalog/agent', intent: 'install', waitForTerminal: true, consent: { vendorRecipe: true },
+      machineId: 'machine', agentId: 'claude', intent: 'install', waitForTerminal: true, consent: { vendorRecipe: true },
     } },
     { sourceIndex: 0, itemIndex: 1, actionId: 'machines.agents.install', input: { agentId: 'catalog/other' } },
   ], support: [{ sourceIndex: 0, itemIndex: 0, status: 'drifted' },

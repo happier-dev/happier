@@ -11,7 +11,6 @@ import {
   PluginSettingsScopeRefV1Schema,
 } from './contributions/settings.js';
 import { PluginIdSchema } from './pluginId.js';
-import { PLUGIN_ACCOUNT_SETTINGS_MAXIMUM_FIELDS_V1 } from './settings/accountSettingsFieldCountV1.js';
 import { asProtocolZod } from "./actions/internalProtocolZodAdapter.js";
 
 export type PluginSettingsAdministrationActionIdV1 =
@@ -225,9 +224,6 @@ export function resolvePluginSettingsAdministrationTargetV1(
 }
 
 const PluginSettingsAdministrationResultTextV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096)));
-// A list result carries at most one entry per field the record itself admits,
-// so this cardinality is read from the canonical Settings bounds owner rather
-// than transcribed here.
 const PluginSettingsAdministrationResultFieldsV1Schema = lazyZodSchema(() => z.array(z.union([
   z.strictObject({
     localId: PluginSettingFieldIdV2Schema,
@@ -242,7 +238,7 @@ const PluginSettingsAdministrationResultFieldsV1Schema = lazyZodSchema(() => z.a
     secret: z.literal(false),
     value: StrictJsonValueSchema,
   }),
-])).check(z.maxLength(PLUGIN_ACCOUNT_SETTINGS_MAXIMUM_FIELDS_V1)));
+])));
 const PluginSettingsAdministrationLiveApplicationV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('live'),
 }));

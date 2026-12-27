@@ -1399,7 +1399,7 @@ describe('plugin UI projection family', () => {
             ],
             digest: `sha256:${'4'.repeat(64)}`,
             builtWith: { staging: 'staticDirectory' as const },
-            hostUiApiRange: '^1.0.0',
+            hostUiApiRange: '1.0.0',
         };
         const stableDeclarativeModel = {
             identity: {
