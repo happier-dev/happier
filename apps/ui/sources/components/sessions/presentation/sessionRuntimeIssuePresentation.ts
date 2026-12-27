@@ -704,6 +704,9 @@ export function isSessionProviderCapacityFailure(issue: SessionRuntimeIssueV1): 
 
 /** What the provider refused, from the same facts as the CLI's closed line (`presentSessionRuntimeIssueSourcePreview`). */
 function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
+    if (issue?.source === 'usage_limit' && issue.failureCause?.providerErrorCode === 'billing_error') {
+        return t('session.runtimeFailure.providerCreditRequired');
+    }
     if (issue?.source !== 'agent_session_error' && issue?.source !== 'agent_status_error') return null;
     const cause = issue.failureCause;
     if (isSessionProviderCapacityFailure(issue)) return t('session.usageLimitRecovery.overloadTitle');

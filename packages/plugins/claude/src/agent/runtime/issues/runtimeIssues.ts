@@ -158,7 +158,9 @@ export function mapClaudeProviderFailureToUsageDetails(
   evidence: unknown,
 ): ClaudeSessionRuntimeUsageLimitDetails | null {
   const usage = mapProviderFailure(evidence);
-  return usage;
+  if (!usage?.providerErrorCode) return usage;
+  const { providerErrorCode: _providerErrorCode, ...usageLimit } = usage;
+  return usageLimit;
 }
 
 /** Projects the same request windows as the account snapshot without inventing unknown percentages. */
@@ -195,8 +197,17 @@ export function buildClaudeRuntimeIssue(params: Readonly<{
   fallbackMessage?: string | null;
   usesConfiguredProvider?: boolean;
 }>): ClaudeSessionRuntimeIssue {
-  const usageLimit = mapClaudeProviderFailureToUsageDetails(params.evidence);
-  if (usageLimit?.limitCategory === 'capacity') {
+  const normalizedUsage = mapProviderFailure(params.evidence);
+  if (!normalizedUsage) {
+    const failure = readClaudeSignInFailure(params.evidence, params.usesConfiguredProvider);
+    return buildClaudeIssue({
+      ...(failure ?? { code: 'claude.provider.failure', source: 'agent_session_error' }),
+      occurredAt: params.occurredAt,
+      agentId: 'claude',
+    }, params.evidence, params.fallbackMessage);
+  }
+  const { providerErrorCode, ...usageLimit } = normalizedUsage;
+  if (usageLimit.limitCategory === 'capacity') {
     return buildClaudeIssue({
       code: 'claude.provider.capacity',
       source: 'agent_status_error',
@@ -205,21 +216,14 @@ export function buildClaudeRuntimeIssue(params: Readonly<{
       usageLimit,
     }, params.evidence, params.fallbackMessage);
   }
-  if (usageLimit) {
-    return projectClaudeRuntimeIssueQuotaWindows(buildClaudeIssue({
-      code: 'claude.usage_limit',
-      source: 'usage_limit',
-      occurredAt: params.occurredAt,
-      agentId: 'claude',
-      usageLimit,
-    }, params.evidence, params.fallbackMessage), []);
-  }
-  const failure = readClaudeSignInFailure(params.evidence, params.usesConfiguredProvider);
-  return buildClaudeIssue({
-    ...(failure ?? { code: 'claude.provider.failure', source: 'agent_session_error' }),
+  return projectClaudeRuntimeIssueQuotaWindows(buildClaudeIssue({
+    code: 'claude.usage_limit',
+    source: 'usage_limit',
     occurredAt: params.occurredAt,
     agentId: 'claude',
-  }, params.evidence, params.fallbackMessage);
+    usageLimit,
+    ...(providerErrorCode ? { failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode } } : {}),
+  }, params.evidence, params.fallbackMessage), []);
 }
 
 export function buildClaudeProcessExitRuntimeIssue(params: Readonly<{

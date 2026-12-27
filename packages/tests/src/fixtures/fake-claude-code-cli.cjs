@@ -1917,15 +1917,29 @@ if (isSdkStreamJson) {
           });
         };
         await forward('UserPromptSubmit', { prompt });
-        const append = (type, message) => {
+        const append = (type, message, evidence = {}) => {
           const uuid = randomUUID();
           safeAppendTranscriptJsonl({
-            type, message, uuid, parentUuid, sessionId, cwd: process.cwd(), isSidechain: false,
+            ...evidence, type, message, uuid, parentUuid, sessionId, cwd: process.cwd(), isSidechain: false,
             timestamp: new Date().toISOString(),
           });
           parentUuid = uuid;
         };
         append('user', { role: 'user', content: prompt });
+        const refusal = prompt === 'test exhausted credits'
+          ? { error: 'billing_error', text: 'Credit balance is too low', status: 400 }
+          : prompt === 'test dated usage limit'
+            ? { error: 'rate_limit', text: "You've hit your limit \u00b7 resets 3pm (UTC)", status: 429 }
+            : null;
+        if (refusal) {
+          await forward('StopFailure', { error: refusal.error, last_assistant_message: refusal.text });
+          append('assistant', {
+            id: 'msg_' + randomUUID(), role: 'assistant', type: 'message', model: answeringModel,
+            content: [{ type: 'text', text: refusal.text }], stop_reason: 'end_turn', stop_sequence: null,
+          }, { error: refusal.error, isApiErrorMessage: true, apiErrorStatus: refusal.status });
+          process.stdout.write(refusal.text + '\n');
+          continue;
+        }
         const reply = fakeClaudeEchoResponseText(prompt);
         append('assistant', {
           id: 'msg_' + randomUUID(), role: 'assistant', type: 'message', model: answeringModel,

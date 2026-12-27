@@ -14,6 +14,7 @@ export type NormalizedClaudeUsageLimitDetails = Readonly<{
   quotaScope: 'account' | 'organization' | 'provider' | 'unknown';
   recoverability: 'wait' | 'switch_account';
   providerLimitId?: string;
+  providerErrorCode?: 'billing_error';
   planType: string | null;
   utilization: number | null;
   overage: Readonly<{
@@ -255,7 +256,7 @@ function containsClaudeFailureText(value: unknown, pattern: RegExp): boolean {
   return [
     value.error, value.errors, value.result, value.code, value.type, value.error_type, value.errorType,
     value.kind, value.message, value.detail, value.details, value.description,
-    value.text, value.content, value.last_assistant_message, value.lastAssistantMessage,
+    value.text, value.content, value.last_assistant_message, value.lastAssistantMessage, value.error_details,
   ].some((item) => containsClaudeFailureText(item, pattern));
 }
 
@@ -334,13 +335,19 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   const canBeAssistantApiError =
     (record.type === 'assistant' || record.type === 'assistant_response')
     && (record.isApiErrorMessage === true || record.is_api_error_message === true || readString(record.error) !== null);
-  // Claude Code reports an exhausted API balance as a billing error, including on HTTP 400.
-  if (canBeAssistantApiError && record.error === 'billing_error' && isRecord(record.message)
-    && Array.isArray(record.message.content) && record.message.content.some((block: unknown) =>
-      isRecord(block) && block.type === 'text' && typeof block.text === 'string'
-      && /^Credit balance is too low(?: \u00b7 |$)/u.test(block.text))) {
+  const stopFailureText = (record.hook_event_name ?? record.hookEventName) === 'StopFailure'
+    ? [record.last_assistant_message, record.error_details]
+    : null;
+  // Claude Code reports exhausted API credit in both StopFailure hooks and SDK assistant errors, including on HTTP 400.
+  const creditErrorText = record.error !== 'billing_error' ? [] : stopFailureText ?? (canBeAssistantApiError && isRecord(record.message)
+    && Array.isArray(record.message.content)
+    ? record.message.content.flatMap((block: unknown) => isRecord(block) && block.type === 'text' ? [block.text] : [])
+    : []);
+  if (creditErrorText.some((text) =>
+    typeof text === 'string' && /^Credit balance is too low(?: \u00b7 |$)/u.test(text))) {
     return {
       v: 1, limitCategory: 'usage_limit', quotaScope: 'account', recoverability: 'switch_account',
+      providerErrorCode: 'billing_error',
       resetAtMs: null, retryAfterMs: null, planType: null, utilization: null, overage: null, action: null, connectedService: null,
     };
   }
@@ -398,6 +405,7 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
     headers: readHeaders(record),
     body: {
       ...record,
+      ...(stopFailureText ? { message: [record.message, ...stopFailureText] } : {}),
       'retry-after': readFirstField(records, ['retry-after', 'retryAfter', 'retry_after']),
     },
     nowMs: Date.now(),

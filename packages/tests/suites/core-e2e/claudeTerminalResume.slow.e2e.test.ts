@@ -11,13 +11,15 @@ import { expect, it, onTestFinished } from 'vitest';
 
 import {
   createConnectedServiceProfile,
+  createQualifiedConnectedAccountGroup,
+  fetchQualifiedConnectedAccountGroup,
   startConnectedServicesClaudeDaemon,
 } from '../../src/testkit/connectedServicesRecovery';
 import {
   openSessionForRead,
   openSessionMessageContent,
 } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
-import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
@@ -27,8 +29,8 @@ import { fetchMessagesSince, fetchSessionV2, fetchSessionsV2 } from '../../src/t
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { waitFor } from '../../src/testkit/timing';
 
-const serviceId = 'anthropic';
-async function startClaudeTerminal(testName: string) {
+const serviceId = 'anthropic' as const;
+async function startClaudeTerminal(testName: string, groupId?: string) {
   const testDir = createRunDirs({ runLabel: 'claude-terminal-resume' }).testDir(testName);
   const agent = await createIsolatedFakeClaudeControlShim({
     testDir: join(testDir, 'agent'),
@@ -49,13 +51,25 @@ async function startClaudeTerminal(testName: string) {
   onTestFinished(() => fixture.daemon.stop());
 
   const profileId = 'terminal-test';
+  const pool = {
+    serverBaseUrl: fixture.serverBaseUrl, authToken: fixture.auth.token, legacyServiceId: serviceId,
+    groupId: groupId ?? 'native-terminal-pool',
+  };
   await createConnectedServiceProfile({
     fixture, serviceId, profileId, apiKey: 'test-claude-credential', providerEmail: 'claude@example.test',
   });
+  if (groupId) {
+    await createConnectedServiceProfile({
+      fixture, serviceId, profileId: 'backup', apiKey: 'test-backup-credential', providerEmail: 'backup@example.test',
+    });
+    await createQualifiedConnectedAccountGroup({
+      ...pool, activeConnectedAccountId: profileId, memberConnectedAccountIds: [profileId, 'backup'], preTurnProbeMode: 'never',
+    });
+  }
   const bindings = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
-    [ConnectedAccountServiceKeyIngressSchema.parse(serviceId)]: {
-      source: 'connected', selection: 'profile', profileId,
-    },
+    [ConnectedAccountServiceKeyIngressSchema.parse(serviceId)]: groupId
+      ? { source: 'connected', selection: 'group', groupId, profileId }
+      : { source: 'connected', selection: 'profile', profileId },
   } });
   const env = {
     ...applyNoInstalledAgentsEnv({ home: join(testDir, 'agent-home'), env: sanitizeDaemonSpawnEnv(process.env) }),
@@ -95,7 +109,7 @@ async function startClaudeTerminal(testName: string) {
       await waitFor(() => exitCode !== undefined, { timeoutMs: 30_000, context: label + ' terminal exits after /exit' });
       expect(exitCode).toBe(0);
     };
-    return { terminal, leave, hasOutput: (text: string) => screen.includes(text) };
+    return { terminal, leave, isRunning: () => exitCode === undefined, hasOutput: (text: string) => screen.includes(text) };
   };
 
   const initial = await startTerminal('initial', [
@@ -116,8 +130,9 @@ async function startClaudeTerminal(testName: string) {
     return result.data.pending;
   };
 
+  const readSession = () => fetchSessionV2(home.baseUrl, home.token, sessionId);
   const openSession = async () => openSessionForRead({
-    rawSession: await fetchSessionV2(home.baseUrl, home.token, sessionId),
+    rawSession: await readSession(),
     accountEncryptionMode: 'e2ee',
     credentials: { token: home.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
   });
@@ -132,7 +147,11 @@ async function startClaudeTerminal(testName: string) {
       .map(row => JSON.stringify(openSessionMessageContent({ ...crypto, content: row.content })) ?? '');
   };
 
-  return { initial, sessionId, enqueue, readPending, readTranscript, waitForResumeIdentity, startTerminal };
+  return {
+    initial, sessionId, enqueue, readPending, readSession, readTranscript, waitForResumeIdentity, startTerminal,
+    readPool: () => fetchQualifiedConnectedAccountGroup(pool),
+    fakeClaudeLogPath: agent.logPath,
+  };
 }
 
 it('answers Home input after leaving and resuming a native Claude terminal', async () => {
@@ -150,4 +169,44 @@ it('answers Home input after leaving and resuming a native Claude terminal', asy
     timeoutMs: 20_000, context: 'Claude answers the queued Home prompt after native resume',
   });
   expect(await readPending()).toEqual([]);
+}, 240_000);
+
+it.each([
+  { name: 'exhausted credits', prompt: 'test exhausted credits', dated: false },
+  { name: 'dated usage limit', prompt: 'test dated usage limit', dated: true },
+])('moves the pool after a native Claude turn is refused for $name', async ({ name, prompt, dated }) => {
+  const { initial, readPending, readPool, readSession, readTranscript, waitForResumeIdentity, fakeClaudeLogPath } =
+    await startClaudeTerminal(name, 'native-terminal-pool');
+  expect((await readPool()).activeConnectedAccountId).toBe('terminal-test');
+
+  const warmup = 'a completed native terminal prompt';
+  initial.terminal.write(warmup + '\r');
+  await waitFor(() => initial.hasOutput(fakeClaudeEchoResponseText(warmup)), { timeoutMs: 20_000, context: 'native terminal answers the first prompt' });
+  await waitForResumeIdentity();
+
+  initial.terminal.write(prompt + '\r');
+  await waitFor(async () => !!(await readSession()).lastRuntimeIssue, { timeoutMs: 30_000, context: 'the native failure reaches Home' });
+  expect((await readSession()).lastRuntimeIssue).toMatchObject({
+    source: 'usage_limit',
+    ...(!dated ? { failureCause: { providerErrorCode: 'billing_error' } } : {}),
+    usageLimit: {
+      limitCategory: 'usage_limit', quotaScope: 'account',
+      resetAtMs: dated ? expect.any(Number) : null,
+    },
+  });
+  await waitFor(async () => (await readPool()).activeConnectedAccountId === 'backup', {
+    timeoutMs: 30_000, context: 'the daemon moves the pool to the backup account',
+  });
+  const readResumeNotices = async () => (await readTranscript()).filter(row =>
+    row.includes('"type":"connected-service-account-switch-attempt"')
+    && row.includes('"errorCode":"restart_disallowed_by_execution_policy"'));
+  await waitFor(async () => (await readResumeNotices()).length > 0, {
+    timeoutMs: 30_000, context: 'Home receives the manual resume notice',
+  });
+  expect(await readResumeNotices()).toHaveLength(1);
+  expect(await readPending()).toEqual([]);
+  expect(initial.isRunning()).toBe(true);
+  await initial.leave();
+  expect((await readFakeClaudeLogEvents(fakeClaudeLogPath)).filter(event => event.type === 'sdk_stdin' && event.hasUserText === true))
+    .toEqual([]);
 }, 240_000);

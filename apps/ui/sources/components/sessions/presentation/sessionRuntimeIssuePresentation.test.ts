@@ -55,6 +55,15 @@ it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the pr
     expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditRequired'));
 });
 
+it('names exhausted Claude credit on a Session usage limit', async () => {
+    await useLanguage('en');
+    const presented = presentSessionRuntimeIssue(issue({
+        code: 'usage_limit', source: 'usage_limit',
+        failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error' },
+    }));
+    expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditRequired'));
+});
+
 it.each([
     ['too many requests', { failureReason: 'rate_limit', httpStatus: 429 }, 'session.providerEndpointFailure.rateLimited'],
     ['a flagged message', { failureReason: 'unclassified_provider_error', providerErrorCode: 'CyberPolicy' }, 'session.runtimeFailure.contentFlagged'],
