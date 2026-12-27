@@ -22,29 +22,9 @@ import type { CapabilityId } from '@happier-dev/protocol';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { AgentCliInstallOutcome } from '@/cli/actions/adapters/agentsArgv';
 import { runCompiledActionCliCommand, type ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
+import { readActionCliServerId } from '@/cli/actions/actionServerTarget';
+import { argvBeforeOptionTerminator, hasFlagValue, readFlagValue, readRepeatedFlagValues } from './shared/argvFlags';
 
-
-function readRepeatedFlagValues(argv: readonly string[], flag: string): string[] {
-    const values: string[] = [];
-    for (let index = 0; index < argv.length; index += 1) {
-        if (argv[index] !== flag) continue;
-        const value = argv[index + 1];
-        if (typeof value === 'string' && value.trim()) {
-            values.push(value.trim());
-            index += 1;
-        }
-    }
-    return values;
-}
-
-function readSingleFlagValue(argv: readonly string[], flag: string): string | null {
-    const index = argv.indexOf(flag);
-    if (index < 0) return null;
-    const value = argv[index + 1];
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim();
-    return trimmed ? trimmed : null;
-}
 
 function parseInstallFlags(args: readonly string[]): Readonly<{ dryRun: boolean; skipIfInstalled: boolean; vendorConsent: boolean }> {
     return {
@@ -82,7 +62,7 @@ function parseAgentProbeMethods(args: readonly string[]): AgentProbeMethod[] {
 }
 
 function parsePositiveIntFlag(args: readonly string[], flag: string): number | null {
-    const raw = readSingleFlagValue(args, flag);
+    const raw = readFlagValue(args, flag);
     if (!raw) return null;
     const parsed = Number.parseInt(raw, 10);
     return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null;
@@ -200,14 +180,8 @@ async function resolveAgentsSetupSelection(args: readonly string[], rows: readon
     const supportedRows = rows.filter(isSetupSupportedAgentRow);
     const supportedById = new Map(supportedRows.map((row) => [row.id, row] as const));
     const explicit = readRepeatedFlagValues(args, '--provider');
-    const csv = (() => {
-        const raw = readSingleFlagValue(args, '--providers');
-        if (!raw) return [];
-        return raw
-            .split(',')
-            .map((value) => value.trim())
-            .filter(Boolean);
-    })();
+    const csv = readRepeatedFlagValues(args, '--providers')
+        .flatMap(value => value.split(',').map(id => id.trim()));
     const rawRequested = [...explicit, ...csv];
     const unresolved = rawRequested.filter((value) => !supportedById.has(value));
     const resolveFlavor = unresolved.length > 0
@@ -331,10 +305,10 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
         }
         const agentId = agentRow.id;
 
-        const probeArgs = args.slice(2);
+        const probeArgs = argvBeforeOptionTerminator(args.slice(2));
         const methods = parseAgentProbeMethods(probeArgs);
         const timeoutMs = parsePositiveIntFlag(probeArgs, '--timeout-ms') ?? parsePositiveIntFlag(probeArgs, '--timeout');
-        const cwd = readSingleFlagValue(probeArgs, '--cwd') ?? readSingleFlagValue(probeArgs, '--path') ?? process.cwd();
+        const cwd = readFlagValue(probeArgs, '--cwd') ?? readFlagValue(probeArgs, '--path') ?? process.cwd();
         const { createCliCapabilitiesService } = await import('@/rpc/handlers/capabilities');
         const service = await createCliCapabilitiesService();
         const capabilityId = `cli.${agentId}` as CapabilityId;
@@ -514,10 +488,11 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
     }
 
     if (subcommand === 'setup') {
-        const flags = parseInstallFlags(args.slice(1));
+        const setupArgs = argvBeforeOptionTerminator(args.slice(1));
+        const flags = parseInstallFlags(setupArgs);
         let agentIds: string[];
         try {
-            agentIds = await resolveAgentsSetupSelection(args.slice(1), agentRows);
+            agentIds = await resolveAgentsSetupSelection(setupArgs, agentRows);
         } catch (error) {
             if (json && error instanceof UnsupportedAgentsSetupSelectionError) {
                 await printJsonEnvelope({
@@ -561,12 +536,13 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
             const receipts: AgentCliInstallOutcome[] = [];
             const { tryHandleAgentCliCommand } = await import('@/cli/actions/adapters/agentsArgv');
             // Picking Agents from the list, or --yes, is the confirmation. Agents only named by flag keep the Ask.
-            const confirmedByPerson = args.includes('--yes') || !args.some(arg => /^--providers?(=|$)/.test(arg));
+            const confirmedByPerson = setupArgs.includes('--yes') || (!hasFlagValue(setupArgs, '--provider') && !hasFlagValue(setupArgs, '--providers'));
+            const serverId = readActionCliServerId(setupArgs, true);
             for (const agentId of agentIds) {
                 await tryHandleAgentCliCommand({ argv: ['agents', 'install', agentId,
                     ...(flags.vendorConsent ? ['--allow-vendor-recipe'] : []),
                     ...(!flags.skipIfInstalled ? ['--force'] : []),
-                    ...(readSingleFlagValue(args, '--server-id') ? ['--server-id', readSingleFlagValue(args, '--server-id')!] : []),
+                    ...(serverId ? ['--server-id', serverId] : []),
                     ...(json ? ['--json'] : [])], ...options, confirmedByPerson,
                     ...(json ? { consumeInstallOutcome: (receipt: AgentCliInstallOutcome) => { receipts.push(receipt); return true; } } : {}) });
                 // A failed admission has already been presented by the compiler.

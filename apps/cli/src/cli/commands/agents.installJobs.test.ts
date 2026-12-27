@@ -243,6 +243,46 @@ describe('Agent CLI compiled install jobs', () => {
     } finally { output.restore(); }
   });
 
+  it.each([
+    [['--provider', 'codex', '--provider', 'claude']],
+    [['--provider=codex', '--provider=claude']],
+    [['--providers', 'codex,claude']],
+    [['--providers=codex,claude']],
+  ])('setup queues exactly the Agents named by %j', async (selection) => {
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['setup', ...selection, '--yes', '--json']);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, data: { agents: [
+        { agentId: 'codex' }, { agentId: 'claude' },
+      ] } });
+      expect(owner.requests.filter(request => request && typeof request === 'object' && 'agentId' in request))
+        .toEqual([expect.objectContaining({ agentId: 'codex' }), expect.objectContaining({ agentId: 'claude' })]);
+    } finally { output.restore(); }
+  });
+
+  it.each([
+    [['--provider=']],
+    [['--provider']],
+  ])('setup refuses malformed selection %j before queuing jobs', async (selection) => {
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await expect(owner.run(['setup', '--yes', '--json', ...selection])).rejects.toThrow('--provider requires a value');
+      expect(owner.requests).toEqual([]);
+    } finally { output.restore(); }
+  });
+
+  it.each(['--provider=not-an-agent', '--providers=,'])('setup refuses selection %s before queuing jobs', async (selection) => {
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['setup', selection, '--yes', '--json']);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: false, error: { code: 'unsupported_agent' } });
+      expect(owner.requests).toEqual([]);
+    } finally { output.restore(); }
+  });
+
   it('setup selects only missing recommended Agents and submits the same compiled jobs', async () => {
     const existing = getAgentCliSetupRecommendedIds()[0];
     if (!existing) throw new Error('Expected recommended Agent');
