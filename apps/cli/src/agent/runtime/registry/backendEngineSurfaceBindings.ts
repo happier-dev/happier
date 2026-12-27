@@ -28,6 +28,7 @@ import {
 
 import { configuration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { logger } from '@/ui/logger';
 import type { ResolvedAgentRuntimeContribution } from '../../../plugins/projection/registry/types';
 
 import type {
@@ -833,6 +834,8 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
                 }
                 const executionStarted = processHandle.pid !== null;
                 if (executionStarted) await request.observeTerminalExecution?.({ kind: 'started', plan });
+                // The process observer owns the outcome once the launch is accepted.
+                preparedPlan = undefined;
                 let requestedControlReason: HostTerminalControlReturnReason | null = null;
                 let confirmedControlReason: HostTerminalControlReturnReason | null = null;
                 let stopForControlPromise: Promise<void> | null = null;
@@ -875,15 +878,19 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
                         }
                         throw error;
                     }
-                    if (!executionStarted) {
-                        await request.observeTerminalExecution?.({ kind: 'launch_failed', plan });
-                    } else if (executable.providerExitOwnership === 'direct'
-                        && (termination.type === 'exited' || termination.type === 'signaled')) {
-                        await request.observeTerminalExecution?.({ kind: 'provider_stopped', plan,
-                            exitCode: termination.type === 'exited' ? termination.code : null,
-                            signal: termination.type === 'signaled' ? termination.signal : null });
-                    } else {
-                        await request.observeTerminalExecution?.({ kind: 'observation_lost', plan });
+                    try {
+                        if (!executionStarted) {
+                            await request.observeTerminalExecution?.({ kind: 'launch_failed', plan });
+                        } else if (executable.providerExitOwnership === 'direct'
+                            && (termination.type === 'exited' || termination.type === 'signaled')) {
+                            await request.observeTerminalExecution?.({ kind: 'provider_stopped', plan,
+                                exitCode: termination.type === 'exited' ? termination.code : null,
+                                signal: termination.type === 'signaled' ? termination.signal : null });
+                        } else {
+                            await request.observeTerminalExecution?.({ kind: 'observation_lost', plan });
+                        }
+                    } catch (error) {
+                        logger.warnLocalFile('[TerminalRuntime] Terminal execution observer cleanup failed', { error });
                     }
 
                     const pendingControlStop = stopForControlPromise;

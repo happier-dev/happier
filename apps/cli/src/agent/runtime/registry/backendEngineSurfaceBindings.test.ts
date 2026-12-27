@@ -747,7 +747,11 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     expect(attach).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('keeps process, projection, cancellation, and terminal-result ownership in the existing host orchestration (qualified=%s)', async (qualified) => {
+  it.each([
+    { qualified: true, failCleanup: false },
+    { qualified: false, failCleanup: false },
+    { qualified: true, failCleanup: true },
+  ])('keeps the terminal result in host orchestration (qualified=$qualified, cleanup fails=$failCleanup)', async ({ qualified, failCleanup }) => {
     const resolveLaunch = vi.fn(async () => ({
       argv: ['terminal', '--model', 'fast'],
       requiredFiles: ['/fixture/private-mcp.json'],
@@ -781,7 +785,8 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
       ...(qualified ? { providerExitOwnership: 'direct' as const } : {}),
     }));
     const executionObservations: unknown[] = [];
-    const waitForTermination = vi.fn(async () => ({ type: 'exited' as const, code: 7 }));
+    const exitCode = failCleanup ? 0 : 7;
+    const waitForTermination = vi.fn(async () => ({ type: 'exited' as const, code: exitCode }));
     const stop = vi.fn(async () => undefined);
     const launch = vi.fn(async () => ({ pid: 123, waitForTermination, stop }));
     const publishControlState = vi.fn<(
@@ -874,10 +879,13 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
       isolation: { env: { ISOLATED_ENV: 'two' }, unsetEnvKeys: ['HOST_REMOVE'] },
       signal,
       host,
-      ...{ observeTerminalExecution: (observation: unknown) => { executionObservations.push(observation); } },
+      async observeTerminalExecution(observation: Parameters<NonNullable<AgentSessionRuntime['observeTerminalExecution']>>[0]) {
+        executionObservations.push(observation);
+        if (failCleanup && observation.kind === 'provider_stopped') throw new Error('Hook directory removal failed');
+      },
     })).resolves.toEqual({
       type: 'process_exited',
-      exitCode: 7,
+      exitCode,
       sessionStateUpdates: [{
         fieldId: 'identity.providerSessionId',
         value: 'provider-session-1',
@@ -887,7 +895,7 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     expect(executionObservations).toEqual([
       { kind: 'started', plan: preparedPlan },
       qualified
-        ? { kind: 'provider_stopped', plan: preparedPlan, exitCode: 7, signal: null }
+        ? { kind: 'provider_stopped', plan: preparedPlan, exitCode, signal: null }
         : { kind: 'observation_lost', plan: preparedPlan },
     ]);
     expect(Reflect.get(Object(executionObservations[0]), 'plan')).toBe(preparedPlan);
