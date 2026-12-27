@@ -1,6 +1,6 @@
 import type { Tool, Transport } from "@/mcp/sdk/server";
 import type { Readable, Stream } from 'node:stream';
-import type { McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpServerToolsSnapshotV1, McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 
@@ -23,7 +23,7 @@ export type McpServerProbeTool = Readonly<{
 export type McpServerProbeResult = Readonly<{
   tools: readonly McpServerProbeTool[]; protocolVersion?: string;
   serverInfo?: Readonly<{ name: string; version?: string }>; instructions?: string; stderrTail?: string;
-}>;
+}> & Pick<McpServerToolsSnapshotV1, 'events'>;
 
 export class McpServerProbeError extends Error {
   readonly code: 'mcp_tool_catalog_unavailable' | 'mcp_sign_in_required';
@@ -48,6 +48,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
   baseEnv?: ProcessEnvInput;
   connectTimeoutMs?: number;
   listToolsTimeoutMs?: number;
+  discoverBridgedEvents?: boolean;
   signal?: AbortSignal;
   assertCurrent?: () => Promise<void>;
   sanitizeDiagnosticText?: (value: string) => string;
@@ -132,12 +133,22 @@ export async function probeMcpStdioServerTools(params: Readonly<{
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
     const protocolVersion = transport.protocolVersion;
+    const events = params.discoverBridgedEvents ? await (async () => {
+      const [{ discoverMcpEventDefinitions }, { createMcpClientSep3415Transport }] = await Promise.all([
+        import('@/mcp/events/projectMcpEventsToAutomationCatalog'),
+        import('@/mcp/events/sep3415EventObserver'),
+      ]);
+      return await discoverMcpEventDefinitions({
+        transport: createMcpClientSep3415Transport(client), signal: params.signal,
+      });
+    })().catch(() => undefined) : undefined;
     await close();
     finishStderr();
     params.signal?.throwIfAborted();
     await params.assertCurrent?.();
     const diagnostic = stderrTail();
-    return { tools, ...(protocolVersion === undefined ? {} : { protocolVersion }),
+    return { tools, ...(events ? { events: { v: 1, configUpdatedAt: 0, descriptors: events } } : {}),
+      ...(protocolVersion === undefined ? {} : { protocolVersion }),
       ...(server === undefined ? {} : { serverInfo: { name: server.name, version: server.version } }),
       ...(instructions === undefined ? {} : { instructions }), ...(diagnostic ? { stderrTail: diagnostic } : {}) };
   } catch (error) {

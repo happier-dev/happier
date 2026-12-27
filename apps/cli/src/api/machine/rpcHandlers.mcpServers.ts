@@ -479,7 +479,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
               resource: canonicalMcpOAuthResourceUrlV1(remote.url), materializationId: randomUUID() }, operationContext, context, admittedPluginRemote);
           }
           await assertCurrent();
-          const useInProcessRemoteProbe = !requesterOperation?.nativeProbe
+          const probeHostRemote = !requesterOperation?.nativeProbe
             && Boolean(selected && selected.transport !== 'stdio')
             && !params.deps?.probeMcpStdioServerTools;
           const materialized = await materializeMcpServerConfigRecord({
@@ -493,11 +493,13 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             assertCurrent,
             ...(requesterOperation?.nativeProbe ? { agentLaunchTarget: requesterOperation.nativeProbe.target } : {}),
             ...(requestAuth && selected ? { requestAuthByServerId: { [selected.id]: requestAuth } } : {}),
-            ...(useInProcessRemoteProbe ? { sessionConnections: { hostOnlyNames: new Set([resolution.serverName]) } } : {}),
+            ...(probeHostRemote ? { sessionConnections: {
+              hostOnlyNames: new Set([resolution.serverName]), bridgeRemoteLaunchEnvironment: true,
+            } } : {}),
           });
-          const remoteConnection = useInProcessRemoteProbe ? materialized.sessionConnections?.[resolution.serverName] : undefined;
-          const config = useInProcessRemoteProbe ? undefined : materialized.mcpServers[resolution.serverName];
-          if (useInProcessRemoteProbe ? remoteConnection?.kind !== 'remote' : !config) {
+          const remoteConnection = materialized.sessionConnections?.[resolution.serverName];
+          const config = materialized.mcpServers[resolution.serverName];
+          if (remoteConnection?.kind !== 'remote' && !config) {
             await finishCleanup(() => materialized.cleanup());
             throw new Error('materialize_missing_config');
           }
@@ -555,6 +557,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
               : await probeMcpStdioServerToolsImpl({ config: mcpConfig.config!, baseEnv: requesterEnvironment.env,
                 signal: context?.signal,
                 assertCurrent,
+                discoverBridgedEvents: discoverEvents,
                 sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,
                 createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer });
           probeCompleted = true;

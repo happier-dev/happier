@@ -27,6 +27,7 @@ import axios from '@/api/client/credentialAxios';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createMcpOwnerRpcContext, MCP_TEST_HOME_ID } from './mcpServers.testkit';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 // Only the Home HTTP/cache I/O boundaries are simulated. Reach, materialization,
 // the SDK probe and catalog CAS run their production implementations.
@@ -194,9 +195,18 @@ describe('Machine MCP Test pipeline', () => {
     } finally { await new Promise<void>((resolve, reject) => remote.close(error => error ? reject(error) : resolve())); }
   }, 60_000);
 
-  it('finds the events of a server its owner typed in, and withdraws them once the server stops offering events', async () => {
+  it.each([false, true])('discovers and withdraws saved server events with a private CA: %s', async privateCa => {
     let offersEvents = true;
-    const remote = createServer((request, response) => {
+    const tls = privateCa ? await createEphemeralTlsServerFixture() : undefined;
+    const remote = tls
+      ? createTlsServer({ key: await readFile(tls.privateKeyPath), cert: await readFile(tls.leafCertificatePath) })
+      : createServer();
+    const resolveNodeCommand = executableBoundary.resolveNodeBackedMcpServerCommand;
+    const resolveExecutable = vi.spyOn(executableBoundary, 'resolveNodeBackedMcpServerCommand').mockImplementation(async options => {
+      const command = await resolveNodeCommand({ ...options, preferSourceEntrypoint: true });
+      return { ...command, args: ['--conditions=happier-source', ...command.args] };
+    });
+    remote.on('request', (request, response) => {
       void (async () => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -204,7 +214,8 @@ describe('Machine MCP Test pipeline', () => {
         const result = body.method === 'server/discover' ? { supportedVersions: ['2026-07-28'],
           capabilities: { tools: {}, ...(offersEvents ? { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } } : {}) },
           _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'shop', version: '1' } } }
-          : body.method === 'events/list' ? { events: [{ name: 'orders.created', delivery: ['poll'] }] } : { tools: [] };
+          : body.method === 'events/list' ? { events: [{ name: 'orders.created', delivery: ['poll'] }] }
+            : { tools: [{ name: 'read_orders', inputSchema: { type: 'object' } }] };
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result } }));
       })();
@@ -214,18 +225,23 @@ describe('Machine MCP Test pipeline', () => {
     if (!address || typeof address === 'string') throw new Error('fixture address unavailable');
     try {
       const owner = register(false, process.env, { ...catalog, servers: [{ id: 'server', name: 'fixture',
-        transport: 'http', remote: { url: `http://127.0.0.1:${address.port}/mcp`, headers: {} },
-        env: {}, createdAt: 1, updatedAt: 1 }] });
+        transport: 'http', remote: { url: `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}/mcp`, headers: {} },
+        env: tls ? { NODE_EXTRA_CA_CERTS: { t: 'literal', v: tls.caCertificatePath } } : {}, createdAt: 1, updatedAt: 1 }] });
       const everywhere = { id: 'everywhere', serverId: 'server', target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 };
       const request = { t: 'byId', machineId: 'm1', directory: tmpdir(), serverId: 'server' };
       const events = () => readMachineMcpServerEventsObservationV1(owner.readStoredCatalog().servers[0]!, [everywhere], 'm1')?.descriptors;
-      expect(await owner.test(request)).toMatchObject({ ok: true });
+      expect(await owner.test(request)).toMatchObject({ ok: true, tools: [{ name: 'read_orders' }] });
       expect(events()).toMatchObject([{ name: 'orders.created' }]);
       offersEvents = false;
       resetInMemoryAccountSettingsContextForTests();
       expect(await owner.test(request)).toMatchObject({ ok: true });
       expect(events()).toEqual([]);
-    } finally { await new Promise<void>((resolve, reject) => { remote.close(error => error ? reject(error) : resolve()); remote.closeAllConnections(); }); }
+      if (!tls) expect(resolveExecutable).not.toHaveBeenCalled();
+    } finally {
+      resolveExecutable.mockRestore();
+      await new Promise<void>((resolve, reject) => { remote.close(error => error ? reject(error) : resolve()); remote.closeAllConnections(); });
+      await tls?.cleanup();
+    }
   }, 60_000);
 
   it('preserves a missing signed OAuth credential through materialization as the typed sign-in repair', async () => {

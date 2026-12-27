@@ -290,9 +290,11 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
   requestAuthByServerId?: Readonly<Record<string, McpRequestAuthCapability>>;
   requestAuthFailuresByServerId?: Readonly<Record<string, McpRequestAuthFailureCode>>;
   agentLaunchTarget?: AgentLaunchMaterializationTarget;
-  /** Host-only capture. Named servers have no native launch configuration. */
+  /** Capture the requested connections for the host. */
   sessionConnections?: Readonly<{
     hostOnlyNames: ReadonlySet<string>;
+    /** A remote probe needs a child process when the saved server has a launch environment. */
+    bridgeRemoteLaunchEnvironment?: boolean;
     /** Non-strict host-only servers whose stdio launcher / OAuth capability open lazily on first pool use. */
     lazyNames?: ReadonlySet<string>;
     openLazyRequestAuth?: OpenLazyMcpRequestAuth;
@@ -617,7 +619,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       redactionValues: urlRedactionValues,
       ...(requestAuth ? { auth: requestAuth } : {}),
     };
-    if (isHostOnly) {
+    if (isHostOnly && (!params.sessionConnections?.bridgeRemoteLaunchEnvironment || Object.keys(resolvedEnv).length === 0)) {
       return {
         serverName,
         ...(sessionConnections ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
@@ -653,7 +655,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     return {
       serverName,
       mcpServer: remoteCfg,
-      ...(sessionConnections ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
+      ...(sessionConnections && !isHostOnly ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
       writtenPaths: localWrittenPaths,
       selectedMaterials: localAgentLaunchMaterials?.selectedMaterials ?? [],
     };
