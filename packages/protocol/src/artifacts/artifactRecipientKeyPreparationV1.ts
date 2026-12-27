@@ -6,7 +6,7 @@ import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../dep
 import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
 import { resolveArtifactDataKeyPurposeV1, type ArtifactDataKeyPurposeV1 } from './artifactKindV1.js';
 import type { ArtifactHeaderRecordV1, ArtifactSealedForV1 } from './artifactSealedForV1.js';
-import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
   ArtifactAccessRecipientCensusResponseV1,
   ArtifactAccessGrantMutationResponseV1,
@@ -43,8 +43,12 @@ export async function completeArtifactAccessMutationPreparationV1(params: Readon
   }
 }
 
-/** Consumes an authorized audience; binding verification never grants access. */
-export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
+/**
+ * Prepare both Artifact channels from one verified, admitted recipient. Somebody the owner didn't choose stays owed.
+ * The actor's own copy only goes to its own key, never to one the Home names, so an unknown actor seals nothing. A
+ * sign-in that can't derive that key couldn't open the copy either: its own row waits and everybody else is served.
+ */
+export async function sealArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   dataKey: Uint8Array;
   /** Independent owner/grant key; never included in public-share key custody. */
   provenanceDataKey?: Uint8Array | null;
@@ -52,25 +56,11 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
   /** Account transitions replace the resource key, invalidating even current wraps. */
   replaceExisting?: boolean;
-}>): ArtifactRecipientKeyEnvelopeInputV1[] {
-  return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, current, seal) => {
-    const needsProvenance = params.provenanceDataKey != null;
-    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient, { provenance: needsProvenance })) return null;
-    return {
-      encryptedDataKey: current && recipient.encryptedDataKey ? recipient.encryptedDataKey : seal(params.dataKey, 'artifact'),
-      ...(params.provenanceDataKey && recipient.canReadProvenance !== false ? { encryptedProvenanceDataKey: current && recipient.encryptedProvenanceDataKey
-        ? recipient.encryptedProvenanceDataKey : seal(params.provenanceDataKey, 'artifact-provenance') } : {}),
-    };
-  });
-}
-
-/**
- * Prepare both Artifact channels from one verified, admitted recipient. Somebody the owner didn't choose stays owed.
- * The actor's own copy only goes to its own key, never to one the Home names, so an unknown actor seals nothing. A
- * sign-in that can't derive that key couldn't open the copy either: its own row waits and everybody else is served.
- */
-export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typeof prepareArtifactRecipientKeyEnvelopesV1>[0]
-  & Readonly<{ actor: OwnAccountSealActorV1 | null; admits: ItemRecipientAdmissionV1; homeId?: string; contentPurpose: ArtifactDataKeyPurposeV1 }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
+  actor: OwnAccountSealActorV1 | null;
+  admits: ItemRecipientAdmissionV1;
+  homeId?: string;
+  contentPurpose: ArtifactDataKeyPurposeV1;
+}>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
   const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;

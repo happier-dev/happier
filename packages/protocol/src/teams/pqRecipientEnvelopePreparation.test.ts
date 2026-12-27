@@ -129,6 +129,22 @@ describe('PQ recipient envelope preparation', () => {
     });
   });
 
+  it('refreshes an Artifact wrap for a rotated recipient and skips a recipient without a key', async () => {
+    const [member] = audience;
+    const { artifactRow, open } = member!;
+    const rotated = { ...artifactRow, recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'0'.repeat(64)}` };
+    const plain: ResourceRecipientCensusRowV1 = {
+      recipientAccountId: 'plain', contentKey: { status: 'unavailable', reason: 'plain_account' },
+      contentPublicKeyFingerprint: null, recipientContentPublicKeyFingerprint: null, encryptedDataKey: null,
+    };
+    const prepared = await sealArtifactRecipientKeyEnvelopesV1({ dataKey, homeId, randomBytes, contentPurpose: 'artifact',
+      actor: { accountId: 'owner' }, admits: () => true, recipients: [plain, rotated] });
+
+    expect(prepared.map(row => row.recipientAccountId)).toEqual([rotated.recipientAccountId]);
+    expect(prepared[0]!.recipientContentPublicKeyFingerprint).toBe(rotated.contentPublicKeyFingerprint);
+    expect(open(prepared[0]!.encryptedDataKey, 'artifact')).toEqual(dataKey);
+  });
+
   it('verifies a provenance-only Artifact recipient before retaining its existing content wrap', async () => {
     const [member] = audience;
     const { artifactRow, proof, open } = member!;

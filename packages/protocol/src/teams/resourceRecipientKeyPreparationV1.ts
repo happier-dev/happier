@@ -1,6 +1,4 @@
-import { hexToBytes } from '@noble/hashes/utils.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { AccountPqCurrentBindingProofSchema, createAccountPqCurrentBindingSigningInput, verifyAccountPqCurrentBinding,
   type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
 import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
@@ -261,56 +259,6 @@ export async function prepareOwedResourceRecipientKeysV1<Census>(params: Readonl
     cursor = page.nextCursor;
   } while (cursor !== null);
   if (firstFailure) throw firstFailure;
-}
-
-/**
- * Verify a recipient's key binding only when sealing to it, so an unchanged audience
- * costs no signature check. A current wrap reaches `prepare` for its other key channels;
- * any seal it asks for verifies first, and a binding that fails leaves that recipient out.
- * This never grants access.
- */
-export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends ResourceRecipientCensusRowV1, Keys extends { encryptedDataKey: string }>(
-  params: Readonly<{ recipients: readonly Recipient[]; randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean }>,
-  prepare: (recipient: Recipient, current: boolean,
-    seal: (dataKey: Uint8Array, purpose: ResourceDataKeyPurpose) => string) => Keys | null,
-): (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] {
-  const prepared: (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] = [];
-  for (const recipient of params.recipients) {
-    if (recipient.contentKey.status !== 'available') continue;
-    const contentKey = recipient.contentKey;
-    const verifyBinding = () => {
-      let verified: ReturnType<typeof verifyAccountContentKeyBindingV1>;
-      try {
-        verified = verifyAccountContentKeyBindingV1({
-          accountSigningPublicKey: hexToBytes(contentKey.accountSigningPublicKey),
-          contentPublicKey: decodeBase64(contentKey.contentPublicKey),
-          signature: decodeBase64(contentKey.contentPublicKeySignature),
-        });
-      } catch { return null; }
-      return verified?.contentPublicKeyFingerprint === recipient.contentPublicKeyFingerprint ? verified : null;
-    };
-    const current = !params.replaceExisting && recipient.recipientContentPublicKeyFingerprint === recipient.contentPublicKeyFingerprint;
-    let binding = current ? null : verifyBinding();
-    if (!current && !binding) continue;
-    let unverifiable = false;
-    const keys = prepare(recipient, current, (dataKey, purpose) => {
-      binding ??= verifyBinding();
-      if (!binding) { unverifiable = true; return ''; }
-      return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: params.randomBytes }));
-    });
-    if (keys && !unverifiable) prepared.push({ ...keys, recipientAccountId: recipient.recipientAccountId,
-      recipientContentPublicKeyFingerprint: recipient.contentPublicKeyFingerprint! });
-  }
-  return prepared;
-}
-
-export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
-  dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[];
-  purpose: ResourceDataKeyPurpose;
-  randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean;
-}>): ResourceRecipientKeyEnvelopeInputV1[] {
-  return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, _current, seal) =>
-    !params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient) ? null : { encryptedDataKey: seal(params.dataKey, params.purpose) });
 }
 
 /**

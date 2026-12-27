@@ -15,7 +15,7 @@ import { sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWeb
 import { isArtifactPublicLinkReviewActionIdV1, type ArtifactPublicLinkReviewActionIdV1,
   type ArtifactPublicLinkOwnerReviewActionIdV1 } from '../../artifacts/artifactActionIdsV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
-import { AccountRecipientKeyUnavailableError, prepareResourceRecipientKeyEnvelopesV1,
+import { AccountRecipientKeyUnavailableError,
   requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
