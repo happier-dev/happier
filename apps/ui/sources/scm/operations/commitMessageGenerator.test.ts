@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { t } from '@/text';
 
 const { actionExecuteMock, createFrontDoorActionExecuteMock } = vi.hoisted(() => {
     const actionExecuteMock = vi.fn();
@@ -190,7 +191,6 @@ describe('commitMessageGenerator', () => {
 
     it.each([
         ['execution_run_protocol_unsupported', 'protocol unavailable'],
-        ['execution_run_target_unavailable', 'target unavailable'],
         ['LLM_TASK_RUNNER_UNAVAILABLE', 'No Agent is ready'],
     ] as const)('preserves the %s Action failure without another dispatch', async (errorCode, error) => {
         mockSessionRunResult({ ok: false, errorCode, error });
@@ -198,6 +198,40 @@ describe('commitMessageGenerator', () => {
         await expect(generate()).resolves.toEqual({ ok: false, error, errorCode });
 
         expect(actionExecuteMock.mock.calls.map(([id]) => id)).toEqual(['execution.run.start']);
+    });
+
+    it('presents the unavailable Machine refusal before commit message generation starts', async () => {
+        const errorCode = 'execution_run_target_unavailable';
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            executionRunCheckProtocolV2: async () => ({ ok: false, errorCode, error: errorCode }),
+        }));
+        actionExecuteMock.mockImplementation(executor.execute);
+
+        await expect(generate()).resolves.toEqual({
+            ok: false, errorCode, error: t('session.startFailure.cause.execution_run_target_unavailable'),
+        });
+    });
+
+    it.each(['start', 'completion'] as const)('presents the missing executable snapshot refusal at %s', async phase => {
+        const code = 'execution_run_contribution_snapshot_unavailable';
+        const message = 'Execution Run executable snapshot is unavailable';
+        const terminal = successfulTerminalResult().result;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine_s' }),
+            executionRunStart: async () => phase === 'start'
+                ? { ok: false, errorCode: code, error: message }
+                : { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' },
+            executionRunWait: async () => ({
+                ok: true, status: 'failed',
+                result: { run: { ...terminal.run, status: 'failed', error: { code, message } } },
+            }),
+        }));
+        actionExecuteMock.mockImplementation(executor.execute);
+
+        await expect(generate()).resolves.toEqual({
+            ok: false, errorCode: code, error: t('session.startFailure.cause.execution_run_contribution_snapshot_unavailable'),
+            ...(phase === 'completion' ? { runId: 'run_1', runError: { code, message } } : {}),
+        });
     });
 
     it.each([

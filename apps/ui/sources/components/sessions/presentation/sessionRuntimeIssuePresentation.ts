@@ -134,6 +134,13 @@ export function presentProjectRequesterSignInFailure(
         ? t('terminalEmbedded.errors.projectRequesterCredentialsUnavailable') : null;
 }
 
+export function presentExecutionRunStartupUnavailable(code: unknown): string | null {
+    if (code === 'execution_run_target_unavailable' || code === 'execution_run_contribution_snapshot_unavailable') {
+        return t(`session.startFailure.cause.${code}`);
+    }
+    return null;
+}
+
 /**
  * The localized cause and recovery step for a closed startup-failure code, or null for any other code.
  * Protocol admits the code; the translation keys are named by it, so a code Protocol adds cannot be
@@ -204,12 +211,9 @@ function resolveSessionStartupFailureCause(
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');
     // #890: the Agent on the controller needs workspace tools its adapter lacks; the person runs it in the workspace.
     if (code === 'controller_workspace_agent_unavailable') return t('session.startFailure.cause.controller_workspace_agent_unavailable');
-    // The Run's target Machine refused it before any agent work: name that in words; the code stays for Details.
-    if (code === 'execution_run_target_unavailable' || code === 'execution_run_protocol_unsupported') {
-        return t(`session.startFailure.cause.${code}`);
-    }
-    // The Session's own process couldn't prepare the Run; stopping the Session and starting it again replaces that process.
-    if (code === 'execution_run_contribution_snapshot_unavailable') return t('session.startFailure.cause.execution_run_contribution_snapshot_unavailable');
+    const runStartupUnavailable = presentExecutionRunStartupUnavailable(code);
+    if (runStartupUnavailable) return runStartupUnavailable;
+    if (code === 'execution_run_protocol_unsupported') return t('session.startFailure.cause.execution_run_protocol_unsupported');
     switch (code) {
         case 'execution_run_host_lost': return t('runs.runDetails.hostLost');
         case 'provider_inactivity_timeout': return t('runs.runDetails.agentInactive');

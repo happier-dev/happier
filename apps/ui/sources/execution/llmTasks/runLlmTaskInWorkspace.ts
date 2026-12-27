@@ -11,7 +11,7 @@ import type { LlmTaskRunnerChoiceV1, LlmTaskRunnerConfigV1 } from '@happier-dev/
 import { type LlmTaskRunnerUnavailableAgentV1, type LlmTaskIdV1, LLM_TASK_DECLARATIONS_V1, LlmTaskRunnerResolutionWireV1Schema, needsLlmTaskRunnerCandidatesV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { readTeamCredentialSessionUseRequirementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
-import { presentExecutionRunTeamCredentialFailure, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunStartupUnavailable, presentExecutionRunTeamCredentialFailure, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -50,7 +50,8 @@ function readActionError(
     const refusal = readExecutionRunTeamCredentialRejection(value.errorCode, details?.reason);
     return {
         ok: false,
-        error: refusal ? presentRunTeamCredentialRejection(refusal.reason) : value.error,
+        error: refusal ? presentRunTeamCredentialRejection(refusal.reason)
+            : presentExecutionRunStartupUnavailable(value.errorCode) ?? value.error,
         ...(typeof value.errorCode === 'string' ? { errorCode: value.errorCode } : {}),
         ...(refusal ? { runError: { code: refusal.code, details: { reason: refusal.reason } } } : {}),
         ...(value.failureCause === undefined ? {} : { failureCause: value.failureCause }),
@@ -366,7 +367,8 @@ function readLlmTaskRunResult(terminal: ExecutionRunGetResponse, runId: string):
         const failureCause = runError?.failureCause ?? runError?.providerError?.failureCause;
         return {
             ok: false,
-            error: (runError && presentExecutionRunTeamCredentialFailure(runError)) ?? runError?.message ?? 'Task failed',
+            error: (runError && presentExecutionRunTeamCredentialFailure(runError))
+                ?? presentExecutionRunStartupUnavailable(runError?.code) ?? runError?.message ?? 'Task failed',
             ...(runError?.code ? { errorCode: runError.code, runError } : {}),
             ...(failureCause ? { failureCause } : {}),
             runId,
