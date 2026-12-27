@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   createPersonalHomeOperations,
@@ -20,6 +22,11 @@ import { fingerprintMasterSecret, serializePersonalHomeManifest, type PersonalHo
 import { acquirePersonalHomeOperationLock } from './lock.js';
 import { assertPersonalHomeBootAdmission } from './bootAdmission.js';
 import type { ManagedRelayPurpose } from './personalHomeRuntimeSpec.js';
+
+vi.mock('tar', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('tar')>();
+  return { ...actual, list: vi.fn(actual.list) };
+});
 
 const sqliteOk = {
   checkpoint: async () => ({ busy: 0 }),
@@ -299,6 +306,43 @@ describe('PersonalHomeOperations facade', () => {
       expect(JSON.stringify(result)).not.toContain('master-secret-fixture');
       expect(result.manifest.masterSecretFingerprint).toBe(fingerprintMasterSecret('master-secret-fixture'));
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies its own backup once without space for a temporary archive copy', async () => {
+    const { root, layout } = await fixture('backup-full-temp');
+    const originalStatfs = fs.statfs;
+    let snapshotCapacityChecks = 0;
+    const statfs = vi.spyOn(fs, 'statfs').mockImplementation(async (path, options) => {
+      const usage = await originalStatfs(path, options);
+      if (typeof path !== 'string' || !basename(path).startsWith('happier-personal-home-archive-')) return usage;
+      snapshotCapacityChecks += 1;
+      usage.bavail = typeof usage.bavail === 'bigint' ? 0n : 0;
+      return usage;
+    });
+    const list = vi.mocked(tar.list);
+    list.mockClear();
+    syncBuiltinESMExports();
+    try {
+      const { deps, events, setRunning } = makeDeps(layout);
+      setRunning(true);
+      const ops = createPersonalHomeOperations(deps);
+      const result = await ops.backup();
+      expect(snapshotCapacityChecks).toBe(0);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(events.filter((event) => event.startsWith('home:'))).toEqual(['home:stop', 'home:start']);
+      const bytes = await readFile(result.path);
+      expect(result.archiveBytes).toBe(bytes.length);
+      expect(result.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+      await expect(verifyPersonalHomeArchive(result.path)).rejects.toMatchObject({ code: 'resource_limit' });
+      expect(snapshotCapacityChecks).toBe(1);
+      statfs.mockRestore();
+      syncBuiltinESMExports();
+      await expect(verifyPersonalHomeArchive(result.path)).resolves.toEqual(result.manifest);
+    } finally {
+      statfs.mockRestore();
+      syncBuiltinESMExports();
       await rm(root, { recursive: true, force: true });
     }
   });

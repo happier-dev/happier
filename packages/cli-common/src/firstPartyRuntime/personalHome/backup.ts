@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, lstat, open, opendir, readdir, writeFile, rm, stat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
-import { createPersonalHomeArchive, PersonalHomeArchiveError, readPersonalHomeArchiveManifestMetadata, verifyPersonalHomeArchive } from './archive.js';
+import { createPersonalHomeArchive, PersonalHomeArchiveError, readPersonalHomeArchiveManifestMetadata } from './archive.js';
 import { type PersonalHomeRuntimeLayout } from './layout.js';
 import { comparePersonalHomeBackupArtifactNames, fingerprintMasterSecret, type PersonalHomeBackupEntry, type PersonalHomeBackupManifestV1 } from './manifest.js';
 import { assertStablePersonalHomeSqliteSnapshot, PersonalHomeSqliteSnapshotError } from './sqliteSnapshot.js';
@@ -259,7 +259,6 @@ export async function createPersonalHomeBackupWithLease(params: Readonly<{
       ]);
       const manifest: PersonalHomeBackupManifestV1 = { format: 'happier-personal-home-backup', version: 1, createdAt: new Date().toISOString(), happierVersion: params.happierVersion, schemaVersion: params.schemaVersion, homeServerIdentityId: params.homeServerIdentityId, masterSecretFingerprint: fingerprintMasterSecret(masterSecretBytes), databaseProvider: 'sqlite', filesProvider: 'local', sourcePlatform: params.layout.platform, sourceRuntimeMode: params.layout.mode, entries: entries.sort((a, b) => comparePersonalHomeBackupArtifactNames(a.path, b.path)) };
       const archive = await createPersonalHomeArchive({ stagingDir: staging, outputPath: params.outputPath, manifest });
-      await verifyPersonalHomeArchive(archive.path);
       backupResult = { path: archive.path, manifest, sha256: archive.sha256, archiveBytes: archive.archiveBytes };
     } finally {
       const cleanupStaging = params.cleanupStaging ?? (async (path: string) => rm(path, { recursive: true, force: true }));

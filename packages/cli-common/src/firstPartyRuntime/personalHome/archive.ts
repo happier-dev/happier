@@ -66,7 +66,7 @@ export async function createPersonalHomeArchive(params: Readonly<{ stagingDir: s
     const tarMod = await import('tar');
     await tarMod.create({ cwd: staging, file: temporary, mode: 0o600, portable: true, noMtime: true, follow: false, noDirRecurse: true }, names);
     const sha256 = await sha256File(temporary);
-    await verifyPersonalHomeArchive(temporary);
+    await verifyPersonalHomeArchiveSnapshot(temporary);
     await publishPersonalHomeFileNoClobberDurably(temporary, output);
     return { path: output, sha256, archiveBytes: (await stat(output)).size };
   } finally { await rm(privateOutputDirectory, { recursive: true, force: true }); }
