@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "Texte sur la couleur principale",
   "plugins.design.ui.textShadow": "Ombre du texte",
   "plugins.design.ui.textShadow2": "Ombre du texte {key}",
+  "plugins.design.ui.textWithoutLayer": "Le calque a été supprimé ou verrouillé, ce texte n’a donc pas été enregistré : « {text} »",
   "plugins.design.ui.textures": "Textures",
   "plugins.design.ui.thatChangeWasntSavedTry": "Cette modification n’a pas été enregistrée. Réessaie.",
   "plugins.design.ui.thatSourceCouldNotBe": "Impossible d’échanger avec cette source.",

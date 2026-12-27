@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "Testo sul colore primario",
   "plugins.design.ui.textShadow": "Ombra del testo",
   "plugins.design.ui.textShadow2": "Ombra del testo {key}",
+  "plugins.design.ui.textWithoutLayer": "Il livello è stato eliminato o bloccato, quindi questo testo non è stato salvato: “{text}”",
   "plugins.design.ui.textures": "Texture",
   "plugins.design.ui.thatChangeWasntSavedTry": "La modifica non è stata salvata. Riprova.",
   "plugins.design.ui.thatSourceCouldNotBe": "Impossibile passare a quella fonte.",

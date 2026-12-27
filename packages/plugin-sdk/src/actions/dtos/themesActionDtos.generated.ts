@@ -33,6 +33,7 @@ export type ThemesActionInputById = {
     readonly "appearance.themes.save": {
         document: ActionDtoShape_15331326e46695f8;
         ref?: undefined | ActionDtoShape_fb1a0d9d948df2a6 | ActionDtoShape_814e84e42d0e4e57 | ActionDtoShape_27003f8342a284ff;
+        useInMode?: 'dark' | 'light' | undefined;
     } & {
         clientId?: string | undefined;
     };

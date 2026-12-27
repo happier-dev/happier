@@ -4816,6 +4816,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "Text on primary",
   "plugins.design.ui.textShadow": "Text shadow",
   "plugins.design.ui.textShadow2": "Text shadow {key}",
+  "plugins.design.ui.textWithoutLayer": "The layer was deleted or locked, so this text wasn’t saved: “{text}”",
   "plugins.design.ui.textures": "Textures",
   "plugins.design.ui.thatChangeWasntSavedTry": "That change wasn’t saved. Try again.",
   "plugins.design.ui.thatSourceCouldNotBe": "That source could not be swapped in.",

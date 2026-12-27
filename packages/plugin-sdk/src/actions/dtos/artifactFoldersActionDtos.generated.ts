@@ -106,6 +106,7 @@ export type ArtifactFoldersActionResultById = {
         accessGained?: ActionDtoShape_51e44b046fa86428;
         accessWaiting?: ActionDtoShape_51e44b046fa86428;
         insideOthersFolder?: boolean | undefined;
+        losesAccess?: boolean | undefined;
         accessRetained?: ActionDtoShape_51e44b046fa86428;
         accessDowngraded?: undefined | {
             accountId: string;

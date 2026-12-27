@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "Tekst na kolorze głównym",
   "plugins.design.ui.textShadow": "Cień tekstu",
   "plugins.design.ui.textShadow2": "Cień tekstu: {key}",
+  "plugins.design.ui.textWithoutLayer": "Warstwa została usunięta lub zablokowana, więc ten tekst nie został zapisany: „{text}”",
   "plugins.design.ui.textures": "Tekstury",
   "plugins.design.ui.thatChangeWasntSavedTry": "Ta zmiana nie została zapisana. Spróbuj ponownie.",
   "plugins.design.ui.thatSourceCouldNotBe": "Nie udało się podstawić tego źródła.",

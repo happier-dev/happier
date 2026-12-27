@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "主色上的文字",
   "plugins.design.ui.textShadow": "文字陰影",
   "plugins.design.ui.textShadow2": "文字陰影 {key}",
+  "plugins.design.ui.textWithoutLayer": "圖層已被刪除或鎖定，因此這段文字未儲存：「{text}」",
   "plugins.design.ui.textures": "紋理",
   "plugins.design.ui.thatChangeWasntSavedTry": "該變更未儲存。請再試一次。",
   "plugins.design.ui.thatSourceCouldNotBe": "無法換用該來源。",

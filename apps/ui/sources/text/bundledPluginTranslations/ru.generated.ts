@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "Текст на основном цвете",
   "plugins.design.ui.textShadow": "Тень текста",
   "plugins.design.ui.textShadow2": "Тень текста: {key}",
+  "plugins.design.ui.textWithoutLayer": "Слой удалён или заблокирован, поэтому этот текст не сохранён: «{text}»",
   "plugins.design.ui.textures": "Текстуры",
   "plugins.design.ui.thatChangeWasntSavedTry": "Это изменение не сохранено. Попробуйте ещё раз.",
   "plugins.design.ui.thatSourceCouldNotBe": "Не удалось подставить этот источник.",

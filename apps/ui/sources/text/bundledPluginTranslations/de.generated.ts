@@ -4815,6 +4815,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.textOnPrimary": "Text auf Primärfarbe",
   "plugins.design.ui.textShadow": "Textschatten",
   "plugins.design.ui.textShadow2": "Textschatten {key}",
+  "plugins.design.ui.textWithoutLayer": "Die Ebene wurde gelöscht oder gesperrt, daher wurde dieser Text nicht gespeichert: „{text}“",
   "plugins.design.ui.textures": "Texturen",
   "plugins.design.ui.thatChangeWasntSavedTry": "Diese Änderung wurde nicht gespeichert. Versuche es erneut.",
   "plugins.design.ui.thatSourceCouldNotBe": "Diese Quelle konnte nicht eingetauscht werden.",
