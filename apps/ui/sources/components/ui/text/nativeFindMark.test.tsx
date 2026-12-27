@@ -51,8 +51,7 @@ describe('the current Find mark on a phone', () => {
             <CodeBlockViewFrame code={line} scrollTestID="well" currentFindStart={300}>
                 <Text><FindHighlightedText text={line} ranges={[{ start: 300, end: 306, current: true }, { start: 307, end: 313, current: false }]} /></Text>
             </CodeBlockViewFrame>
-        </NativeFindMarkContext.Provider>, { createNodeMock: (element: React.ReactElement) => {
-            const { testID } = element.props as { testID?: string };
+        </NativeFindMarkContext.Provider>, { createNodeMock: ({ props: { testID } }) => {
             if (testID === 'well') return { scrollTo: (to: unknown) => { scrolls.push(to); } };
             if (testID === 'find-match-current') return node('needle', block, undefined, before);
             return {};

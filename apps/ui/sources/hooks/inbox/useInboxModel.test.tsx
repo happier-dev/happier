@@ -3509,7 +3509,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-b' })).toString('base64url')}.signature`;
                 const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(other.serverUrl, { serverId: secondaryId }, { token });
                 cleanupSecondary = async () => {
-                    await credentials.rollback();
+                    await credentials?.rollback();
                     await removeServerProfile(other.id);
                 };
                 primeServerFeaturesSnapshot({ serverId: secondaryId, snapshot: { status: 'ready', features: inboxHomeFeatures } });

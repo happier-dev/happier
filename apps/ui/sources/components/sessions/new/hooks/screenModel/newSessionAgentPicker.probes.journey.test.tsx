@@ -178,8 +178,9 @@ it.each([
     { order: 'already settled', configuredModelId: 'native-review' },
 ])('uses the $order picker catalog for the implicit Codex model $configuredModelId', async ({ order, configuredModelId }) => {
     await restoreAccount();
-    const codex = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] }).find(entry => entry.catalogAgentId === 'codex');
-    if (!codex) throw new Error('Codex is required for this model picker journey');
+    const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] }).find(entry => entry.catalogAgentId === 'codex');
+    if (!entry) throw new Error('Codex is required for this model picker journey');
+    const codex = entry;
     const pending = createDeferred<void>();
     rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, async request => {
         const payload = request.payload as { method: string; params?: { includeConfiguredDefaultModel?: boolean } };
