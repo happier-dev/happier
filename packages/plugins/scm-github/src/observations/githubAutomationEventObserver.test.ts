@@ -3905,6 +3905,46 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(checkpoints.read(softDeletedWithRun.id)).not.toBeNull();
   });
 
+  it.each([100, 25])('retires 101 checkpoints within the deployed batch limit of %i while polling an active trigger', async maxBatchRows => {
+    const source = definition({ automationId: 'automation-active', sourceSelectorId: sourceSelectorA });
+    const active = checkpointRow({ automationId: source.automationId, sourceSelectorId: sourceSelectorA });
+    const retired = Array.from({ length: 101 }, (_, index) => checkpointRow({
+      automationId: `retired-${index}`, sourceSelectorId: sourceSelectorA,
+    }));
+    const checkpoints = createCheckpointCollection([active, ...retired]);
+    const batch: CheckpointCollection['batch'] = async operations => {
+      if (operations.length > maxBatchRows) throw new PluginError({ code: 'plugin_collection_batch_too_large' });
+      const results = [];
+      for (const operation of operations) {
+        if (operation.kind !== 'delete') throw new Error('Expected only checkpoint deletes');
+        results.push(await checkpoints.collection.delete(operation.rowId, { expectedRevision: operation.expectedRevision }));
+      }
+      return { status: 'updated', results, changeCursor: 1 };
+    };
+    Object.assign(checkpoints.collection, { batch, limits: async () => ({ maxBatchRows }) });
+    const actions = {
+      execute: vi.fn(async (actionId: string, input: unknown) => {
+        if (actionId === 'automation.event.source.status.report') return {};
+        if (actionId !== 'automation.event.sources.list') throw new Error(`unexpected Action ${actionId}`);
+        const request = input as PluginActionInputById['automation.event.sources.list'];
+        if (!request.checkpointRetirementCandidates) return sourceListResult(input, '7', [source]);
+        expect(request.knownRevision).toBe('7');
+        return { kind: 'unchanged', revision: '7', checkpointRetirements: request.checkpointRetirementCandidates } satisfies PluginActionResultById['automation.event.sources.list'];
+      }),
+    };
+    const request = vi.fn(async () => ({
+      status: 200, headers: { etag: 'after-retirement' }, body: new TextEncoder().encode('[]'),
+    }));
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000 });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http: { request } });
+
+    await observer.runCycle(sourceAttemptContext(observer, context));
+
+    expect(checkpoints.rowCount()).toBe(1);
+    expect(checkpoints.read(active.id)).not.toBeNull();
+    expect(request).toHaveBeenCalled();
+  });
+
   it('withholds checkpoint CAS when server retirement classification races the adopted revision', async () => {
     const row = checkpointRow({ automationId: 'automation-raced', sourceSelectorId: sourceSelectorA });
     const checkpoints = createCheckpointCollection([row]);
