@@ -518,12 +518,16 @@ export function createBrowserDiagnosticsUiStore(): BrowserDiagnosticsUiStore {
     };
 }
 
-export function applyBrowserDiagnosticsSnapshotState(state: BrowserDiagnosticsUiStore, snapshotState: BrowserDiagnosticsSnapshotState): BrowserDiagnosticsUiStore {
+export function applyBrowserDiagnosticsSnapshotState(
+    state: BrowserDiagnosticsUiStore,
+    snapshotState: BrowserDiagnosticsSnapshotState,
+    reset = false,
+): BrowserDiagnosticsUiStore {
     const key = browserViewKey(snapshotState);
     const view = state.viewsByKey[key];
     if (view && view.navigationGeneration > snapshotState.navigationGeneration) return state;
-    if (view?.snapshotState && acceptedDiagnosticValuesEqual(view.snapshotState, snapshotState)) return state;
-    const current = view?.navigationGeneration === snapshotState.navigationGeneration ? view : undefined;
+    if (!reset && view?.snapshotState && acceptedDiagnosticValuesEqual(view.snapshotState, snapshotState)) return state;
+    const current = !reset && view?.navigationGeneration === snapshotState.navigationGeneration ? view : undefined;
     return { viewsByKey: { ...state.viewsByKey, [key]: {
         browserSessionId: snapshotState.browserSessionId, viewId: snapshotState.viewId,
         navigationGeneration: snapshotState.navigationGeneration, events: current?.events ?? [],

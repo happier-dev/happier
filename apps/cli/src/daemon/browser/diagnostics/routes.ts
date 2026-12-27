@@ -29,12 +29,21 @@ export function createBrowserDiagnosticsRoutes(input: Readonly<{
         },
         async readViewSnapshot(view) {
             if (view.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            const snapshotResult = (revision: number) => {
+                const snapshot = input.store.getViewSnapshot(view);
+                return { revision, snapshot: {
+                    ...snapshot, events: snapshot.events.filter(event => event.navigationGeneration === view.navigationGeneration),
+                } };
+            };
             if (view.sinceRevision !== undefined && input.store.getViewRevision(view) === view.sinceRevision) {
-                await new Promise<void>((resolve, reject) => {
+                const reset = await new Promise<ReturnType<typeof snapshotResult> | undefined>((resolve, reject) => {
                     const cleanup = () => { unsubscribe(); view.signal?.removeEventListener('abort', abort); };
                     const changed = () => {
-                        if (input.store.getViewRevision(view) === view.sinceRevision) return;
-                        cleanup(); resolve();
+                        const revision = input.store.getViewRevision(view);
+                        if (revision === view.sinceRevision) return;
+                        cleanup();
+                        // Preserve the clear notification if new activity arrives before the watch resumes.
+                        resolve(revision === 0 ? snapshotResult(revision) : undefined);
                     };
                     const abort = () => { cleanup(); reject(new DOMException('Aborted', 'AbortError')); };
                     const unsubscribe = input.store.subscribeView(view, changed);
@@ -42,11 +51,9 @@ export function createBrowserDiagnosticsRoutes(input: Readonly<{
                     if (view.signal?.aborted) abort();
                     else changed();
                 });
+                if (reset) return reset;
             }
-            const snapshot = input.store.getViewSnapshot(view);
-            return { revision: input.store.getViewRevision(view), snapshot: {
-                ...snapshot, events: snapshot.events.filter(event => event.navigationGeneration === view.navigationGeneration),
-            } };
+            return snapshotResult(input.store.getViewRevision(view));
         },
     };
 }

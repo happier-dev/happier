@@ -15,6 +15,10 @@ import { useBrowserDiagnosticsDaemonSnapshot } from '@/sync/domains/browser/diag
 import type { BrowserDiagnosticsSnapshotClientInput, BrowserDiagnosticsSnapshotClientResult } from '@/sync/domains/browser/diagnostics/machineRpc';
 
 import { useBrowserDiagnosticsRuntime as useRuntime, type UseBrowserDiagnosticsRuntimeInput } from './useBrowserDiagnosticsRuntime';
+import { createBrowserDiagnosticsDaemonStore } from '../../../../../cli/src/daemon/browser/diagnostics/store';
+import { createBrowserDiagnosticsRoutes } from '../../../../../cli/src/daemon/browser/diagnostics/routes';
+import { createBrowserDiagnosticsActionRoutes } from '../../../../../cli/src/daemon/browser/diagnostics/actionRoutes';
+import { DaemonBrowserDiagnosticsSnapshotResponseV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { countTransportRequests, createActionExecutorBoundaryFixture } from '@/dev/testkit';
@@ -931,6 +935,44 @@ describe('useBrowserDiagnosticsRuntime', () => {
         expect(projection.events).toEqual([
             expect.objectContaining({ eventId: 'evt_local_console_1' }),
         ]);
+    });
+
+    it.each([false, true])('clears only the watched drawer with immediate new activity: %s', async immediate => {
+        stubCryptoRandomUuid();
+        const view = createLocalPreviewView();
+        const neighbor = { ...view, viewId: 'neighbor' };
+        const store = createBrowserDiagnosticsDaemonStore({ machineId: 'machine' });
+        const routes = createBrowserDiagnosticsRoutes({ store });
+        const actions = createBrowserDiagnosticsActionRoutes({ store });
+        const old = createDaemonConsoleEvent();
+        const fresh = { ...old, eventId: 'fresh' };
+        store.publishEvent(old);
+        store.publishEvent({ ...old, viewId: neighbor.viewId });
+        const snapshotClient = async (input: BrowserDiagnosticsSnapshotClientInput): Promise<BrowserDiagnosticsSnapshotClientResult> => {
+            const response = await routes.readViewSnapshot({ ...input.view!, sinceRevision: input.sinceRevision, signal: input.signal });
+            return { ok: true, ...DaemonBrowserDiagnosticsSnapshotResponseV1Schema.parse({ protocolVersion: 1, ...response }) };
+        };
+        const hook = await renderHook(() => ({
+            current: useBrowserDiagnosticsRuntime({ view, enabled: true, daemonSnapshotClient: snapshotClient }),
+            neighbor: useBrowserDiagnosticsRuntime({ view: neighbor, enabled: true, daemonSnapshotClient: snapshotClient }),
+        }));
+        const events = (name: 'current' | 'neighbor') => selectBrowserDiagnosticsForView(
+            hook.getCurrent()![name]!.state, name === 'current' ? view : neighbor,
+        ).events.map(event => event.eventId);
+        expect(events('current')).toEqual([old.eventId]);
+        expect(events('neighbor')).toEqual([old.eventId]);
+        await act(async () => {
+            if (immediate) {
+                const unsubscribe = store.subscribeView(view, () => {
+                    unsubscribe();
+                    store.publishEvent(fresh);
+                });
+            }
+            expect(await actions.dispatch('browser.diagnostics.clear', { browserSessionId: view.browserSessionId, viewId: view.viewId })).toEqual({ ok: true });
+        });
+        expect(events('current')).toEqual(immediate ? [fresh.eventId] : []);
+        expect(events('neighbor')).toEqual([old.eventId]);
+        await hook.unmount();
     });
 
     it('keeps one daemon snapshot acquisition across same-document view updates', async () => {

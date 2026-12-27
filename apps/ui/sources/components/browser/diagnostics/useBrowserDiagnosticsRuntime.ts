@@ -237,9 +237,9 @@ export function useBrowserDiagnosticsRuntime(
             events,
         }), true);
     }, [eventSource, input.enabled]);
-    const onSnapshotState = React.useCallback<NonNullable<UseBrowserDiagnosticsDaemonSnapshotInput['onSnapshotState']>>((state) => {
+    const onSnapshotState = React.useCallback<NonNullable<UseBrowserDiagnosticsDaemonSnapshotInput['onSnapshotState']>>((state, reset) => {
         if (input.enabled !== true) return;
-        eventSource.setState(current => applyBrowserDiagnosticsSnapshotState(current, state), true);
+        eventSource.setState(current => applyBrowserDiagnosticsSnapshotState(current, state, reset), true);
     }, [eventSource, input.enabled]);
 
     const daemonSnapshot = React.useMemo<UseBrowserDiagnosticsDaemonSnapshotInput | undefined>(() => (

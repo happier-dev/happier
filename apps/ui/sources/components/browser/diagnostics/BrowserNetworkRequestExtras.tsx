@@ -170,6 +170,7 @@ function RequestExtrasLeaf(
   props: Readonly<{
     source: BrowserDiagnosticsRequestDetailSource;
     requestId: string;
+    requestFinished: boolean;
     testID: string;
   }>,
 ): React.ReactElement {
@@ -180,6 +181,7 @@ function RequestExtrasLeaf(
     enabled: props.source.enabled,
     detailClient: props.source.detailClient,
     selectedRequestId: props.requestId,
+    requestFinished: props.requestFinished,
   });
   if (state.status === 'idle') return <View testID={`${props.testID}-idle`} />;
   if (state.status === 'loading') {
@@ -230,7 +232,7 @@ function RequestExtrasLeaf(
 }
 
 export function BrowserNetworkRequestExtras(
-  props: Readonly<{ requestId: string | null; testID: string }>,
+  props: Readonly<{ requestId: string | null; requestFinished: boolean; testID: string }>,
 ): React.ReactElement | null {
   const source = React.useContext(BrowserDiagnosticsRequestDetailSourceContext);
   if (!source?.view || !props.requestId) return null;
@@ -238,6 +240,7 @@ export function BrowserNetworkRequestExtras(
     <RequestExtrasLeaf
       source={source}
       requestId={props.requestId}
+      requestFinished={props.requestFinished}
       testID={`${props.testID}-extras-${sanitizeTestIdPart(props.requestId)}`}
     />
   );

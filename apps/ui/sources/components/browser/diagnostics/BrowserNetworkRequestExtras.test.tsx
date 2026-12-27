@@ -66,16 +66,23 @@ const request = {
     ] },
 } as const;
 
-async function renderWith(client?: (input: BrowserDiagnosticsRequestDetailClientInput) => Promise<BrowserDiagnosticsRequestDetailClientResult>) {
-    return renderScreen(
+function networkPanel(
+    client?: (input: BrowserDiagnosticsRequestDetailClientInput) => Promise<BrowserDiagnosticsRequestDetailClientResult>,
+    events: React.ComponentProps<typeof BrowserNetworkPanel>['events'] = [request],
+) {
+    return (
         <BrowserDiagnosticsRequestDetailSourceContext.Provider value={{ view, machineId: 'machine', detailClient: client }}>
             <BrowserNetworkPanel
                 family={{ family: 'network', status: 'available', fidelity: 'cdp', trusted: true }}
-                events={[request]}
+                events={events}
                 testID="diag"
             />
-        </BrowserDiagnosticsRequestDetailSourceContext.Provider>,
+        </BrowserDiagnosticsRequestDetailSourceContext.Provider>
     );
+}
+
+async function renderWith(client?: (input: BrowserDiagnosticsRequestDetailClientInput) => Promise<BrowserDiagnosticsRequestDetailClientResult>) {
+    return renderScreen(networkPanel(client));
 }
 
 const row = 'diag-network-row-evt_post';
@@ -170,6 +177,40 @@ it('reads bodies and cookies only once the request detail is open, then shows th
     expect(screen.findByTestId(`${extras}-requestCookies-0-blocked`)).toBeTruthy();
     expect(screen.getTextContent()).toContain('sid=abc');
     expect(screen.findHostByTestId(`${extras}-responseCookies`)).toBeNull();
+});
+
+it.each([false, true])('shows the selected response body after completion while the first read is pending: %s', async pending => {
+    const started = { ...request, kind: 'network.requestStarted' as const };
+    const finished = { ...request, eventId: 'evt_finished', capturedAtMs: 2 };
+    const unrelated = { ...finished, eventId: 'evt_unrelated', detail: { fields: [{ key: 'requestId', value: 'req_2' }] } };
+    const initial = Promise.withResolvers<BrowserDiagnosticsRequestDetailClientResult>();
+    const unavailable = { ok: true, detail: { status: 'available', requestId: 'req_1',
+        requestBody: { status: 'unavailable', reason: 'not_captured' },
+        responseBody: { status: 'unavailable', reason: 'not_finished' },
+        requestExtraInfo: [], responseExtraInfo: [],
+    } } as const satisfies BrowserDiagnosticsRequestDetailClientResult;
+    const available = { ...unavailable, detail: { ...unavailable.detail,
+        responseBody: { status: 'available', text: 'Completed response', encoding: 'utf8' },
+    } } as const satisfies BrowserDiagnosticsRequestDetailClientResult;
+    const client = vi.fn((_input: BrowserDiagnosticsRequestDetailClientInput): Promise<BrowserDiagnosticsRequestDetailClientResult> => Promise.resolve(available))
+        .mockImplementationOnce(() => initial.promise);
+    const screen = await renderScreen(networkPanel(client, [started]));
+    try {
+        expect(client).not.toHaveBeenCalled();
+        await act(async () => { await screen.pressByTestIdAsync(row); });
+        if (!pending) await act(async () => { initial.resolve(unavailable); });
+        await screen.update(networkPanel(client, [started, unrelated]));
+        expect(client).toHaveBeenCalledTimes(1);
+
+        await screen.update(networkPanel(client, [started, finished, unrelated]));
+        expect(screen.getTextContent()).toContain('Completed response');
+        expect(client).toHaveBeenCalledTimes(2);
+        expect(client.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+        if (pending) await act(async () => { initial.resolve(unavailable); });
+        expect(screen.getTextContent()).toContain('Completed response');
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it('says why values are unavailable instead of showing empty bodies', async () => {
