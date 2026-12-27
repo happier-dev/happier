@@ -69,6 +69,7 @@ import {
 } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { projectMachineAgentForCredential } from '@/agents/machineAgents/machineAgentModel';
+import type { MachineAgentSetupSessionCredential } from '@/components/machines/agents/MachineAgentSetupPane';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip';
 import { resolveSelectedProviderRoute } from '@/providers/session/resolveSelectedProviderRoute';
@@ -96,6 +97,7 @@ export type NewSessionConnectedServicesResult = Readonly<{
   connectedServicesModelProbeCacheIdentity: string | null;
   connectedServicesAuthChip: AgentInputExtraActionChip | null;
   selectedCredentialMachineAgent: MachineAgent | null;
+  sessionCredential: MachineAgentSetupSessionCredential;
   connectedServicesRecoveryAction: SessionInstrumentStripLineAction | null;
 }>;
 
@@ -752,14 +754,19 @@ export function useNewSessionConnectedServices(params: Readonly<{
         });
     }, [authLabel, authorsSetupAccounts, connectedAccountDefaultsStatus, connectedAccountModel, connectedServicesAuthPopoverContent, defaultAuthAgentId, nativeRoute, routePresentation, supportedConnectedServiceIds, params.placementId, params.placementPending, params.mixedLabel, setupAccountLabel]);
 
-  const selectedCredentialMachineAgent = React.useMemo(() => projectMachineAgentForCredential(params.machineAgent, {
+  const credentialSelection = React.useMemo<MachineAgentSetupSessionCredential['selection']>(() => ({
     credentialBindings: connectedServicesBindingsPayload,
     credentialBindingsReady: connectedAccountDefaultsStatus === 'ready',
     modelRef: params.modelSelection,
     providerRoute: selectedProviderRoute,
     groupOptionsByServiceId: connectedServiceAccountGroupOptionsByServiceId,
     teamCredentialResources: params.teamCredentialResources,
-  }), [params.machineAgent, params.modelSelection, connectedServicesBindingsPayload, connectedAccountDefaultsStatus, selectedProviderRoute, connectedServiceAccountGroupOptionsByServiceId, params.teamCredentialResources]);
+  }), [params.modelSelection, connectedServicesBindingsPayload, connectedAccountDefaultsStatus, selectedProviderRoute, connectedServiceAccountGroupOptionsByServiceId, params.teamCredentialResources]);
+  const sessionCredential = React.useMemo(() => ({
+    selection: credentialSelection, onSelectAccount: setBindingForService,
+  }), [credentialSelection, setBindingForService]);
+  const selectedCredentialMachineAgent = React.useMemo(() =>
+    projectMachineAgentForCredential(params.machineAgent, credentialSelection), [params.machineAgent, credentialSelection]);
   const connectedServicesRecoveryAction = React.useMemo<SessionInstrumentStripLineAction | null>(() => {
     const failure = selectedCredentialMachineAgent?.signIn.connectedAccountFailure;
     if (connectedAccountDefaultsStatus === 'ready' && failure) return {
@@ -809,5 +816,5 @@ export function useNewSessionConnectedServices(params: Readonly<{
   [accountProfile.connectedAccountsV4]);
 
   return { routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
-    selectedCredentialMachineAgent, connectedServicesRecoveryAction };
+    selectedCredentialMachineAgent, sessionCredential, connectedServicesRecoveryAction };
 }

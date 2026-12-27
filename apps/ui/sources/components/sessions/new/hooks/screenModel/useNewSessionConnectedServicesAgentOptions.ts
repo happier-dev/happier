@@ -103,6 +103,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     presentConnectedAccountPoolFailure: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
     agentNewSessionOptions: Record<string, unknown> | null;
     selectedCredentialMachineAgent: NewSessionConnectedServicesResult['selectedCredentialMachineAgent'];
+    sessionCredential: NewSessionConnectedServicesResult['sessionCredential'];
     connectedServicesRecoveryAction: NewSessionConnectedServicesResult['connectedServicesRecoveryAction'];
 }> {
     const staticAgentId = params.staticAgentId ?? params.agentType ?? null;
@@ -130,7 +131,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     );
     const { connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady,
         connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
-        selectedCredentialMachineAgent, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity } = useNewSessionConnectedServices({
+        selectedCredentialMachineAgent, sessionCredential, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity } = useNewSessionConnectedServices({
         modelSelection: params.modelSelection,
         emitWhenAllNative: params.emitWhenAllNative,
         providerSources: params.providerSources,
@@ -197,6 +198,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         agentNewSessionOptions,
         presentConnectedAccountPoolFailure,
         selectedCredentialMachineAgent,
+        sessionCredential,
         connectedServicesRecoveryAction,
     };
 }

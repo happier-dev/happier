@@ -4,13 +4,14 @@ import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities';
 
+import { projectMachineAgentForCredential, type MachineAgentCredentialSelection } from '@/agents/machineAgents/machineAgentModel';
 import { useMachineAgent } from '@/agents/machineAgents/useMachineAgents';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import { AgentSetupForm } from './AgentSetupForm';
+import { AgentSetupForm, type AgentSetupFormProps } from './AgentSetupForm';
 import { resolveAgentSetupPhase } from './machineAgentPresentation';
 
 /** The pane head: what this setup is and where (lab E2: "Set up Antigravity · Not on devbox yet"). */
@@ -50,6 +51,11 @@ export const MachineAgentSetupPaneView = React.memo(function MachineAgentSetupPa
     );
 });
 
+export type MachineAgentSetupSessionCredential = Readonly<{
+    selection: MachineAgentCredentialSelection;
+    onSelectAccount: NonNullable<AgentSetupFormProps['onSelectSessionAccount']>;
+}>;
+
 /**
  * The engine popover's right pane for an agent that isn't ready on the composer's machine (user ruling
  * 2026-09-30: the real rail + pane popover, lab E2): a head naming the setup and the machine, then the
@@ -60,16 +66,19 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
     serverId: string;
     machineId: string;
     machineName: string;
+    sessionCredential?: MachineAgentSetupSessionCredential;
     /** The form is about to take the person to another page. */
     onLeave?: () => void;
     onInstallationChecked?: () => void;
 }>) {
-    // A sheet opened from the composer keeps the Agent it was opened with; the head follows the live one, like the form.
-    const agent = useMachineAgent({ serverId: props.serverId, machineId: props.machineId,
-        agentId: props.agent.agentId, definitionId: props.agent.definitionId }) ?? props.agent;
+    const inventoryAgent = useMachineAgent({ serverId: props.serverId, machineId: props.machineId,
+        agentId: props.agent.agentId, definitionId: props.agent.definitionId });
+    const selection = props.sessionCredential?.selection;
+    const agent = React.useMemo(() => selection
+        ? projectMachineAgentForCredential(inventoryAgent, selection) : inventoryAgent, [inventoryAgent, selection]);
     return (
         <MachineAgentSetupPaneView
-            agent={agent}
+            agent={agent ?? props.agent}
             machineName={props.machineName}
             form={(
                 <AgentSetupForm
@@ -80,6 +89,8 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
                     agentId={props.agent.agentId}
                     definitionId={props.agent.definitionId}
                     layout="compact"
+                    agent={agent}
+                    {...(props.sessionCredential ? { onSelectSessionAccount: props.sessionCredential.onSelectAccount } : {})}
                     {...(props.onLeave ? { onLeave: props.onLeave } : {})}
                     {...(props.onInstallationChecked ? { onInstallationChecked: props.onInstallationChecked } : {})}
                 />

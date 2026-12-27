@@ -2432,6 +2432,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         presentConnectedAccountPoolFailure,
         agentNewSessionOptions,
         selectedCredentialMachineAgent,
+        sessionCredential,
         connectedServicesRecoveryAction,
         nativeSourceLabel: connectedServicesNativeSourceLabel,
         requesterSignInPurposes,
@@ -5201,11 +5202,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
         agent: selectedCredentialMachineAgent ?? null, startInstallsAgent, hasPresetCredential,
         machineName: composerMachineName,
-        onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({ agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName }),
+        onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({
+            agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName, sessionCredential,
+        }),
         connectedServicesRecoveryAction,
         placeRefusal: agentPlaceRefusal ? { text: agentPlaceRefusal, onChooseAgent: () => requestComposerPicker('model') } : null,
     }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, hasPresetCredential,
-        composerMachineName, targetServerId, connectedServicesRecoveryAction,
+        composerMachineName, targetServerId, sessionCredential, connectedServicesRecoveryAction,
         agentPlaceRefusal, requestComposerPicker]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,

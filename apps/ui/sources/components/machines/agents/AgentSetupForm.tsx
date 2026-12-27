@@ -34,6 +34,8 @@ export type AgentSetupFormProps = Readonly<{
     agentId: string;
     definitionId?: string;
     layout: 'full' | 'compact';
+    agent?: MachineAgent | null;
+    onSelectSessionAccount?: (...args: Parameters<AgentSetupFormHandlers['onUseService']>) => Promise<void>;
     /** Ready: start a session with this agent here. */
     onStartSession?: (agent: MachineAgent) => void;
     onSetUpAnother?: () => void;
@@ -54,7 +56,8 @@ export type AgentSetupFormProps = Readonly<{
  */
 export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSetupFormProps) {
     const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId };
-    const agent = useMachineAgent(target);
+    const inventoryAgent = useMachineAgent({ ...target, enabled: props.agent === undefined });
+    const agent = props.agent === undefined ? inventoryAgent : props.agent;
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const installJob = useAgentInstallJob(target);
     const refreshMachine = useRefreshMachineAgents(props.serverId);
@@ -121,7 +124,15 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         },
         onOpenGuide: (url) => { fireAndForget(openExternalUrl(url), { tag: 'AgentSetupForm.guide' }); },
         onUseService: (serviceId, selection) => {
-            fireAndForget(selectCredential(serviceId, selection), { tag: 'AgentSetupForm.selectCredential', onError: credentialFailure });
+            fireAndForget((async () => {
+                if (!props.onSelectSessionAccount) {
+                    await selectCredential(serviceId, selection);
+                    return;
+                }
+                if (!execution.isCurrent()) return;
+                await props.onSelectSessionAccount(serviceId, selection);
+                props.onLeave?.();
+            })(), { tag: 'AgentSetupForm.selectCredential', onError: credentialFailure });
         },
         onConnectService: (serviceId) => {
             // Connecting is the connected-services owner's flow; surfaces with it in place pass it in.
@@ -147,7 +158,9 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         },
         onOpenNativeSignIn: (launchId) => {
             fireAndForget((async () => {
-                if (!await selectCredential(null)) return;
+                // The Session already chose the Agent's own sign-in. Only Machine setup changes the default.
+                const mayStart = props.onSelectSessionAccount ? execution.isCurrent() : await selectCredential(null);
+                if (!mayStart) return;
                 fireAndForget(signIn.start(launchId), { tag: 'AgentSetupForm.signIn' });
             })(), { tag: 'AgentSetupForm.selectNativeCredential', onError: credentialFailure });
         },
@@ -160,7 +173,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         },
         ...(props.onStartSession ? { onStartSession: () => { if (agentRef.current) props.onStartSession?.(agentRef.current); } } : {}),
         ...(props.onSetUpAnother ? { onSetUpAnother: props.onSetUpAnother } : {}),
-    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.agentId, props.definitionId, props.machineId, props.onConnectService, props.onInstallationChecked, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn, terminalHost]);
+    }), [canManage, credentialFailure, execution.binding, execution.isCurrent, install, installJob, openTerminal, props.agentId, props.definitionId, props.machineId, props.onConnectService, props.onInstallationChecked, props.onLeave, props.onSelectSessionAccount, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn, terminalHost]);
 
     if (!agent) return null;
     return (
