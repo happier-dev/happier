@@ -1,4 +1,4 @@
-import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { classifyHomeDomainHttpMutationFailureV1, readPluginFetchTransportFailure } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { canCloudAgentFollowPermissionV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, CLOUD_MESSAGE_REFUSED, formatCloudMessageRefusalPreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -88,7 +88,7 @@ function readPromptHttpRefusal(error: unknown, options?: { paymentRequiredIsUsag
 
 /** What a failed read says about the turn or retrying the vendor. */
 function readCloudVendorFailure(error: unknown, taskMayBePending: boolean | undefined) {
-  if (!isPluginError(error)) return { reason: 'connection_failed' } as const;
+  if (!isPluginError(error) || readPluginFetchTransportFailure(error)) return { reason: 'connection_failed' } as const;
   const { status, retryAfter } = readCloudHttpDetails(error);
   if (status === 404 && !taskMayBePending) return { code: 'cloud_task_gone' } as const;
   if (status === 403) return { code: 'cloud_task_not_allowed' } as const;

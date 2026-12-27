@@ -7,6 +7,7 @@ import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invoc
 
 import { createNativeAgentSessionOperations } from '../../../../../agent-session-host/src/nativeSessionOperations.js';
 import { normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue } from '../../../../../agent-session-host/src/providerInputOutcome.js';
+import { createFetchPluginHttpRuntime } from '../../../../../cli-common/src/plugins/http/fetchTransport.js';
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { createDroidAgentRuntime } from './factory.js';
@@ -613,15 +614,43 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
-  it('says a prompt was not sent when Factory refuses the connection', async () => {
+  it.each(['refused send', 'interrupted send', 'interrupted read'] as const)('reports a Factory %s through Fetch', async failure => {
     const factory = fixture();
     const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const fetch = vi.fn(async () => Response.json({
+      sessionId: 'factory-session', computerId: 'factory-computer', messageId: 'message-one',
+    }, { status: 202 }));
+    const { request } = createFetchPluginHttpRuntime(fetch);
     const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed',
-      sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, factory.context);
+      sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, {
+      ...factory.context, services: { ...factory.context.services, http: { ...factory.context.services.http, request } },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    const socketError = new TypeError('fetch failed', { cause: Object.assign(new Error('Connection failed'), {
+      code: failure === 'refused send' ? 'ECONNREFUSED' : 'ECONNRESET',
+    }) });
     try {
-      factory.request.mockRejectedValueOnce(Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }));
-      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloud_agent_unreachable' } });
-      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      if (failure === 'interrupted read') {
+        await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+        fetch.mockRejectedValueOnce(socketError);
+        await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'unavailable' });
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'turn-progress', turnId: 'turn-one', retry: { reason: 'connection_failed' },
+        }));
+      } else {
+        fetch.mockRejectedValueOnce(socketError);
+        if (failure === 'refused send') {
+          await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloud_agent_unreachable' } });
+          await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+        } else {
+          await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+          expect(events).toContainEqual(expect.objectContaining({
+            kind: 'input-custody-unknown', issue: expect.objectContaining({ code: 'input_custody_unknown' }),
+          }));
+          expect(fetch).toHaveBeenCalledTimes(1);
+        }
+      }
     } finally {
       await session.dispose();
     }
