@@ -136,6 +136,38 @@ describe('accepted Project list grouping', () => {
             projectKey: 'anchor', label: 'Web shop', createdAtMs: 1 }])).toBe('Web shop');
     });
 
+    it('gathers other people\'s Projects without a name under one heading that stands for no Project', () => {
+        const shared = (id: string, project: string, createdAt: number) => ({ ...row(id, project, `machine-of-${id}`, `/home/other/${id}`, createdAt),
+            ownerAccountId: 'another-account', access: createSessionAccessFixture('view'), accessLevel: 'view' as const });
+        const mine = { ...row('mine', 'my-project', 'laptop', '/work/shop', 40), access: createSessionAccessFixture('owner') };
+        const sessions = Object.fromEntries([shared('first', 'theirs-1', 10), shared('second', 'theirs-2', 20), shared('named', 'theirs-3', 30), mine]
+            .map(item => [item.id, item]));
+        const workspaceRefs: readonly WorkspaceRefV1[] = [{ id: 'theirs-3', serverId: 'home-a', machineId: 'laptop', rootPath: '/work/site',
+            projectKey: 'theirs-3', label: 'Web shop', createdAtMs: 1 }];
+        const source = buildSessionListIndexWithServerScope({ sessions, machines: {}, serverScope: { serverId: 'home-a' }, layoutV1: 'projects' });
+        const project = (refs: readonly WorkspaceRefV1[]) => projectSessionListAcceptedProjects({ source, censusServerId: 'home-a',
+            viewerAccountId: 'viewer-account', workspaceRefs: refs, resolveSessionRow: (_home, id) => sessions[id] ?? null });
+        const headings = (items: readonly SessionListIndexItem[]) => items.filter((item): item is Extract<SessionListIndexItem, { type: 'header' }> =>
+            item.type === 'header' && item.headerKind === 'project');
+        const rowsUnder = (items: readonly SessionListIndexItem[], groupKey: string | undefined) => items.flatMap(item =>
+            item.type === 'session' && item.groupKey === groupKey ? [[item.sessionId, item.projectKey?.projectKey]] : []);
+        const sharedTitle = t('session.collaboration.readiness.facts.sharedWithYou');
+        expect(headings(source).map(item => item.title)).toEqual([sharedTitle, 'shop']);
+        // Its rows keep their own Project, so a later pass has nothing to move.
+        expect(project([])).toBe(source);
+
+        // A Project the viewer's own list names stands apart once that list arrives.
+        const named = project(workspaceRefs);
+        expect(headings(named).map(item => item.title)).toEqual([sharedTitle, 'Web shop', 'shop']);
+        const heading = headings(named)[0]!;
+        expect(rowsUnder(named, heading.groupKey)).toEqual([['second', 'theirs-2'], ['first', 'theirs-1']]);
+        // No Project, folder or computer to open, rename or start a Session in.
+        expect(heading.projectKey).toBeUndefined();
+        expect(heading.workspace).toBeUndefined();
+        expect(buildSessionListProjectHeaderViewModels({ listItems: named, workspaceRefs, workspaceLabels: {} })
+            .projectHeaderViewModelByGroupKey.get(heading.groupKey!)).toMatchObject({ displayTitle: sharedTitle, workspaceRefId: null, scopeHint: null });
+    });
+
     it('keeps a keyless exact checkout separate until its accepted key arrives', () => {
         const first = row('first', 'anchor', 'laptop', '/repo', 10);
         const keyless = row('old', null, 'devbox', '/worktrees/topic', 20);

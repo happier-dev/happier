@@ -156,17 +156,26 @@ function makeUnknownMachine(id: string): MachineDisplayRenderable {
     };
 }
 
+const SHARED_PROJECTS_GROUP_KEY_PREFIX = '["shared-projects",';
+
+/** The one group that gathers other people's Projects without a name for the viewer. */
+export function isSharedProjectsGroupKey(groupKey: string | null | undefined): boolean {
+    return groupKey?.startsWith(SHARED_PROJECTS_GROUP_KEY_PREFIX) === true;
+}
+
 type ProjectGroup = {
     key: string;
     projectKey?: QualifiedProjectKeyV1;
     baseline?: WorkspaceRefV1 | null;
     /** The folder, or "Chats" for the machine's no-folder sessions; null when the Session names no folder. */
     displayPath: string | null;
-    bucket: 'path' | 'managed';
+    /** `shared`: other people's Projects without a name for the viewer; their rows keep their own Project. */
+    bucket: 'path' | 'managed' | 'shared';
     machine: MachineDisplayRenderable;
     earliestCreatedAt: number;
     sessions: SessionListRenderableSession[];
     workspacesBySessionId: Map<string, SessionFolderWorkspaceRefV1>;
+    projectKeysBySessionId?: Map<string, QualifiedProjectKeyV1>;
 };
 
 type SessionListHeaderItem = Extract<SessionListViewItem, { type: 'header' }>;
@@ -368,14 +377,36 @@ function groupSessionsByProject(params: Readonly<{
         }
     }
 
-    const sortedGroups = Array.from(groups.values());
-    for (const group of sortedGroups) {
+    let sharedGroup: ProjectGroup | undefined;
+    for (const group of [...groups.values()]) {
         if (!group.projectKey || group.displayPath !== null) continue;
         // Another person's Project never arrives in the viewer's own Project list, so it doesn't wait for a title.
         const sharedOnly = group.sessions.every(session => session.access && session.access.role !== 'owner');
         group.displayPath = readOwnSessionFolderName(group)
             ?? t(sharedOnly ? 'session.collaboration.readiness.facts.sharedWithYou' : 'common.loading');
+        // Dates show no Project heading, so there each row only needs its own Project.
+        if (!sharedOnly || params.skipSort) continue;
+        // They would all carry the same heading, so they stand under it once. It names no Project to open.
+        groups.delete(group.key);
+        sharedGroup ??= {
+            key: `${SHARED_PROJECTS_GROUP_KEY_PREFIX}${JSON.stringify(serverIdStr)}]`,
+            displayPath: group.displayPath,
+            bucket: 'shared',
+            machine: makeUnknownMachine('unknown'),
+            earliestCreatedAt: group.earliestCreatedAt,
+            sessions: [],
+            workspacesBySessionId: new Map(),
+            projectKeysBySessionId: new Map(),
+        };
+        sharedGroup.earliestCreatedAt = Math.min(sharedGroup.earliestCreatedAt, group.earliestCreatedAt);
+        for (const session of group.sessions) {
+            sharedGroup.sessions.push(session);
+            sharedGroup.projectKeysBySessionId?.set(session.id, group.projectKey);
+        }
+        for (const [id, workspace] of group.workspacesBySessionId) sharedGroup.workspacesBySessionId.set(id, workspace);
     }
+    if (sharedGroup) groups.set(sharedGroup.key, sharedGroup);
+    const sortedGroups = Array.from(groups.values());
     if (!params.skipSort) {
         if (sortedGroups.length > 1) {
             sortedGroups.sort((a, b) => {
@@ -461,6 +492,7 @@ function pushProjectGroupsToList(params: Readonly<{
             },
             sessions: group.sessions,
             workspacesBySessionId: group.workspacesBySessionId,
+            projectKeysBySessionId: group.projectKeysBySessionId,
             fallbackGroupDisplay: resolveFallbackGroupDisplay(group),
             variant,
             serverScopeMeta: params.serverScopeMeta,
@@ -469,7 +501,7 @@ function pushProjectGroupsToList(params: Readonly<{
 }
 
 function resolveFallbackGroupDisplay(group: ProjectGroup): SessionListFallbackGroupDisplay | undefined {
-    if (group.projectKey || !group.displayPath) return undefined;
+    if (group.projectKey || group.bucket === 'shared' || !group.displayPath) return undefined;
     return { groupKey: group.key, title: resolveWorkspaceDisplayPresentation({
         scope: null, workspaceRefs: [], fallbackPathLabel: group.displayPath,
     }).displayTitle };
@@ -488,8 +520,9 @@ function resolveWorkspaceScopeHintForGroup(params: Readonly<{
         const baseline = params.group.baseline;
         return baseline && !isManagedWorkspaceRefV2(baseline) ? { serverId: baseline.serverId, machineId: baseline.machineId, rootPath: baseline.rootPath } : null;
     }
-    // Chats are not a workspace: a private folder never becomes a project or a scope.
-    if (!serverId || params.group.bucket === 'managed') {
+    // Chats are not a workspace: a private folder never becomes a project or a scope. Nor is a heading over
+    // several other people's Projects.
+    if (!serverId || params.group.bucket !== 'path') {
         return null;
     }
 

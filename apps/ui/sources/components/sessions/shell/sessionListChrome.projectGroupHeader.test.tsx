@@ -252,6 +252,23 @@ describe('ProjectGroupHeader menu items', () => {
         expect(onAddFolder).toHaveBeenCalledOnce();
     });
 
+    it('offers nothing to open, rename or start under the heading that gathers other people\'s Projects', async () => {
+        dropdownMenuSpy.mockClear();
+        const screen = await renderScreen(<ProjectGroupHeader
+            item={{ type: 'header', title: 'Shared with you', headerKind: 'project', groupKey: '["shared-projects","server-a"]',
+                workspaceKey: '["shared-projects","server-a"]', workspaceScopeHint: null, serverId: 'server-a' }}
+            displayTitle="Shared with you" hasCustomLabel={false} canOpenProject={false}
+            onCreateSession={vi.fn()} onAddFolder={vi.fn()}
+            onOpenProject={vi.fn()} onRename={vi.fn()} onReset={vi.fn()}
+            collapsed={false} onToggleCollapse={vi.fn()}
+        />);
+        expect(screen.getTextContent()).toContain('Shared with you');
+        expect(dropdownMenuSpy).not.toHaveBeenCalled();
+        for (const label of ['common.moreActions', 'newSession.title', 'machine.launchNewSessionInDirectory']) {
+            expect(screen.tree.root.findAll((node) => node.props.accessibilityLabel === label)).toHaveLength(0);
+        }
+    });
+
     it('gives the header actions a finger-sized hit area that never overlaps its neighbour or reaches past the column edge', async () => {
         const screen = await renderScreen(
             <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
