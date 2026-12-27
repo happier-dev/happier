@@ -242,9 +242,10 @@ export class SDKToLogConverter {
 
             case 'assistant': {
                 const assistantMsg = normalizeClaudeToolUseNamesInSdkMessage(sdkMessage) as SDKAssistantMessage
-                if (!this.sawStreamStart && assistantMsg.isSynthetic !== true && assistantMsg.message?.model !== '<synthetic>'
+                const payload = asRecord(assistantMsg.message)
+                if (!this.sawStreamStart && assistantMsg.isSynthetic !== true && payload?.model !== '<synthetic>'
                     && isLivePrimaryClaudeProviderMessage(assistantMsg, (id) => id === this.context.sessionId)) {
-                    const usedTokens = countContextInputTokens(readInputUsage(assistantMsg.message?.usage))
+                    const usedTokens = countContextInputTokens(readInputUsage(payload?.usage))
                     if (usedTokens > 0) {
                         this.assistantContextCandidate = { usedTokens, modelId: readClaudeMainChainAssistantModelId(assistantMsg) }
                     }
@@ -273,8 +274,8 @@ export class SDKToLogConverter {
                 if (systemMsg.subtype === 'init' && systemMsg.session_id) {
                     this.updateSessionId(systemMsg.session_id)
                 }
+                // A live compact boundary may announce the new native session ID.
                 if (systemMsg.subtype === 'compact_boundary'
-                    && (!systemMsg.session_id || systemMsg.session_id === this.context.sessionId)
                     && isLivePrimaryClaudeProviderMessage(systemMsg, (id) => id === this.context.sessionId)) {
                     const { tokenCountAfter } = readClaudeSdkCompactBoundaryMetadata(systemMsg.compact_metadata)
                     if (tokenCountAfter !== undefined) {

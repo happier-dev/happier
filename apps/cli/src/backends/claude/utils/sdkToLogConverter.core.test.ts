@@ -275,7 +275,7 @@ describe('SDKToLogConverter core conversion', () => {
       expectContext(13_346);
 
       converter.convert({
-        type: 'system', subtype: 'compact_boundary', compact_metadata: { post_tokens: 941 },
+        type: 'system', subtype: 'compact_boundary', session_id: 'compacted-session', compact_metadata: { post_tokens: 941 },
       });
       expectContext(941);
       converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 1_617 } } });
