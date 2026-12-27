@@ -1,4 +1,3 @@
-import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import type { McpServer } from "@/mcp/sdk/server";
 import { randomUUID } from 'node:crypto';
 
@@ -108,20 +107,12 @@ export function createExternalMcpServer(params: Readonly<{
   const pluginToolCatalog = params.pluginToolCatalog;
   const actionsSettingsProvider = createMcpActionSettingsProvider({ credentials: params.credentials });
 
-  let defaultSessionAddress: Readonly<{ serverId: string; sessionId: string }> | null = (() => {
-    const sessionId = normalizeId(params.defaultSessionId);
-    return sessionId ? { serverId, sessionId } : null;
-  })();
-  // The stdio caller acts as an Agent of its bound Session. The caller-Session
-  // owner admits that binding once per Session with this Account's credentials;
-  // a Session it cannot open yields no Agent, so Review dispatch refuses.
+  const startupSessionId = normalizeId(params.defaultSessionId);
+  const startupSessionAddress = startupSessionId ? { serverId, sessionId: startupSessionId } : null;
+  let defaultSessionAddress: Readonly<{ serverId: string; sessionId: string }> | null = startupSessionAddress;
+  // Every Action call asks for its Session's Agent, so each Session is admitted once and held.
   const admittedReviewActors = new Map<string, Promise<ReviewCommentAgentActor | null>>();
-  const resolveReviewCommentActor = () => {
-    const sessionId = defaultSessionAddress?.sessionId;
-    if (!sessionId) return null;
-    const held = admittedReviewActors.get(sessionId);
-    if (held) return held;
-    const admitted = resolveCliActionCallerSession({
+  const admitReviewActor = (sessionId: string) => resolveCliActionCallerSession({
       context: { defaultSessionId: sessionId }, credentials: params.credentials, boundSessionId: sessionId,
       resolveTransportForSession: (idOrPrefix, signal) => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () =>
         resolveSessionTransportContext({ reason: 'session-action', credentials: params.credentials, idOrPrefix, exact: true,
@@ -131,6 +122,12 @@ export function createExternalMcpServer(params: Readonly<{
         sessionId, code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown' });
       return null;
     });
+  const resolveReviewCommentActor = (defaultSessionId: string | undefined) => {
+    const sessionId = readCliActionBoundSessionId(defaultSessionId ?? '');
+    if (!sessionId) return null;
+    const held = admittedReviewActors.get(sessionId);
+    if (held) return held;
+    const admitted = admitReviewActor(sessionId);
     admittedReviewActors.set(sessionId, admitted);
     // Only an admitted Agent is held; a refused or failed binding is admitted again on the next call.
     void admitted.then(actor => { if (!actor) admittedReviewActors.delete(sessionId); });
@@ -387,11 +384,6 @@ export function createExternalMcpServer(params: Readonly<{
             )) {
               return await pluginExecutor.execute(actionId, input, {
                 ...context,
-                // Review comments tell a caller without a Session from an Agent that wasn't admitted, so a server started
-                // without one passes none on instead of the placeholder its tools need. One started for a Session's
-                // Agent stays that Agent's, even after its target is cleared.
-                ...(ReviewCommentActionIdV1Schema.safeParse(actionId).success && !normalizeId(params.defaultSessionId)
-                  ? { defaultSessionId: sessionId ?? undefined } : {}),
                 authority: context?.authority ?? 'account_automation',
                 actionRequestId: context?.actionRequestId ?? randomUUID(),
                 ...(actionId === 'machines.command.run' && requestedTarget
@@ -457,6 +449,7 @@ export function createExternalMcpServer(params: Readonly<{
     usesApiToken: false,
     executor,
     getDefaultSessionAddress: () => defaultSessionAddress,
+    reviewCommentSessionId: startupSessionAddress?.sessionId,
     resolveReviewCommentActor,
   });
 }

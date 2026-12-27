@@ -196,7 +196,7 @@ async function buildActionExecutorContext(params: Readonly<{
           .then((value) => ({ ok: true as const, value }))
           .catch(() => ({ ok: false as const }))
       : null,
-    params.surface !== 'cli' ? params.resolveReviewCommentActor?.() ?? null : null,
+    params.surface !== 'cli' ? params.resolveReviewCommentActor?.(params.defaultSessionId) ?? null : null,
   ]);
   callerPermissionMode = resolvedCallerPermissionMode;
   if (witnessOutcome) {

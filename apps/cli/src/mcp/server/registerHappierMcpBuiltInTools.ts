@@ -267,7 +267,7 @@ export function registerHappierMcpBuiltInTools(
         getRequiredDirectActionIds?: ((sessionWorkspace?: WorkspaceAddressV1 | null) => readonly ActionId[] | undefined) | null;
         toolInventory?: HappierMcpToolInventory;
         deps: DispatchDeps;
-        resolveSessionId?: (toolArgs: unknown) => string | undefined;
+        resolveSessionId?: (toolArgs: unknown, actionId: unknown) => string | undefined;
     }>,
 ): Readonly<{
     toolNames: string[];
@@ -330,7 +330,10 @@ export function registerHappierMcpBuiltInTools(
                 } : undefined;
                 let actionRequestId: string | undefined;
                 try {
-                    const sessionId = params.resolveSessionId ? params.resolveSessionId(args) : params.sessionId;
+                    const rawActionId = tool.name === 'action_execute' && args && typeof args === 'object'
+                        ? (args as Record<string, unknown>).actionId : actionId;
+                    const requestedActionId = typeof rawActionId === 'string' ? rawActionId.trim() : rawActionId;
+                    const sessionId = params.resolveSessionId ? params.resolveSessionId(args, requestedActionId) : params.sessionId;
                     const metadata = context?.mcpReq?._meta;
                     const nativeId = readSessionMcpToolCallId(metadata, params.mcpToolCallIdMetaKey);
                     const approvalOrigin = buildSessionAgentApprovalOrigin({
@@ -374,12 +377,10 @@ export function registerHappierMcpBuiltInTools(
                         deps: params.deps,
                     });
 
-                    const requestedActionId = tool.name === 'action_execute' && args && typeof args === 'object'
-                        ? (args as Record<string, unknown>).actionId : actionId;
                     if (result.ok) {
                         const images = await projectActionResultImages({
                           actionId: requestedActionId, result: result.result, sessionId: params.sessionId, browserSessionId: sessionId,
-                          workingDirectory: params.workingDirectory,
+                          workingDirectory: params.workingDirectory ?? undefined,
                         });
                         const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
                             ? describeWorkflowApprovalReadText(result.result) : null;

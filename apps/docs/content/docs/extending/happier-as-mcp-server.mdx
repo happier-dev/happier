@@ -842,9 +842,9 @@ Some tools operate on a **specific session**, and some operate on the **current/
 
 For deterministic automations, prefer passing an explicit `sessionId`.
 
-In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act as the agent of the `--session` Session. Happier first checks that your account can open that Session. They are refused with `review_comment_permission_denied` when your account can't open that Session, or when you pass a different `sessionId`.
+In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act as the agent of the `--session` Session. Happier first checks that your account can open that Session. Changing or clearing the primary target keeps Review comments bound to the startup Session. They are refused with `review_comment_permission_denied` when your account can't open that Session, or when you pass a different `sessionId`.
 
-Without `--session`, and while no Session is selected, a server signed in with your account can use these tools as you, for one Review at a time: pass its `reviewId`. You can read what you may open in the app, and change only what you may change there. By default, Happier asks you before each change. If you allow one of these tools for MCP without asking, the assistant makes that change in your name without a question. Without a `reviewId`, the call is refused with `review_comment_permission_denied`.
+Without `--session`, a server signed in with your account uses these tools as you even when a primary target is selected. Pass a `reviewId` to act on one Review at a time. You can read what you may open in the app, and change only what you may change there. By default, Happier asks before redacting a comment. Other Review comment changes run in your name without a question unless your Action settings require one. Without a `reviewId`, the call is refused with `review_comment_permission_denied`.
 
 A server started with an API token, and an assistant connected to your Home, can use these tools too, if its access includes them. They work on your own computer, for one Review at a time: pass its `reviewId`. Without it, the call is refused with `invalid_parameters`. An assistant can't apply a Review's findings or settle them as a group: do that in the app, or with the CLI while signed in.
 
