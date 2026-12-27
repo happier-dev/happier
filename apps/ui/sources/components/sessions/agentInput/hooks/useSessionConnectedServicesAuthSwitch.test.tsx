@@ -903,6 +903,24 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(hook.getCurrent().armedRouteSourceLabel).toBe(expected);
     });
 
+    it('names the connected service while its selected account is no longer there', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            sessionId: 'session-removed-account', agentId: 'claude', agentTitle: 'Claude', machineId: 'machine-1', serverId: 'server-1',
+            connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS,
+            sessionMetadata: { connectedServices: { v: 1, bindingsByServiceId: {
+                [CLAUDE_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'removed-account' } } } },
+            settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
+            route: { phase: 'running', transitionPending: false, appliedSelection: null,
+                selection: { agentTargetKey, providerConnectionId: null, modelId: 'sonnet' },
+                reportedSelection: { agentTargetKey, providerConnectionId: null, modelId: 'sonnet' } },
+        }));
+        const chip = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
+        expect(chip?.label).toBe('connectedServices.authChip.runsThrough');
+        expect(chip?.fieldValue).toBe('Anthropic API key');
+    });
+
     it('retains the auth chip when the Account profile republishes with equal connected accounts', async () => {
         const base = createSessionFixture({ id: 'chip-producer' });
         const session = { ...base, metadata: { ...base.metadata!, flavor: 'codex', path: '/first' } };

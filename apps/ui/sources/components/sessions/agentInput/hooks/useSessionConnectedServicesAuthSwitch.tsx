@@ -535,6 +535,21 @@ const selectAuthSwitchAccountProfile = (profile: ReturnType<typeof useProfile>) 
     connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,
 });
 
+/** A Session set to an account keeps that account's service name even while the account itself is gone. */
+function readAccountSource(
+    label: ReturnType<typeof resolveConnectedServicesAuthLabel>,
+    supportedServiceIds: readonly string[],
+    ownSignInLabel: string,
+    resolveServiceTitle: (serviceId: string) => string,
+): Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' }> {
+    if (label.connectedCount > 0) {
+        return { label: label.label, authSource: label.connectedCount === supportedServiceIds.length ? 'connected' : 'mixed' };
+    }
+    const chosen = supportedServiceIds.find(serviceId => label.serviceStatesById[serviceId]?.requestedSource === 'connected');
+    return chosen === undefined ? { label: ownSignInLabel, authSource: 'native' }
+        : { label: resolveServiceTitle(chosen), authSource: 'connected' };
+}
+
 export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     route?: Omit<SessionRoutePresentationInput, 'native'>;
     /** The session Agent's Gateways and Providers for the "Runs through" popover; omitted, it names none. */
@@ -1151,10 +1166,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             formatConnectedCountLabel: count => t('connectedServices.authChip.connectedCountLabel', { count }),
             teamCredentialResources: params.teamCredentialResources, teamCredentialDisplayNames: params.teamCredentialDisplayNames, teamNameById: params.teamNameById,
         });
-        return {
-            label: label.label, connectedCount: label.connectedCount,
-            authSource: label.connectedCount === 0 ? 'native' as const : label.connectedCount === supportedConnectedServiceIds.length ? 'connected' as const : 'mixed' as const,
-        };
+        return { connectedCount: label.connectedCount,
+            ...readAccountSource(label, supportedConnectedServiceIds, ownSignInLabel, resolveServiceTitle) };
     }, [ownSignInLabel, params.settings.connectedServicesDefaultProfileByServiceId, supportedConnectedServiceIds,
         metadataBindingsByServiceId, profileOptionsByServiceId, groupOptionsByServiceId, accountGroupsFeatureEnabled, resolveServiceTitle,
         params.teamCredentialResources, params.teamCredentialDisplayNames, params.teamNameById]);
@@ -1316,13 +1329,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             teamCredentialResources: params.teamCredentialResources, teamCredentialDisplayNames: params.teamCredentialDisplayNames, teamNameById: params.teamNameById,
         });
 
-        const authSource = label.connectedCount === 0
-            ? 'native' as const
-            : label.connectedCount === supportedConnectedServiceIds.length
-                ? 'connected' as const
-                : 'mixed' as const;
+        const routeNative = readAccountSource(label, supportedConnectedServiceIds, ownSignInLabel, resolveServiceTitle);
+        const { authSource } = routeNative;
         // "Runs through …", or "Next via …" while a route or model change is armed for the next message (D15).
-        const routeNative = { label: authSource === 'native' ? ownSignInLabel : label.label, authSource };
         const routeChip = routePresentation
             ? presentSessionRouteChip(routePresentation, routeNative)
             : null;
@@ -1334,7 +1343,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             : null;
         const armedNote = armedSource ? t('connectedServices.authChip.armedNote', { source: armedSource }) : null;
         return createConnectedServicesAuthActionChip({
-            label: routeChip?.label ?? label.label,
+            label: routeChip?.label ?? (authSource === 'native' ? label.label : routeNative.label),
             ...(routeSource && routeSource.kind !== 'armed' ? { fieldValue: routeSource.source } : {}),
             pending: routePresentation?.pending != null || pendingRestart !== null || partialApplicationNotice !== null
                 || actionableState !== null || providerSessionDiagnosticActionState !== null || label.warningCodes.length > 0
