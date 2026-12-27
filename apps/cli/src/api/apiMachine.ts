@@ -6828,10 +6828,13 @@ export class ApiMachineClient {
     }
 
     /** One publication consumes the settled Apply; current reads never rerun native effects. */
-    async publishMachineSetupApplied(plans: readonly import('@happier-dev/protocol/machines/setup/machineRecipeV1').MachineSetupEffectPlanV1[]): Promise<MachinePublicationOutcome> {
+    async publishMachineSetupApplied(
+        plans: readonly import('@happier-dev/protocol/machines/setup/machineRecipeV1').MachineSetupEffectPlanV1[],
+        before?: import('@happier-dev/protocol').MachineSetupDesiredV1,
+    ): Promise<MachinePublicationOutcome> {
         return this.updateDaemonState(state => {
             if (!state) throw new Error('Machine daemon state is unavailable');
-            return { ...state, setup: projectMachineSetupAppliedObservation(state.setup, this.machine.metadata, plans) };
+            return { ...state, setup: projectMachineSetupAppliedObservation(state.setup, this.machine.metadata, plans, before) };
         });
     }
 

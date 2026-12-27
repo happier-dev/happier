@@ -773,7 +773,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
             throw Object.assign(new Error(code), { code });
           }
           if (result.ok && mode === 'apply') {
-            try { await params.apiMachine.publishMachineSetupApplied(reviewedRecipePlans.map(entry => entry.plan)); }
+            try { await params.apiMachine.publishMachineSetupApplied(reviewedRecipePlans.map(entry => entry.plan), current.policy); }
             catch (error) { logger.warn('[Machine setup] Applied inventory publication failed', error); }
           }
         }
