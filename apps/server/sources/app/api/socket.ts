@@ -7,7 +7,7 @@ import { onShutdown } from "@/utils/process/shutdown";
 import { isIrohIngressRequest, IROH_REQUEST_IP } from '@/app/net/requestIngress';
 import { registerUiFocusSocketEvent } from '@/app/api/socket/registerUiFocusSocketEvent';
 import { registerSessionConsumptionSocketEvent, retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
-import { registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
+import { publishSocketRoomJoin, registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
 import { Fastify } from "./types";
 import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, ClientConnection, eventRouter } from "@/app/events/eventRouter";
 import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT } from "@/app/events/socketRoomEmitter";
@@ -91,6 +91,7 @@ import {
     getSignInRevocationSocketRoom,
     getLegacySignInRevocationSocketRoom,
     getMachineInstallationSocketRoom,
+    getMachineSocketRoom,
     getProtectedSocketRooms,
     type SocketClientType,
 } from "./socketRooms";
@@ -1415,6 +1416,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         // the observation's existing deadline remains its owner.
         if (connection.connectionType === 'machine-scoped'
             && (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === 'restricted-machine')) {
+            if (socket.connected) publishSocketRoomJoin(io, getMachineSocketRoom(userId, connection.machineId));
             try {
                 // The daemon says while connecting since when it is unused; a connection loss is no use of it.
                 const alive: { time?: unknown; managedActivity?: unknown } | undefined = socket.handshake.auth.machineAlive;

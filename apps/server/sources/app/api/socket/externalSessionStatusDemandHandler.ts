@@ -1,6 +1,7 @@
 import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, ExternalSessionStatusDemandReplaceV1Schema, isExternalSessionStatusDemandRevisionNewerV1, type ExternalSessionStatusDemandDaemonMessageV1, type ExternalSessionStatusDemandReplaceV1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 
 import { getMachineSocketRoom } from '../socketRooms';
+import { subscribeToSocketRoomJoins } from './socketRoomDiscovery';
 
 type DemandSocket = Readonly<{
     id: string;
@@ -19,10 +20,6 @@ type DemandIo = Readonly<{
 
 function compareCodeUnits(left: string, right: string): number {
     return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function machineRoom(userId: string, machineId: string): string {
-    return getMachineSocketRoom(userId, machineId);
 }
 
 type NormalizedDemandEntry = Readonly<{
@@ -58,7 +55,15 @@ export function externalSessionStatusDemandHandler(
     if (socket.data.clientType !== 'user-scoped') return;
 
     let currentRevision: number | null = null;
-    let currentEntriesByMachineId = new Map<string, NormalizedDemandEntry[]>();
+    const currentEntriesByMachineId = new Map<string, Readonly<{
+        entries: NormalizedDemandEntry[];
+        unsubscribe: () => void;
+    }>>();
+    const emitReplace = (room: string, revision: number, entries: NormalizedDemandEntry[]) => {
+        deps.io.to(room).emit(EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, {
+            v: 1, type: 'replace', clientConnectionId: socket.id, revision, entries,
+        });
+    };
 
     socket.on(EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, (payload) => {
         const parsed = ExternalSessionStatusDemandReplaceV1Schema.safeParse(payload);
@@ -90,38 +95,34 @@ export function externalSessionStatusDemandHandler(
                     || compareCodeUnits(a.demand, b.demand));
             }
             const previous = currentEntriesByMachineId.get(machineId);
-            if (previous === undefined || !areNormalizedEntriesEqual(previous, entries)) {
-                changedMachineIds.push(machineId);
-            }
+            if (previous && areNormalizedEntriesEqual(previous.entries, entries)) continue;
+
+            const room = getMachineSocketRoom(userId, machineId);
+            const unsubscribe = previous?.unsubscribe ?? subscribeToSocketRoomJoins(deps.io, room, () => {
+                const demand = currentEntriesByMachineId.get(machineId);
+                if (demand && currentRevision !== null) emitReplace(room, currentRevision, demand.entries);
+            });
+            currentEntriesByMachineId.set(machineId, { entries, unsubscribe });
+            changedMachineIds.push(machineId);
         }
-        for (const machineId of currentEntriesByMachineId.keys()) {
-            if (!nextEntriesByMachineId.has(machineId)) {
-                changedMachineIds.push(machineId);
-            }
+        for (const [machineId, demand] of currentEntriesByMachineId) {
+            if (nextEntriesByMachineId.has(machineId)) continue;
+            demand.unsubscribe();
+            currentEntriesByMachineId.delete(machineId);
+            changedMachineIds.push(machineId);
         }
 
-        if (changedMachineIds.length > 1) {
-            changedMachineIds.sort();
-        }
-        for (const machineId of changedMachineIds) {
-            deps.io.to(machineRoom(userId, machineId)).emit(
-                EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
-                {
-                    v: 1,
-                    type: 'replace',
-                    clientConnectionId: socket.id,
-                    revision: message.revision,
-                    entries: nextEntriesByMachineId.get(machineId) ?? [],
-                },
-            );
-        }
+        if (changedMachineIds.length > 1) changedMachineIds.sort();
         currentRevision = message.revision;
-        currentEntriesByMachineId = nextEntriesByMachineId;
+        for (const machineId of changedMachineIds) {
+            emitReplace(getMachineSocketRoom(userId, machineId), currentRevision, nextEntriesByMachineId.get(machineId) ?? []);
+        }
     });
 
     socket.on('disconnect', () => {
         for (const machineId of [...currentEntriesByMachineId.keys()].sort()) {
-            deps.io.to(machineRoom(userId, machineId)).emit(
+            currentEntriesByMachineId.get(machineId)?.unsubscribe();
+            deps.io.to(getMachineSocketRoom(userId, machineId)).emit(
                 EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
                 {
                     v: 1,

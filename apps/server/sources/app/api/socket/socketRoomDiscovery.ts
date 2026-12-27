@@ -6,11 +6,11 @@ import { z } from 'zod';
 const QUERY_EVENT = 'happier:socket-room:query:v1';
 const RESPONSE_PREFIX = 'happier:socket-room:response:';
 const JOIN_EVENT = 'happier:socket-room:joined:v1';
-const joinedSchema = z.object({ room: z.string().startsWith('rpc:') }).strict();
-const roomJoinSubscribers = new WeakMap<Server, Map<string, Set<() => void>>>();
+const joinedSchema = z.object({ room: z.string().refine(room => room.startsWith('rpc:') || room.startsWith('machine:')) }).strict();
+const roomJoinSubscribers = new WeakMap<object, Map<string, Set<() => void>>>();
 
-/** Hints only: subscribers still discover and authorize targets through the census owner. */
-export function subscribeToSocketRoomJoins(io: Server, room: string, listener: () => void): () => void {
+/** Hints only: joining a room grants no new authority to its subscribers. */
+export function subscribeToSocketRoomJoins(io: object, room: string, listener: () => void): () => void {
     let rooms = roomJoinSubscribers.get(io);
     if (!rooms) { rooms = new Map(); roomJoinSubscribers.set(io, rooms); }
     let listeners = rooms.get(room);
@@ -92,23 +92,26 @@ export function readLocalSocketRoom(io: Server, room: string | string[]): Socket
     return result;
 }
 
+function notifySocketRoomJoin(io: Server, room: string): void {
+    for (const listener of roomJoinSubscribers.get(io)?.get(room) ?? []) listener();
+}
+
+export function publishSocketRoomJoin(io: Server, room: string): void {
+    notifySocketRoomJoin(io, room);
+    if (io.sockets.adapter instanceof ClusterAdapter) io.serverSideEmit(JOIN_EVENT, { room });
+}
+
 /** Positive replies supplement the adapter census; they never establish absence or uniqueness. */
 export function registerSocketRoomDiscovery(io: Server): void {
-    const notify = (room: string) => {
-        for (const listener of roomJoinSubscribers.get(io)?.get(room) ?? []) listener();
-    };
     io.sockets.adapter.on('join-room', (room: string) => {
-        // Only RPC method rooms have a waiting consumer. Socket ids/Account rooms
-        // and Machine availability projections do not create another hint stream.
-        if (!room.startsWith('rpc:')) return;
-        notify(room);
-        if (io.sockets.adapter instanceof ClusterAdapter) io.serverSideEmit(JOIN_EVENT, { room });
+        // Machine rooms publish their hint once the daemon's connect is admitted.
+        if (room.startsWith('rpc:')) publishSocketRoomJoin(io, room);
     });
     io.on(JOIN_EVENT, (raw: unknown) => {
         const subscribers = roomJoinSubscribers.get(io);
         if (!subscribers || subscribers.size === 0) return;
         const joined = joinedSchema.safeParse(raw);
-        if (joined.success) notify(joined.data.room);
+        if (joined.success) notifySocketRoomJoin(io, joined.data.room);
     });
     io.on(QUERY_EVENT, (raw: unknown) => {
         // O(1) local room pre-check avoids Zod + regex parsing on the N-1 pods
