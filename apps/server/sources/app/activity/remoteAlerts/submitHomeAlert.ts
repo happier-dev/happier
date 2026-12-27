@@ -50,6 +50,8 @@ export async function submitHomeAlert(alert: Readonly<{
         const account = await db.account.findUnique({ where: { id: accountId }, select: { remoteAlertPolicy: true } });
         const told = AccountRemoteAlertPolicyBindingV1Schema.safeParse(account?.remoteAlertPolicy);
         const policy = told.success ? told.data.policy : null;
+        if (alert.event !== 'service_health' && (policy?.events.service_health?.enabled === false
+            || policy?.channels.expo_push.events.service_health?.enabled === false)) return;
         if (policy?.mutePhoneWhenComputerFocused === true && shouldMuteMobileAlertsForComputerFocus({ mutePhoneWhenComputerFocused: true,
             computerFocused: (await eventRouter.hasFocusedComputerUiForAccounts([accountId])).has(accountId) })) return;
         const now = new Date();

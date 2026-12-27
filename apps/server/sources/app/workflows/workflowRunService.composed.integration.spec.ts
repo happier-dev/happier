@@ -2889,6 +2889,29 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
+    it.each([false, true])("honors Machines alerts for a failed Restricted Workflow (%s)", async (machinesEnabled) => {
+        const seeded = await seedPendingAdmission();
+        await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass: "restricted" } });
+        const token = `ExponentPushToken[${randomUUID()}]`;
+        await db.accountPushToken.create({ data: { accountId: seeded.accountId, token } });
+        const policy = deriveAccountRemoteAlertPolicyV1({
+            sessionRemoteAlertsEnabled: true,
+            attentionDeliveryPolicyV1: { channels: { expo_push: { events: { service_health: { enabled: machinesEnabled } } } } },
+        });
+        await db.account.update({ where: { id: seeded.accountId }, data: { remoteAlertPolicy: { settingsVersion: 0, policy } } });
+        const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        const deliveries = () => sendPush.mock.calls
+            .flatMap(([messages]) => messages as { to: string }[])
+            .filter(({ to }) => to === token);
+        await transitionWorkflowRun({ ...seeded, parentAttempt: 1, state: "failed", checkpointEnvelope: parent.workflowCheckpointEnvelope!,
+            expectedRevision: parent.revision });
+        if (machinesEnabled) await vi.waitFor(() => expect(deliveries()).toHaveLength(1));
+        else await new Promise(resolve => setTimeout(resolve, 50));
+        expect(deliveries()).toEqual(machinesEnabled ? [expect.objectContaining({
+            data: expect.objectContaining({ topic: "workflow_run_update", runId: seeded.runId, updateKind: "failed" }),
+        })] : []);
+    });
+
     it("keeps quiet about a Run on a Restricted computer when the person turned that alert off", async () => {
         const seeded = await seedPendingAdmission();
         await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass: "restricted" } });
