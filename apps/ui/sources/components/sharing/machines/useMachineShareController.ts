@@ -387,7 +387,10 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             // Keep the acknowledged intent visible until its authoritative projection is loaded;
             // clearing it first briefly displays the old level while the read is in flight.
             if (parsed.data.kind !== 'left' || parsed.data.effectiveAccess !== 'none') {
-                const inFlight = postMutationLoadRef.current?.token === mutationToken ? postMutationLoadRef.current : null;
+                // A grant wake can precede the recipient envelope write done by this Action.
+                const mayHavePreparedKeys = parsed.data.kind === 'saved' && parsed.data.canPrepareKeys === true;
+                const inFlight = !mayHavePreparedKeys && postMutationLoadRef.current?.token === mutationToken
+                    ? postMutationLoadRef.current : null;
                 postMutationLoadRef.current = null;
                 const alreadyLoaded = inFlight ? await inFlight.promise : false;
                 if (!alreadyLoaded && !lifetime.signal.aborted) {

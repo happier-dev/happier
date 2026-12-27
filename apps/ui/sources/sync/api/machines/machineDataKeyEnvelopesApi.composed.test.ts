@@ -1,10 +1,14 @@
 import { createServer } from 'node:http';
+import { act } from 'react-test-renderer';
+import { useMachineShareController } from '@/components/sharing/machines/useMachineShareController';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { Server } from 'socket.io';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
 import { describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDataKeyAccountEncryptionCurrentnessFixture, createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -31,6 +35,17 @@ import { flushHookEffects } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { decodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { readScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+
+const review = vi.hoisted(() => ({ confirm: undefined as undefined | ((value: boolean) => void) }));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ spies: { show: config => {
+        if (config.chrome?.testID === 'actions.confirmation-review.modal' && typeof config.props?.onAnswer === 'function') {
+            review.confirm = config.props.onAnswer;
+        }
+        return 'machine-grant-review';
+    } } }).module;
+});
 
 await loadSyncSingletonForTests();
 
@@ -388,6 +403,11 @@ describe('captured Machine recipient preparation transport', () => {
         let revision = 3;
         let delivered: Uint8Array | null = null;
         let recipientBindingAvailable = true;
+        const isSharingRace = variant === 'mixed-legacy';
+        const team = { kind: 'team' as const, teamId: 'mixed-team' };
+        let grantSaved = false;
+        const releaseDelivery = createDeferred<void>();
+        let deliveryStarted = false;
         let censusGate: Promise<void> | undefined;
         let censusEntered: (() => void) | undefined;
         const fingerprint = bobRecipient.verified.bindingFingerprint;
@@ -422,10 +442,21 @@ describe('captured Machine recipient preparation transport', () => {
                 censusEntered?.();
                 await censusGate;
             }
-            if (request.path === '/v1/machines/machine/access' && request.method === 'PUT') return Response.json({
-                kind: 'saved', grant: { machineId: 'machine', principal: { kind: 'team', teamId: 'mixed-team' }, level: 'view' },
-                readiness: 'refused', canPrepareKeys: true,
-            });
+            if (request.path === '/v1/machines/machine/access' && request.method === 'PUT') {
+                grantSaved = true;
+                return Response.json({ kind: 'saved', grant: { machineId: 'machine', principal: team, level: 'view' },
+                    readiness: isSharingRace ? 'key_pending' : 'refused', canPrepareKeys: true });
+            }
+            if (isSharingRace && request.path === '/v1/machines/machine/access' && request.method === 'GET') {
+                const readiness = delivered ? 'ready' : 'key_pending';
+                return Response.json({ machineId: 'machine', custodian: aliceAccess.custodian, access: aliceAccess,
+                    canManage: true, ownDirectGrant: false, ownAccessSources: [],
+                    grants: grantSaved ? [{ machineId: 'machine', principal: team, level: 'view', display: { name: 'Team' }, readiness,
+                        audience: [{ accountId: 'bob', displayName: 'Bob', readiness, canPrepareKeys: !delivered,
+                            reason: delivered ? null : 'recipient_key_pending' }],
+                        removal: { losesAccessAccountIds: ['bob'] } }] : [],
+                });
+            }
             if (request.path === '/v1/machines/machine') return Response.json({ machine: row() });
             if (request.path.endsWith('/content-key/transition')) {
                 if (request.method === 'GET') return Response.json({ machine: row(), accountRecipient: ownerRecipient.projection });
@@ -446,6 +477,10 @@ describe('captured Machine recipient preparation transport', () => {
                 expect(input.expectedMachineOwnerEnvelopeFingerprint).toBe(computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(ownerEnvelope!)));
                 expect(input.expectedMetadataVersion).toBe(revision);
                 expect(input.recipientKeyEnvelopes).toMatchObject([{ recipientAccountId: 'bob', recipientContentPublicKeyFingerprint: fingerprint }]);
+                if (isSharingRace) {
+                    deliveryStarted = true;
+                    await releaseDelivery.promise;
+                }
                 delivered = openMachineKey(input.recipientKeyEnvelopes[0]!.encryptedDataKey, bobXWing);
                 return Response.json({ appliedRecipientAccountIds: ['bob'], skippedRecipientAccountIds: [] });
             }
@@ -472,9 +507,31 @@ describe('captured Machine recipient preparation transport', () => {
             }
             const scope = { serverId: home.homes.resource!.id, accountId: 'alice' };
             if (variant === 'mixed-legacy') {
-                expect(await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set',
-                    input: { serverId: scope.serverId, machineId: 'machine', principal: { kind: 'team', teamId: 'mixed-team' }, level: 'view' },
-                })).toMatchObject({ kind: 'saved', readiness: 'refused', canPrepareKeys: true });
+                if (isSharingRace) {
+                    const restoreExecutor = await installRealActionExecutorModuleLoader();
+                    const hook = await renderHook(() => useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope }));
+                    try {
+                        await vi.waitFor(() => expect(hook.getCurrent().response?.canManage).toBe(true));
+                        review.confirm = undefined;
+                        await act(async () => { hook.getCurrent().actions.addPrincipal(team); });
+                        await vi.waitFor(() => expect(review.confirm).toBeTypeOf('function'));
+                        await act(async () => { review.confirm!(true); });
+                        await vi.waitFor(() => expect(deliveryStarted).toBe(true));
+                        await act(async () => { publishHomeAccountChange(scope.serverId, ['machine']); });
+                        await vi.waitFor(() => expect(hook.getCurrent().response?.grants[0]?.readiness).toBe('key_pending'));
+                        await act(async () => { releaseDelivery.resolve(); });
+                        await vi.waitFor(() => expect(hook.getCurrent().model.grants[0]?.operation.kind).toBe('idle'));
+                        expect(hook.getCurrent().response?.grants[0]?.readiness).toBe('ready');
+                    } finally {
+                        releaseDelivery.resolve();
+                        await hook.unmount();
+                        restoreExecutor();
+                    }
+                } else {
+                    expect(await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set',
+                        input: { serverId: scope.serverId, machineId: 'machine', principal: { kind: 'team', teamId: 'mixed-team' }, level: 'view' },
+                    })).toMatchObject({ kind: 'saved', readiness: 'refused', canPrepareKeys: true });
+                }
             } else {
                 const fromList = { scope, machineId: 'machine', initialMachineRow: row() };
                 expect(await prepareMachineDataKeyEnvelopesForScope(fromList)).toEqual({ kind: 'prepared' });
