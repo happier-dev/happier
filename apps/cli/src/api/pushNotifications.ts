@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger'
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol'
 import { protectLiveActivityRequest, protectPushContent, type PushContentKeys } from './pushContentProtection'
 import type { Expo, ExpoPushErrorTicket, ExpoPushMessage, ExpoPushReceipt, ExpoPushTicket } from 'expo-server-sdk'
+import { loadExpoSdk } from './expoSdk'
 import { withServerUrlInPushData } from './pushNotificationData'
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog'
 import { summarizeExpoPushTicketErrorsForLog } from './pushTicketLogSummary'
@@ -184,14 +185,6 @@ function resolveIosSubtitleFromPushData(data: Record<string, unknown> | undefine
     if (!categoryId) return undefined
     const tool = typeof data?.tool === 'string' ? sanitizeNotificationSubtitle(data.tool) : ''
     return tool ? tool : undefined
-}
-
-// The Expo SDK (with node-fetch, whatwg-url and tr46) is only needed to send. Every daemon and
-// Session host constructs a push client, so the SDK loads with the first send, once per process.
-let expoSdk: Promise<typeof import('expo-server-sdk')> | undefined
-function loadExpoSdk(): Promise<typeof import('expo-server-sdk')> {
-    expoSdk ??= import('expo-server-sdk').catch((error: unknown) => { expoSdk = undefined; throw error })
-    return expoSdk
 }
 
 export class PushNotificationClient {

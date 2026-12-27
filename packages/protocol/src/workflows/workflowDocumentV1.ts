@@ -130,10 +130,16 @@ export async function readWorkflowDocumentSourceV1(source: string): Promise<Read
   }
 }
 
+/** The packaged CLI's split chunk of this CommonJS package has only `default`. */
+async function loadYaml() {
+  const yaml = await import('yaml');
+  return { ...yaml.default, ...yaml };
+}
+
 async function readYamlDocument(yaml: string): Promise<
   Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false; yamlLocation?: WorkflowDocumentYamlLocationV1 }>
 > {
-  const { LineCounter, parseDocument } = await import('yaml');
+  const { LineCounter, parseDocument } = await loadYaml();
   try {
     const lineCounter = new LineCounter();
     const parsed = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false, lineCounter, prettyErrors: false });
@@ -193,7 +199,7 @@ export function serializeWorkflowDocumentJsonV1(document: unknown): string {
 }
 
 async function serializeWorkflowYaml(value: unknown): Promise<string> {
-  const { stringify } = await import('yaml');
+  const { stringify } = await loadYaml();
   return stringify(value, { aliasDuplicateObjects: false });
 }
 
