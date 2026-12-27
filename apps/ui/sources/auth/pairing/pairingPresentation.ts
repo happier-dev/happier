@@ -463,7 +463,7 @@ export function resolveHomeEnrollmentPresentation(
             }
             return {
                 phase: 'invalid_request', primaryTranslationKey: 'errors.operationFailed', contextualFacts: 'target',
-                recoveryAction: 'none', liveRegion: 'assertive', activity: false,
+                recoveryAction: 'create_new_qr', liveRegion: 'assertive', activity: false,
             };
         }
         if (source.phase === 'pairing_disabled' || source.phase === 'code_generation_failed') {

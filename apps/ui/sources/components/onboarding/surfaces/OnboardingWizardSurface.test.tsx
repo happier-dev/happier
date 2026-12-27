@@ -1899,6 +1899,33 @@ describe('OnboardingWizardSurface', () => {
         expect(getOnboardingStepId(screen)).toBe('auth_lost_access');
     });
 
+    it('opens lost access from the exact Home recovery-key form', async () => {
+        const { homeTarget, authEntryOptions } = await openAutomaticHome([], null);
+        const keyLogin = {
+            method: { id: 'key_challenge', enabledActions: [{ id: 'login', mode: 'keyed' }] },
+            action: { id: 'login', mode: 'keyed' },
+            execution: { kind: 'key_entry' },
+        } satisfies HomeAuthenticationAction;
+        const { WelcomeDecisionPanel } = await import('../preAuth/WelcomeDecisionPanel');
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait',
+            isDesktopShell: false,
+            authEntryOptions,
+        }));
+        await act(async () => {
+            await screen.findByType(WelcomeDecisionPanel as never).props.onContinueWithHomeAuthentication({
+                ...keyLogin, authority: { purpose: 'home', target: homeTarget }, intendedHome: homeTarget,
+            });
+        });
+        expect(getOnboardingStepId(screen)).toBe('auth_secret_key');
+        expect(findAllInCurrentWizardBodyByType(screen, SecretKeyLoginEmbedded as never)).toHaveLength(0);
+
+        await pressOnboarding(screen, 'restore-open-lost-access');
+
+        expect(getOnboardingStepId(screen)).toBe('auth_lost_access');
+    });
+
     it('only opens the connect step after pressing Continue when selecting the custom Home address option', async () => {
         await focusHomeAtAddress('https://api.happier.dev');
 

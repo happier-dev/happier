@@ -430,7 +430,8 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     ...(params.authEntryOptions.homeTransport?.homeCarrier
                         ? { homeCarrier: params.authEntryOptions.homeTransport.homeCarrier }
                         : {}),
-                }} onAuthenticated={() => {}} />;
+                }} onAuthenticated={() => {}}
+                    secondaryAction={{ label: t('connect.lostYourKey'), onPress: params.onOpenLostAccess, testID: 'restore-open-lost-access' }} />;
             }
         }
         return <SecretKeyLoginEmbedded onLostKey={params.onOpenLostAccess}

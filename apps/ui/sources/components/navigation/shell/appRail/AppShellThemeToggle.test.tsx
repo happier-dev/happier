@@ -14,6 +14,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installNavigationShellCommonModuleMocks } from '../navigationShellTestHelpers';
 
 const routeParams = vi.hoisted(() => ({ setting: undefined as string | undefined }));
+const pageColour = vi.hoisted(() => ({ translucent: false }));
 const osLinking = vi.hoisted(() => ({ openSettings: vi.fn(async () => {}), sendIntent: vi.fn(async (_action: string) => {}) }));
 const osFeedback = vi.hoisted(() => ({ alertAsync: vi.fn(async (_title: string, _message: string) => {}), desktop: false }));
 
@@ -31,6 +32,12 @@ installNavigationShellCommonModuleMocks({
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         return createExpoRouterMock({ params: () => routeParams }).module;
+    },
+    unistyles: async () => {
+        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+        const opaque = await createUnistylesMock();
+        const translucent = await createUnistylesMock({ theme: { colors: { surface: { base: 'rgba(255, 255, 255, 0.5)' } } } });
+        return { ...opaque, useUnistyles: () => (pageColour.translucent ? translucent : opaque).useUnistyles() };
     },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -64,6 +71,7 @@ let previousState: ReturnType<typeof storage.getState>;
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 beforeEach(async () => {
     routeParams.setting = undefined;
+    pageColour.translucent = false;
     osLinking.openSettings.mockClear();
     osLinking.sendIntent.mockClear();
     osFeedback.alertAsync.mockClear();
@@ -169,6 +177,25 @@ describe('AppShellThemeToggle', () => {
             }
         });
         expect(screen.findAllByType(GlyphSurface)).toHaveLength(4);
+    });
+
+    it.each([
+        { page: 'opaque', desktopWindow: false, perTile: 1 },
+        { page: 'opaque', desktopWindow: true, perTile: 1 },
+        // A see-through page shows the backdrop behind itself and behind its floating bar.
+        { page: 'translucent', desktopWindow: false, perTile: 2 },
+        { page: 'translucent', desktopWindow: true, perTile: 1 },
+    ])('draws no backdrop behind the one a Glass preset draws itself ($page page, desktop: $desktopWindow)', async ({ page, desktopWindow, perTile }) => {
+        pageColour.translucent = page === 'translucent';
+        const { GlassAppearanceControls, GlassPresetPreview } = await import('@/components/settings/appearance/GlassAppearanceControls');
+        const { AtmospherePreview } = await import('@/components/atmosphere/look/AtmospherePreview');
+        const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
+        const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={{ desktopWindow }}>
+            <GlassAppearanceControls presentation="tiles" />
+        </GlassRuntimeEnvironmentProvider>);
+        const tiles = screen.findAllByType(GlassPresetPreview);
+        expect(tiles).toHaveLength(4);
+        expect(screen.findAllByType(AtmospherePreview)).toHaveLength(tiles.length * perTile);
     });
 
     it('describes a Custom browser material without claiming background blur when it is off', async () => {
