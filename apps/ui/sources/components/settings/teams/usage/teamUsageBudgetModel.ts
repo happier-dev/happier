@@ -103,13 +103,13 @@ export type TeamUsageBudgetEditLine = Readonly<{
   cents: number | null;
 }>;
 
-/** The Team, each member, the Projects that have an amount, then the other named ones, largest first. */
+/** The Team, each member, the Projects that have an amount, then the others with a name or a repository, largest first. */
 export function teamUsageBudgetEditLines(
   budgets: readonly TeamUsageBudgetV1[], members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames | null,
 ): readonly TeamUsageBudgetEditLine[] {
   const centsOf = (budget: TeamUsageBudgetV1 | undefined) => budget ? Math.round(budget.monthlyUsd * 100) : null;
   const people: readonly TeamUsageBudgetSubjectV1[] = [{ kind: 'team' }, ...members.map(({ accountId }) => ({ kind: 'member' as const, accountId }))];
-  const others = names ? teamSharedUsageProjectRows(members, names, 'cost').filter((row) => row.kind === 'named' && row.name !== null) : [];
+  const others = names ? teamSharedUsageProjectRows(members, names, 'cost').filter((row) => row.kind === 'named' && (row.name !== null || row.repository)) : [];
   const saved = budgets.flatMap((budget): readonly TeamUsageBudgetEditLine[] => {
     const { subject } = budget;
     if (subject.kind !== 'project') return [];
@@ -117,7 +117,8 @@ export function teamUsageBudgetEditLines(
     if (row) others.splice(others.indexOf(row), 1);
     // The keys that were saved stay, so the amount is found again whoever still shares the Project.
     const added = row?.keys.filter((key) => !subject.keys.some((own) => own.accountId === key.accountId && own.key === key.key)) ?? [];
-    const known = subject.keys.map((key) => teamUsageProjectName(names, key)).find((entry) => entry?.name);
+    const entries = subject.keys.map((key) => teamUsageProjectName(names, key));
+    const known = entries.find((entry) => entry?.name) ?? entries.find((entry) => entry);
     const repository = (row ?? known)?.repository?.repository;
     return [{ id: teamUsageBudgetSubjectId(subject), subject: { kind: 'project', keys: [...subject.keys, ...added] }, name: row?.name ?? known?.name ?? null,
       ...(repository ? { repository } : {}), cents: centsOf(budget) }];

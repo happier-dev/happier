@@ -23,9 +23,11 @@ const MEMBERSHIP_ID = 'membership-of-the-member';
 const MEMBER_SECRET = new Uint8Array(32).fill(81);
 const ADMIN_SECRET = new Uint8Array(32).fill(82);
 const repositoryIdentity = { kind: 'github', deployment: 'https://github.com', repository: 'invented/harbor' } as const;
+const otherRepository = { ...repositoryIdentity, repository: 'invented/beacon' } as const;
 const PROJECTS: ProjectAccountWorkspaceRefV1[] = [
     { id: 'harbor', serverId: HOME_ID, machineId: 'laptop', rootPath: '/home/nora/private-folder/harbor', createdAtMs: 1, label: 'Harbor', repositoryIdentity },
     { id: 'lantern', serverId: HOME_ID, machineId: 'laptop', rootPath: '/home/nora/private-folder/lantern', createdAtMs: 1, label: 'Lantern' },
+    { id: 'unnamed', serverId: HOME_ID, machineId: 'laptop', rootPath: '/home/nora/private-folder/secret-client', createdAtMs: 1, repositoryIdentity: otherRepository },
 ];
 
 /** The member's App on a Home that keeps what the App writes, and an admin who opens it with their own key. */
@@ -44,7 +46,10 @@ async function memberApp(input: Readonly<{ mode: 'plain' | 'e2ee'; sharing: Team
     const titles: Record<string, { title?: string; version: number; metadata?: Record<string, unknown> }> = { named: { title: 'Repair the harbor lights', version: 3 }, untitled: { version: 1 } };
     const home = { requests: [] as string[], sessionReads: [] as string[], written: null as TeamUsageNamesWriteV1 | null, owed: true, titles };
     const own = (label: PrivateLabelStoredV1 | undefined) => label ? projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: ACCOUNT_ID }) : null;
-    const listed = createPlainProjectAccountRowListFixture({ workspaceRefs: PROJECTS });
+    const listed = createPlainProjectAccountRowListFixture({ workspaceRefs: PROJECTS, organizations: [
+        // Usage read from an Agent's own history: nobody opened this folder as a Project, the computer wrote its folder's name.
+        { key: { kind: 'project-organization', serverId: HOME_ID, projectKey: 'history-only' }, revision: 0, value: { label: 'secret-prototype' } },
+    ] });
     const rowCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
         material: { type: 'legacy', secret: MEMBER_SECRET }, randomBytes: length => new Uint8Array(length).fill(5) });
     const rows = input.mode === 'plain' ? listed : { ...listed, rows: listed.rows.map(row => {
@@ -87,7 +92,7 @@ async function memberApp(input: Readonly<{ mode: 'plain' | 'e2ee'; sharing: Team
         }
         expect(url.searchParams.get('teamId')).toBe(TEAM_ID);
         return Promise.resolve(jsonResponse({ membershipId: MEMBERSHIP_ID, sharing: input.sharing,
-            projects: { label: own(home.written?.projects), keys: ['harbor', 'gone'] },
+            projects: { label: own(home.written?.projects), keys: ['harbor', 'unnamed', 'history-only', 'gone'] },
             ...(input.sharing.level === 'sessions' ? { sessions: { label: own(home.written?.sessions),
                 versions: Object.fromEntries(Object.entries(home.titles).map(([id, { version }]) => [id, version])) } } : {}) }));
     } });
@@ -124,6 +129,9 @@ describe('sync AccountChange catch-up projection · names behind shared Team usa
         expect(app.home.requests).toEqual(['GET', 'PUT']);
         await expect(app.adminReads('projects')).resolves.toEqual({
             harbor: { name: 'Harbor', anchor: 'harbor', repository: repositoryIdentity },
+            // A Project without a name of its own is not called after its folder.
+            unnamed: { name: null, anchor: 'unnamed', repository: otherRepository },
+            'history-only': { name: null, anchor: 'history-only' },
             gone: { name: null, anchor: 'gone' },
         });
         await expect(app.adminReads('sessions')).resolves.toEqual({
@@ -131,7 +139,7 @@ describe('sync AccountChange catch-up projection · names behind shared Team usa
         });
         const stored = JSON.stringify(app.home.written);
         // Neither the folder nor a Project the Team has no usage of leaves the App.
-        expect(stored).not.toMatch(/private-folder|lantern/iu);
+        expect(stored).not.toMatch(/private-folder|secret-client|secret-prototype|lantern/iu);
         if (mode === 'e2ee') expect(stored).not.toMatch(/harbor/iu);
     });
 

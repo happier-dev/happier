@@ -89,6 +89,15 @@ describe('changing budgets', () => {
       ['team', null, null], ['member', null, null], ['member', null, null], ['project', 'Lantern', 4000], ['project', null, 500], ['project', 'Harbor', null]]);
   });
 
+  it('offers a Project without a name by its repository', () => {
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'invented/beacon' } as const;
+    const unnamed: TeamSharedUsageNames = { ada: { projects: { a1: { name: null, anchor: 'a1', repository }, a2: { name: null, anchor: 'a2' } } } };
+    const projectsOf = (budgets: Parameters<typeof teamUsageBudgetEditLines>[0]) => teamUsageBudgetEditLines(budgets, members, unnamed)
+      .filter(({ subject }) => subject.kind === 'project').map(({ name, repository: shown, cents }) => ({ name, repository: shown, cents }));
+    expect(projectsOf([])).toEqual([{ name: null, repository: 'invented/beacon', cents: null }]);
+    expect(projectsOf([{ subject: project('ada', 'a1'), monthlyUsd: 5 }])).toEqual([{ name: null, repository: 'invented/beacon', cents: 500 }]);
+  });
+
   it('sends only what changed, and removes an emptied amount', () => {
     const lines = teamUsageBudgetEditLines([{ subject: TEAM, monthlyUsd: 40 }, { subject: { kind: 'member', accountId: 'cy' }, monthlyUsd: 7 }], members, names);
     const [team, ada, cy] = lines;

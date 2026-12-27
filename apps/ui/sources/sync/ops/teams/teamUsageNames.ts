@@ -54,10 +54,12 @@ export function describeTeamUsageProjects(
   }));
   return Object.fromEntries(keys.map((key) => {
     const anchor = anchorOf(serverId, key);
-    const fact = facts.get(anchor);
     const repository = repositories.get(anchor);
     // Asked one by one: together, equal names would be told apart by folder or computer, which nobody chose to share.
-    const name = resolveUsageProjectTitles(new Map([[anchor, anchor]]), fact ? { projectFacts: new Map([[anchor, fact]]) } : {}).get(anchor);
+    // Only an opened Project's own label goes in. Everything else would be called after its folder: a Project without a
+    // label here, and one known only from an Agent's history by the computer that read it.
+    const label = repositories.has(anchor) ? facts.get(anchor)?.label : undefined;
+    const name = resolveUsageProjectTitles(new Map([[anchor, anchor]]), label ? { projectFacts: new Map([[anchor, { label }]]) } : {}).get(anchor);
     return [key, { name: name ?? null, anchor, ...(repository ? { repository } : {}) }];
   }));
 }
