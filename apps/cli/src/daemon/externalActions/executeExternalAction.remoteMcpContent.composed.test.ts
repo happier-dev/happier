@@ -270,10 +270,10 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       if (request.actionId === folderActionId && signedFolderAction && request.executionAuthorization) {
         const authorization = request.executionAuthorization;
         const path = ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
-        const forbidden = await app.inject({ method: 'GET', url: path,
+        const sealRead = await app.inject({ method: 'GET', url: path,
           headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: folderActionId,
             target: authorization.binding.target, installationId, method: 'GET', path, privateKey: installation.secretKey }) });
-        sealReadStatus = forbidden.statusCode;
+        sealReadStatus = sealRead.statusCode;
       }
       if (request.actionId === reorderActionId && checkReadRefusals && request.executionAuthorization) {
         const authorization = request.executionAuthorization;
@@ -406,7 +406,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       expect(folderWrites).toEqual(Array(2).fill({ hasBearer: false, hasExecutionProof: true }));
       expect(modeReads).toContainEqual({ hasBearer: false, hasExecutionProof: true });
       expect(modeReads.some(read => read.hasBearer)).toBe(false);
-      expect(sealReadStatus).toBe(401);
+      expect(sealReadStatus).toBe(200);
 
       const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 });
       const parentFolderId = created.value.folder.folderId;

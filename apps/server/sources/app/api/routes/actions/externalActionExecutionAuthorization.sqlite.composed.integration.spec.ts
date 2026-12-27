@@ -598,6 +598,215 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['copy_once', 'keep_both_in_sync'] as const)(
+        'admits signed Account currentness and holds Full-token Project Open for approval (%s)', async mode => {
+            const { createEnrolledE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } = await import('@/testkit/accountEncryption');
+            const { prepareCurrentE2eeAccountApiTokenLabel } = await import('@/testkit/privateLabelFixture');
+            const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+            const { registerPrivateLabelRecipientCensusRoute } = await import('../account/registerPrivateLabelRecipientCensusRoute');
+            const { formatAccountApiTokenCredentialV1 } = await import('@happier-dev/protocol');
+            const { wrapApiTokenEncryptionAccessV2 } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
+            const { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } =
+                await import('@happier-dev/protocol/account/encryptionMode');
+            const { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } =
+                await import('@happier-dev/protocol/auth/accountApiTokens');
+            const { createSignedRootActionApprovalAcknowledgement } = await importTestModule<
+                typeof import('../../../../../../cli/src/daemon/externalActions/signedRootActionApproval')
+            >('../../../../../../cli/src/daemon/externalActions/signedRootActionApproval');
+            const { projectInstalledAccountEncryption } = await importTestModule<
+                typeof import('../../../../../../cli/src/daemon/externalActions/installedAccountEncryption')
+            >('../../../../../../cli/src/daemon/externalActions/installedAccountEncryption');
+            const { readAccountSettingsV2Raw, updateAccountSettingsV2WithRetry } = await importTestModule<Pick<
+                typeof import('../../../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry'),
+                'readAccountSettingsV2Raw' | 'updateAccountSettingsV2WithRetry'
+            >>('../../../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry');
+            const { connect } = await importTestModule<Readonly<{ connect: (options: { endpoint: string; token: string }) => {
+                actions: { execute: (actionId: string, input: unknown, options: { target: { kind: 'machine'; machineId: string } }) => Promise<unknown> };
+                close: () => Promise<void>;
+            } }>>('../../../../../../../packages/sdk/src/connect');
+            const fixture = await createFixture({ qualifiedPat: false });
+            const account = await createEnrolledE2eeFixtureAccount();
+            const { homeId, content, cliEncryption } = account;
+            const key = tweetnacl.sign.keyPair();
+            const createMachine = async (ownerId: string, signer: typeof key) => {
+                const encryptedKey = await sealResourceRecipientEnvelopeFixture(ownerId, 'machine', randomBytes(32));
+                return db.machine.create({ data: {
+                    id: crypto.randomUUID(), accountId: ownerId, metadata: 'encrypted-machine-metadata',
+                    dataEncryptionKey: decodeBase64(encryptedKey.encryptedDataKey, 'base64'),
+                    installationId: crypto.randomUUID(), installationPublicKey: signer.publicKey,
+                    installationXWingPublicKey: installationXWingPublicKeyFixture(signer.publicKey),
+                    active: true, ...machineOperationSupportForTest(),
+                } });
+            };
+            const source = await createMachine(account.id, tweetnacl.sign.keyPair());
+            const receiver = await createMachine(account.id, key);
+            const installationId = receiver.installationId;
+            if (!installationId) throw new Error('Missing receiving installation');
+            const tokenId = crypto.randomUUID();
+            const limitedTokenId = crypto.randomUUID();
+            const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id)?.recipient;
+            if (!recipient) throw new Error('Missing enrolled Account recipient');
+            const accountXWingPublicKey = encodeProtocolBase64(recipient.publicKey, 'base64url');
+            const contentPublicKey = encodeProtocolBase64(content.publicKey, 'base64');
+            const wrappingSecret = randomBytes(32);
+            const full = await auth.createApiToken({ accountId: account.id, tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Project Open'),
+                encryption: { access: await wrapApiTokenEncryptionAccessV2({
+                    context: { serverIdentityId: homeId, accountId: account.id, tokenId, accountXWingPublicKey, contentPublicKey },
+                    wrappingSecret, contentPrivateKey: content.secretKey, contentRoot: cliEncryption.contentRoot, randomBytes,
+                }) } });
+            const limited = await auth.createApiToken({ accountId: account.id, tokenId: limitedTokenId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, limitedTokenId, 'One computer'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [source.id] } } });
+            const work = new AbortController();
+            const acknowledgement = createSignedRootActionApprovalAcknowledgement();
+            let receive: (request: ExternalActionDaemonDispatchRequest,
+                machineAdmission: Parameters<typeof executeExternalAction>[0]['machineAdmission']) => ReturnType<typeof executeExternalAction>;
+            const dispatcher = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
+                forwardRpc: async ({ callParams, machineAdmission }) => {
+                    const result = await receive(callParams as ExternalActionDaemonDispatchRequest, machineAdmission);
+                    return { ok: true, result: result.kind === 'response' ? createExternalActionDaemonDispatchResponse(result.prepared) : result };
+                } });
+            const { app } = await createApp(fixture.team.id, false, undefined, dispatcher, false, routes => {
+                artifactsRoutes(routes);
+                registerAccountApiTokenManagementRoutes(routes);
+                registerPrivateLabelRecipientCensusRoute(routes);
+                registerAutomationActionIndexRoutes(routes);
+            }, true);
+            let restoreHttp: (() => void) | undefined;
+            let client: ReturnType<typeof connect> | undefined;
+            try {
+                const actionId = 'projects.open';
+                const workspaceId = crypto.randomUUID();
+                const contentPolicy = createFixtureCopyOnceWorkspaceAction().contentPolicy;
+                const input = OpenProjectInputV1Schema.parse({ serverId: homeId, machineId: receiver.id,
+                    source: { kind: 'workspace', workspaceId, checkout: {
+                        serverId: homeId, workspaceId, machineId: source.id, rootPath: '/project/source',
+                    } },
+                    materialization: { kind: 'sync', targetPath: '/project/target',
+                        workspaceAction: mode === 'copy_once' ? { kind: 'copy_once', contentPolicy }
+                            : { kind: 'create_relationship', mode, contentPolicy, flushBeforeCommit: true } },
+                });
+                const issue = (credential: typeof full, machineId = receiver.id) => {
+                    const target = { kind: 'machine' as const, machineId };
+                    const envelope = sealExternalActionRequestV2({
+                        binding: { serverIdentityId: homeId, accountId: account.id, credentialId: credential.tokenId,
+                            actionId, requestId: crypto.randomUUID(), target },
+                        input: { ...input, machineId }, material: { type: 'contentRoot', contentRoot: cliEncryption.contentRoot },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
+                        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes,
+                    });
+                    return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                        headers: { authorization: `Bearer ${credential.token}` }, payload: { v: 1, machineId, envelope } });
+                };
+                expect((await issue(limited)).json()).toMatchObject({ error: 'credential_scope_denied' });
+                const foreign = await issue(full, fixture.machine.id);
+                expect(foreign.statusCode, foreign.body).toBe(409);
+                expect(foreign.json()).toMatchObject({ code: 'target_unavailable' });
+                const issued = await issue(full);
+                expect(issued.statusCode, issued.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                expect(authorization.binding.workspaceSyncAdmission?.source).toMatchObject({
+                    machineId: source.id, custodianAccountId: account.id,
+                });
+                const read = (path: string, privateKey = key.secretKey) => app.inject({ method: 'GET', url: path,
+                    headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId,
+                        target: authorization.binding.target, installationId: authorization.binding.installationId,
+                        method: 'GET', path, body: undefined, privateKey }),
+                });
+                for (const path of [ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1]) {
+                    expect((await read(path, fixture.keyPair.secretKey)).statusCode, path).toBe(401);
+                    const currentness = await read(path);
+                    expect.soft(currentness.statusCode, currentness.body).toBe(200);
+                    if (currentness.statusCode === 200) expect(currentness.json()).toMatchObject({
+                        mode: 'e2ee', signedXWingRecipient: expect.anything(),
+                    });
+                }
+
+                const address = await app.listen({ host: '127.0.0.1', port: 0 });
+                restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
+                const own = <T>(run: () => T) => runWithServerHttpBaseUrl(address, run);
+                const person = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const installed = { token: person, encryption: cliEncryption, credentialProvenance: 'stored_session' as const };
+                vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId,
+                    publicKey: encodeProtocolBase64(key.publicKey, 'base64url'), privateKey: encodeProtocolBase64(key.secretKey, 'base64url'), createdAt: 1 });
+                const target = { kind: 'machine' as const, machineId: receiver.id };
+                const features = FeaturesResponseSchema.parse({ features: { artifacts: { queryHints: { enabled: true } } },
+                    capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+                const resolveServerFeaturesSnapshot = () => ({ status: 'ready' as const, provenance: 'authenticated' as const, features });
+                const resolveEncryption = async () => {
+                    const ownEncryption = projectInstalledAccountEncryption(installed);
+                    return ownEncryption && { ...ownEncryption, serverIdentityId: homeId, resolveAuthenticatedOwnAccountId: async () => account.id };
+                };
+                const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId: receiver.id, serverIdentityId: homeId });
+                const verifyRoot = (args: Pick<Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0],
+                    'authorization' | 'effectActionId' | 'target' | 'signal'>) => verifyExternalActionExecutionAuthorizationCurrent({
+                    ...args, privateKey: key.secretKey, installationId, serverHttpBaseUrl: address });
+                const isApprovalExecutionOriginCurrent = createDaemonApprovalExecutionOriginCurrentness({ accountId: account.id,
+                    machineId: receiver.id, serverId: homeId, resolveCurrentMachineExecutionOriginContext,
+                    resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installed, serverApiUrl: address, resolveServerFeaturesSnapshot }),
+                    isAccountCurrent: async () => (await fetchAccountProfile({ token: person })).id === account.id,
+                    listAccountApiTokens: async () => AccountApiTokensListActionOutputV1Schema.parse((await app.inject({ method: 'POST',
+                        url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: { authorization: `Bearer ${person}` }, payload: {} })).json()),
+                    externalActionMachinePublicKey: key.publicKey, verifyExternalExecutionAuthorization: verifyRoot });
+                const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['api'] } } });
+                const saved = await own(() => updateAccountSettingsV2WithRetry({ credentials: installed,
+                    mutation: { operations: [{ key: 'actionsSettingsV1', op: 'set', value: ask }] } }));
+                expect(saved.status).toBe('applied');
+                const { raw } = await own(() => readAccountSettingsV2Raw({ credentials: installed }));
+                const settings = ActionsSettingsV1Schema.parse(raw.actionsSettingsV1);
+                const effects: unknown[] = [];
+                const executor = createCliActionExecutorFromCredentials({ credentials: installed, readCredentials: async () => installed,
+                    serverId: homeId, serverIdentityId: homeId, serverApiUrl: address, machineId: receiver.id, resolveServerFeaturesSnapshot,
+                    externalActionMachineRequestPrivateKey: key.secretKey, externalActionMachineInstallationId: installationId,
+                    pluginActionExecutionOwner: 'current_process', isApprovalExecutionOriginCurrent,
+                    actionsSettingsProvider: { getActionsSettings: () => settings, getAccountSettings: () => null },
+                    prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ machineId: receiver.id,
+                        serverId: homeId, serverBaseUrl: address, daemonWorkSignal: work.signal, resolveEncryption,
+                        resolveCurrentMachineExecutionOriginContext }),
+                    // The native Machine effect is an external boundary; Home admission, the hold and replay use their owners.
+                    machineActionDirectTargetTransport: { machineId: receiver.id,
+                        invoke: async () => { throw new Error('Unexpected Machine RPC'); },
+                        openProject: async request => {
+                            effects.push(request);
+                            return { kind: 'opened', directory: '/project/target', setup: 'notRequired',
+                                workspace: { serverId: homeId, machineId: receiver.id, workspaceId, rootPath: '/project/target' } };
+                        } },
+                });
+                receive = (request, machineAdmission) => own(() => executeExternalAction({ ...request, machineAdmission,
+                    approvalAcknowledgement: acknowledgement, currentMachineId: receiver.id, currentAccountId: account.id,
+                    currentInstallationId: installationId, currentServerId: homeId, currentServerHttpBaseUrl: address,
+                    externalActionMachineRequestPrivateKey: key.secretKey, isInstallationCurrent: () => true,
+                    resolveEncryption, verifyExecutionAuthorization: verifyRoot,
+                    resolveTarget: async args => args.target?.kind === 'machine' && args.target.machineId === receiver.id ? target : null,
+                    executor, resolvePatExecutor: () => executor }));
+                client = connect({ endpoint: address, token: formatAccountApiTokenCredentialV1({ bearer: full.token,
+                    wrappingSecret: encodeProtocolBase64(wrappingSecret, 'base64url'), accountId: account.id, serverIdentityId: homeId,
+                    contentPublicKey, accountXWingPublicKey }) });
+                const first = await client.actions.execute(actionId, input, { target }).then(value => value, (error: unknown) => {
+                    if (error && typeof error === 'object' && 'code' in error && error.code === 'approval_required' && 'details' in error) return error.details;
+                    throw error;
+                });
+                const held = z.object({ artifactId: z.string() }).parse(first);
+                const decide = { artifactId: held.artifactId, decision: 'approve' };
+                expect(effects).toEqual([]);
+                await expect(client.actions.execute('approval.request.decide', decide, { target })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+                expect(effects).toEqual([]);
+                const decision = await own(() => executor.execute('approval.request.decide', decide, {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId: homeId, serverIdentityId: homeId, runtimeAccountId: account.id,
+                }));
+                expect(decision).toMatchObject({ ok: true, result: { status: 'executed' } });
+                expect(effects).toEqual([input]);
+            } finally {
+                work.abort();
+                await client?.close();
+                restoreHttp?.();
+                await Promise.all([full, limited].map(credential => auth.revokeApiToken({ accountId: account.id, tokenId: credential.tokenId })));
+                await app.close();
+            }
+        });
+
     it('lets an API-token Run root read its own Run and invocations for a step, and no other Run effect', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');

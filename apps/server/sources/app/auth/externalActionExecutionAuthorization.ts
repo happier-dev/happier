@@ -64,7 +64,7 @@ import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 import { isHomeKeptRunStartV1, isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -6869,9 +6869,6 @@ export async function verifyExternalActionDomainExecutionRequest(
         approvalArtifactAuthorized = true;
     } else if (isAccountEncryptionCurrentnessHttpRead(proof) && !proof.reviewedChild
             && !('authentication' in verified.binding)
-            && (isApiTokenGrantRestrictedV1(verified.binding.grant)
-                || verified.binding.actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1
-                    && proof.path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)
             && verified.binding.accountEncryptionMode === 'e2ee' && verified.effectActionId === verified.binding.actionId
             && isRequesterOwnMachineRequest(verified)) {
         // The Action's E2EE Ask writer reads the admitted requester's public seal recipient.
