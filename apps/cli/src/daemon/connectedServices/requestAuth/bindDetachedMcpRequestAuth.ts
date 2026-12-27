@@ -1,16 +1,30 @@
-import { prepareRequesterOperationMaterial } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
+import { prepareAdmittedAccountOperationMaterial, prepareRequesterOperationMaterial } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { issueMcpRequestAuthCapability, type McpRequestAuthIssuanceContext } from '@/mcp/runtime/issueMcpRequestAuthCapability';
 import type { OpenDetachedMcpRequestAuth } from '@/mcp/runtime/mcpRequestAuth';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { logger } from '@/ui/logger';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+
+type RunSettingsCustody = Readonly<{
+  savedSecretOperationContext: SavedSecretOperationContextV1;
+  accountId: string;
+  machineId: string;
+  homeServerIdentityId: string | Promise<string | null>;
+}>;
 
 /** The Run's Account snapshot owner supplies the same admitted requester for Settings and sign-in. */
 export function bindDetachedMcpRequestAuth(params: Pick<McpRequestAuthIssuanceContext, 'materializationBaseDir' | 'registry'> & { getHttpPort(): number },
-  requester: RequesterAccountActionContext): OpenDetachedMcpRequestAuth {
+  requester: RequesterAccountActionContext | RunSettingsCustody): OpenDetachedMcpRequestAuth {
   return async (request, lifetime, signal, admittedPluginRemote) => {
     const operationContext = requester.savedSecretOperationContext;
-    const material = await prepareRequesterOperationMaterial({ requesterAccount: requester, reloadController: pluginReloadController, signal: lifetime });
+    const material = 'authorization' in requester
+      ? await prepareRequesterOperationMaterial({ requesterAccount: requester, reloadController: pluginReloadController, signal: lifetime })
+      : prepareAdmittedAccountOperationMaterial({
+        operationContext, accountId: requester.accountId, machineId: requester.machineId,
+        homeServerIdentityId: requester.homeServerIdentityId, reloadController: pluginReloadController, signal: lifetime,
+        isCustodyCurrent: () => operationContext.isCurrent(lifetime),
+      });
     let retire: (() => Promise<void>) | undefined;
     let disposal: Promise<void> | undefined;
     const dispose = () => disposal ??= (async () => {

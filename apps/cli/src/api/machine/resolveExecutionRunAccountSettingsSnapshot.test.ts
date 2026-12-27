@@ -7,7 +7,9 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { readFile } from 'node:fs/promises';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { FeaturesResponseSchema, readBackendTargetRefV2, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -192,6 +194,132 @@ describe('Machine Execution Run owner account snapshot', () => {
             expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
         } finally { await resolver.dispose(); }
     });
+    it.each(['cold owner resume', 'Workflow requester'] as const)('opens saved MCP sign-in from the %s reader', async kind => {
+        const ownerResume = kind === 'cold owner resume';
+        const resource = 'https://mcp.example.test/mcp';
+        const homeServerIdentityId = 'srv_session_home';
+        const grantReads: unknown[] = [];
+        const ref = { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'vendor' };
+        const selection = { authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', configurationRevision: 'configuration-1' };
+        const f = await createProjectSessionRuntimeFixture({
+            serverId: 'session-home', serverUrl: 'https://session-home.test', homeServerIdentityId,
+            accountSettings: { preferredLanguage: 'fr' }, additionalAccountCredentials: [credentials],
+            machineAccess: { custodianAccountId: 'run-mcp-owner', role: 'use' },
+            homeFeatures: FeaturesResponseSchema.parse({ features: {},
+                capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId },
+                    connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } }),
+            mcpCatalog: { v: 1, servers: [{ id: 'vendor', name: 'vendor', transport: 'http',
+                remote: { url: resource, headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] },
+            readAdditionalHttpResponse: async (url, request) => {
+                const pathname = new URL(url).pathname;
+                if (pathname === '/v4/connect/qualified/configuration') {
+                    grantReads.push(request?.headers?.Authorization);
+                    return { status: 200, data: { ...selection, target: { kind: 'account', ref },
+                        configurationContent: { t: 'plain', v: { values: { serverId: 'vendor', resource }, secretRefs: {} } } } };
+                }
+                if (pathname === '/v4/connect/qualified/credential') {
+                    grantReads.push(request?.headers?.Authorization);
+                    return { status: 200, data: { ...selection, ref, metadata: { scopes: [] },
+                        content: { t: 'plain', v: { v: 1, values: { accessToken: 'fixture-mcp-access' } } } } };
+                }
+                return undefined;
+            },
+        });
+        const installedMcpRequester = { accountId: 'run-mcp-owner', homeServerIdentityId: Promise.resolve(homeServerIdentityId) };
+        const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+        const agent = await createAdmittedPluginRuntimeFixture({
+            happyHomeDir: f.directory, controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ownerResume ? ['happier.agent.codex'] : [] },
+        });
+        const requestAuthRegistry = createConnectedAccountRequestAuthSubjectRegistry();
+        const readInstalledCredentials = vi.fn(async () => credentials);
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({
+            installedMcpRequester,
+            machineId: 'machine', serverHttpBaseUrl: 'https://session-home.test', readCredentials: readInstalledCredentials,
+            isOwnerCurrent: f.isHomeCurrent, onSettings() {},
+            bindMcpRequestAuth: requester => async (...args) => {
+                const { bindDetachedMcpRequestAuth } = await import('@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth');
+                return await bindDetachedMcpRequestAuth({ materializationBaseDir: f.directory, registry: requestAuthRegistry,
+                    getHttpPort: () => 32101 }, requester)(...args);
+            },
+        });
+        const readAndOpen = async (reader: AccountSettingsSnapshotResolver | undefined, signal: AbortSignal) => {
+            const expected = ownerResume ? credentials : f.bootstrap.credentials;
+            expect((await reader?.({ mcpServerCatalog: true, signal }))?.scopeKey).toBe(resolveAccountSettingsScopeKey(expected));
+            const signIn = reader?.openMcpRequestAuth;
+            if (!signIn) throw new Error('The admitted Run has no MCP sign-in opener');
+            const opened = await signIn({ serverId: 'vendor', resource, materializationId: 'resumed-mcp' }, signal, signal);
+            try {
+                const descriptor = JSON.parse(await readFile(opened.capability.capabilityFile, 'utf8'));
+                expect(opened.capability.resource).toBe(resource);
+                expect(requestAuthRegistry.authenticate(descriptor.capability)).toBeTruthy();
+                expect([...new Set(grantReads)]).toEqual([`Bearer ${expected.token}`]);
+            } finally { await opened.dispose(); }
+        };
+        try {
+            if (!ownerResume) {
+                const { lendRequesterSessionBootstrap } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+                const lent = lendRequesterSessionBootstrap({ admitted: f.bootstrap, cleanupOnFailure: f.bootstrap.dispose });
+                try {
+                    const reader = resolver.forInvocation({ signal: f.signal, requesterSessionBootstrap: lent.bootstrap });
+                    await readAndOpen(reader, f.signal);
+                } finally { await lent.release(); }
+                expect(readInstalledCredentials).not.toHaveBeenCalled();
+                const foreign = resolver.forInvocation({ signal: f.signal,
+                    machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({
+                        actorAccountId: 'requester', custodianAccountId: 'run-mcp-owner', machineId: 'machine',
+                        installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain',
+                    }) });
+                await expect(foreign()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+                expect(foreign.openMcpRequestAuth).toBeUndefined();
+                return;
+            }
+
+            const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+            const runId = 'cold-owner-resume';
+            await retainExecutionRunState({
+                runId, callId: 'cold-owner-call', sidechainId: 'cold-owner-side', sessionId: null, depth: 0,
+                intent: 'agent', backendId: 'codex', backendTarget, instructions: 'Resume the Run', permissionMode: 'read_only',
+                retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'failed',
+                startedAtMs: 1, finishedAtMs: 2, launch: { cwd: f.directory },
+                resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget),
+                    providerSessionId: 'retained-owner-thread' },
+                requesterWorkAttributionV1: { ...f.bootstrap.attribution, accountId: installedMcpRequester.accountId },
+            });
+            const registry = await resolveCliEngineRegistry({ runtimeRegistry: agent.registry });
+            const withNativeBoundary = (engine: Awaited<ReturnType<typeof registry.resolveForBackendId>>) =>
+                engine && { ...engine, engineAdapter: { ...engine.engineAdapter, runtimeCore: {
+                    ...engine.engineAdapter.runtimeCore!, createExecutionRunBackend: (options: {
+                        resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
+                    }) => createTestExecutionRunHostRuntime({
+                        onProvisionRuntime: () => readAndOpen(options.resolveAccountSettingsSnapshot, f.signal),
+                    }),
+                } } };
+            const engineRegistry = { ...registry,
+                resolveForBackendId: async (id: string) => withNativeBoundary(await registry.resolveForBackendId(id)),
+                resolveForAgentTarget: async (target: Parameters<typeof registry.resolveForAgentTarget>[0]) =>
+                    withNativeBoundary(await registry.resolveForAgentTarget(target)),
+            };
+            const bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: f.directory, happyHomeDir: f.directory,
+                machineId: 'machine', runtimeAccountId: installedMcpRequester.accountId, sendAcp: async () => {},
+                resolveAccountSettingsSnapshot: resolver });
+            try {
+                await bridge.recoverRetainedRuns();
+                expect(bridge.get(runId)?.resumeHandle).toMatchObject({ providerSessionId: 'retained-owner-thread' });
+                type Resume = ExecutionRunHostBridge['createResumeExecutionRunRuntime'];
+                const runtime = (bridge as unknown as { createResumeExecutionRunRuntime: Resume }).createResumeExecutionRunRuntime({
+                    runId, backendId: 'codex', backendTarget, permissionMode: 'read_only', engineRegistry,
+                    resolveAccountSettingsSnapshot: resolver.forInvocation(),
+                });
+                try { await runtime.provisionRuntime({ resumeRuntimeId: 'retained-owner-thread' }); }
+                finally { await runtime.dispose(); }
+            } finally { await bridge.dispose(); }
+        } finally {
+            try { await resolver.dispose(); } finally { await agent.dispose(); }
+        }
+    });
+
     it('reads an admitted detached Machine Action Run’s requester settings and refuses after ingress retires', async () => {
         const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',
             homeServerIdentityId: 'srv_session_home', accountSettings: { preferredLanguage: 'fr' },

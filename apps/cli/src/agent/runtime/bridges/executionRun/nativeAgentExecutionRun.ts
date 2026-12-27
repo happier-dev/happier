@@ -528,6 +528,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             }
         };
         const operationContext = params.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? null;
+        const openRequestAuth = params.resolveAccountSettingsSnapshot?.openMcpRequestAuth;
         try {
             const placement = await admitAgentNativeMcpPlacementForHost(bound.services.exec, signal);
             if (placement) {
@@ -588,7 +589,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 kind: 'detached',
                 scope: operationContext && params.resolveAccountSettingsSnapshot
                     ? { kind: 'requester', operationContext, resolveAccountSettingsSnapshot: params.resolveAccountSettingsSnapshot,
-                        openRequestAuth: params.resolveAccountSettingsSnapshot.openMcpRequestAuth }
+                        openRequestAuth }
                     : { kind: 'sealed' },
                 codeModeDelivery: happierBridge !== undefined,
                 unlistedTools: params.start.unlistedTools,

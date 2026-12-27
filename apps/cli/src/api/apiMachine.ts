@@ -2926,6 +2926,9 @@ export class ApiMachineClient {
         };
         const mcpRequestAuth = deps?.mcpServers?.requestAuth;
         const resolveExecutionRunAccountSettingsSnapshot = createExecutionRunAccountSettingsSnapshotResolver({
+            ...(executionRunRuntimeAccountId && !readRestrictedMachineCredentialScope(this.token) ? {
+                installedMcpRequester: { accountId: executionRunRuntimeAccountId, homeServerIdentityId: Promise.resolve(executionRunHomeIdentity) },
+            } : {}),
             ...(mcpRequestAuth ? { bindMcpRequestAuth: requester => async (...args) => {
                 const { bindDetachedMcpRequestAuth } = await import('@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth');
                 return await bindDetachedMcpRequestAuth(mcpRequestAuth, requester)(...args);

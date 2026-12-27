@@ -2,6 +2,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { RequesterAccountActionContext, RetainedRequesterAccountCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createRequesterConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { createRequesterTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
@@ -13,6 +14,11 @@ import type { ConnectedAccountPurposeBindingOwner } from './ConnectedAccountPurp
 import { reportRequesterMaterialCleanupFailure } from './requesterMaterialCleanupFailure';
 
 export { reportRequesterMaterialCleanupFailure };
+
+const unavailable = (reason: 'requester_authority_unavailable' | 'requester_account_context_retired' = 'requester_authority_unavailable') =>
+    Object.assign(new PluginError({ code: 'agent_isolation_unavailable',
+    message: 'Requester material is unavailable', retryable: false,
+    details: { phase: 'requester_material_admission', reason } }), { rpcErrorCode: 'agent_isolation_unavailable' });
 
 /** The parent admits private requester Account custody once before this owner.
  * Subsequent checks inspect only that retained local lease and cancellation.
@@ -41,14 +47,37 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
     && binding.installationId === selected.requester.installationId
     && account.serverHttpBaseUrl === operationContext.serverHttpBaseUrl
     && operationContext.credentials === account.credentials;
-  const unavailable = (reason: 'requester_authority_unavailable' | 'requester_account_context_retired' = 'requester_authority_unavailable') =>
-    Object.assign(new PluginError({ code: 'agent_isolation_unavailable',
-    message: 'Requester material is unavailable', retryable: false,
-    details: { phase: 'requester_material_admission', reason } }), { rpcErrorCode: 'agent_isolation_unavailable' });
   if (!matches()) throw unavailable();
   const release = (() => {
     try { return account.retain(); } catch { throw unavailable('requester_account_context_retired'); }
   })();
+  return prepareAdmittedAccountOperationMaterial({
+    operationContext,
+    accountId: selected.requester.accountId,
+    machineId: selected.requester.machineId,
+    homeServerIdentityId: selected.homeServerIdentityId,
+    reloadController: input.reloadController,
+    signal: input.signal,
+    matches,
+    release,
+    isCustodyCurrent: input.retainedCustody?.isCurrent,
+  });
+}
+
+/** Finite material for custody already admitted by the caller. */
+export function prepareAdmittedAccountOperationMaterial(input: Readonly<{
+  operationContext: SavedSecretOperationContextV1;
+  accountId: string;
+  machineId: string;
+  homeServerIdentityId: string | Promise<string | null>;
+  reloadController: PluginReloadController;
+  signal?: AbortSignal;
+  matches?: () => boolean;
+  release?: () => void | Promise<void>;
+  isCustodyCurrent?: () => Promise<boolean>;
+}>) {
+  const { operationContext } = input;
+  const { credentials, serverHttpBaseUrl } = operationContext;
   const lifetime = new AbortController();
   let disposed = false;
   let disposal: Promise<void> | undefined;
@@ -58,7 +87,7 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
   const dispose = (reason?: unknown) => disposal ??= (async () => {
     disposed = true;
     lifetime.abort(reason ?? unavailable('requester_account_context_retired'));
-    try { await release(); } catch { reportRequesterMaterialCleanupFailure(); throw cleanupFailure(); }
+    try { await input.release?.(); } catch { reportRequesterMaterialCleanupFailure(); throw cleanupFailure(); }
   })();
   const operationSignal = (signal?: AbortSignal) => AbortSignal.any([
     lifetime.signal, ...(input.signal ? [input.signal] : []), ...(signal ? [signal] : []),
@@ -66,35 +95,36 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
   const isCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
     input.signal?.throwIfAborted();
-    return !disposed && matches() && (!input.retainedCustody || await input.retainedCustody.isCurrent());
+    return !disposed && input.matches?.() !== false && (await input.isCustodyCurrent?.()) !== false;
   };
   const assertCurrent = async (signal?: AbortSignal) => {
     if (!await isCurrent(signal)) throw unavailable();
   };
   const readMode = async (signal?: AbortSignal) => {
     await assertCurrent(signal);
-    const observed = await fetchAccountEncryptionCurrentness({ credentials: account.credentials, token: account.credentials.token,
-      serverBaseUrl: account.serverHttpBaseUrl, allowCredentialRecovery: false,
+    const observed = await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token,
+      serverBaseUrl: serverHttpBaseUrl, allowCredentialRecovery: false,
       signal: operationSignal(signal) });
     await assertCurrent(signal);
     return observed.mode;
   };
   const initialize = async (signal?: AbortSignal) => {
     await assertCurrent(signal);
-    const featureSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: account.serverHttpBaseUrl,
-      token: account.credentials.token, signal: operationSignal(signal) });
+    const homeServerIdentityId = await input.homeServerIdentityId;
+    const featureSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl,
+      token: credentials.token, signal: operationSignal(signal) });
     await assertCurrent(signal);
-    if (readServerIdentityIdFromFeaturesSnapshot(featureSnapshot) !== selected.homeServerIdentityId) throw unavailable();
+    if (!homeServerIdentityId || readServerIdentityIdFromFeaturesSnapshot(featureSnapshot) !== homeServerIdentityId) throw unavailable();
     const support = resolveQualifiedConnectedAccountAtomicV4Negotiation(featureSnapshot);
-    const directMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials: account.credentials,
-      serverHttpBaseUrl: account.serverHttpBaseUrl, readAccountEncryptionMode: readMode });
+    const directMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials,
+      serverHttpBaseUrl, readAccountEncryptionMode: readMode });
     const runtime = createRequesterConnectedAccountPurposeBindingRuntime({
-      serverId: selected.homeServerIdentityId, operationContext, accountId: selected.requester.accountId,
-      machineId: selected.requester.machineId, reloadController: input.reloadController,
+      serverId: homeServerIdentityId, operationContext, accountId: input.accountId,
+      machineId: input.machineId, reloadController: input.reloadController,
       getAccountEncryptionMode: options => readMode(options?.signal), isCurrent,
       allowNativeAccountCredentials: false,
       resolveQualifiedConnectedAccountV4Support: () => {
-        if (disposed || input.signal?.aborted || !matches()) throw unavailable();
+        if (disposed || input.signal?.aborted || input.matches?.() === false) throw unavailable();
         return support;
       },
       openTeamDirect: async request => {
@@ -163,6 +193,6 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
       throw error;
     }
   };
-  return { connectedAccounts, readRuntime, readConnectedAccounts, credentials: account.credentials,
+  return { connectedAccounts, readRuntime, readConnectedAccounts, credentials,
     prepareConnectedAccountOperationSelection, operationContext, isCurrent, dispose };
 }

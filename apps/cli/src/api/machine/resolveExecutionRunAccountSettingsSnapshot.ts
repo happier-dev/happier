@@ -43,6 +43,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     isOwnerCurrent: () => boolean;
     /** Physical host custody only; a Run must still bind its own admitted Account. */
     readHostAgentExecutionContext?: NonNullable<AccountSettingsSnapshotResolver['readAgentExecutionContext']>;
+    installedMcpRequester?: Readonly<{ accountId: string; homeServerIdentityId: Promise<string | null> }>;
     bindMcpRequestAuth?: (requester: Parameters<typeof bindDetachedMcpRequestAuth>[1]) => ReturnType<typeof bindDetachedMcpRequestAuth>;
     onSettings: (settings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'] | null) => void;
 }>) {
@@ -58,7 +59,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     });
     let operation: SavedSecretOperationContextV1 | null = null;
     let disposed = false;
-    const resolveSnapshot = async (demand?: Parameters<AccountSettingsSnapshotResolver>[0]) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+    const resolveSnapshot: AccountSettingsSnapshotResolver = async demand => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
         demand?.signal?.throwIfAborted();
         const unavailable = (phase: AccountSnapshotRefusalPhase) => {
             input.onSettings(null);
@@ -102,6 +103,14 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         input.onSettings(admitted.settings);
         return admitted;
     });
+    const installed = input.installedMcpRequester;
+    if (installed && input.bindMcpRequestAuth) {
+        Object.defineProperty(resolveSnapshot, 'openMcpRequestAuth', {
+            get: () => operation ? input.bindMcpRequestAuth?.({
+                ...installed, machineId, savedSecretOperationContext: operation,
+            }) : undefined,
+        });
+    }
     const createRequesterSnapshotReader = (source: Readonly<{
         serverHttpBaseUrl: string;
         savedSecretOperationContext: SavedSecretOperationContextV1;
@@ -156,6 +165,13 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             savedSecretOperationContext: bootstrap.savedSecretOperationContext,
             refreshAccountSettings: signal => bootstrap.refreshAccountSettings(undefined, signal),
             isCurrent: async signal => !disposed && input.isOwnerCurrent() && await bootstrap.isCurrent(signal),
+            openMcpRequestAuth: bootstrap.homeServerIdentityId && !bootstrap.settingsWithheld
+                ? input.bindMcpRequestAuth?.({
+                    accountId: bootstrap.attribution.accountId,
+                    machineId: bootstrap.attribution.machineId,
+                    homeServerIdentityId: bootstrap.homeServerIdentityId,
+                    savedSecretOperationContext: bootstrap.savedSecretOperationContext,
+                }) : undefined,
         });
         const admission = ingress?.machineAdmission;
         const binding = authorization?.binding;
