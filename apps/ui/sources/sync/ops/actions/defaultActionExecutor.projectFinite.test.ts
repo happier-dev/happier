@@ -44,7 +44,8 @@ import * as React from 'react';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { encodeTerminalStreamBytes } from '@happier-dev/protocol/terminal/stream';
+import { encodeTerminalStreamBytes, TERMINAL_STREAM_MAX_FRAME_DECODED_BYTES, TERMINAL_STREAM_MAX_READ_BYTES, TerminalStreamReadRequestSchema } from '@happier-dev/protocol/terminal/stream';
+import { TERMINAL_OUTPUT_GAP_MARKER } from '@/sync/domains/terminal/stream/runtime';
 import { teamSetupRepositoryRequestIdV1 } from '@happier-dev/protocol/teams/setupBatchV1';
 import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
@@ -88,7 +89,8 @@ const configureRelay: NonNullable<Parameters<typeof installDisconnectedServerSoc
     socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: SocketRpcRequestPayload) => {
         if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error(`Unexpected relay event: ${event}`);
         calls.push({ serverUrl, token: socket.auth && typeof socket.auth === 'object' ? Reflect.get(socket.auth, 'token') : undefined, request });
-        return { ok: true, result: rpcResponses.get(request.method) ?? response };
+        const reply = rpcResponses.get(request.method);
+        return { ok: true, result: typeof reply === 'function' ? reply(request) : reply ?? response };
     });
 };
 installDisconnectedServerSocketBoundary(configureRelay);
@@ -948,11 +950,32 @@ describe('Project finite delivery through the default UI Action host', () => {
         } });
         if (operation.kind !== 'found') throw new Error('Expected retained operation');
         rpcResponses.set(`source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, operation);
-        const bytes = new TextEncoder().encode('checked ✓\n');
-        rpcResponses.set(`selected-worker:${RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES}`, {
-            ok: true, terminalId: 'retained-terminal', frames: [{ t: 'bytes', terminalId: 'retained-terminal', seq: 0,
-                byteOffset: 0, byteLength: bytes.length, encoding: 'base64', data: encodeTerminalStreamBytes(bytes) }],
-            nextByteOffset: bytes.length, availableByteOffset: bytes.length, droppedBeforeByteOffset: 0, done: true,
+        const terminalId = 'retained-terminal';
+        const retainedStart = 4;
+        const split = retainedStart + TERMINAL_STREAM_MAX_READ_BYTES;
+        const retainedPrefix = 'x'.repeat(TERMINAL_STREAM_MAX_READ_BYTES - 1);
+        const prefix = new TextEncoder().encode(retainedPrefix + '€').subarray(0, TERMINAL_STREAM_MAX_READ_BYTES);
+        const suffix = new Uint8Array([0x82, 0xac, 0x0a]);
+        const end = split + suffix.length;
+        const frame = (seq: number, byteOffset: number, bytes: Uint8Array) => ({
+            t: 'bytes', terminalId, seq, byteOffset, byteLength: bytes.length, encoding: 'base64', data: encodeTerminalStreamBytes(bytes),
+        });
+        const frames = Array.from({ length: Math.ceil(prefix.length / TERMINAL_STREAM_MAX_FRAME_DECODED_BYTES) },
+            (_, seq) => {
+                const offset = seq * TERMINAL_STREAM_MAX_FRAME_DECODED_BYTES;
+                return frame(seq, retainedStart + offset, prefix.subarray(offset, offset + TERMINAL_STREAM_MAX_FRAME_DECODED_BYTES));
+            });
+        const readMethod = `selected-worker:${RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES}`;
+        rpcResponses.set(readMethod, (request: SocketRpcRequestPayload) => {
+            const params = TerminalStreamReadRequestSchema.parse(request.params);
+            if (params.byteOffset === 0) return {
+                ok: true, terminalId, frames: [{ t: 'gap', terminalId, droppedBeforeByteOffset: retainedStart,
+                    nextAvailableByteOffset: retainedStart, reason: 'ring_overflow' }, ...frames],
+                nextByteOffset: split, availableByteOffset: end, droppedBeforeByteOffset: retainedStart, done: false,
+            };
+            expect(params).toMatchObject({ byteOffset: split, maxBytes: suffix.length });
+            return { ok: true, terminalId, frames: [frame(frames.length, split, suffix)],
+                nextByteOffset: end, availableByteOffset: end + 1, droppedBeforeByteOffset: retainedStart, done: false };
         });
         // The retained terminal view offers Ask about a selection, which resolves its pane through the shell's pane owner.
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -961,7 +984,9 @@ describe('Project finite delivery through the default UI Action host', () => {
         try {
             expect(screen.findByTestId('project-command-output.copy')).not.toBeNull();
             await clipboard.press(() => screen.pressByTestIdAsync('project-command-output.copy'));
-            await vi.waitFor(() => expect(clipboard.copied).toEqual(['checked ✓\n']));
+            await vi.waitFor(() => expect(clipboard.copied[0]?.length).toBe(TERMINAL_OUTPUT_GAP_MARKER.length + retainedPrefix.length + 2));
+            expect(clipboard.copied[0]).toBe(TERMINAL_OUTPUT_GAP_MARKER + retainedPrefix + '€\n');
+            expect(clipboard.copied).toHaveLength(1);
             expect(calls.find(call => call.request.method === `source:${ACTION_OPERATION_RPC_METHODS_V2.get}`)?.request.params)
                 .toMatchObject({ operationId: 'copy-output' });
             expect(calls.find(call => call.request.method === `selected-worker:${RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES}`)?.request.params)

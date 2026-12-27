@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { executeActionOperationActionV1, type ActionOperationMachineTransportV1 } from './actionOperationActions.js';
 import { ActionOperationGetV2RequestSchema, type ActionOperationSnapshotV1 } from '../operations/v1.js';
+import { TerminalStreamReadRequestSchema } from '../../terminal/stream.js';
 import { ActionOperationActionInputSchemasV1, ProjectExecutionOutputCopyResultV1Schema } from '../specs/actionOperations.js';
 
 const address = { serverId: 'custody-home', machineId: 'custodian', operationId: 'command' };
@@ -70,6 +71,24 @@ describe('operation attachment output adapter', () => {
         { terminalId: 'terminal', byteOffset: 4, maxBytes: 2 },
         { terminalId: 'terminal', byteOffset: 4, maxBytes: 2 },
       ]);
+  });
+
+  it('copies every page that was there at the first read, with a gap when bytes went away in between', async () => {
+    const transport: ActionOperationMachineTransportV1 = async ({ method, payload }) => {
+      if (method === 'actionOperation.get.v2') return { kind: 'found', operation: command };
+      const request = TerminalStreamReadRequestSchema.parse(payload);
+      if (request.byteOffset === 0) return { ...output, availableByteOffset: 9, done: false };
+      expect(request).toMatchObject({ byteOffset: 7, maxBytes: 2 });
+      return { ...output, frames: [
+        { ...output.frames[0], droppedBeforeByteOffset: 10, nextAvailableByteOffset: 10 },
+        { ...output.frames[1], byteOffset: 10, byteLength: 2, data: 'eHk=' },
+      ], droppedBeforeByteOffset: 10, nextByteOffset: 12, availableByteOffset: 13, done: false };
+    };
+    const result = await executeActionOperationActionV1({ actionId: 'projects.execution.output.copy',
+      input: { ...address, byteOffset: 0 }, transport });
+    const copied = ProjectExecutionOutputCopyResultV1Schema.parse(result);
+    expect(copied).toMatchObject({ kind: 'bytes', output: { nextByteOffset: 7 },
+      followingPages: [{ frames: [{ t: 'gap', nextAvailableByteOffset: 10 }, { t: 'bytes', byteOffset: 10 }] }] });
   });
 
   it('reports evicted selected bytes and never substitutes other output for them', async () => {

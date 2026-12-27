@@ -4385,13 +4385,13 @@ function deferActionPort<T>(create: () => T): () => T {
       if (isOwnerAgent && session.access?.role !== 'owner') {
         return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
       }
-      if (!canDeliverHeldInputByResume(session) || !canUseDirectPendingDeliveryActions(pending, undefined, session)) {
-        return { ok: false, errorCode: 'held_by_person', error: 'held_by_person' };
-      }
+      const requestedAction = canDeliverHeldInputByResume(session)
+        ? readDirectPendingDeliveryAction(pending, undefined, session) : null;
+      if (!requestedAction) return { ok: false, errorCode: 'held_by_person', error: 'held_by_person' };
       const { machineId, stopHold } = projectSessionMessageTarget({ session, target });
       if (machineId && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) {
         // Such a Machine starts the Session for the held message itself, which the Home releases.
-        await sync.updatePendingRequestedAction(sessionId, localId, pending.pendingRequestedAction ?? { v: 1, kind: 'enqueue' }, {
+        await sync.updatePendingRequestedAction(sessionId, localId, requestedAction, {
           serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, resumeWhenAvailable: true, signal: context.signal });
         if (!isOwnerAgent) endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
         return { type: 'retry_scheduled' };

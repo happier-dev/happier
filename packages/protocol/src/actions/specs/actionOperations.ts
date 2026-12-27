@@ -109,6 +109,7 @@ export const ProjectExecutionOutputSelectionReceiptV1Schema = lazyZodSchema(() =
 export type ProjectExecutionOutputSelectionReceiptV1 = z.infer<typeof ProjectExecutionOutputSelectionReceiptV1Schema>;
 export const ProjectExecutionOutputCopyResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['copied', 'bytes']), output: TerminalStreamReadOkResponseSchema,
+  followingPages: z.optional(z.array(TerminalStreamReadOkResponseSchema)),
   selection: z.optional(ProjectExecutionOutputSelectionReceiptV1Schema),
 }));
 export const ActionOperationActionInputSchemasV1 = {
