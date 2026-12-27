@@ -10,6 +10,8 @@ import type { ActionId } from '../actionIds.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 
+import { isDeferredApprovalResult } from './resultProjection.js';
+
 const machineRows = z.looseObject({ items: z.array(z.looseObject({ machineId: z.string(), label: z.string(),
     active: z.optional(z.boolean()), named: z.optional(z.boolean()), presence: z.optional(z.enum(['online', 'offline', 'unknown'])), homeDir: z.optional(z.string()) })) });
 type Section = NonNullable<DeploySuggestionCatalogV1['issues']>[number]['section'];
@@ -23,6 +25,10 @@ export async function readDeploySuggestionCatalogV1(context: ActionExecutorConte
     async function read(id: ActionId, input: unknown, section: Section, sectionIssues = issues) {
         const answer = await execute(id, input);
         if (!answer.ok) { sectionIssues.push({ section, code: answer.errorCode }); return null; }
+        if (isDeferredApprovalResult(answer)) {
+            sectionIssues.push({ section, code: 'approval_request_created' });
+            return null;
+        }
         return answer.result;
     }
     async function list(kind: 'starter' | 'app', cursor?: string, sourceId?: string): Promise<RegistryListPageV1[]> {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from '../actionSettings.js';
 import { createActionExecutor } from '../actionExecutor.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature.js';
@@ -36,6 +37,36 @@ describe('deploy suggestion read Actions', () => {
         forges: status === 'available' ? forges : [],
         issues: status === 'available' ? [] : [{ section: 'forges', code: 'hosting_unavailable' }] } });
     expect(calls).toEqual(['forges']);
+  });
+
+  it('keeps the catalog usable while its registry reads await approval', async () => {
+    const actionId = 'registries.items.list';
+    const settings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1 }),
+      actionId, surface: 'cli', approvalRequired: true });
+    const requested: string[] = [];
+    const executor = createActionExecutor({
+      readActionsSettings: () => settings,
+      approvalsCreate: async ({ request }) => {
+        requested.push(request.actionId);
+        return { artifactId: 'registry-ask-' + requested.length };
+      },
+      registryActionExecute: async () => { throw new Error('Registry reads must await approval'); },
+      connectedServiceAction: async () => ({ accounts: [], pools: [], healthBasis: 'credentials',
+        source: { completeness: 'complete', observedAtMs: 1 } }),
+      machinesList: async () => ({ items: [{ machineId: 'offline', label: 'Offline', active: false }] }),
+      deploymentSuggestionTargets: async () => ({ targets: [...targets], stores: [] }),
+      deploymentSuggestionForges: async () => forges,
+    });
+
+    const result = await executor.execute('deployments.suggestions.catalog', {}, {
+      ...context, surface: 'cli', runtimeAccountId: 'owner', actionRequestId: 'suggestions',
+    });
+    expect(requested).toEqual([actionId, actionId]);
+    expect(result).toMatchObject({ ok: true, result: { starters: [], apps: [], targets, forges,
+      machines: [{ machineId: 'offline' }], issues: [
+        { section: 'starters', code: 'approval_request_created' },
+        { section: 'apps', code: 'approval_request_created' },
+      ] } });
   });
 
   it('lists starter deploy facts without reading every starter', () => {
