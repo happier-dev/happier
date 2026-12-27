@@ -1601,6 +1601,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const previous = replaySource ?? seededSource;
     const previousOrigin = previous?.accepted.origin;
+    const roleOverrides = replaySource?.accepted.roleOverrides ?? input.roleOverrides
+      ?? (occurrenceReplay ? seededSource?.accepted.roleOverrides : undefined);
     const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
       : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
@@ -1841,7 +1843,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         || existing.snapshot.managedCreationId !== (input.managedCreation?.managedId ?? null)
         || !matchesPlacement
         || (visibleTeamId !== undefined && visibleTeamId !== existing.snapshot.keyCensus.visibleTeamId)
-        || !sameStrictJsonValue(existing.accepted.roleOverrides ?? [], replaySource?.accepted.roleOverrides ?? input.roleOverrides ?? [])
+        || !sameStrictJsonValue(existing.accepted.roleOverrides ?? [], roleOverrides ?? [])
         || (expectedMetadata !== undefined && !sameStrictJsonValue(existing.accepted.metadata, expectedMetadata))
         || !sameStrictJsonValue(existing.accepted.inputs, resolveInputs(existing.accepted.definition, expectedInputs))
         || existing.accepted.executionTarget.kind !== executionTarget.kind
@@ -2321,7 +2323,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         () => materializeWorkflowAcceptedSnapshotV1({
         definition, definitionValidation, ...materialization,
         ...(ingressContext ? { ingressContext } : {}),
-        roleOverrides: input.roleOverrides,
+        roleOverrides,
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
           anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),

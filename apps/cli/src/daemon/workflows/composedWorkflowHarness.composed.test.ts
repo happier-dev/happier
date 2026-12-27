@@ -65,6 +65,9 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import { readSessionInputRequest, settleSessionInputRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -4890,6 +4893,84 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
     },
   };
 }
+
+it('preserves an omitted Run Role override when replaying an edited Workflow', async () => {
+  const directory = await projectDirectory();
+  const roleId = 'local-reviewer';
+  const roleOverrides = [{ roleId, secondOpinion: 'encouraged' as const }];
+  const role = {
+    roleId, name: 'Local reviewer', runsAs: { kind: 'session' as const },
+    engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
+    instructions: roleInstructionsFromTextV1('Check the original assumptions.'),
+  };
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, inputs: [], defaults: { conversation: retainedConversationDefaults().conversation, roleId },
+    roles: [role], blocks: [
+      step('first'),
+      step('second', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
+    ],
+  };
+  const sourceArtifactId = 'def-1';
+  const sourceRunId = randomUUID();
+  const source = createWorkflowRunStorageTestkit({ runId: sourceRunId, machineId, origin: { kind: 'direct' } });
+  const start = (input: unknown, storage: WorkflowRunStorageTestkit) => createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => (operation.runId === sourceRunId ? source : storage).execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow for Role override replay' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  }).execute({
+    actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
+    context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } },
+  });
+  const execute = async (storage: WorkflowRunStorageTestkit, sessionInput: ReturnType<typeof sessionInputBoundary>) => {
+    const { id, revision } = storage.run();
+    return workflowDaemonProcess({ storage, sessionInput, directory })({
+      runId: id, attempt: 0, expectedRevision: revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()!,
+    });
+  };
+  await start({ runId: sourceRunId, source: { kind: 'inline', sourceArtifactId, definition }, roleOverrides }, source);
+  const originalInputs = sessionInputBoundary();
+  originalInputs.observe.mockImplementationOnce(async request => {
+    await request.onInputMaterialized?.(Date.now());
+    return { ok: true, sessionId: request.sessionId, localId: request.localId,
+      result: { kind: 'final_text', text: 'answer from the source Run' } };
+  });
+  await expect(execute(source, originalInputs)).resolves.toMatchObject({ state: 'succeeded' });
+  expect(originalInputs.enqueue.mock.calls[0]?.[0].text).toContain('Check the original assumptions.');
+
+  const revised = { ...definition, blocks: [definition.blocks[0]!, step('second', {
+    ...(definition.blocks[1] as WorkflowStep),
+    document: { text: 'revised second', references: [], attachments: [] },
+  })] };
+  for (const explicitlyResend of [true, false]) {
+    const runId = randomUUID();
+    const destination = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const input = {
+      runId, source: { kind: 'inline', sourceArtifactId, definition: revised, replay: { intent: 'from_occurrence', runId: sourceRunId,
+        sourceAttemptId: rowFor(source, 'second')!.id, fromOccurrencePath: { blockId: 'second', scope: [] } } },
+      ...(explicitlyResend ? { roleOverrides } : {}),
+    };
+    await start(input, destination);
+    const replayInputs = sessionInputBoundary();
+    await expect(execute(destination, replayInputs)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(replayInputs.enqueue.mock.calls).toHaveLength(1);
+    expect(replayInputs.enqueue.mock.calls[0]?.[0].text).toContain('revised second');
+    expect(replayInputs.enqueue.mock.calls[0]?.[0].text).toContain('answer from the source Run');
+    expect(replayInputs.enqueue.mock.calls[0]?.[0].text).toContain('Check the original assumptions.');
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(destination.acceptedEnvelope()!),
+    })).toMatchObject({ kind: 'available', content: { roleOverrides,
+      materializedLeaves: expect.arrayContaining([expect.objectContaining({ blockId: 'second',
+        role: expect.objectContaining({ secondOpinion: 'encouraged' }) })]),
+    } });
+    await expect(start(input, destination)).resolves.toMatchObject({ run: { id: runId } });
+  }
+});
 
 describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (%s)', (mode) => {
   it.each(['cut output', 'upstream Report', 'refused cut', 'changed input'] as const)('reports reuse for an admitted cut with an independent destination key (%s)', async (output) => {
