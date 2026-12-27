@@ -151,7 +151,9 @@ function isWithinDirectory(candidatePath: string, directoryPath: string): boolea
 
 function collectRelativeImportSpecifiers(text: string): string[] {
   const matches = text.matchAll(
-    /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?["'](\.{1,2}\/[^"'`]+)["']|import\(\s*["'](\.{1,2}\/[^"'`]+)["']\s*\)|require\(\s*["'](\.{1,2}\/[^"'`]+)["']\s*\)/g,
+    // Starts at the keyword before the path. Searching from each `import` or `export` word
+    // onwards takes minutes on a bundled file of some megabytes.
+    /(?:\bfrom|\bimport)\s*["'](\.{1,2}\/[^"'`]+)["']|\bimport\(\s*["'](\.{1,2}\/[^"'`]+)["']\s*\)|\brequire\(\s*["'](\.{1,2}\/[^"'`]+)["']\s*\)/g,
   );
 
   const specifiers = new Set<string>();
