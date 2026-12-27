@@ -798,7 +798,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
             const detail = await readOpenedDeploymentEnvironment(environmentId, context);
             const { readDeploymentTargetLinkArtifactV1 } = await import('@happier-dev/deployment-protocol');
             const targetLinks = await Promise.all(detail.targetLinks.map(async targetLink => {
-              if (targetLink.id !== detail.environment.runtimeTargetLinkId) return { targetLink };
+              if (targetLink.id !== detail.environment.runtimeTargetLinkId || targetLink.contentArtifactId === null) return { targetLink };
               const opened = readDeploymentTargetLinkArtifactV1(targetLink,
                 await openDeploymentArtifact(targetLink.contentArtifactId, context));
               if (!opened.ok) return refuseDeploymentArtifactRead(opened);

@@ -12,7 +12,7 @@ import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/m
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { AgentIsolationEffectDependencies } from './agentIsolationProvisioner';
 import { readSharedAgentWorkspaceRoots } from './effectIntent';
-import { isHostAgentIsolationPolicyUnread, isUnqualifiedSharedAgentIsolationStatus, type HostAgentIsolationLaunchContext } from './agentIsolationLaunchPolicy';
+import { isHostAgentIsolationPolicyUnread, isUnqualifiedSharedAgentIsolationStatus, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot } from './agentIsolationLaunchPolicy';
 import type { SessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { readProcessCensus } from '@/processes/census/processCensus';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
@@ -55,7 +55,7 @@ export function createAgentIsolationNativeReadinessQualification(input: Readonly
   };
 }
 
-function canRetryNativeReadiness(status: MachineAgentIsolationStatusV1): boolean {
+function canRetryNativeReadiness(status: HostAgentIsolationLaunchSnapshot['status']): boolean {
   return status.kind === 'unavailable' && !status.setup && !status.prerequisite
     && (status.code === 'launch_probe_failed' || status.code === 'mcp_socket_access_unavailable' || status.code === 'workspace_not_ready');
 }

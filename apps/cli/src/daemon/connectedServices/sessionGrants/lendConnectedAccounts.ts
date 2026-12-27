@@ -103,7 +103,8 @@ async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<Provi
  * can't be lent keeps its reason.
  */
 async function readSignIns(lender: RunLender,
-  { agentTargets, connectedServices, providerConnectionIds }: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, computer?: RunComputer): ReturnType<ReadKeptWorkflowSignInsV1> {
+  { agentTargets, connectedServices, providerConnectionIds }: Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>,
+    'agentTargets' | 'connectedServices' | 'providerConnectionIds'>, computer?: RunComputer): ReturnType<ReadKeptWorkflowSignInsV1> {
   const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
   const lentProviders = computer ? await lendProviders(lender, providerConnectionIds, computer) : {};
   if (agentTargets.size === 0 && connectedServices.length === 0) return { accounts: versions,

@@ -645,6 +645,9 @@ describe('plugin session runtime adapters', () => {
       wakePendingMaterialization: () => undefined,
     });
     await runtime.sendTurnPrompt('waiting for native trust', { localId: 'native-retirement-input', turnId: 'native-retirement-turn' });
+    expect(runtime.readActiveTurnId()).toBe('native-retirement-turn');
+    expect(await runtime.cancelTurnById('another-turn')).toBe(false);
+    expect(await runtime.cancelTurnById('native-retirement-turn', () => false)).toBe('requested');
     await runtime.cancelTurn();
     const retirement = runtime.resetOrDisposeRuntime('session_closed');
     const result = cleanupFails ? expect(retirement).rejects.toBe(cleanupFailure) : retirement;

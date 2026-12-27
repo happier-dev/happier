@@ -214,7 +214,7 @@ export async function sealRetainedArmedWorkflowV1(input: Readonly<{
 /** What a schedule starts, as the person's device read it for the computer that will start it. */
 export type KeptWorkflowStartV1 = Readonly<{
   automationId: string; triggerId: string; templateVersion: number;
-  content: z.input<typeof RetainedArmedWorkflowV1Schema>['definition'];
+  content: z.infer<typeof RetainedArmedWorkflowV1Schema>['definition'];
   workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
   roles?: RequesterRolesV1;
   /** The accounts its steps sign in with and the own Agents they use, as they are now. */

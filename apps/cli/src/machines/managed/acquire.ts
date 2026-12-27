@@ -122,7 +122,7 @@ export type ManagedMachineAcquisitionDriverInput = Readonly<{
     homeTarget: ResolvedHomeTarget;
     readGuestHomeHostIdentity?: (homeId: string) => Promise<import('@happier-dev/protocol/plugins/contributions/machineProvisioners').MachineProvisionerGuestHomeV1['hostIdentity']>;
     externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
-    installationIdentity?: import('@happier-dev/protocol').MachineInstallationIdentityV1;
+    installationIdentity?: Readonly<{ installationId: string; privateKey: ExternalActionMachineRequestSigningKey }>;
     observeRecordedApprovalExecution?: (args: RecordedApprovalExecutionObservationArgs) => Promise<ActionExecuteResult>;
     managedGuestActivity?: ManagedGuestActivityTransport;
     managedGuestLocalStop?: ManagedGuestLocalStop;

@@ -677,6 +677,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         async cancelTurn() {
             await currentOperations.cancelTurn();
         },
+        readActiveTurnId: () => currentOperations.readActiveTurnId(),
+        cancelTurnById: (turnId, onRequest) => currentOperations.cancelTurnById(turnId, onRequest),
         ...(hasPrepareTerminalPresentation
             ? {
                 async prepareTerminalPresentation(request: Parameters<NonNullable<PluginRuntimeHookOperations['prepareTerminalPresentation']>>[0]) {

@@ -1666,6 +1666,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       resolveConflict: vi.fn(async () => { throw new Error('unexpected conflict resolution'); }),
       readFile: vi.fn(async () => ({ status: 'missing' as const })),
       withAuthorizedSourceSeedExport: vi.fn(async (_request, exportSource) => await exportSource('/source/workspace')),
+      notifySourceSeedCopyStarted: vi.fn(),
       withSourceSeedAuthorization: vi.fn(async (_operation, _handles, action) => await action()),
     } satisfies ManagedWorkspaceSync;
     const relationship = {

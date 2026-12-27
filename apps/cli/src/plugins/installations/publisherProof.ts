@@ -4,7 +4,6 @@ import tweetnacl from 'tweetnacl';
 
 import { createPluginInstallationManifestPublisherSigningInputV1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 
@@ -18,9 +17,13 @@ function encodePublisherHeader(value: unknown): string {
     return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
-const decodedPrivateKeys = new WeakMap<MachineInstallationIdentityV1, Readonly<{ raw: string; bytes: Uint8Array }>>();
+/** The installation's own signing identity; a holder that already decoded its key passes the bytes. */
+type PublisherSigningIdentity = Readonly<{ installationId: string; privateKey: string | Uint8Array }>;
 
-function decodeIdentityPrivateKey(identity: MachineInstallationIdentityV1): Uint8Array {
+const decodedPrivateKeys = new WeakMap<PublisherSigningIdentity, Readonly<{ raw: string; bytes: Uint8Array }>>();
+
+function decodeIdentityPrivateKey(identity: PublisherSigningIdentity): Uint8Array {
+    if (typeof identity.privateKey !== 'string') return identity.privateKey;
     const cached = decodedPrivateKeys.get(identity);
     if (cached && cached.raw === identity.privateKey) {
         return cached.bytes;
@@ -34,7 +37,7 @@ function decodeIdentityPrivateKey(identity: MachineInstallationIdentityV1): Uint
 }
 
 export function signPluginInstallationPublisherHeader(params: Readonly<{
-    identity: MachineInstallationIdentityV1;
+    identity: PublisherSigningIdentity;
     machineId: string;
     path: string;
     body: unknown;

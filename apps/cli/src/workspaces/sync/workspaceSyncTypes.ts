@@ -125,6 +125,8 @@ export interface ManagedWorkspaceSync {
     }>,
     exportSource: (canonicalSourcePath: string, managedSource?: WorkspaceSyncSourceSeedEndpoints['managedSource']) => Promise<T>,
   ): Promise<T>;
+  /** The admitted source's bytes start to move for this operation. */
+  notifySourceSeedCopyStarted(operationId: string): void;
   withSourceSeedAuthorization<T>(
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1,
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[],

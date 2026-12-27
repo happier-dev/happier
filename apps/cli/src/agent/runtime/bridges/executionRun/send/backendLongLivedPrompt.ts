@@ -262,7 +262,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         ctrl2.turnCancelReason = 'steer';
         ctrl2.turnCancelEpoch = activeEpoch;
         ctrl2.directTurnAdmission = { epoch: activeEpoch, settled: inputAdmission.promise };
-        await stopExecutionRunTurnForReplacement(ctrl2, ctrl2.runtimeId,
+        await stopExecutionRunTurnForReplacement(ctrl2, ctrl2.runtimeId!,
           activeTurn?.turnId ?? ctrl2.lastInputTurn?.turnId, report?.publication, report !== undefined);
       }
       await waitUntilReady(completion);

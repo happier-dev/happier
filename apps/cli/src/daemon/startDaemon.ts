@@ -4110,10 +4110,18 @@ export async function startDaemon(
         const target = await managedMachinePolicyAdapter.openSessionTarget({ managedId, sessionId: request.runId,
           committedRunId: request.runId, requesterAccountId: request.requesterAccountId, lifetime,
           holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts } });
+        const authoredFiles = request.projectFiles ?? target.projectFiles;
+        const { resolveSessionProjectFiles } = await import('@/session/creation/prepareEnrolledSessionProjectFiles');
+        const files = authoredFiles && await resolveSessionProjectFiles({ projectFiles: authoredFiles,
+          directory: { kind: 'path', path: request.project.directory }, signal: lifetime });
+        if (files && !files.ok) {
+          const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+          throw createActionExecuteFailureError(files);
+        }
         const { prepareSessionTargetWorkspace } = await import('./spawn/prepareSessionTargetPlacement');
         const { targetRoot } = await prepareSessionTargetWorkspace({
           target, sessionKey: request.runId, workspace: { hostRoot: request.project.directory, targetRoot: target.home },
-          projectFiles: { selection: request.projectFiles ?? target.projectFiles, activeServerDir: configuration.activeServerDir },
+          projectFiles: { selection: files?.projectFiles, activeServerDir: configuration.activeServerDir },
         }, lifetime);
         const { registerManagedWorkspaceTarget, resolveSessionTargetWorkspace } = await import('./sessions/sessionTargetWorkspaces');
         const placement = { requesterAccountId: request.requesterAccountId, workspace: {
