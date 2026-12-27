@@ -5036,7 +5036,7 @@ export async function startDaemon(
                 const openTunnel = createWorkspaceMachineCarrierTunnelOpen({
                   accountId: input.accountId, localMachineId: input.machineId, runtime: machineIrohRuntime,
                   resolveTrustRoots: resolvePeerMediationTrustRoots,
-                  resolveVerifiedHomeId: async () => resolveBoundHomeServerIdentityId(),
+                  resolveVerifiedHomeId: async () => resolveBoundHomeServerIdentityId() ?? undefined,
                   readTargetMachine: async () => null,
                   mintGrant: async () => { throw new Error('Scheduled Project files need an admitted carrier'); },
                 });
