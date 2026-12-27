@@ -60,6 +60,12 @@ export function collectDesignGeometry(root: Element): RenderGeometryObservationV
         const bounds = element.getBoundingClientRect();
         if (style.display === 'none' || bounds.width <= 0 || bounds.height <= 0) continue;
         const isImage = element instanceof view.HTMLImageElement;
+        const svg = element.namespaceURI === 'http://www.w3.org/2000/svg';
+        const svgText = svg && /^(text|tspan|textPath)$/u.test(element.localName);
+        const svgShape = svg && /^(rect|path|circle|ellipse|line|polyline|polygon|use)$/u.test(element.localName);
+        const svgFill = svgText || svgShape ? style.fill : '';
+        const fill = svgFill.toLowerCase() === 'currentcolor' ? style.color : svgFill || 'rgb(0, 0, 0)';
+        const stroke = (svgText || svgShape) && nonDefault(style.stroke, 'none') && style.strokeOpacity !== '0';
         const complexPaint = nonDefault(style.backgroundImage, 'none');
         const parent = element.parentElement && ancestors.get(element.parentElement);
         const backgrounds = [...(parent ? parent.backgrounds : []), style.backgroundColor];
@@ -75,25 +81,33 @@ export function collectDesignGeometry(root: Element): RenderGeometryObservationV
         if (!nodeId || style.visibility === 'hidden') continue;
         const positioned = style.position === 'absolute' || style.position === 'relative';
         const level = Number(style.zIndex === 'auto' ? 0 : style.zIndex);
-        const layer: Layer = { element, bounds, order: order++, level: positioned && level >= 0 ? level : undefined };
-        const color = style.backgroundColor;
-        const filled = color !== '' && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)';
-        if (filled || isImage || effects || complexPaint) {
+        const layer: Layer = { element, bounds, order: order++, level: svgText || svgShape ? 0
+            : positioned && level >= 0 ? level : undefined };
+        const color = svgShape ? fill : style.backgroundColor;
+        const filled = color !== '' && color !== 'none' && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)'
+            && (!svgShape || style.fillOpacity !== '0');
+        if (filled || (svgShape && stroke) || isImage || effects || complexPaint) {
             // A plain border-box fill can be treated as a rectangle. All other
             // intersecting paint has to remain unmeasured.
             const square = [style.borderTopLeftRadius, style.borderTopRightRadius,
                 style.borderBottomLeftRadius, style.borderBottomRightRadius].every(radius => !radius || radius === '0px');
             const bordered = [style.borderTopStyle, style.borderRightStyle, style.borderBottomStyle, style.borderLeftStyle]
                 .some(value => nonDefault(value, 'none') && value !== 'hidden');
-            const solid = !isImage && !uncertain && !shaped && square && !bordered
-                && !nonDefault(style.backgroundClip, 'border-box')
-                && /^rgb\(\d+, \d+, \d+\)$/u.test(color);
+            const solidSvgRect = svgShape && element.localName === 'rect' && !stroke && !nonDefault(style.fillOpacity, '1')
+                && ['rx', 'ry'].every(name => {
+                    const radius = style.getPropertyValue(name) || element.getAttribute(name) || 'auto';
+                    return radius === 'auto' || Number.parseFloat(radius) === 0;
+                });
+            const solid = !isImage && !uncertain && !shaped
+                && (svgShape ? solidSvgRect : square && !bordered && !nonDefault(style.backgroundClip, 'border-box'))
+                && /^rgb\(\d+,\s*\d+,\s*\d+\)$/u.test(color);
             paints.push({ ...layer, ...(solid && { solid: color }) });
         }
-        const hasText = Array.from(element.childNodes).some(child => child.nodeType === 3 && child.textContent?.trim());
+        const hasText = (!svg || svgText) && Array.from(element.childNodes).some(child => child.nodeType === 3 && child.textContent?.trim());
         const fontSize = Number.parseFloat(style.fontSize);
-        const text = hasText ? { color: style.color, fontSize: Number.isFinite(fontSize) ? fontSize : 0,
-            fontWeight: style.fontWeight, backgrounds: uncertain ? [] : backgrounds } : undefined;
+        const uncertainInk = svgText && (stroke || nonDefault(style.fillOpacity, '1'));
+        const text = hasText ? { color: svgText ? fill : style.color, fontSize: Number.isFinite(fontSize) ? fontSize : 0,
+            fontWeight: style.fontWeight, backgrounds: uncertain || uncertainInk ? [] : backgrounds } : undefined;
         if (text?.backgrounds.length) texts.push({ ...layer, level: shaped ? undefined : layer.level, text });
         const missingAlt = isImage && !element.alt.trim();
         nodes.push({

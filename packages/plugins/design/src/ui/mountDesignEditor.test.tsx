@@ -2687,7 +2687,15 @@ describe('hosted Design editor mounted observation', () => {
         });
         const work = createPricingWork();
         const frame = work.frames['pricing-page']!;
-        frame.layerTree = importDesignHtml('<div style="color: rgb(1, 2, 3)">Hello</div>');
+        frame.layerTree = importDesignHtml('<div style="color: rgb(1, 2, 3)">Hello</div>'
+            + '<svg width="200" height="180"><defs><linearGradient id="wash">'
+            + '<stop offset="0" stop-color="white"></stop><stop offset="1" stop-color="black"></stop></linearGradient></defs>'
+            + '<text class="white-ink" style="fill:rgb(255,255,255);color:rgb(0,0,0);font-size:16px">White on white</text>'
+            + '<rect class="gradient" width="100" height="30" style="fill:url(#wash)"></rect>'
+            + '<text class="on-gradient" style="fill:rgb(0,0,0);color:rgb(0,0,0);font-size:16px">Above the gradient</text>'
+            + '<rect class="dark-paper" width="100" height="30" style="fill:rgb(0,0,0)"></rect>'
+            + '<text class="on-dark" style="fill:rgb(255,255,255);color:rgb(255,255,255);font-size:16px">White on black</text>'
+            + '<text class="on-white" style="fill:currentColor;color:rgb(0,0,0);font-size:16px">Black on white</text></svg>');
         const saved = Promise.withResolvers<unknown>();
         const executeAction = vi.fn(async (id: string) => id === 'discussion.list' ? emptyDiscussions : saved.promise);
         await act(async () => { detach = mountDesignEditor({
@@ -2701,7 +2709,7 @@ describe('hosted Design editor mounted observation', () => {
         const light = ready.targets.find(target => target.frameId === frame.frameId && target.viewportId === 'mobile')!;
         expect(light).toMatchObject({ revision: { headerVersion: 5, bodyVersion: 7 }, frameRevision: frame.frameRevision, modeId: 'light' });
         const request = { v: 1, requesterAccountId: 'designer', target: light,
-            operation: { kind: 'styles', nodeIds: frame.layerTree.roots, properties: ['color', 'unknown-property'] } };
+            operation: { kind: 'styles', nodeIds: frame.layerTree.roots.slice(0, 1), properties: ['color', 'unknown-property'] } };
         deliver?.({ kind: 'capture', requestId: 'styles-light', request });
         await Promise.resolve();
         await Promise.resolve();
@@ -2716,6 +2724,47 @@ describe('hosted Design editor mounted observation', () => {
                 missingNodeIds: [], unsupportedProperties: ['unknown-property'],
             } },
         } }));
+        const svgBounds: Record<string, DOMRect> = {
+            'white-ink': new DOMRect(10, 10, 60, 16),
+            gradient: new DOMRect(0, 40, 100, 30),
+            'on-gradient': new DOMRect(10, 45, 70, 16),
+            'dark-paper': new DOMRect(0, 80, 100, 30),
+            'on-dark': new DOMRect(10, 85, 60, 16),
+            'on-white': new DOMRect(10, 125, 60, 16),
+        };
+        // jsdom provides the real rendered tree and CSS declarations, but does not lay out SVG.
+        const bounds = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this.hasAttribute('data-sc-frame') || this.localName === 'svg') return new DOMRect(0, 0, 390, 844);
+            return svgBounds[this.getAttribute('class') ?? ''] ?? new DOMRect();
+        });
+        onTestFinished(() => bounds.mockRestore());
+        const report = DesignLintResultV1Schema.parse(await runDesignRenderAction(DESIGN_ACTION_IDS.lint, light, {
+            requesterAccountId: 'designer', signal: lifetime.signal,
+            open: async () => { throw new Error('Expected the mounted renderer'); },
+            openRepo: async () => { throw new Error('Expected an Artifact'); },
+            render: async () => { throw new Error('Expected the mounted renderer'); },
+            persist: async () => { throw new Error('Checks do not save images'); },
+            async reverse(request) {
+                deliver?.({ kind: 'capture', requestId: 'geometry-light', request });
+                const shadow = document.body.lastElementChild?.firstElementChild?.shadowRoot;
+                expect(shadow?.querySelectorAll('link')).toHaveLength(2);
+                for (const link of shadow?.querySelectorAll('link') ?? []) link.dispatchEvent(new Event('load'));
+                await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ kind: 'result', requestId: 'geometry-light' }));
+                const result = sent.at(-1);
+                if (result?.kind !== 'result') throw new Error('Mounted check did not reply');
+                return result.response;
+            },
+        }));
+        bounds.mockRestore();
+        const classOf = (nodeId: string) => {
+            const node = frame.layerTree.nodes[nodeId];
+            return node?.kind === 'element' ? node.attributes.class : undefined;
+        };
+        expect(report.issues.map(({ nodeId, code }) => [classOf(nodeId), code])).toEqual([
+            ['white-ink', 'low_contrast'],
+            ['on-gradient', 'contrast_not_checked'],
+        ]);
+
         const beforeModeChange = sent.length;
         await act(async () => host.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Dark"]')!.click());
         expect(sent.slice(beforeModeChange)).toEqual([{ kind: 'ready', targets: ready.targets.map(target => ({ ...target, modeId: 'dark' })) }]);
