@@ -540,7 +540,7 @@ export async function installPluginFromLocator(params: Readonly<{
   const installResult = await inspectPluginSource({
     happyHomeDir,
     locator: params.locator,
-    skipIfInstalled: params.skipIfInstalled,
+    skipIfInstalled: !params.dryRun && params.skipIfInstalled,
     dev: params.dev,
     workspaceRoot: params.workspaceRoot,
   });
