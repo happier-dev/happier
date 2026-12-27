@@ -928,7 +928,10 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
   });
   it.each(['a Skill was not saved', 'the start was refused'] as const)('makes nothing twice when a copy is tried again after %s', async stop => {
-    const memoryRules = [{ key: 'style', text: 'Prefer small changes.' }, { key: 'tone', text: 'Answer in short sentences.' }];
+    const memoryRules = [
+      { key: 'review', text: 'Review database migrations before merging.' },
+      { key: 'backup', text: 'Back up production before applying database migrations.' },
+    ];
     const f = fixture(true, false, false, stop === 'a Skill was not saved', false, false, false, {}, undefined, false, {},
       { content: { memoryRules } });
     if (stop === 'the start was refused') f.refuseNextBirth();

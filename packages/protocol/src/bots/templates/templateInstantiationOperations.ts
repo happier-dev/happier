@@ -248,14 +248,22 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
           const copySource = (item: string) => ({ templateCopySource: JSON.stringify(['happier:bot-copy:v1', role.roleId, resolved.release.version, item]) });
           let memory: Required<Pick<MemoryMutationResultV1, 'ref' | 'revision'>> | undefined;
           for (const rule of content.memoryRules) {
-            const remembered = MemorySemanticMutationResultV1Schema.parse(await invokeRaw('memory.remember', `memory:${rule.key}`, {
-              ...(memory ? { ref: memory.ref, expectedRevision: memory.revision } : {}),
-              text: rule.text, ...(rule.topic === undefined ? {} : { topic: rule.topic }),
+            const role = `memory:${rule.key}`;
+            const ruleInput = { text: rule.text, ...(rule.topic === undefined ? {} : { topic: rule.topic }) };
+            let remembered = MemorySemanticMutationResultV1Schema.parse(await invokeRaw('memory.remember', role, {
+              ...ruleInput, ...(memory ? { ref: memory.ref, expectedRevision: memory.revision } : {}),
             }, memory ? undefined : copySource('memory')));
             if (!remembered.ok) {
               // The refused Copy already saved this rule.
               if (remembered.candidates.some(candidate => candidate.match === 'exact')) continue;
-              throw readActionFailureEnvelope(remembered) ?? createActionExecuteFailureError({ ok: false, errorCode: remembered.errorCode, error: remembered.errorCode });
+              const { ref, revision } = remembered;
+              // Copy already reviewed both rules. Keep their distinct instructions at the revision Memory returned.
+              remembered = MemorySemanticMutationResultV1Schema.parse(await invokeRaw('memory.remember', role, {
+                ...ruleInput, ref, expectedRevision: revision, duplicateChoice: { kind: 'keep_both', expectedRevision: revision },
+              }));
+              if (!remembered.ok) {
+                throw readActionFailureEnvelope(remembered) ?? createActionExecuteFailureError({ ok: false, errorCode: remembered.errorCode, error: remembered.errorCode });
+              }
             }
             const ref = remembered.ref ?? memory?.ref;
             if (!ref || !remembered.revision) return fail('invalid_action_output');
