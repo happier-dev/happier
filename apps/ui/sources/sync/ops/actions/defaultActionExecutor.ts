@@ -6867,9 +6867,9 @@ function deferActionPort<T>(create: () => T): () => T {
           request: { sourceId, itemId }, signal,
           fetchItem: async ({ sourceId, itemId }) => REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
             await registry.execute('registries.items.read', { kind: 'skill', sourceId, itemId })).item,
-          installLibrary: pointer => {
+          installLibrary: input => {
             if (!deps.skillActionExecute) throw new Error('skills_install_unavailable');
-            return deps.skillActionExecute({ actionId: 'skills.install', input: { source: { kind: 'registry', ...pointer } }, context });
+            return deps.skillActionExecute({ actionId: 'skills.install', input, context });
           },
         });
       }, signal);

@@ -26,7 +26,7 @@ import {
 } from './promptBundleShapeV1.js';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema, type PromptDocBodyV1 } from './promptDocV2.js';
 import { computePromptBundleDigestV1 } from './promptLibraryDigests.js';
-import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillActionFailureResultV1Schema, SkillInstallAcknowledgedEffectsV1Schema } from './skills/skillActionSchemasV1.js';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillActionFailureResultV1Schema, SkillInstallAcknowledgedEffectsV1Schema, type SkillLibraryActionInputByIdV1 } from './skills/skillActionSchemasV1.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { MemoryDocArtifactHeaderV1Schema, MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1Schema, MemoryDocBodyV1StoredSchema,
   MEMORY_ARCHIVE_TOPIC_TITLE_V1, MEMORY_ARCHIVE_TOPIC_SUMMARY_V1, projectMemoryDocIndexV1, readMemoryDocTopicV1,
@@ -837,7 +837,7 @@ export function projectLegacySkillRegistryInstallActionResultV1(result: unknown)
 
 export async function installPromptRegistryItemInLibrary(params: Readonly<{
   fetchItem(input: Readonly<{ sourceId: string; itemId: string; signal?: AbortSignal }>): Promise<import('../../registries/registryItemsV1.js').RegistryItemV1>;
-  installLibrary(pointer: import('../../registries/registryItemsV1.js').RegistryItemPointerV1): Promise<unknown>;
+  installLibrary(input: SkillLibraryActionInputByIdV1['skills.install']): Promise<unknown>;
   request: Readonly<{ sourceId: string; itemId: string }>;
   signal?: AbortSignal;
 }>): Promise<LegacySkillRegistryInstallResultV1> {
@@ -848,7 +848,11 @@ export async function installPromptRegistryItemInLibrary(params: Readonly<{
     const errorCode = item.summary.problem?.code ?? 'unsupported';
     return { ok: false, error: errorCode, errorCode };
   }
-  const raw = await params.installLibrary({ sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: item.summary.version });
+  const ref = item.payload.skill.ref;
+  const raw = await params.installLibrary({
+    source: { kind: 'registry', sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: item.summary.version },
+    selectPaths: [ref.kind === 'gitTree' ? ref.path : ref.name],
+  });
   const actionFailure = ActionExecuteFailureSchema.safeParse(raw);
   if (actionFailure.success) {
     const effects = SkillInstallAcknowledgedEffectsV1Schema.safeParse(actionFailure.data.details);

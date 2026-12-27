@@ -14,7 +14,7 @@ import type { RegistrySourceDescriptorV1 } from '../../../registries/registrySou
 import type { FoundSkillBundleV1 } from './foundSkillTransferV1.js';
 import { FIRST_PARTY_SKILLS_V1, buildFirstPartySkillSeedRuleV1 } from './firstPartySkillsV1.js';
 import { computePromptBundleDigestV1 } from '../promptLibraryDigests.js';
-import { readSkillInLibrary } from '../promptLibraryActionOperations.js';
+import { installPromptRegistryItemInLibrary, readSkillInLibrary } from '../promptLibraryActionOperations.js';
 import { resolveSessionSkillByNameV1, SkillReadResultV1Schema } from './skillReadV1.js';
 import retainedFrontmatter from '../../../../fixtures/0.2-retained-skill-frontmatter.json';
 import { estimateTokensV1 } from '../../../capabilities/estimateTokensV1.js';
@@ -1328,6 +1328,19 @@ describe('skills that refer to a sibling skill in the same source tree', () => {
       expect(h.creates()).toBe(0);
       expect(await h.execute('skills.install', { source: pointer }, caller)).toMatchObject({ skillIds: ['skill-1', 'skill-2'] });
       expect(readSkillLockV1(h.artifacts.get('skill-2')!.header).provenance).toMatchObject({ kind: 'link', url: repo, ref: { path: 'b', commit } });
+    });
+
+    it('installs only the pinned primary through the single-item registry Action', async () => {
+      const registry = ports([]);
+      const h = harness(registry);
+      expect(await installPromptRegistryItemInLibrary({
+        request: pointer,
+        fetchItem: () => registry.readRegistryItem(pointer),
+        installLibrary: input => h.execute('skills.install', input, caller),
+      })).toMatchObject({ ok: true, artifactId: 'skill-1', skillIds: ['skill-1'] });
+      expect([...h.artifacts.keys()]).toEqual(['skill-1']);
+      expect(readSkillLockV1(h.artifacts.get('skill-1')!.header).provenance)
+        .toMatchObject({ kind: 'registry', registry: { ref: { path: 'a', commit } } });
     });
 
     it('adds only the item when the sibling is unticked', async () => {

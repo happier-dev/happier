@@ -1640,7 +1640,7 @@ describe('createActionExecutor (prompt library actions)', () => {
     const executor = createExecutor({ promptRegistryInstall: async ({ signal, ...request }, context) => {
       expect(request).not.toHaveProperty('installTarget');
       return installPromptRegistryItemInLibrary({ request, signal, fetchItem: async () => fetched.item,
-        installLibrary: pointer => skills('skills.install', { source: { kind: 'registry', ...pointer } }, { surface: context.surface ?? null }) });
+        installLibrary: input => skills('skills.install', input, { surface: context.surface ?? null }) });
     } });
     const input = { machineId: 'machine-1', sourceId: 'repo', itemId: 'frontend-design',
       installTarget: { assetTypeId: 'agents.skill', scope: 'project', directory: '/tmp/project', targetName: 'frontend-design', installMode: 'copy' },

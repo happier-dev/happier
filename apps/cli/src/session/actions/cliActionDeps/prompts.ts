@@ -262,7 +262,7 @@ export function createCliPromptsActionDeps(
           return REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read',
             { kind: 'skill', sourceId, itemId: normalizedItemId })).item;
         },
-        installLibrary: pointer => executeSkillAction({ actionId: 'skills.install', input: { source: { kind: 'registry', ...pointer } }, context }),
+        installLibrary: input => executeSkillAction({ actionId: 'skills.install', input, context }),
         request, signal,
       });
     },

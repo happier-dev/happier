@@ -395,7 +395,7 @@ async function servePromptTransfers() {
             const result = await installPromptRegistryItemInLibrary({ request: actionInput,
                 signal: request.signal ?? undefined,
                 fetchItem: async () => registryItem,
-                installLibrary: pointer => skills('skills.install', { source: { kind: 'registry', ...pointer } }, { surface: 'ui' }, request.signal ?? undefined),
+                installLibrary: input => skills('skills.install', input, { surface: 'ui' }, request.signal ?? undefined),
             });
             const projected = projectLegacySkillRegistryInstallActionResultV1(result);
             const failure = (await import('@happier-dev/protocol/actions/actionExecutionResult')).ActionExecuteFailureSchema.safeParse(projected);
