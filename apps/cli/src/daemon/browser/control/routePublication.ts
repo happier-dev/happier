@@ -944,6 +944,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         browserContextRoutes = createBrowserContextRoutes({
           ownerAccountId: params.machineId,
           source: browserContextSource,
+          resolveSummaryNavigationGeneration: view =>
+            compositeContextCapture.getNavigationState?.(view)?.navigationGeneration,
           resolveInputControl: resolveBrowserInputControl,
           // Recheck the live feature and active bound profile (or extension bridge view ownership).
           // The capture source supplies privacy facts to the shared Protocol export decision.

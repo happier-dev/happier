@@ -96,9 +96,10 @@ function disabled(reason: string): BrowserContextRouteFailure {
 type ParsedContextInput = Readonly<{
   browserSessionId: string;
   viewId: string;
-  navigationGeneration: number;
+  navigationGeneration?: number;
   contextId: string;
   annotationId?: string;
+  includeDesignStyles?: boolean;
 }>;
 
 function parseContextInput(actionId: RuntimeActionIdV1, input: unknown): ParsedContextInput | null {
@@ -111,10 +112,10 @@ function parseContextInput(actionId: RuntimeActionIdV1, input: unknown): ParsedC
   const navigationGeneration =
     typeof data.navigationGeneration === 'number' && Number.isInteger(data.navigationGeneration)
       ? data.navigationGeneration
-      : 0;
+      : undefined;
   const contextId = typeof data.contextId === 'string' && data.contextId.length > 0
     ? data.contextId
-    : [browserSessionId, viewId, String(navigationGeneration)].join('\0');
+    : [browserSessionId, viewId, String(navigationGeneration ?? 0)].join('\0');
   const annotationId = typeof data.annotationId === 'string' && data.annotationId.length > 0
     ? data.annotationId
     : undefined;
@@ -124,6 +125,7 @@ function parseContextInput(actionId: RuntimeActionIdV1, input: unknown): ParsedC
     navigationGeneration,
     contextId,
     ...(annotationId ? { annotationId } : {}),
+    ...(typeof data.includeDesignStyles === 'boolean' ? { includeDesignStyles: data.includeDesignStyles } : {}),
   };
 }
 
@@ -183,6 +185,7 @@ export function createBrowserContextRoutes(input: Readonly<{
   // disables `browser.context` after construction fails capture closed.
   resolveGate?: BrowserContextCaptureGateResolver;
   resolveInputControl?: BrowserContextInputControlResolver;
+  resolveSummaryNavigationGeneration?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => number | undefined;
 }>): BrowserContextRoutes {
   const service = createBrowserContextCaptureService({
     ownerAccountId: input.ownerAccountId,
@@ -252,23 +255,28 @@ export function createBrowserContextRoutes(input: Readonly<{
         requesterAccountId: input.ownerAccountId,
         browserSessionId: parsed.browserSessionId,
         viewId: parsed.viewId,
-        navigationGeneration: parsed.navigationGeneration,
         contextId: parsed.contextId,
       } as const;
 
       const summaryKind = SUMMARY_OPERATIONS[actionId];
       if (summaryKind) {
-        return mapCaptureResult(await service.captureSummary({ ...request, kind: summaryKind }), { record });
+        const navigationGeneration = parsed.navigationGeneration ?? input.resolveSummaryNavigationGeneration?.(request);
+        if (navigationGeneration === undefined) return disabled('browser_context_denied');
+        return mapCaptureResult(await service.captureSummary({ ...request, navigationGeneration, kind: summaryKind }), { record });
       }
 
+      const captureRequest = { ...request, navigationGeneration: parsed.navigationGeneration ?? 0 };
       const operation = CAPTURE_OPERATIONS[actionId];
       switch (operation) {
         case 'page':
-          return mapCaptureResult(await service.capturePage(request), { record });
+          return mapCaptureResult(await service.capturePage(captureRequest), { record });
         case 'screenshot':
-          return mapCaptureResult(await service.captureScreenshot(request), { record, requireCapture: true });
+          return mapCaptureResult(await service.captureScreenshot({
+            ...captureRequest,
+            ...(parsed.includeDesignStyles === undefined ? {} : { includeDesignStyles: parsed.includeDesignStyles }),
+          }), { record, requireCapture: true });
         case 'selectedElement':
-          return mapCaptureResult(await service.captureSelectedElement(request), { record });
+          return mapCaptureResult(await service.captureSelectedElement(captureRequest), { record });
         default:
           return disabled('browser_context_action_unbacked');
       }

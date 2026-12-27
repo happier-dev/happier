@@ -26,10 +26,10 @@ function fakeRegistry(): TransferPathAllowanceRegistry {
     } as unknown as TransferPathAllowanceRegistry;
 }
 
-function captureSurface(responder: (method: string) => unknown): BrowserSidecarContextCaptureSurface {
+function captureSurface(responder: (method: string, params?: Record<string, unknown>) => unknown): BrowserSidecarContextCaptureSurface {
     return {
         transport: {
-            dispatchPageCommand: vi.fn(async (input: { method: string }) => responder(input.method)),
+            dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown> }) => responder(input.method, input.params)),
         },
         resolvePageHandle: () => ({ targetId: 'target_1', sessionId: 'cdp_session_1' }),
     };
@@ -59,7 +59,10 @@ describe('sidecar cdp browser context source (production wiring)', () => {
         try {
             const source = createSidecarCdpBrowserContextSource({
                 workingDirectory, pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
-                contextCapture: captureSurface(method => {
+                contextCapture: captureSurface((method, params) => {
+                    if (method === 'Runtime.evaluate' && String(params?.expression).includes('getComputedStyle')) {
+                        return { result: { value: { 'font-family': 'serif', 'spacing-page': '24px' } } };
+                    }
                     if (method === 'DOMSnapshot.captureSnapshot') return createSnapshotMaskingFixture();
                     if (method === 'Page.captureScreenshot') return { data: pngBase64 };
                     if (method === 'Runtime.evaluate') return { result: { value: { width: 1, height: 1 } } };
@@ -74,7 +77,7 @@ describe('sidecar cdp browser context source (production wiring)', () => {
                 'browser_view:externalUrl:https:\\example.com\\?QA-BROWSER-1109-r57-main',
             ]) {
                 const result = await routes.dispatch('browser.context.captureScreenshot', {
-                    ...VIEW, viewId, contextId: `capture_${paths.length}`,
+                    ...VIEW, viewId, contextId: `capture_${paths.length}`, includeDesignStyles: paths.length === 0,
                 });
                 expect(result).toMatchObject({ kind: 'browserScreenshot', sourceViewId: viewId,
                     media: { width: 1, height: 1, file: { sessionId: VIEW.browserSessionId, storage: 'session' } },
@@ -82,11 +85,44 @@ describe('sidecar cdp browser context source (production wiring)', () => {
                 if (Array.isArray(result) || !('kind' in result) || result.kind !== 'browserScreenshot' || !result.media.file) {
                     throw new Error('Screenshot route did not return persisted media');
                 }
+                expect(result.designStyles).toEqual(paths.length === 0
+                    ? { 'font-family': 'serif', 'spacing-page': '24px' }
+                    : undefined);
                 paths.push(result.media.file.path);
                 expect(await readFile(join(workingDirectory, result.media.file.path))).toEqual(Buffer.from(pngBase64, 'base64'));
             }
             expect(new Set(paths).size).toBe(2);
         } finally { await rm(workingDirectory, { recursive: true, force: true }); }
+    });
+
+    it.each([
+        ['browser.context.captureNetworkSummary', 'RESPONSE 200 https://api.test/items'],
+        ['browser.context.captureConsoleSummary', '[error] (text redacted)'],
+    ] as const)('uses the current document for an omitted generation in %s', async (actionId, summary) => {
+        const store = createBrowserDiagnosticsDaemonStore({ machineId: 'machine_1' });
+        store.publishEvent(networkEvent());
+        store.publishEvent(BrowserDiagnosticEventV1Schema.parse({
+            ...networkEvent(), eventId: 'console', family: 'console', kind: 'console.entry',
+            data: { level: 'error', textAvailable: true },
+        }));
+        const options = {
+            ownerAccountId: 'owner',
+            source: createSidecarCdpBrowserContextSource({
+                contextCapture: captureSurface(method =>
+                    method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture() : {}),
+                workingDirectory: '/tmp/happier-test',
+                pathAllowanceRegistry: fakeRegistry(),
+                diagnosticsSummarySource: createBrowserContextDiagnosticsSummarySource({ store }),
+                screenshotMediaWriter: { write: vi.fn() },
+            }),
+            resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+            resolveSummaryNavigationGeneration: () => VIEW.navigationGeneration,
+        };
+        const routes = createBrowserContextRoutes(options);
+        const { navigationGeneration, ...view } = VIEW;
+        expect(await routes.dispatch(actionId, { ...view, navigationGeneration })).toMatchObject({ navigationGeneration, summary });
+        expect(await routes.dispatch(actionId, { ...view, navigationGeneration: 0 })).toMatchObject({ navigationGeneration: 0, summary: '' });
+        expect(await routes.dispatch(actionId, view)).toMatchObject({ navigationGeneration, summary });
     });
 
     it('serves all retained diagnostics through the store-backed summary source without truncation', async () => {
