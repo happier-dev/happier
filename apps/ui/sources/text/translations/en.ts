@@ -26,7 +26,7 @@ import { projectReadinessTranslations } from './projectReadinessTranslations';
 import { newSessionActionDefaultTranslations } from './newSessionActionDefaultTranslations';
 import { chatLinksTranslations } from './chatLinksTranslations';
 import { deploymentDefaultsTranslations } from './deploymentDefaultsTranslations';
-import { BROWSER_LOGIN_APP_BOUND_ENCRYPTION_MESSAGE_V1 } from '@happier-dev/protocol/browser/profile/v1';
+import { BROWSER_LOGIN_APP_BOUND_ENCRYPTION_MESSAGE_V1 } from '@happier-dev/protocol/browser/profile/loginsV1';
 import { deploymentCopyTranslations } from './deploymentCopyTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
