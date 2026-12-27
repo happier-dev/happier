@@ -306,7 +306,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 'SQLite ignores unsupported database URL query parameters; pool acquisition remains unbounded',
             );
         }
-        await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
     }
 
     const sqliteWalModule = dbProvider === 'sqlite'
@@ -400,6 +399,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             readStored: () => readStoredHomeSettingsForStartup(),
             log: (line) => log({ module: 'home-settings' }, line),
         }), process.env);
+        if (dbProvider === 'sqlite') await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
         // Reject malformed Collection limits before readiness, using the effective restart configuration.
         readPluginsFeatureEnv(process.env);
         const cloudCatalog = isCloudPlansCatalog(process.env);
