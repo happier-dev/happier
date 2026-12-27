@@ -3277,7 +3277,7 @@ export const es: TranslationStructure = {
     linkRemoved: "Este vínculo ya no existe",
     usageReview: {
       deletesAll: "Todo lo recopilado de esta fuente. Los días cuyos archivos el agente ya ha eliminado no se pueden volver a leer.",
-      deletesDates: "Solo el uso de estas fechas. Los días cuyos archivos el agente ya ha eliminado no se pueden volver a leer.",
+      deletesDates: "Se elimina el uso del período seleccionado. En cada extremo también se puede eliminar un total completo de 15 minutos que incluya uso fuera del período. Los días cuyos archivos el agente ya ha eliminado no se pueden volver a leer.",
       collectionStops: "Se detiene hasta que vuelvas a permitirla",
       allowTitle: "Permitir la recopilación de uso",
       readsHistory: "Los registros de uso que ya existen y Happier aún no ha leído, y los nuevos a medida que aparezcan",

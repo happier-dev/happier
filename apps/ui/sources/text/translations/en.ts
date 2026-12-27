@@ -1957,7 +1957,7 @@ const enApprovals = {
   linkRemoved: 'This link no longer exists',
   usageReview: {
     deletesAll: "Everything collected from this source. Days whose files the Agent has already removed can't be read again.",
-    deletesDates: "Only usage from these dates. Days whose files the Agent has already removed can't be read again.",
+    deletesDates: "This deletes usage in the selected range. At either end, it can also delete a full 15-minute total that includes usage outside the range. Days whose files the Agent has already removed can't be read again.",
     collectionStops: "Stops until you allow it again",
     allowTitle: "Allow usage collection",
     readsHistory: "Usage records already there that Happier hasn’t read yet, and new ones as they appear",

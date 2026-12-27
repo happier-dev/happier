@@ -3091,7 +3091,7 @@ export const zhHans: TranslationStructure = {
     linkRemoved: "此链接已不存在",
     usageReview: {
       deletesAll: "从此来源收集的所有内容。Agent 已删除文件的那些日期无法再次读取。",
-      deletesDates: "仅这些日期的用量。Agent 已删除文件的那些日期无法再次读取。",
+      deletesDates: "这会删除所选时段的用量。时段的两端也可能各删除一整段 15 分钟的用量汇总，即使其中包含时段之外的用量。Agent 已删除文件的那些日期无法再次读取。",
       collectionStops: "停止，直到你再次允许",
       allowTitle: "允许收集用量",
       readsHistory: "已有但 Happier 尚未读取的用量记录，以及之后新增的记录",

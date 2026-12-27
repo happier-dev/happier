@@ -2877,7 +2877,7 @@ export const de: TranslationStructure = {
         linkRemoved: 'Diese Verbindung existiert nicht mehr',
         usageReview: {
           deletesAll: "Alles, was aus dieser Quelle erfasst wurde. Tage, deren Dateien der Agent schon gelöscht hat, lassen sich nicht erneut lesen.",
-          deletesDates: "Nur die Nutzung aus diesem Zeitraum. Tage, deren Dateien der Agent schon gelöscht hat, lassen sich nicht erneut lesen.",
+          deletesDates: "Die Nutzung im ausgewählten Zeitraum wird gelöscht. Am Anfang und am Ende kann auch eine ganze 15-Minuten-Summe gelöscht werden, die Nutzung außerhalb des Zeitraums enthält. Tage, deren Dateien der Agent schon gelöscht hat, lassen sich nicht erneut lesen.",
           collectionStops: "Stoppt, bis du sie wieder erlaubst",
           allowTitle: "Nutzungserfassung erlauben",
           readsHistory: "Bereits vorhandene Nutzungsdaten, die Happier noch nicht gelesen hat, und neue, sobald sie entstehen",

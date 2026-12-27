@@ -3113,7 +3113,7 @@ export const ca: TranslationStructure = {
         linkRemoved: 'Aquest enllaç ja no existeix',
         usageReview: {
           deletesAll: "Tot el que s’ha recollit d’aquesta font. Els dies dels quals l’agent ja ha eliminat els fitxers no es poden tornar a llegir.",
-          deletesDates: "Només l’ús d’aquestes dates. Els dies dels quals l’agent ja ha eliminat els fitxers no es poden tornar a llegir.",
+          deletesDates: "Se suprimeix l’ús del període seleccionat. A cada extrem, també es pot suprimir un total complet de 15 minuts que inclogui ús de fora del període. Els dies dels quals l’agent ja ha eliminat els fitxers no es poden tornar a llegir.",
           collectionStops: "S’atura fins que ho tornis a permetre",
           allowTitle: "Permet la recollida d’ús",
           readsHistory: "Els registres d’ús que ja hi ha i que Happier encara no ha llegit, i els nous a mesura que apareguin",

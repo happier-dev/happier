@@ -2449,7 +2449,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     linkRemoved: '此連結已不存在',
     usageReview: {
       deletesAll: "從此來源收集的所有內容。代理程式已刪除檔案的日期無法再次讀取。",
-      deletesDates: "僅這些日期的用量。代理程式已刪除檔案的日期無法再次讀取。",
+      deletesDates: "這會刪除所選時段的用量。時段的兩端也可能各刪除一整段 15 分鐘的用量總計，即使其中包含時段之外的用量。代理程式已刪除檔案的日期無法再次讀取。",
       collectionStops: "停止，直到你再次允許",
       allowTitle: "允許收集用量",
       readsHistory: "已有但 Happier 尚未讀取的用量記錄，以及之後新增的記錄",

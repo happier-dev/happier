@@ -3093,7 +3093,7 @@ export const it: TranslationStructure = {
     linkRemoved: "Questo collegamento non esiste più",
     usageReview: {
       deletesAll: "Tutto ciò che è stato raccolto da questa fonte. I giorni di cui l'agente ha già eliminato i file non si possono rileggere.",
-      deletesDates: "Solo l’utilizzo di queste date. I giorni di cui l'agente ha già eliminato i file non si possono rileggere.",
+      deletesDates: "Viene eliminato l’utilizzo del periodo selezionato. All’inizio e alla fine può essere eliminato anche un intero totale di 15 minuti che comprende utilizzo fuori dal periodo. I giorni di cui l'agente ha già eliminato i file non si possono rileggere.",
       collectionStops: "Si interrompe finché non la consenti di nuovo",
       allowTitle: "Consenti la raccolta dell’utilizzo",
       readsHistory: "I dati di utilizzo già presenti che Happier non ha ancora letto e quelli nuovi man mano che compaiono",

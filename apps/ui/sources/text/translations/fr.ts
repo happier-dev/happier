@@ -3103,7 +3103,7 @@ export const fr: TranslationStructure = {
     linkRemoved: "Ce lien n’existe plus",
     usageReview: {
       deletesAll: "Tout ce qui a été collecté depuis cette source. Les jours dont l'agent a déjà supprimé les fichiers ne peuvent pas être relus.",
-      deletesDates: "Uniquement l’utilisation de ces dates. Les jours dont l'agent a déjà supprimé les fichiers ne peuvent pas être relus.",
+      deletesDates: "L’utilisation de la période sélectionnée est supprimée. Au début comme à la fin, un total de 15 minutes peut aussi être supprimé en entier, même s’il inclut de l’utilisation hors de la période. Les jours dont l'agent a déjà supprimé les fichiers ne peuvent pas être relus.",
       collectionStops: "S’arrête jusqu’à ce que vous l’autorisiez de nouveau",
       allowTitle: "Autoriser la collecte d’utilisation",
       readsHistory: "Les données d’utilisation déjà présentes que Happier n’a pas encore lues, puis les nouvelles au fur et à mesure",

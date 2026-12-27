@@ -3111,7 +3111,7 @@ export const pl: TranslationStructure = {
     linkRemoved: "To łącze już nie istnieje",
     usageReview: {
       deletesAll: "Wszystko zebrane z tego źródła. Dni, których pliki agent już usunął, nie da się odczytać ponownie.",
-      deletesDates: "Tylko użycie z tych dat. Dni, których pliki agent już usunął, nie da się odczytać ponownie.",
+      deletesDates: "Użycie z wybranego okresu zostanie usunięte. Na początku i na końcu okresu może też zostać usunięta cała suma z 15 minut, nawet jeśli obejmuje użycie spoza tego okresu. Dni, których pliki agent już usunął, nie da się odczytać ponownie.",
       collectionStops: "Zatrzymuje się, dopóki ponownie na to nie zezwolisz",
       allowTitle: "Zezwól na zbieranie danych o użyciu",
       readsHistory: "Istniejące dane o użyciu, których Happier jeszcze nie odczytał, oraz nowe w miarę pojawiania się",
