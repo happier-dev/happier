@@ -772,8 +772,8 @@ async function closeSessionPublisherBindingInTx(
 }
 
 export type InstalledMachinePublisherScope = Readonly<{ homeId: string; machineId: string; deleted?: true;
-    /** With `deleted`: only the Sessions whose turn nobody can finish any more, not all that ever ran on the Machine. */
-    openTurnsOnly?: true;
+    /** With `deleted`: only Sessions with an active publisher, an unclosed publisher fence, or an unfinished turn. */
+    unfinishedOnly?: true;
 }>;
 export type InstalledMachinePublisher = Readonly<{
     binding: SessionInputMachineTargetV1;
@@ -801,8 +801,12 @@ async function readInstalledMachinePublishersInTx(
     const read = (where: Prisma.SessionWhereInput) => tx.session.findMany({ where, select });
     if (scope.deleted) {
         collect(await read({ runtimeMachineTarget: jsonPathEquals(['machineId'], scope.machineId),
-            // An imported copy takes no turn change, and must not keep its computer from being removed.
-            ...(scope.openTurnsOnly ? { latestTurnStatus: { in: ['in_progress', 'waiting'] },
+            // Presence expiry leaves the publisher fence intact. Removal ends that publisher even between turns.
+            ...(scope.unfinishedOnly ? { OR: [
+                { active: true },
+                { publisherGenerationLastActiveAt: { not: null } },
+                { latestTurnStatus: { in: ['in_progress', 'waiting'] } },
+            ],
                 currentStorageState: { in: ['hosted', 'machine_only'] } } : {}) }));
     } else {
         // Drive Stop discovery from AccessKey_machineId_idx and read only those Session primary keys.

@@ -517,7 +517,7 @@ export async function revokeMachineInTx(
     const withdrawsContentReader = isPersistentMachine(machine) && !machine.revokedAt && !machine.replacedByMachineId
         && !machine.deploymentAppDeploymentId && !machine.managedResource && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey);
     const revokedAt = machine.revokedAt ?? new Date();
-    // Open turns end with their computer, as when the Home deletes it. A temporary Runner is revoked by its own Session's
+    // Unfinished Sessions end with their computer, as when the Home deletes it. A temporary Runner is revoked by its own Session's
     // end, an App's Machine holds no Session, and a replaced Machine's Sessions go on at its successor.
     const endsSessionsOfHomeId = isPersistentMachine(machine) && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId
         ? await readCurrentServerIdentityId(process.env, tx) ?? undefined : undefined;
@@ -540,7 +540,7 @@ export async function revokeMachineInTx(
                 machineId: params.machineId,
             });
             if (endsSessionsOfHomeId !== undefined) await closeInstalledMachinePublishersInTx(fencedTx, {
-                homeId: endsSessionsOfHomeId, machineId: params.machineId, deleted: true, openTurnsOnly: true,
+                homeId: endsSessionsOfHomeId, machineId: params.machineId, deleted: true, unfinishedOnly: true,
                 requestId: `machine-removed:${params.machineId}` });
             updated = await fencedTx.machine.update({
                 where: {

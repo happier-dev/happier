@@ -77,7 +77,7 @@ export type AutomationMachineAssignmentRemovalParams = Readonly<{
      * fence and before any definition or Run mutation.
      */
     markMachineUnavailableTx: (tx: Tx) => Promise<void>;
-    /** This Home, when `markMachineUnavailableTx` also ends the open turns on the Machine: their audience is admitted here. */
+    /** This Home, when `markMachineUnavailableTx` also ends unfinished Sessions on the Machine: their audience is admitted here. */
     endsSessionsOfHomeId?: string;
     accountFenceIntent?: "exclusive";
     /** Computers chosen before this transaction for Workflows that start when a stranded Run ends. */
@@ -94,7 +94,7 @@ async function machineAssignmentRemovalPublicationScope(tx: Tx,
         ...automationRunNeedsMachineWhere }, select: { id: true, accountId: true } });
     const additionalAccountIds = [...await readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]),
         ...params.endsSessionsOfHomeId === undefined ? [] : await readInstalledMachinePublisherAccountIdsInTx(tx,
-            { homeId: params.endsSessionsOfHomeId, machineId: params.machineId, deleted: true, openTurnsOnly: true })];
+            { homeId: params.endsSessionsOfHomeId, machineId: params.machineId, deleted: true, unfinishedOnly: true })];
     const contentAccountIds = [...new Set([params.accountId, ...definitions.map(row => row.accountId), ...runs.map(row => row.accountId)])].sort();
     return { contentAccountIds, scope: { accountId: params.accountId, additionalAccountIds,
         automationIds: definitions.map(row => row.id), runIds: runs.map(row => row.id),
