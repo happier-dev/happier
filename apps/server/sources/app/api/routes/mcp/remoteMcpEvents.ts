@@ -455,8 +455,11 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         });
 
         server.setRequestHandler("events/unsubscribe", { params: McpEventsUnsubscribeRequestSchema.shape.params }, (params) => {
+            if (params.name === undefined || !params.delivery) {
+                throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Name the event and its webhook address to end a subscription");
+            }
             const credentialId = request?.apiTokenPrincipal?.credentialId;
-            if (credentialId && params.name !== undefined && params.delivery) {
+            if (credentialId) {
                 eventRouter.announceMcpEventNotice({ name: "subscription.held", holderId: null,
                     subscriptionId: webhookSubscriptionId(credentialId, params.delivery.url, params.name, params.arguments ?? {}) });
             }

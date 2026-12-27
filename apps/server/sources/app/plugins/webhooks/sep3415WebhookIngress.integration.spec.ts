@@ -448,10 +448,13 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         await withShortGrantScheduleWorker(async ({ fixture, advance, now, armed }) => {
             onlineMachineId = fixture.machineId;
             const offline = await seedOfflineAutomationTriggerFixture();
+            const hourly = await seedOfflineAutomationTriggerFixture(null, fixture.account);
             try {
                 const expiry = new Date(now + 300_000);
                 const a = await setupShortGrant(fixture, expiry, { machine: true });
                 const b = await setupShortGrant(offline, expiry, { machine: true });
+                // Due for the hourly pass, on the same computer. The short pass leaves it alone.
+                await setupShortGrant({ ...hourly, machineId: fixture.machineId }, new Date(now + 3_600_000), { machine: true });
                 await armed(now + 240_000);
                 await advance(now + 240_000);
                 await vi.waitFor(async () => {
@@ -465,7 +468,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     expect(await readWebhookTriggerFromAutomationList(app, offline)).toHaveProperty("webhookDeliveryAttention", "terminated");
                 });
             } finally {
-                await db.automation.update({ where: { id: offline.automation.id }, data: { enabled: false } });
+                await db.automation.updateMany({ where: { id: { in: [offline.automation.id, hourly.automation.id] } }, data: { enabled: false } });
             }
         }, { forward });
     });

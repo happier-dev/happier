@@ -400,10 +400,12 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
     target: Parameters<ForwardManagedPluginWebhookOperation>[0]["target"];
     forward: ForwardManagedPluginWebhookOperation;
     now?: Date;
+    /** Only grants about to lapse; a computer that connects is offered every due one. */
+    shortGrants?: boolean;
 }>): Promise<void> {
     const { accountId, machineId } = params.target;
     const now = params.now ?? new Date();
-    const endpoints = await readDueSep3415WebhookSubscriptions({ now, target: params.target });
+    const endpoints = await readDueSep3415WebhookSubscriptions({ now, target: params.target, shortGrants: params.shortGrants });
     const due = endpoints.flatMap(endpoint => {
         const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
         if (!metadata?.expiresAt || !endpoint.targetMaterializationId) return [];
@@ -761,7 +763,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             targets.set(`${accountId}:${machineId}:${installationId}`, { accountId, machineId, installationId });
         }
         if (targets.size > 0) {
-            await Promise.allSettled([...targets.values()].map(target => renewManagedSep3415WebhooksOnMachineOnline({ target, forward, now })));
+            await Promise.allSettled([...targets.values()].map(target => renewManagedSep3415WebhooksOnMachineOnline({ target, forward, now, shortGrants })));
             endpoints = (await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize, shortGrants }))
                 .filter(({ id }) => nextEndpointId === undefined || id <= nextEndpointId);
         }

@@ -214,6 +214,7 @@ describe("events a connected assistant subscribes to", () => {
         expect(deliveries).toHaveLength(1);
 
         expect((await owner.subscribe("session.finished")).result.id).toBe(result.id);
+        expect((await owner.call("events/unsubscribe", { id: result.id })).error.code).toBe(-32602);
         expect((await owner.call("events/unsubscribe", { name: "session.finished", delivery: { url: WEBHOOK_URL } })).error).toBeUndefined();
         await finish("t3");
         expect(deliveries).toHaveLength(1);
