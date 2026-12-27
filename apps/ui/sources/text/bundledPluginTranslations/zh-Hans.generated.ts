@@ -8814,7 +8814,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.comparedWith": "对比",
   "plugins.seo.ui.comparedWith2": "对比 {period}",
   "plugins.seo.ui.comparedWith3": "{before} 对比 {after}",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "在审核观测到查询和页面数据之前，无法显示相互竞争的页面。",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "下次同步 Search Console 后，会显示相互竞争的页面。",
   "plugins.seo.ui.competitorDomain": "竞争对手域名",
   "plugins.seo.ui.competitorKeywordGap": "与竞争对手的关键词差距",
   "plugins.seo.ui.connect": "连接",

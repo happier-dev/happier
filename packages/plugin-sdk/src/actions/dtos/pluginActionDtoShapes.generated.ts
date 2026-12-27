@@ -2512,6 +2512,9 @@ export type ActionDtoShape_09682d4d4f26b446 = [
         labelKey?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_09705a44a2714f2f = [
+    undefined | ActionDtoShape_3935ba9040a4481d
+][0];
 export type ActionDtoShape_09711a431edf174c = [
     null | ActionDtoShape_1cd4a978f341e255
 ][0];
@@ -10189,12 +10192,6 @@ export type ActionDtoShape_2816c4a7ab0bb713 = [
 export type ActionDtoShape_2823744008065222 = [
     undefined | ActionDtoShape_12fb67e705d5a334
 ][0];
-export type ActionDtoShape_282a120590159fa7 = [
-    {
-        status: 'completed';
-        changed: boolean;
-    }
-][0];
 export type ActionDtoShape_283275430c536177 = [
     {
         t: 'enc-v2';
@@ -14366,6 +14363,15 @@ export type ActionDtoShape_3933a279d71d622d = [
         sourceRef: string;
         sourceRevisionOrEpoch: string;
         mediatorPluginId: string;
+    }
+][0];
+export type ActionDtoShape_3935ba9040a4481d = [
+    {
+        teamId: string;
+        resourceId: string;
+        expectedResourceRevision: number;
+        sourceMemberKey: string;
+        sourceVersion: string;
     }
 ][0];
 export type ActionDtoShape_3937efc73aa19971 = [

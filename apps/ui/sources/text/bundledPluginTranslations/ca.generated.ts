@@ -8814,7 +8814,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.comparedWith": "en comparació amb",
   "plugins.seo.ui.comparedWith2": "En comparació amb {period}",
   "plugins.seo.ui.comparedWith3": "{before} en comparació amb {after}",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Les pàgines que competeixen no estaran disponibles fins que una auditoria observi dades de consultes i pàgines.",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Les pàgines que competeixen apareixeran després de la propera sincronització de Search Console.",
   "plugins.seo.ui.competitorDomain": "Domini de la competència",
   "plugins.seo.ui.competitorKeywordGap": "Diferència de paraules clau amb la competència",
   "plugins.seo.ui.connect": "Connecta",
