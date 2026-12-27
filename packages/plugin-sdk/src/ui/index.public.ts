@@ -1,4 +1,3 @@
-export { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 export { classifyAccountActorLabelV1 } from './accountDisplay.js';
 export {
     compositeThemeColor,
@@ -13,7 +12,7 @@ export { THEME_SURFACE_REGISTRY, themeSurfaceDataSet, isThemeSurfaceAddress, get
 export type { SurfaceId, SurfacePart, ThemeSurfaceState, SurfaceAddress, ThemeSurfacePaintSource, ThemeSurfacePaintRole, ThemeSurfacePaintDescriptor, ThemeSurfaceReference } from './themeSurfaceRegistry.js';
 export type { PluginUiActionBinding } from './actionBinding.js';
 export { decodePluginUiManagedMachineInventory, type PluginUiManagedMachineInventory } from './managedMachineInventory.js';
-export { readSessionRecipeModelId } from './publicContract.js';
+export { buildComposerReferenceMentionPayloadV1, readSessionRecipeModelId } from './publicContract.js';
 export { presentActionFailure } from './actionFailurePresentation.js';
 export type { PluginUiActionFailureV1, PluginUiActionFailurePresentationV1 } from './hostApi.js';
 export type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from './hostApi.js';
