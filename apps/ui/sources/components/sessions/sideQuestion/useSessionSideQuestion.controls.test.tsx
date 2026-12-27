@@ -10,6 +10,7 @@ import { resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/r
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { fetchAndApplyMessages } from '@/sync/engine/sessions/syncSessions';
 import * as workflowActions from '@/sync/domains/workflows/callWorkflowAction';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import {
   dismissSessionSideQuestion,
@@ -79,6 +80,36 @@ async function settle(work: () => unknown) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('useSessionSideQuestion controls', () => {
+  it('settles a refused saved Run read and dismisses it without stopping the Run', async () => {
+    let refuseRead!: (error: WorkflowActionError) => void;
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(
+      () => new Promise<never>((_resolve, reject) => { refuseRead = reject; }),
+    );
+    const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+    const { target, hook, current } = await mount(execute);
+    try {
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      expect(current()?.status).toMatchObject({ phase: 'running', dismissStops: true });
+
+      await settle(() => refuseRead(new WorkflowActionError({
+        rawCode: 'execution_run_not_allowed',
+        message: 'This Run is no longer shared with you.',
+      })));
+
+      expect(current()?.status).toMatchObject({
+        phase: 'failed',
+        mark: 'warning',
+        dismissStops: false,
+        failure: { code: 'execution_run_not_allowed', message: 'This Run is no longer shared with you.' },
+      });
+      await settle(() => current()?.dismiss());
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      dismissSessionSideQuestion(target, FIRST.runId);
+      await hook.unmount();
+    }
+  });
+
   it('retires a saved chip after its promotion arrives in the initial main page and bare /btw opens without another read', async () => {
     const sessionId = 'side-question-promoted-elsewhere';
     const target = { scope, sessionId };

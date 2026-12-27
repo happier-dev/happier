@@ -167,16 +167,15 @@ export function useSessionSideQuestion(
       ? headers.owner.read(source)
       : null;
   const readRun = read?.run;
-  const unavailable = read?.unavailable;
   const refusalMachineOffline = !!refusal && (params.machineOffline ?? false);
   const status = React.useMemo(
     () =>
       resolveSideQuestionStatus(
         { unread: state.unread, refusal },
-        { run: readRun, unavailable },
+        read,
         refusalMachineOffline,
       ),
-    [readRun, refusal, state.unread, unavailable, refusalMachineOffline],
+    [read, refusal, state.unread, refusalMachineOffline],
   );
   const [controlFailure, setControlFailure] = React.useState<ControlFailure | null>(null);
 
