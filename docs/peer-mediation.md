@@ -50,7 +50,9 @@ An ingress-less loopback Home must explicitly close anonymous signup before comp
 Personal Home bootstrap already closes and verifies signup after creating its first local
 Account; Iroh must not expose the preceding signup window. An existing non-loopback API or
 declared non-loopback ingress retains its own signup policy. Carrier failures leave ordinary
-HTTP/HTTPS running.
+HTTP/HTTPS running. After the optional carrier settles, startup commits the Home
+descriptor through the existing publisher. If Iroh is unavailable, the configured
+web ingress alone is sufficient for the first anonymous discovery request.
 
 On its hosting desktop, a completed managed Personal Home can use its canonical
 loopback listener even when its shareable Iroh descriptor has no reachable address.

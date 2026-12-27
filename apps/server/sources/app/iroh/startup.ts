@@ -60,25 +60,18 @@ export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
         continuityStore: HomeConnectionDescriptorContinuityStore | null;
         resolveCurrentEnv?: () => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
     }>): Promise<void> => {
+        const { continuityStore } = params;
+        if (!continuityStore) {
+            if (!topologyFailure) markHomeIrohEndpointStartupUnavailable('continuity_metadata_unavailable');
+            return;
+        }
+
         let unsubscribeEndpointStateChange: (() => void) | null = null;
-        try {
-            if (topologyFailure) {
-                // Public discovery reads committed facts only. Publish the
-                // shared HTTPS set without registering or retiring Iroh.
-                if (params.continuityStore) await readHomeConnectionDescriptor({
-                    env,
-                    continuityStore: params.continuityStore,
-                    visibility: 'authenticated',
-                });
-                return;
-            }
-            if (!params.continuityStore) {
-                markHomeIrohEndpointStartupUnavailable('continuity_metadata_unavailable');
-                return;
-            }
+        const settleEndpoint = async (): Promise<boolean> => {
+            if (topologyFailure) return false;
             if (!params.ingressPort) {
                 markHomeIrohEndpointStartupUnavailable('api_listen_port_unavailable');
-                return;
+                return false;
             }
             onShutdown('iroh', async () => {
                 unsubscribeEndpointStateChange?.();
@@ -89,73 +82,85 @@ export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
                 env,
                 listener: params.listener,
                 apiPort: params.ingressPort,
-                continuityStore: params.continuityStore,
+                continuityStore,
             });
-            if (retired) markHomeIrohEndpointRetired();
-            const state = retired ? null : await startComposedHomeIrohEndpoint(env);
-            // The owner can still start it later when only exposure stands in the way.
-            if (retired || state?.status === 'active' || state?.failureReason === 'exposure_proof_missing') {
-                const continuityStore = params.continuityStore;
-                // Commit through the sole publisher before discovery.
-                if (state?.failureReason !== 'exposure_proof_missing') await readHomeConnectionDescriptor({
-                    env,
-                    continuityStore,
-                    visibility: 'authenticated',
-                });
-                let republicationInFlight = false;
-                let queuedStatus: 'active' | 'failed' | null = null;
-                const scheduleRepublication = (nextStatus: 'active' | 'failed') => {
-                    if (republicationInFlight) {
-                        queuedStatus = nextStatus;
-                        return;
-                    }
-                    republicationInFlight = true;
-                    log(
-                        {
-                            module: 'iroh',
-                            level: 'info',
-                            diagnostic: 'home_connection_descriptor_republish_triggered',
-                            irohStatus: nextStatus,
-                        },
-                        'Active Home Iroh endpoint state changed; republishing Home connection descriptor',
-                    );
-                    void readHomeConnectionDescriptor({
-                        env,
-                        ...(params.resolveCurrentEnv ? { resolveEnv: params.resolveCurrentEnv } : {}),
-                        continuityStore,
-                        visibility: 'authenticated',
-                    }).catch((error: unknown) => {
-                        log(
-                            {
-                                module: 'iroh',
-                                level: 'warn',
-                                diagnostic: 'home_connection_descriptor_republish_failed',
-                                detail: error instanceof Error ? error.message : String(error),
-                            },
-                            'Home connection descriptor republication after endpoint state change failed',
-                        );
-                    }).finally(() => {
-                        republicationInFlight = false;
-                        if (queuedStatus) {
-                            const followUpStatus = queuedStatus;
-                            queuedStatus = null;
-                            scheduleRepublication(followUpStatus);
-                        }
-                    });
-                };
-                unsubscribeEndpointStateChange = subscribeHomeIrohEndpointStateChange((nextState) => {
-                    if (nextState.status === 'active' || nextState.status === 'failed') {
-                        scheduleRepublication(nextState.status);
-                    }
-                });
+            if (retired) {
+                markHomeIrohEndpointRetired();
+                return true;
             }
-        } catch {
-            unsubscribeEndpointStateChange?.();
-            unsubscribeEndpointStateChange = null;
+            const state = await startComposedHomeIrohEndpoint(env);
+            return state.status === 'active' || state.failureReason === 'exposure_proof_missing';
+        };
+        const observeEndpoint = await settleEndpoint().catch(async () => {
             await stopHomeIrohEndpoint().catch(() => {
                 log({ module: 'iroh', level: 'warn' }, 'Home Iroh cleanup remains pending');
             });
-            markHomeIrohEndpointStartupUnavailable(topologyFailure ?? 'native_error');
-        }
+            markHomeIrohEndpointStartupUnavailable('native_error');
+            return false;
+        });
+
+        await readHomeConnectionDescriptor({
+            env,
+            continuityStore,
+            visibility: 'authenticated',
+        }).catch((error: unknown) => {
+            log(
+                {
+                    module: 'iroh',
+                    level: 'warn',
+                    diagnostic: 'home_connection_descriptor_startup_publication_failed',
+                    detail: error instanceof Error ? error.message : String(error),
+                },
+                'Home connection descriptor publication at startup failed',
+            );
+        });
+        if (!observeEndpoint) return;
+
+        let republicationInFlight = false;
+        let queuedStatus: 'active' | 'failed' | null = null;
+        const scheduleRepublication = (nextStatus: 'active' | 'failed') => {
+            if (republicationInFlight) {
+                queuedStatus = nextStatus;
+                return;
+            }
+            republicationInFlight = true;
+            log(
+                {
+                    module: 'iroh',
+                    level: 'info',
+                    diagnostic: 'home_connection_descriptor_republish_triggered',
+                    irohStatus: nextStatus,
+                },
+                'Active Home Iroh endpoint state changed; republishing Home connection descriptor',
+            );
+            void readHomeConnectionDescriptor({
+                env,
+                ...(params.resolveCurrentEnv ? { resolveEnv: params.resolveCurrentEnv } : {}),
+                continuityStore,
+                visibility: 'authenticated',
+            }).catch((error: unknown) => {
+                log(
+                    {
+                        module: 'iroh',
+                        level: 'warn',
+                        diagnostic: 'home_connection_descriptor_republish_failed',
+                        detail: error instanceof Error ? error.message : String(error),
+                    },
+                    'Home connection descriptor republication after endpoint state change failed',
+                );
+            }).finally(() => {
+                republicationInFlight = false;
+                if (queuedStatus) {
+                    const followUpStatus = queuedStatus;
+                    queuedStatus = null;
+                    scheduleRepublication(followUpStatus);
+                }
+            });
+        };
+        unsubscribeEndpointStateChange = subscribeHomeIrohEndpointStateChange((nextState) => {
+            if (nextState.status === 'active' || nextState.status === 'failed') {
+                scheduleRepublication(nextState.status);
+            }
+        });
     };
 }

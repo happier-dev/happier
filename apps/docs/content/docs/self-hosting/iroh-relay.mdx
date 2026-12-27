@@ -177,6 +177,8 @@ to that server process's fixed loopback API destination. A loopback-only Home
 without remote ingress must have `AUTH_ANONYMOUS_SIGNUP_ENABLED=0` before Iroh
 starts. Personal Home creation already closes signup after creating its first
 local Account. Servers with existing remote ingress keep their own signup policy.
+When Iroh cannot start, the configured web ingress remains available for Home
+discovery and pairing.
 
 Persist the server data directory that holds its Iroh endpoint key across
 restarts, including with the full flavor. Losing the key makes Iroh unavailable
