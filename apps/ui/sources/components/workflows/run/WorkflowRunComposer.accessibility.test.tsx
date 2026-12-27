@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, standardCleanup } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -135,6 +136,50 @@ describe('workflow composer accessibility', () => {
         expect(screen.findByTestId('workflow-run-inputs-reviewers')).toBeNull();
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ cwd: input.cwd, reviewers: input.reviewers, instructions: input.instructions }), [], undefined, input.cwd);
+    });
+    it('starts a pull request review with the chosen Session and lets the shared Review picker change it', async () => {
+        await loadSyncSingletonForTests();
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('review-pull-request')!;
+        const pullRequest = 'https://github.com/example/repository/pull/17';
+        const session = { serverId: 'server-a', sessionId: 'checkout-session' };
+        const onRun = vi.fn();
+        const presetName = 'Accessibility reviewer';
+        const custom = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'agent',
+            choice: { kind: 'preset', presetId: 'builtin:work', presetName },
+            placement: { executionTarget: { serverId: session.serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } },
+        }], instructions: 'Inspect the change.' });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            const resolve = config.props?.onResolve;
+            if (typeof resolve !== 'function') throw new Error('Expected the Review picker');
+            queueMicrotask(() => resolve({ kind: 'reviewComposition', input: custom }));
+            return 'pr-review-picker';
+        });
+        function Start() {
+            const [values, onChangeValues] = React.useState<WorkflowRunComposerProps['values']>({ pullRequest, session });
+            return <WorkflowRunComposer definition={definition} inputs={definition.inputs} values={values}
+                onChangeValues={onChangeValues} machineId="review-machine" directory="/checkout" serverId={session.serverId}
+                onRun={onRun} onCancel={() => {}} />;
+        }
+        try {
+            const screen = await renderScreen(<Start />);
+            expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            expect(onRun.mock.calls[0]?.[0]).toEqual({ pullRequest, session,
+                quickReview: { reviewers: [{ kind: 'session', session }], instructions: expect.any(String) } });
+            await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            expect(screen.findByTestId('workflow-run-inputs-quickReview')).toBeNull();
+            await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            await screen.pressByTestIdAsync('workflow-run-inputs-review-composition');
+            await vi.waitFor(() => expect(show.mock.calls[0]?.[0].props).toMatchObject({
+                projection: 'composition', sessionId: session.sessionId, serverId: session.serverId,
+                workspace: { machineId: 'review-machine', cwd: '/checkout' },
+            }));
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            expect(onRun.mock.calls[1]?.[0]).toEqual({ pullRequest, session, quickReview: custom });
+            expect(screen.getTextContent()).toContain(presetName);
+        } finally {
+            show.mockRestore();
+        }
     });
     it('gives a repository Hunt on a Machine Pool the folder of the computer it gets, instead of asking for a path', async () => {
         const { definition } = resolveBuiltinWorkflowDefinitionV1('repository-review')!;

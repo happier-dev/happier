@@ -159,6 +159,82 @@ describe('Workflow inputs through real Action option resolution', () => {
         return { serverId: connection.serverId, homeFixtureId };
     }
 
+    it.each([false, true])('reads the pull request Session choices from its Home (checkout Session present: %s)', async present => {
+        const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+        const { projectWorkflowRunInputFields } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const machine = createMachineFixture({ id: 'input-relay', storageMode: 'plain', activeAt: Date.now() });
+        const { serverId, homeFixtureId } = await connectHome(machine);
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_inputs' } } });
+        harness.answer(homeFixtureId, '/v1/features', { body: features });
+        harness.answer(homeFixtureId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        if (present) {
+            publishMachine(homeFixtureId, machine);
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshMachines();
+        }
+        const session = createSessionFixture({ id: 'checkout-session', serverId, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, metadataVersion: 2, seq: 2, ownerMetadataView: { machineId: machine.id, path: '/checkout', host: 'laptop' } });
+        harness.answer(homeFixtureId, '/v2/sessions/query', { body: { sessions: present ? [{
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id }), viewer: createSessionOwnerViewerFixture(session),
+        }] : [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false } });
+        harness.answer(homeFixtureId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+        const workflow = 'builtin:review-pull-request';
+        const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === workflow)!.definition;
+        const values = {};
+        const fields = projectWorkflowRunInputFields({ definition, inputs: definition.inputs.filter(input => input.name === 'session'), values });
+        const change = vi.fn();
+        const screen = await renderScreen(<WorkflowRunInputs fields={fields} values={values} rawTextValues={{}}
+            onChangeText={() => {}} onChangeValue={change} pending={false} machineId={null} serverId={serverId}
+            prefix="pull-request" optionsConsumer={{ kind: 'workflow', workflow }} />);
+        await waitForHomeGovernance(() => {
+            if (present) expect(screen.root.findByType(HappierInputField).props.options).toEqual([
+                expect.objectContaining({ value: expect.objectContaining({ sessionId: session.id }) }),
+            ]);
+            else expect(screen.getTextContent()).toContain('workflows.examples.noSessions');
+        });
+        if (present) {
+            const trigger = choiceTriggers(screen)[0];
+            expect(trigger).toBeDefined();
+            await pressTestInstanceAsync(trigger!, 'Session field');
+            const checkout = screen.findAllByType('Pressable').find(node => (node.props.accessibilityRole ?? node.props.role) === 'radio');
+            expect(checkout).toBeDefined();
+            await pressTestInstanceAsync(checkout!, 'checkout Session');
+            expect(change).toHaveBeenCalledWith('session', { serverId: 'srv_inputs', sessionId: session.id });
+            const { resolveWorkspaceTargetForSession } = await import('@/sync/domains/session/resolveWorkspaceTargetForSession');
+            expect(resolveWorkspaceTargetForSession({ serverId, sessionId: session.id })).toBeNull();
+            const { WorkflowBuiltinEditorHostScreen } = await import('../screens/WorkflowCatalogEditorHostScreen');
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { ModalProvider } = await import('@/modal');
+            const { act } = await import('react-test-renderer');
+            const catalog = await renderScreen(<></>);
+            try {
+                await catalog.update(<InjectedAuthProvider credentials={{ token: createAccountTokenForTests('account-a', { currentAccount: true }) }}>
+                    <ModalProvider><AppPaneProvider>
+                        <WorkflowBuiltinEditorHostScreen workflow={workflow} intent="run" />
+                    </AppPaneProvider></ModalProvider>
+                </InjectedAuthProvider>);
+                const picked = change.mock.calls[0]?.[1];
+                await act(async () => catalog.root.findByType(WorkflowRunComposer).props.onChangeValues({
+                    pullRequest: 'https://github.com/example/repository/pull/17', session: picked,
+                }));
+                await vi.waitFor(() => {
+                    expect(catalog.root.findByType(WorkflowRunComposer).props).toMatchObject({
+                        machineId: machine.id, directory: '/checkout', startDisabled: false,
+                    });
+                    expect(catalog.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+                });
+            } finally {
+                await catalog.unmount();
+            }
+        }
+        await screen.unmount();
+    });
+
     async function mount() {
         const { serverId, homeFixtureId } = await connectHome();
         const { sync } = await import('@/sync/sync');

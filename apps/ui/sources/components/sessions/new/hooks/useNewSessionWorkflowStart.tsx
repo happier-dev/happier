@@ -181,8 +181,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             </View> };
     }, [remove, repositoryProject, select, selection]);
     const mainCandidate = selection ? findWorkflowMainInput(selection.definition.inputs) : undefined;
-    const directoryInput = selection && !selection.repositoryProject && props.onChangeDirectory && !props.managedMachineDraft?.selection
-        ? readWorkflowReviewCompositionInputs(selection.definition)?.cwd : undefined;
+    const reviewInputs = selection && !selection.repositoryProject && props.onChangeDirectory && !props.managedMachineDraft?.selection
+        ? readWorkflowReviewCompositionInputs(selection.definition) : null;
+    const directoryInput = reviewInputs?.kind === 'repository' ? reviewInputs.cwd : undefined;
     // A repository folder is not the New draft's prompt. Keep that prompt through the existing retained-text path.
     const main = mainCandidate?.name === directoryInput ? undefined : mainCandidate;
     const changeRawTextValues = React.useCallback((next: Readonly<Record<string, string>>) => {

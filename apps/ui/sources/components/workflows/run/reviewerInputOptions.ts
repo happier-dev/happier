@@ -29,17 +29,10 @@ export function useReviewerInputOptions(value: unknown, engines: readonly Action
     const parsed = ReviewReviewerSelectionV1Schema.safeParse(entry);
     return parsed.success ? [parsed.data] : [];
   }), [value]);
-  const participants = React.useMemo(() => saved.map((reviewer) => {
-    if (reviewer.kind === 'engine' || reviewer.kind === 'person') return undefined;
-    const { includeSessionTranscript: _transcript, ...participant } = reviewer;
-    return participant;
-  }), [saved]);
-  const labels = useExecutableParticipantLabels(participants, serverId);
-  const people = saved.flatMap(reviewer => reviewer.kind === 'person' ? [reviewer.principal] : []);
-  const { names } = useSharePrincipalNames(people.length > 0 ? people : null, serverId);
+  const labels = useWorkflowReviewerLabels(saved, serverId);
   return React.useMemo(() => {
     const left = saved.map((reviewer, index) => ({ reviewer, value: readActionInputOptionValue(projectNativeJsonValueForTransport(reviewer)),
-      label: describeReviewer(reviewer, labels[index], names) }));
+      label: labels[index]! }));
     const options = engines.map((option) => {
       if (typeof option.value !== 'string') return option;
       const engineId = option.value;
@@ -53,7 +46,19 @@ export function useReviewerInputOptions(value: unknown, engines: readonly Action
       }
     }
     return options;
-  }, [engines, labels, names, saved]);
+  }, [engines, labels, saved]);
+}
+
+export function useWorkflowReviewerLabels(reviewers: readonly ReviewReviewerSelectionV1[], serverId: string | null): readonly string[] {
+  const participants = React.useMemo(() => reviewers.map((reviewer) => {
+    if (reviewer.kind === 'engine' || reviewer.kind === 'person') return undefined;
+    const { includeSessionTranscript: _transcript, ...participant } = reviewer;
+    return participant;
+  }), [reviewers]);
+  const labels = useExecutableParticipantLabels(participants, serverId);
+  const people = React.useMemo(() => reviewers.flatMap(reviewer => reviewer.kind === 'person' ? [reviewer.principal] : []), [reviewers]);
+  const { names } = useSharePrincipalNames(people.length > 0 ? people : null, serverId);
+  return React.useMemo(() => reviewers.map((reviewer, index) => describeReviewer(reviewer, labels[index], names)), [reviewers, labels, names]);
 }
 
 function describeReviewer(reviewer: ReviewReviewerSelectionV1, label: string | undefined, names: ReadonlyMap<string, string> | null): string {

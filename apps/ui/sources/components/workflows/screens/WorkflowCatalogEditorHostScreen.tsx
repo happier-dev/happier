@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { Modal } from '@/modal';
 import { getBuiltinWorkflowCatalogV1, type BuiltinWorkflowCatalogEntryV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
+import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
@@ -132,8 +133,10 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const isCurrent = React.useCallback(() => mounted.current && lifetime?.isCurrent() === true, [lifetime, mounted]);
     const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>({});
     const selectedSession = chooseSession ? ActionSessionAddressV1Schema.safeParse(values[chooseSession]).data : undefined;
-    const selectedWorkspace = selectedSession && props.serverId
-        ? resolveWorkspaceTargetForSession({ sessionId: selectedSession.sessionId, serverId: props.serverId }) : null;
+    const checkoutSessionId = open ? selectedSession?.sessionId : undefined;
+    useSessionContentDemand(checkoutSessionId && props.serverId ? [{ sessionId: checkoutSessionId, serverId: props.serverId }] : [],
+        { tag: 'workflows.startCheckoutSession', hydrate: 'viewport' });
+    const selectedWorkspace = useWorkspaceScopeForSession(checkoutSessionId, props.serverId);
     const sessionProject = selectedWorkspace ? { machineId: selectedWorkspace.machineId, directory: selectedWorkspace.rootPath } : null;
     const ownRunTarget = chooseSession ? sessionProject : target;
     const runTarget = chooseSession ? sessionProject : runPool ?? (target && isWorkflowTriggerProject(target) && target.directory.trim().length > 0 ? target : null);

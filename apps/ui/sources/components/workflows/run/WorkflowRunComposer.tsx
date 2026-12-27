@@ -72,7 +72,7 @@ import { useStartsWithoutAccountKey } from '@/components/settings/machines/manag
 import { managedMachinePresetOrigin } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import {
   buildWorkflowRunStartInputs,
@@ -121,7 +121,7 @@ import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprov
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { WorkflowPendingRunApproval, WorkflowPendingRunStop } from './useWorkflowRunNowController';
 import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
-import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
+import { defaultPullRequestReviewComposition, readManualReviewSession, readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
 import {
   createWorkflowStartPlacementChips,
   WORKFLOW_START_WHERE_CHIP_KEY,
@@ -521,7 +521,9 @@ export function WorkflowRunComposer(
     Readonly<Record<string, string>>
   >({});
   // On a Pool the folder is that of the computer the Run gets, so there is nothing to change or ask for.
-  const directoryInput = retained === null && (props.onChangeDirectory || props.startPlacement?.pool) ? reviewCompositionInputs?.cwd : undefined;
+  const repositoryReview = reviewCompositionInputs?.kind === 'repository' ? reviewCompositionInputs : null;
+  const pullRequestReview = reviewCompositionInputs?.kind === 'pullRequest' ? reviewCompositionInputs : null;
+  const directoryInput = retained === null && (props.onChangeDirectory || props.startPlacement?.pool) ? repositoryReview?.cwd : undefined;
   const rawTextValues = retained
     ? EMPTY_RAW_TEXT
     : (props.rawTextValues ?? localRawTextValues);
@@ -541,24 +543,29 @@ export function WorkflowRunComposer(
     props.onChangeValues(inputs);
   }, [directoryInput, props.directory, props.onChangeDirectory, props.onChangeValues]);
   const changeReviewCompositionValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
-    changeValues(next);
+    changeValues(pullRequestReview ? { ...values, ...next } : next);
     const buffers = { ...rawTextValues };
-    for (const name of Object.values(reviewCompositionInputs ?? {})) {
+    const names = pullRequestReview ? [pullRequestReview.composition]
+      : repositoryReview ? [repositoryReview.reviewers, repositoryReview.instructions, repositoryReview.cwd, repositoryReview.steps] : [];
+    for (const name of names) {
       if (name !== undefined) delete buffers[name];
     }
     setRawTextValues(buffers);
-  }, [changeValues, rawTextValues, reviewCompositionInputs, setRawTextValues]);
-  const fields = React.useMemo(
-    () =>
-      projectWorkflowRunInputFields({
-        inputs: props.inputs,
-        definition: props.definition,
-        values,
-        rawTextValues,
-        originSession: props.originSession,
-      }),
-    [props.inputs, props.definition, values, props.originSession, rawTextValues],
-  );
+  }, [changeValues, pullRequestReview, rawTextValues, repositoryReview, setRawTextValues, values]);
+  const fields = React.useMemo(() => {
+    const projected = projectWorkflowRunInputFields({
+      inputs: props.inputs, definition: props.definition, values, rawTextValues, originSession: props.originSession,
+    });
+    if (!pullRequestReview || retained || values[pullRequestReview.composition] !== undefined
+      || rawTextValues[pullRequestReview.composition] !== undefined) return projected;
+    const session = readManualReviewSession(projected.find(field => field.definition.name === pullRequestReview.session)?.value);
+    if (!session) return projected;
+    return projected.map(field => field.definition.name === pullRequestReview.composition && field.value === undefined
+      ? projectWorkflowRunInputFields({
+        inputs: [field.definition], values: { [field.definition.name]: defaultPullRequestReviewComposition(session) },
+      })[0]!
+      : field);
+  }, [props.inputs, props.definition, values, props.originSession, pullRequestReview, rawTextValues, retained]);
   const reviewCompositionValues = React.useMemo(
     () => reviewCompositionInputs === null ? EMPTY_VALUES : buildWorkflowRunStartInputs(fields) ?? EMPTY_VALUES,
     [fields, reviewCompositionInputs],
@@ -589,7 +596,9 @@ export function WorkflowRunComposer(
   );
   const remaining = personFields.filter((field) => field !== main && !isParticipantInput(field.definition)
     && field.definition.name !== directoryInput
-    && field.definition.name !== reviewCompositionInputs?.reviewers && field.definition.name !== reviewCompositionInputs?.steps);
+    && field.definition.name !== repositoryReview?.reviewers && field.definition.name !== repositoryReview?.steps
+    && field.definition.name !== pullRequestReview?.composition);
+  const compositionField = pullRequestReview && fields.find(field => field.definition.name === pullRequestReview.composition);
   const participantValues = React.useMemo(
     () => participantFields.map((field) => field.value),
     [participantFields],
@@ -1190,7 +1199,8 @@ export function WorkflowRunComposer(
             {reviewCompositionInputs ? <HappierPageSectionContext.Provider value={REVIEW_ROWS_ON_COLUMN_EDGE}>
               <WorkflowReviewCompositionControl inputs={reviewCompositionInputs} values={reviewCompositionValues}
               onChangeValues={changeReviewCompositionValues} machineId={reviewedMachineId} directory={props.directory}
-              serverId={props.serverId} disabled={locked || acceptedRepeat} testID={`${prefix}-review-composition`} />
+              serverId={props.serverId} disabled={locked || acceptedRepeat} testID={`${prefix}-review-composition`}
+              title={compositionField ? resolveWorkflowInputTitle(compositionField.definition) : undefined} />
             </HappierPageSectionContext.Provider> : null}
             {main === null ? (props.definition && props.workflowName ? null : (
               <Text
@@ -1613,6 +1623,10 @@ export function WorkflowRunInputs(
               const fieldValue = field.value === undefined && field.filledByOriginSession
                 ? ORIGIN_SESSION_VALUE : field.value;
               const optionState = optionsState(hint);
+              if (hint.inputType && 'hostType' in hint.inputType && hint.inputType.hostType === 'session'
+                && optionState.status === 'ready' && !optionState.nextCursor && available.length === 0 && fieldValue === undefined) {
+                return <FieldItem key={definition.name} label={title} supportingText={tLoose('workflows.examples.noSessions')}>{null}</FieldItem>;
+              }
               const selected = readWorkflowSelection(fieldValue);
               const emptyAction = props.pending ? undefined : readOptionSourceEmptyState(hint.optionsSourceId
                 ?? (hint.inputType && 'hostType' in hint.inputType ? inputTypeOptionsSourceId(hint.inputType) : undefined)).action;
