@@ -278,6 +278,27 @@ describe('fetchAndApplyMachines request override', () => {
         expect(store.getState().machines['machine-0']).toBeUndefined();
         expect(store.getState().machines['machine-136']).toBe(untouched);
     });
+    it('retains a named temporary computer when a missing peer requires persistent discovery', async () => {
+        const fetchAndApplyMachines = await loadFetchAndApplyMachines();
+        const store = createMachineStore();
+        const makeRow = (id: string) => createPlainMachineRowFixture({ id, accountId: 'account-1' });
+        const runner = { ...makeRow('runner'), kind: 'ephemeral_session_runner' as const };
+        const formerComputer = makeRow('former-computer');
+        const censusComputer = makeRow('census-computer');
+        const namedRows = new Map([runner, formerComputer].map(row => [row.id, row]));
+
+        await fetchAndApplyMachines({
+            credentials: legacyCredentials, expectedAccountMode: 'plain', encryption: null, machineDataKeys: new Map(),
+            machineIds: [runner.id, formerComputer.id, 'missing'], exactSelection: 'reconcileMissing', replace: true, throwOnError: true,
+            request: async (path, init) => path === '/v1/machines/read-batch'
+                ? createMachineReadBatchResponseFixture(init.body, id => namedRows.get(id) ?? null)
+                : jsonResponse([censusComputer]),
+            applyMachines: (rows, replace) => store.getState().applyMachines(rows, replace),
+        });
+
+        expect(Object.keys(store.getState().machines).sort()).toEqual([censusComputer.id, runner.id]);
+    });
+
     it('retains revoked predecessor identity for Session replacement resolution', async () => {
         const { fetchMachineRows } = await import('./syncMachines');
         const old = { ...createPlainMachineRowFixture({ id: 'old', accountId: 'account-1' }), active: false, revokedAt: 1, replacedByMachineId: 'current' };

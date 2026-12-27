@@ -30,16 +30,21 @@ export function useSessionStopComputers(computers: readonly (StopComputer | null
         return machine === null ? null : machine.kind === 'ephemeral_session_runner' && machine.revokedAt === null;
     }), [computers]);
     const access = useServerScopedMachineRecordSelection(targets, selectAccess, false, targets.length > 0);
+    const requested = React.useRef(new Map<string, Set<string>>());
     React.useEffect(() => {
-        const missing = new Map<string, Set<string>>();
+        const missing = new Map<string, string[]>();
         computers.forEach((computer, index) => {
             if (!computer || access[index] !== null) return;
+            let requestedIds = requested.current.get(computer.serverId);
+            if (!requestedIds) requested.current.set(computer.serverId, requestedIds = new Set());
+            if (requestedIds.has(computer.machineId)) return;
+            requestedIds.add(computer.machineId);
             let ids = missing.get(computer.serverId);
-            if (!ids) missing.set(computer.serverId, ids = new Set());
-            ids.add(computer.machineId);
+            if (!ids) missing.set(computer.serverId, ids = []);
+            ids.push(computer.machineId);
         });
         for (const [serverId, ids] of missing) {
-            fireAndForget(sync.refreshMachines({ serverId, machineIds: [...ids], reconcileMissing: true }),
+            fireAndForget(sync.refreshMachines({ serverId, machineIds: ids, reconcileMissing: true }),
                 { tag: 'sessionStopComputer' });
         }
     }, [computers, access]);

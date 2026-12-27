@@ -1,6 +1,7 @@
 import { haveSameMachineContentAuthority } from '@/sync/domains/machines/machineContentAuthority';
 import { canRetainOpenedMachineContent, createLockedMachineView, decodePlainMachineDaemonState, decodePlainMachineMetadata, normalizePlainMachineRow, readMachineIdentityFields, readMachinePublishedContext, type FetchedMachineRow } from '@/sync/domains/machines/normalizePlainMachineRow';
 export type { FetchedMachineRow } from '@/sync/domains/machines/normalizePlainMachineRow';
+import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { isMachineRetiredForKeyPreparationV1 } from '@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1';
 import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { admitMachineRowPlainMode } from '@happier-dev/sync-client';
@@ -472,7 +473,9 @@ export async function fetchAndApplyMachines(params: {
             // A full reply may only earn a validator after authoritative replacement.
             params.onCensusValidator?.(null);
             nextValidator = census.validator;
-            machines = census.rows;
+            // Discovery is authoritative for persistent computers; only the named read sees Session runners.
+            const sessionRunners = selectedRows?.filter(row => !isPersistentMachine(row));
+            machines = sessionRunners?.length ? [...census.rows, ...sessionRunners] : census.rows;
         } else machines = selectedRows ?? [];
         if (expectedAccountMode === undefined && params.readAccountMode && machines.some((machine) => machine.access === undefined)) {
             if (!shouldContinue()) return;
