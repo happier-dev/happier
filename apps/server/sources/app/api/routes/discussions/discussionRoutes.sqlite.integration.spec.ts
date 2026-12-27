@@ -360,9 +360,21 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                 expect.soft(next.nextCursor).toBeNull();
             }
 
-            const detail = await app.inject({ method: 'GET', url: discussionUrl(mixed) });
-            expect(detail.statusCode).toBe(200);
-            expect(detail.json().discussion).toMatchObject({ unreadCount: 4, unreadMentionCount: 1 });
+            const list = async (query: string) => {
+                const response = await app.inject({ method: 'GET', url: '/v1/discussions' + query });
+                expect(response.statusCode).toBe(200);
+                return new Map(DiscussionListResponseV1Schema.parse(response.json()).discussions.map(row => [row.id, row]));
+            };
+            const myWork = await list('?scope=myWork');
+            expect.soft(myWork.get(mixed)).toMatchObject({ unreadCount: 2, unreadMentionCount: 0,
+                messageSeq: 5, latestMessage: { id: newest } });
+            expect.soft(myWork.get(quiet)).toMatchObject({ unreadCount: 0, unreadMentionCount: 0,
+                latestMessage: { seq: 1 } });
+            const discussions = await list('');
+            expect.soft(discussions.get(mixed)).toMatchObject({ unreadCount: 2, unreadMentionCount: 0,
+                latestMessage: { id: muted } });
+            expect.soft(discussions.get(quiet)).toMatchObject({ unreadCount: 0, unreadMentionCount: 0,
+                latestMessage: { id: newestMuted } });
             const history = await app.inject({ method: 'GET', url: messagesUrl(mixed) });
             expect(history.statusCode).toBe(200);
             expect(DiscussionMessagesResponseV1Schema.parse(history.json()).messages.map(message => message.id))

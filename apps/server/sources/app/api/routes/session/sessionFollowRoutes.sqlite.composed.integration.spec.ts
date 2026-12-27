@@ -399,6 +399,9 @@ describe('Account Session Follow HTTP resource', () => {
             expect((await app.inject({ method: 'DELETE', url: target, payload: { scope } })).json()).toEqual({ changed: true, disposition: 'unmuted' });
             expect((await app.inject({ method: 'DELETE', url: target, payload: { scope } })).json()).toEqual({ changed: false, disposition: 'unmuted' });
             expect((await app.inject({ method: 'GET', url: personal })).json()).toEqual({ scopes: [scope] });
+            const removed = await app.inject({ method: 'DELETE', url: personal, payload: { scope } });
+            expect([removed.statusCode, removed.json()]).toEqual([200, { changed: true, disposition: 'unmuted' }]);
+            expect((await app.inject({ method: 'GET', url: personal })).json()).toEqual({ scopes: [] });
         } finally { await app.close(); await otherApp.close(); }
     });
 

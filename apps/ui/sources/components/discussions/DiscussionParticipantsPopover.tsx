@@ -862,10 +862,7 @@ function DiscussionAgentMenu(
     serverId: props.sessionId ? props.serverId : null,
     sessionId: props.sessionId ?? '',
   });
-  // What this menu last changed, until the Account's own mutes catch up.
-  const [mutedHere, setMutedHere] = React.useState<boolean | null>(null);
-  React.useEffect(() => setMutedHere(null), [props.muted]);
-  const muted = mutedHere ?? props.muted ?? false;
+  const { muted } = props;
   const changeMute = React.useCallback(function change(next: boolean) {
     const sessionId = props.sessionId;
     if (!sessionId) return;
@@ -876,7 +873,6 @@ function DiscussionAgentMenu(
           publishPresentationNotice({ key, severity: 'error', message: t('session.collaboration.discussion.manage.muteFailed') });
           return;
         }
-        setMutedHere(next);
         publishPresentationNotice({
           key,
           severity: 'info',
@@ -910,7 +906,7 @@ function DiscussionAgentMenu(
             category,
           }]
         : []),
-      ...(props.sessionId
+      ...(props.sessionId && muted !== null
         ? [{
             id: MUTE_ID,
             testID: `${props.testID}:mute`,
@@ -987,7 +983,7 @@ function DiscussionAgentMenu(
           return;
         }
         if (id === MUTE_ID) {
-          changeMute(!muted);
+          if (muted !== null) changeMute(!muted);
           return;
         }
         if (!management) return;

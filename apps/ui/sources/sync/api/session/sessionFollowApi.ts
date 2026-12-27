@@ -1,3 +1,5 @@
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { parseSessionFollowActionResponse, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionFollowErrorCodeV1Schema, type SessionFollowErrorCodeV1, type SetSessionFollowRequest, GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, SessionAutoFollowPreferencesResponseSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
@@ -394,6 +396,10 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 }) };
             }
             const value = parseSessionFollowActionResponse(actionId, input, payload);
+            if ((actionId === 'session.delivery.mute.set' || actionId === 'session.delivery.mute.remove')
+                && 'receiver' in actionInput && actionInput.receiver.kind === 'account' && isCurrent()) {
+                publishHomeAccountChange(context.targetServerId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] });
+            }
             if ('receiver' in actionInput && actionInput.receiver.kind === 'account'
                 && parsedSource.success && parsedSource.data.kind === 'session') {
                 const address = { serverId: context.targetServerId, sessionId: parsedSource.data.sessionId };

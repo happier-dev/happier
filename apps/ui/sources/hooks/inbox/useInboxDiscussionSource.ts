@@ -6,7 +6,7 @@ import { getDiscussionRepository } from '@/sync/ops/discussions/discussionReposi
 import type { DiscussionRepositoryAttentionSnapshot } from '@/sync/ops/discussions/discussionRepository';
 import type { InboxDiscussionSource, InboxItem } from '@/components/inbox/inboxItems';
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
-import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { useDiscussionSessionLabelProjection } from '@/components/discussions/discussionSessionLabel';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
@@ -49,7 +49,8 @@ export function useInboxDiscussionSource(serverId: string | null) {
         .map(sessionId => ({ serverId: binding.scope.serverId, sessionId })) : [], [binding, attention?.discussions]);
     // A Discussion message names the Sessions it mentions from encrypted content: demanded like visible list rows.
     useSessionContentDemand(sessionAddresses, { tag: 'inbox.hydrateDiscussionSessions', hydrate: 'unsettled' });
-    const sessionTitles = useSessionDisplayNameProjections(sessionAddresses, readableSessionDisplayTitle);
+    const projectDiscussionSessionLabel = useDiscussionSessionLabelProjection(true);
+    const sessionTitles = useSessionDisplayNameProjections(sessionAddresses, projectDiscussionSessionLabel);
     const sessionDisplayNames = React.useMemo(() => new Map(sessionAddresses.map((address, index) =>
         [address.sessionId, sessionTitles[index] ?? null] as const)), [sessionAddresses, sessionTitles]);
     const docIds = React.useMemo(() => [...new Set((attention?.discussions ?? []).flatMap(({ discussion }) =>

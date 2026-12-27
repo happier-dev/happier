@@ -17,6 +17,9 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
     splitStreamingRevealTextParts: (text: string) => [{ text, reveal: false }],
 }));
 
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
+import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
@@ -33,7 +36,7 @@ beforeEach(async () => { await homes.reset(); });
 afterEach(async () => { standardCleanup(); clearDiscussionRepositoryRegistryForTests(); await homes.reset(); });
 
 describe('shared Discussion repository Account custody', () => {
-    it('retains the My work audience on continuation and never inserts a passive share from an exact read', async () => {
+    it('refreshes both Discussion lists on a delivery change while keeping their distinct previews and audiences', async () => {
         const serverId = await homes.addHome({ conversationsEnabled: true, name: 'My work Discussions', serverUrl: 'https://my-work-discussions.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         const client = createDiscussionClient({ scope, availability: 'available' });
@@ -50,12 +53,17 @@ describe('shared Discussion repository Account custody', () => {
         }], nextCursor: null }).discussions[0]!;
         const owned = { ...passive, id: 'owned', access: 'owner' as const, ownerAccountId: 'alice' };
         const invited = { ...passive, id: 'invited' };
+        const latest = { ...invited.latestMessage, id: 'agent-answer', seq: 2,
+            producerV1: { v: 1, kind: 'agent', sessionId: 'muted-agent' } as const, createdAt: 2 };
+        let muted = false;
+        const invitedRow = (myWork: boolean) => ({ ...invited, messageSeq: 2, unreadCount: muted ? 1 : 2,
+            latestMessage: muted && myWork ? invited.latestMessage : latest });
         homes.answer(serverId, 'GET /v1/discussions/passive-share', { body: { discussion: passive } });
         homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
             const query = new URL(request.url).searchParams;
-            if (query.get('scope') !== 'myWork') return { body: { discussions: [passive, invited, owned], nextCursor: null } };
+            if (query.get('scope') !== 'myWork') return { body: { discussions: [passive, invitedRow(false), owned], nextCursor: null } };
             return { body: query.get('cursor') === 'next' ? { discussions: [owned], nextCursor: null }
-                : { discussions: [invited], nextCursor: 'next' } };
+                : { discussions: [invitedRow(true)], nextCursor: 'next' } };
         } });
         const repository = getDiscussionRepository({ scope, address: { serverId }, client });
         const myWork = { scope: 'myWork' } as const;
@@ -67,6 +75,19 @@ describe('shared Discussion repository Account custody', () => {
         expect(listIds()).toEqual(['invited']);
         await repository.loadMoreList('active', undefined, myWork);
         expect(listIds().sort()).toEqual(['invited', 'owned']);
+        const unmount = repository.mount(myWork);
+        const unmountDiscussions = repository.mount();
+        const row = (scope?: typeof myWork) => repository.getListSnapshot(scope).lists.active.items.find(item => item.id === invited.id);
+        try {
+            expect(row(myWork)).toMatchObject({ unreadCount: 2, latestMessage: { id: latest.id } });
+            muted = true;
+            publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 1, kind: 'account',
+                entityId: ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, changedAt: 1 }] });
+            await vi.waitFor(() => {
+                expect(row(myWork)).toMatchObject({ unreadCount: 1, latestMessage: { id: invited.latestMessage.id } });
+                expect(row()).toMatchObject({ unreadCount: 1, latestMessage: { id: latest.id } });
+            });
+        } finally { unmount(); unmountDiscussions(); }
         expect(repository.getListSnapshot().lists.active.items.map(row => row.id).sort()).toEqual([passive.id, 'invited', 'owned'].sort());
     });
 

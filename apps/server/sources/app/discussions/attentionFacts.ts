@@ -293,7 +293,7 @@ export async function readDiscussionAttention(input: Readonly<{
         }
         const summaries = await projectDiscussionsForViewerInTx(tx, { discussions: active, contexts, docSourceAdmissions, messageAdmissions,
             viewerAccountId: input.actorAccountId, authentication: input.authentication, messages: selected, messageActors,
-            readCursors: [...readCursors.values()] });
+            readCursors: [...readCursors.values()], readDeliveryMutes: async () => scopes });
         if (!summaries.ok) return summaries;
         const readableGroups = await projectReadableMessageGroupsInTx(tx, { ...input, docSourceAdmissions, messageAdmissions, messageActors,
             groups: summaries.value.map(discussion => ({ discussionId: discussion.id, context: contexts.get(discussion.id)!,

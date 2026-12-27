@@ -1,3 +1,4 @@
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -26,6 +27,7 @@ type ActiveWatch = Readonly<{
     onSettingsInvalidated?: (discussionId: string) => void;
     includeDocSourceChanges?: (artifactId?: string) => boolean;
     onSnapshotInvalidated?: (reconnected: boolean) => void;
+    onDeliveryPolicyInvalidated?: () => void;
     readNotCurrent?: () => boolean;
 }>;
 
@@ -54,6 +56,7 @@ export function watchMountedDiscussions(input: Readonly<{
     onSettingsInvalidated?: (discussionId: string) => void;
     includeDocSourceChanges?: (artifactId?: string) => boolean;
     onSnapshotInvalidated?: (reconnected: boolean) => void;
+    onDeliveryPolicyInvalidated?: () => void;
     /**
      * Whether a mounted read did not succeed. Discussion and doc rows arrive through the changes
      * catch-up (`publishMountedDiscussionChanges`), so a primary-Home reconnect re-reads only then.
@@ -67,11 +70,17 @@ export function watchMountedDiscussions(input: Readonly<{
         onSettingsInvalidated: input.onSettingsInvalidated,
         includeDocSourceChanges: input.includeDocSourceChanges,
         onSnapshotInvalidated: input.onSnapshotInvalidated,
+        onDeliveryPolicyInvalidated: input.onDeliveryPolicyInvalidated,
         readNotCurrent: input.readNotCurrent,
     });
     activeWatches.add(watch);
-    const stopSnapshotWatch = input.onSnapshotInvalidated ? subscribeHomeAccountChange(event => {
+    const stopSnapshotWatch = (input.onSnapshotInvalidated || input.onDeliveryPolicyInvalidated) ? subscribeHomeAccountChange(event => {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, watch.address.serverId) || event.feedPageConsumed) return;
+        if (!event.changesCatchUp && event.changeKinds?.includes('account')
+            && event.entityIds?.includes(ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID)) {
+            retireConditionalHttpReadsForServerAccount(DISCUSSIONS_CACHE_NAMESPACE, watch.scope.serverId, watch.scope.accountId);
+            watch.onDeliveryPolicyInvalidated?.();
+        }
         if (event.discussionAffects === false || event.source === undefined) return;
         for (const id of event.discussionSettingsChangedIds ?? []) watch.onSettingsInvalidated?.(id);
         if (event.discussionAppend) {
@@ -119,7 +128,11 @@ export function publishMountedDiscussionChanges(input: Readonly<{
     const after = input.afterCursor ?? 0;
     const docArtifactIds = new Set<string>();
     const exactDocCandidates: string[] = [];
+    let deliveryPolicyChanged = false;
     for (const change of input.changes) {
+        if (change.kind === 'account' && change.entityId === ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID && change.cursor > after) {
+            deliveryPolicyChanged = true;
+        }
         if (change.kind === 'artifact') {
             if (mayAffectDiscussionSource(readArtifactKindsChangeHintV1(change.hint))) docArtifactIds.add(change.entityId);
             else exactDocCandidates.push(change.entityId);
@@ -145,20 +158,21 @@ export function publishMountedDiscussionChanges(input: Readonly<{
     const readStateOnlyIds = new Set([...readStateOnly].filter(([, only]) => only).map(([id]) => id));
     const discussionIds = [...revisions.keys()];
     const discussionChanged = discussionIds.length > 0;
-    if (!discussionChanged && docArtifactIds.size === 0 && exactDocCandidates.length === 0) return;
+    if (!deliveryPolicyChanged && !discussionChanged && docArtifactIds.size === 0 && exactDocCandidates.length === 0) return;
 
     const watches = [...activeWatches].filter(watch => input.accountId === watch.scope.accountId
         && areServerProfileIdentifiersEquivalent(input.serverId, watch.address.serverId));
     // The reads these watches start must answer this change, so they join each other but no earlier read.
-    if (discussionChanged) for (const { scope } of watches) {
+    if (discussionChanged || deliveryPolicyChanged) for (const { scope } of watches) {
         retireConditionalHttpReadsForServerAccount(DISCUSSIONS_CACHE_NAMESPACE, scope.serverId, scope.accountId);
     }
     for (const watch of watches) {
         const exactDocIds = exactDocCandidates.filter(id => watch.includeDocSourceChanges?.(id));
         const affectedDocIds = exactDocIds.length > 0 ? new Set([...docArtifactIds, ...exactDocIds]) : docArtifactIds;
         const docChanged = affectedDocIds.size > 0;
-        if (!discussionChanged && !(exactDocIds.length > 0 || (docChanged && watch.includeDocSourceChanges?.()))) continue;
         try {
+            if (deliveryPolicyChanged) watch.onDeliveryPolicyInvalidated?.();
+            if (!discussionChanged && !(exactDocIds.length > 0 || (docChanged && watch.includeDocSourceChanges?.()))) continue;
             if (messageChanges.size > 0) watch.onInvalidated(discussionIds, revisions, readStateOnlyIds, affectedDocIds, messageChanges);
             else if (docChanged) watch.onInvalidated(discussionIds, revisions, readStateOnlyIds, affectedDocIds);
             else if (readStateOnlyIds.size > 0) watch.onInvalidated(discussionIds, revisions, readStateOnlyIds);

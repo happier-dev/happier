@@ -11,6 +11,7 @@ import { resolveDiscussionContextInTx, resolveDiscussionContextsInTx, discussion
 import { buildDiscussionListCursorPredicate, decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionViewerFactsInTx, projectDiscussionAccountActorsInTx, projectDiscussionCapabilitiesV1, projectDiscussionMessageV1, projectDiscussionSummaryV1, validateDiscussionStoredContent, admitDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import type { DiscussionCursorRow } from './projection';
+import { readDeliveryMuteScopesInTx } from '@/app/session/follow/sessionDeliveryMuteService';
 import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from './serviceTypes';
 import { readDiscussionMessageDeliveriesByMessageIdInTx } from './deliveryProjection';
 import { prismaRuntime as sql } from '@/storage/prisma';
@@ -60,6 +61,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     messages?: readonly DiscussionMessageRow[];
     messageActors?: Map<string, DiscussionMessageActors>;
     readCursors?: readonly DiscussionCursorRow[];
+    filterLatestByDeliveryMute?: boolean;
+    readDeliveryMutes?: () => ReturnType<typeof readDeliveryMuteScopesInTx>;
 }>): Promise<DiscussionResult<DiscussionSummaryV1[]>> {
     const firstMessages = new Map<string, DiscussionMessageV1 | null>();
     const unavailableLatestContent = new Set<string>();
@@ -82,7 +85,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     }
     const facts = await loadDiscussionViewerFactsInTx(tx, { viewerAccountId: input.viewerAccountId, discussions: input.discussions, tracked: true,
         includeFirstMessage: input.artifactAnchor !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors,
-        contexts: input.contexts });
+        contexts: input.contexts, filterLatestByDeliveryMute: input.filterLatestByDeliveryMute,
+        readDeliveryMutes: input.readDeliveryMutes });
     // A public link's Discussion whose guests took back every comment has nothing to show until the next one.
     const discussions = input.discussions.filter(row => row.publicReviewArtifactId === null || facts.has(row.id));
     for (const discussion of discussions) {
@@ -108,6 +112,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
             // Scoped summaries disclose only the exact admitted root, never latest content.
             continue;
         }
+        if (current.latestMessageMuted) continue;
         const known = (knownMessages.get(discussion.id) ?? []).filter(row => row.id !== latest.value.id);
         latestGroups.push({ discussionId: discussion.id, rows: [latest.value, ...known], discussion });
     }
@@ -156,7 +161,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         const current = facts.get(discussion.id)!;
         const summary = projectDiscussionSummaryV1({ context, discussion, viewerAccountId: input.viewerAccountId,
             facts: { ...current, latestMessage: messageAdmissions.get(current.latestMessage.id)! },
-            includeLatestMessageContent: input.artifactAnchor === undefined && !unavailableLatestContent.has(discussion.id),
+            includeLatestMessageContent: input.artifactAnchor === undefined && !current.latestMessageMuted && !unavailableLatestContent.has(discussion.id),
             latestMessageAccountActor: actors.messages[i]?.accountActor ?? null,
             latestMessageRequesterAccountActor: actors.messages[i]?.requesterAccountActor ?? null,
             participantAccounts: [...(participantActorsByDiscussion.get(discussion.id)?.values() ?? [])],
@@ -507,6 +512,10 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
             ...input, sharedWithTeamId: input.sharedWithTeamId,
         });
         if (scope && !scope.ok) return scope;
+        let deliveryMutes: ReturnType<typeof readDeliveryMuteScopesInTx> | undefined;
+        const readDeliveryMutes = () => deliveryMutes ??= readDeliveryMuteScopesInTx(tx, {
+            accountId: input.actorAccountId, receiver: { kind: 'account' },
+        });
         const readPage = async (state: DiscussionListQueryV1['state'], take: number,
             initialCursor: typeof cursor, existenceOnly = false): Promise<DiscussionResult<DiscussionListResponseV1>> => {
             const docSourceAdmissions: DiscussionDocSourceAdmissions = new Map();
@@ -615,7 +624,8 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                 const selected = admitted.slice(0, take - discussions.length);
                 if (selected.length > 0) {
                     const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
-                        viewerAccountId: input.actorAccountId, authentication: input.authentication, artifactAnchor });
+                        viewerAccountId: input.actorAccountId, authentication: input.authentication, artifactAnchor,
+                        filterLatestByDeliveryMute: directOnly, readDeliveryMutes });
                     if (!projected.ok) return projected;
                     discussions.push(...projected.value.map(row => scope?.ok
                         ? { ...row, sharedWithTeamScope: scope.shareScopes.get(row.id) } : row));

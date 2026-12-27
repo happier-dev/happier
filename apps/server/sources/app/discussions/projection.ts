@@ -1,5 +1,5 @@
 import { isFollowDeliveryMutedV1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { readAccountDeliveryMuteScopesInTx, type AccountDeliveryMuteScopes } from '@/app/session/follow/sessionDeliveryMuteService';
+import { readAccountDeliveryMuteScopesInTx, readDeliveryMuteScopesInTx, type AccountDeliveryMuteScopes } from '@/app/session/follow/sessionDeliveryMuteService';
 import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, DiscussionRoundOutcomeV1StoredSchema, DocEditProposalDispositionV1Schema, type DiscussionCapabilitiesV1, type DiscussionMessageV1, type DiscussionPublicReviewLinkV1, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
 import { StoredDiscussionMessageAddressingSchema } from './discussionMessageAddressingStorage';
@@ -318,6 +318,7 @@ export type DiscussionViewerFacts = Readonly<{
     participantSessionIds: readonly string[];
     latestMessage: DiscussionMessageRow;
     firstMessage?: DiscussionMessageRow;
+    latestMessageMuted: boolean;
 }>;
 
 /**
@@ -333,6 +334,8 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     discussions: readonly DiscussionRow[];
     tracked: boolean;
     includeFirstMessage?: boolean;
+    filterLatestByDeliveryMute?: boolean;
+    readDeliveryMutes?: () => Promise<readonly FollowDeliveryMuteScopeV1[] | null>;
     messages?: readonly DiscussionMessageRow[];
     messageAdmissions?: ReadonlyMap<string, AdmittedDiscussionMessageRow>;
     // Complete private cursor rows for these Discussions in this read snapshot.
@@ -416,13 +419,25 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 
     const cursorByDiscussion = new Map(cursors.map((row) => [row.discussionId, row.lastReadSeq]));
 
-    const unreadByDiscussion = await countUnreadSummaryInTx(tx, params.viewerAccountId,
-        cursors.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion)));
+    const behind = cursors.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion));
+    const scopes = behind.length || params.filterLatestByDeliveryMute
+        ? await (params.readDeliveryMutes?.() ?? readDeliveryMuteScopesInTx(tx, {
+            accountId: params.viewerAccountId, receiver: { kind: 'account' },
+        })) : null;
+    const unreadByDiscussion = scopes?.some(scope => scope.kind === 'sender_session')
+        || behind.some(cursor => isDiscussionDeliveryMuted(scopes, cursor.discussionId, null))
+        ? (await countDiscussionAttentionUnreadForAccountsInTx(tx,
+            behind.map(cursor => ({ ...cursor, accountId: params.viewerAccountId })),
+            async () => new Map([[params.viewerAccountId, scopes]]))).get(params.viewerAccountId)
+        : await countUnreadSummaryInTx(tx, params.viewerAccountId, behind);
+    const mutedLatestIds = params.filterLatestByDeliveryMute
+        ? await replaceMutedDiscussionPreviewsInTx(tx, latestByDiscussion, scopes)
+        : new Set<string>();
 
     for (const discussion of params.discussions) {
         const latestMessage = latestByDiscussion.get(discussion.id);
         if (!latestMessage) continue;
-        const unread = unreadByDiscussion.get(discussion.id);
+        const unread = unreadByDiscussion?.get(discussion.id);
         facts.set(discussion.id, {
             lastReadSeq: cursorByDiscussion.get(discussion.id) ?? null,
             unreadCount: unread?.unreadCount ?? 0,
@@ -431,6 +446,7 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
             participantAccountSubjects: [...accountSubjectsByDiscussion.get(discussion.id)!.values()],
             participantSessionIds: sessionsByDiscussion.get(discussion.id) ?? [],
             latestMessage,
+            latestMessageMuted: mutedLatestIds.has(discussion.id),
             ...(params.includeFirstMessage ? { firstMessage: firstByDiscussion.get(discussion.id) } : {}),
         });
     }
@@ -465,6 +481,48 @@ export function isDiscussionDeliveryMuted(
     return !!scopes && isFollowDeliveryMutedV1(scopes, {
         source: { kind: 'discussion', discussionId }, senderSessionId: senderSessionId ?? undefined,
     });
+}
+
+/** Replace only muted heads, using one candidate per sender before loading full message rows. */
+async function replaceMutedDiscussionPreviewsInTx(
+    tx: Tx,
+    latestByDiscussion: Map<string, DiscussionMessageRow>,
+    scopes: readonly FollowDeliveryMuteScopeV1[] | null | undefined,
+): Promise<Set<string>> {
+    const hidden = new Set<string>();
+    const needsCandidate: string[] = [];
+    if (!scopes?.length) return hidden;
+    for (const [discussionId, latest] of latestByDiscussion) {
+        const producer = latest.producerV1 == null ? null : admitDiscussionStoredProducer(latest.producerV1);
+        const senderSessionId = producer?.success && producer.data.kind === 'agent' ? producer.data.sessionId : null;
+        if (!isDiscussionDeliveryMuted(scopes, discussionId, senderSessionId)) continue;
+        hidden.add(discussionId);
+        if (!isDiscussionDeliveryMuted(scopes, discussionId, null)) needsCandidate.push(discussionId);
+    }
+    for (const ids of portableQueryChunks({ values: needsCandidate, bindingsPerValue: 3, fixedBindings: 2 })) {
+        const candidates = await tx.$queryRaw<{ discussionId: string; senderSessionId: string | null; seq: bigint | number }[]>(sql.sql`
+            SELECT m.${name('discussionId')}, ${discussionAttentionSenderSql()} AS ${name('senderSessionId')},
+                MAX(m.${name('seq')}) AS ${name('seq')}
+            FROM ${name('DiscussionMessage')} m
+            WHERE m.${name('discussionId')} IN (${sql.join([...ids])})
+            GROUP BY m.${name('discussionId')}, ${name('senderSessionId')}`);
+        const latestVisibleSeq = new Map<string, number>();
+        for (const { discussionId, senderSessionId, seq } of candidates) {
+            const candidateSeq = Number(seq);
+            if (!isDiscussionDeliveryMuted(scopes, discussionId, senderSessionId)
+                && candidateSeq > (latestVisibleSeq.get(discussionId) ?? 0)) latestVisibleSeq.set(discussionId, candidateSeq);
+        }
+        if (!latestVisibleSeq.size) continue;
+        const rows = await tx.discussionMessage.findMany({
+            where: { OR: [...latestVisibleSeq].map(([discussionId, seq]) => ({ discussionId, seq })) },
+            select: DISCUSSION_MESSAGE_SELECT,
+        });
+        for (const row of rows) {
+            latestByDiscussion.set(row.discussionId, row);
+            hidden.delete(row.discussionId);
+        }
+    }
+    return hidden;
 }
 
 type DiscussionUnreadCounts = Readonly<{ unreadCount: number; unreadMentionCount: number }>;

@@ -865,9 +865,8 @@ export function createDiscussionRepository(options: Readonly<{
         let loadedIds: Set<string> | undefined;
         const isLoaded = (id: string) => (loadedIds ??= new Set([listPages, ...[...anchorPages.values()].map(entry => entry.pages)]
             .flatMap(pages => [...pages.active, ...pages.archived]).flatMap(page => page.rows.map(item => item.id)))).has(id);
-        for (const row of rows) {
-            // Query pages own membership/cursors, while a resource observed in
-            // another loaded projection must not retain a divergent summary.
+        // My work's preview is scoped to the viewer's delivery policy.
+        if (!isMyWorkListScope(anchorSessionId)) for (const row of rows) {
             if (snapshot.threads[row.id]?.summary || isLoaded(row.id)) applySummary(row);
         }
         return { kind: 'succeeded' as const, value: {
@@ -1961,15 +1960,27 @@ export function createDiscussionRepository(options: Readonly<{
         return pending;
     };
 
-    const refreshMountedSnapshot = async (reconnected: boolean): Promise<void> => {
+    const refreshMountedListsAndAttention = async (deliveryPolicyChanged = false): Promise<void> => {
         const epoch = accessLossEpoch;
         const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
         await Promise.all([
             ...anchors.flatMap(anchor => (['active', 'archived'] as const)
                 .filter(state => state === 'active' || getListSnapshot(anchor).lists[state].status !== 'idle')
-                .map(state => refreshList(state, undefined, anchor, { complete: isDocListAnchor(anchor) }))),
+                .map(async state => {
+                    if (deliveryPolicyChanged) {
+                        await listInFlight.get(listReadKey(state, anchor));
+                        if (epoch !== accessLossEpoch || (anchor === undefined
+                            ? homeMountReferences === 0 : !mountedAnchors.has(listAnchorKey(anchor)))) return;
+                    }
+                    await refreshList(state, undefined, anchor, { complete: isDocListAnchor(anchor) });
+                })),
             ...(attentionMountReferences > 0 ? [refreshAttentionAfterChange()] : []),
         ]);
+    };
+
+    const refreshMountedSnapshot = async (reconnected: boolean): Promise<void> => {
+        const epoch = accessLossEpoch;
+        await refreshMountedListsAndAttention();
         if (epoch !== accessLossEpoch) return;
         await refreshLoaded([...new Set([...mountedThreads.keys(), ...mountedSummaries.keys()])], new Map(),
             { attentionAlreadyRefreshed: true, myWorkAlreadyRefreshed: true, reconnected });
@@ -1989,6 +2000,7 @@ export function createDiscussionRepository(options: Readonly<{
                 ? attentionMountReferences > 0 || [...mountedAnchors.values()].some(entry => isDocListAnchor(entry.anchor))
                 : mountedAnchors.has(listAnchorKey({ anchorDocArtifactId: artifactId })),
             onSnapshotInvalidated: reconnected => { void refreshMountedSnapshot(reconnected); },
+            onDeliveryPolicyInvalidated: () => { void refreshMountedListsAndAttention(true); },
             readNotCurrent: () => {
                 if (hasWaitingReconnect()) return true;
                 const failed = (status: DiscussionRepositoryStatus | undefined) => status === 'offline' || status === 'error';

@@ -1988,6 +1988,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
     });
 
     it.each([
+        { type: 'update', producer: 'agent' },
         { type: 'mention', producer: 'agent' },
         { type: 'decision', producer: 'agent' },
         { type: 'mention', producer: 'workflow' },
@@ -2007,7 +2008,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 target: { ref: { kind: 'doc', artifactId: 'plan', serverId: appliedSnapshot().serverId },
                     revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 6 }, quote: 'Before' },
                 baseRevision: { headerVersion: 1, bodyVersion: 1 }, before: 'Before', after: 'After', reason: 'Clarify',
-            } } : { v: 1, parts: [{ t: 'text', text: 'Review this passage' }] } },
+            } } : { v: 1, parts: [{ t: 'text', text: 'Review this passage' },
+                ...(type === 'update' ? [{ t: 'mention', participant: { kind: 'session', sessionId: 'inbox-bot' } }] : [])] } },
             mentionedAccountIds: ['account-a'], createdAt: 1,
             ...(type === 'decision' ? { docEditProposalDispositionV1: { state: 'open' } } : {}) });
         const summary = () => DiscussionSummaryV1Schema.parse({ id: 'doc-comments', ownerAccountId: 'account-a', encryptionMode: 'plain',
@@ -2034,7 +2036,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         });
         enableDiscussionReads();
         const bot = createSessionFixture({ id: 'inbox-bot', serverId: appliedSnapshot().serverId,
-            metadata: { name: 'Payments coordinator', path: '/work/payments', host: 'machine' } });
+            metadata: { name: type === 'update' ? 'Untitled session' : 'Payments coordinator',
+                flavor: 'codex', path: '/work/payments', host: 'machine' } });
         storage.setState({ sessions: { [bot.id]: bot } });
         let badge: InboxSummary | null = null;
         function Badge() { badge = useSharedInboxSummary(); return null; }
@@ -2059,11 +2062,13 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const resolution = await renderHook(() => useInboxItemResolved(row!.focus,
             { sessionCandidates: [], accountNotices: [], isDataReady: true }));
         expect(resolution.getCurrent()).toBe(false);
-        expect(row).toMatchObject({ type, view: type === 'decision' ? 'needs_you' : 'mentions', read: false,
+        expect(row).toMatchObject({ type, view: type === 'decision' ? 'needs_you' : type === 'update' ? 'updates' : 'mentions', read: false,
             pageRoute: `/discussions/doc-comments?serverId=${encodeURIComponent(scope.serverId)}&messageId=mention-1`,
             focus: { kind: 'discussion', serverId: scope.serverId,
             id: 'doc-comments', messageId: 'mention-1' }, discussion: { anchor: summary().anchor },
-            source: { displayName: 'Plan comments' }, author: producer === 'agent' ? { name: 'Payments coordinator' } : null });
+            source: { displayName: 'Plan comments' }, author: producer === 'agent'
+                ? { name: type === 'update' ? 'Codex' : 'Payments coordinator' } : null });
+        if (type === 'update') expect(row?.excerpt).toContain('@Codex');
         expect([...model!.discussionAttention.source!.sessionDisplayNames!.keys()]).toEqual(producer === 'agent' ? ['inbox-bot'] : []);
         expect(countInbox(model!)).toBe(1);
         expect(countInboxNeedsYou(model!)).toBe(type === 'decision' ? 1 : 0);

@@ -84,13 +84,19 @@ async function measure<T>(run: () => Promise<T>) {
             return new Proxy(delegate, { get(owner, operation, delegateReceiver) {
                 const method: unknown = Reflect.get(owner, operation, delegateReceiver);
                 if (typeof method !== 'function' || !String(operation).startsWith('find')) return method;
-                if (property === 'account' && operation !== 'findMany') return method.bind(owner);
-                return (...args: unknown[]) => observeQuery(Reflect.apply(method, owner, args), result => {
+                return (...args: unknown[]) => {
                     const select: unknown = args[0] && typeof args[0] === 'object' ? Reflect.get(args[0], 'select') : null;
-                    const ancestry = property === 'discussionMessage' && select && typeof select === 'object'
-                        && Object.keys(select).length === 2 && Reflect.get(select, 'replyTargetV1') === true;
-                    reads.push({ model: ancestry ? 'ancestors' : String(property), rows: Array.isArray(result) ? result.length : result ? 1 : 0 });
-                });
+                    const deliveryPolicy = property === 'account' && select && typeof select === 'object'
+                        && Reflect.get(select, 'deliveryMutes') === true;
+                    const query = Reflect.apply(method, owner, args);
+                    if (property === 'account' && operation !== 'findMany' && !deliveryPolicy) return query;
+                    return observeQuery(query, result => {
+                        const ancestry = property === 'discussionMessage' && select && typeof select === 'object'
+                            && Object.keys(select).length === 2 && Reflect.get(select, 'replyTargetV1') === true;
+                        reads.push({ model: deliveryPolicy ? 'deliveryMutes' : ancestry ? 'ancestors' : String(property),
+                            rows: Array.isArray(result) ? result.length : result ? 1 : 0 });
+                    });
+                };
             } });
         },
     });
@@ -181,6 +187,14 @@ export function discussionSenderMuteContract() {
                 receiver: { kind: 'account' }, scope: { kind: 'sender_session', sessionId: session.id } }))
                 .toMatchObject({ ok: true, value: { changed: true } });
             expect.soft(await badge()).toBe(1);
+            const myWork = await listDiscussions({ ...actor, scope: 'myWork' });
+            if (!myWork.ok) throw new Error(myWork.error);
+            expect.soft(myWork.value.discussions.find(row => row.id === discussionId)).toMatchObject({
+                unreadCount: 1, latestMessage: { id: unmutedId },
+            });
+            const mutedOnly = myWork.value.discussions.find(row => row.id === mutedOnlyId);
+            expect.soft(mutedOnly).toMatchObject({ unreadCount: 0 });
+            expect.soft(mutedOnly?.latestMessage.content).toBeUndefined();
 
             const read = async (cursor?: string) => {
                 const result = await readDiscussionAttention({ ...actor, limit: 1, cursor });
@@ -842,7 +856,8 @@ export function discussionReadCostContracts() {
         expect(materialized).toBe(0);
         // The empty page and Account-wide key-unavailability fact are the only
         // two Discussion resource questions; inventory size adds no reads.
-        expect(measured.reads.length).toBeLessThanOrEqual(2);
+        expect(measured.reads.filter(read => read.model !== 'deliveryMutes').length).toBeLessThanOrEqual(2);
+        expect(measured.reads.filter(read => read.model === 'deliveryMutes').length).toBeLessThanOrEqual(1);
         const keys = tweetnacl.box.keyPair();
         await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
         const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
@@ -855,7 +870,8 @@ export function discussionReadCostContracts() {
             .reduce((sum, read) => sum + read.rows, 0);
         console.info('DISCUSSION_READ_COST', JSON.stringify({ finding: 'B-S1-e2ee', count, materialized: encryptedRows, reads: encrypted.reads.length }));
         expect(encryptedRows).toBe(0);
-        expect(encrypted.reads.length).toBeLessThanOrEqual(2);
+        expect(encrypted.reads.filter(read => read.model !== 'deliveryMutes').length).toBeLessThanOrEqual(2);
+        expect(encrypted.reads.filter(read => read.model === 'deliveryMutes').length).toBeLessThanOrEqual(1);
     });
 
     it('B-S1 preserves global incomplete across the page cursor and rechecks repaired encrypted keys', async () => {
@@ -1109,6 +1125,7 @@ export function discussionReadCostContracts() {
             artifacts: reads.filter(read => read.model === 'artifact').length,
             publications: reads.filter(read => read.model === 'publicSessionShare').length,
             actors: reads.filter(read => read.model === 'account').length,
+            deliveryMutes: reads.filter(read => read.model === 'deliveryMutes').length,
         });
         const reader = { authentication, actorAccountId: owner.id, limit: 100 };
         const list = await measure(() => listDiscussions({ ...reader,
@@ -1130,8 +1147,8 @@ export function discussionReadCostContracts() {
         // not decide whether an authenticated reader may open its contents.
         // Each page reads its items three times however many comments it holds: may this Account open them,
         // who else can, and what the comments quote.
-        expect.soft(counts(list.reads)).toEqual({ artifacts: 3, publications: 0, actors: sourceCount === 1 ? 2 : 1 });
-        expect.soft(counts(attention.reads)).toEqual({ artifacts: 3, publications: 0, actors: 1 });
+        expect.soft(counts(list.reads)).toEqual({ artifacts: 3, publications: 0, actors: sourceCount === 1 ? 2 : 1, deliveryMutes: 1 });
+        expect.soft(counts(attention.reads)).toEqual({ artifacts: 3, publications: 0, actors: 1, deliveryMutes: 1 });
 
         // A later request must re-admit the source, including full mode/key validation.
         const deniedId = docs[0]!.ref.artifactId;

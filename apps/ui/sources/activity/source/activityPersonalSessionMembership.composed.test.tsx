@@ -110,6 +110,26 @@ it.each([false, true])('keeps unrelated arrivals at zero mute GETs and refreshes
     expect(hook.getCurrent().accountDeliveryMutesByServerId?.[serverId]).toBeNull();
 });
 
+it('refreshes the Discussion menu policy after the first successful Unmute without a socket', async () => {
+    const { serverId, scopes } = await prepare(false);
+    const { isDiscussionParticipantMuted, setDiscussionParticipantMuted } = await import('@/components/discussions/discussionParticipantMute');
+    const mute = { kind: 'sender_session', sessionId: 'muted-discussion-agent' } as const;
+    homes.answer(serverId, mutePath, { body: { scopes: [mute] } });
+    await act(async () => publishHomeAccountChange(serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+    await vi.waitFor(() => expect(isDiscussionParticipantMuted(scopes(), mute.sessionId)).toBe(true));
+    homes.answer(serverId, 'DELETE ' + mutePath, { select: input => {
+        expect(input).toMatchObject({ scope: mute });
+        homes.answer(serverId, mutePath, { body: { scopes: [] } });
+        return { body: { changed: true, disposition: 'unmuted' } };
+    } });
+
+    await act(async () => {
+        expect(await setDiscussionParticipantMuted({ sessionId: mute.sessionId, muted: false })).toBe(true);
+    });
+    expect(homes.requests.filter(request => request.path === mutePath && request.method === 'DELETE')).toHaveLength(1);
+    await vi.waitFor(() => expect(isDiscussionParticipantMuted(scopes(), mute.sessionId)).toBe(false));
+});
+
 it.each(['credentials', 'account'] as const)('withdraws an in-flight mute census on %s retirement', async retirement => {
     const { serverId, hook, scopes, reads, signals } = await prepare(false);
     const release = createDeferred<void>();
