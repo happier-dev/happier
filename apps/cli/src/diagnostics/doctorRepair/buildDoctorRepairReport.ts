@@ -119,15 +119,6 @@ export async function buildDoctorRepairReport(params: Readonly<{
     signals: params.authSignals,
   });
 
-  // If the top-level question is "switch to a different channel?", that
-  // decision precedes any within-stack drift fixes — filter those so the
-  // user isn't asked about repairing a stack they're about to switch away
-  // from.
-  const hasChannelSwitchFinding = stackFindings.some(
-    (f) => f.kind === 'channel_switch_recommended',
-  );
-  const suppressWithinStackDrift = hasChannelSwitchFinding;
-
   // Cross-classifier dedup: `automatic_startup_version_stale` and
   // `running_daemon_cli_mismatch` describe the same physical situation
   // when both fire on the same managed slot — service entry says "running
@@ -168,21 +159,24 @@ export async function buildDoctorRepairReport(params: Readonly<{
     }]
     : [];
 
+  const withinStackFindings = new Set<RepairFinding>([
+    ...dedupedAutomaticStartup,
+    ...currentlyRunningFindings,
+    ...localRelayFindings,
+  ]);
   const aggregated: RepairFinding[] = [
     ...stackFindings,
     ...serverProfileMissingFindings,
     ...authFindings,
     ...cliSelfUpdateFindings,
-    ...(suppressWithinStackDrift ? [] : dedupedAutomaticStartup),
-    ...(suppressWithinStackDrift ? [] : currentlyRunningFindings),
-    ...(suppressWithinStackDrift ? [] : localRelayFindings),
+    ...withinStackFindings,
   ];
 
   // When the report is scoped via `--server <id>`, filter findings to those
   // touching that server profile (auth, automatic startup, running daemon,
   // service health) and drop orthogonal stack/multi-stack findings. CLI
   // self-update remains since it's always relevant.
-  const findings = (targetServerId !== null
+  const scopedFindings = targetServerId !== null
     ? filterFindingsForTargetServer(aggregated, {
       targetServerId,
       activeServerUrl: params.activeServerUrl,
@@ -190,7 +184,11 @@ export async function buildDoctorRepairReport(params: Readonly<{
       automaticStartup: params.automaticStartup,
       currentlyRunning: params.currentlyRunning,
     })
-    : aggregated
+    : aggregated;
+  // Only a channel switch visible in this scope takes precedence over drift repair.
+  const findings = (scopedFindings.some((finding) => finding.kind === 'channel_switch_recommended')
+    ? scopedFindings.filter((finding) => !withinStackFindings.has(finding))
+    : scopedFindings
   ).sort(compareFindingByOrder);
 
   const visibleAutomaticStartup = targetServerId === null
