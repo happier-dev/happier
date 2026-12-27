@@ -520,10 +520,8 @@ independently. Selection and loaded process identity remain separate facts.
 A committed-cut reload waits while an undeclared `pnpm-lock.yaml` or
 `pnpm-workspace.yaml` differs from HEAD in the controller checkout. The reload
 names the changed file and resumes when the inputs match HEAD. Ctrl-C or a
-terminal stop cancels the wait. If a dev-target mirror's only conflict is an
-ignored `node_modules` under a removed package, preflight removes that artifact
-and rechecks synchronization. It refuses repair when the replica directory
-holds authored content or the controller still names the package.
+terminal stop cancels the wait. The start sends
+the revision and its tooling to a dev target and needs no synchronized checkout there.
 
 A named Stack can set `HAPPIER_STACK_COMMITTED_TOOLING_REPO` to a
 checkout with installed dependencies. Reload uses that checkout for the launcher
@@ -571,8 +569,8 @@ dependencies mounted into the capture. A failed export counts as source drift
 only when input bytes changed during that attempt; an unchanged-input failure
 returns its diagnostic instead of waiting for source edits.
 
-A remote runtime failure retries through this preparation path against the
-synchronized current source. Readiness must come from the successor runtime
+A remote runtime failure retries through this preparation path on
+the target. Readiness must come from the successor runtime
 owner, even when it uses the same bundle. Remote workers launch the existing
 background Stack owner and observe its runtime-state and log publications;
 an SSH disconnect cannot terminate that owner. Transport-only SSH or tunnel

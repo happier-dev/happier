@@ -42,8 +42,11 @@ export async function runRemoteStackOperation({ rootDir, stackName, placed, oper
   { runProcess = runDevTargetControlProcess } = {}) {
   const { target, runtimeMode } = placed;
   const { baseDir } = resolveStackEnvPath(stackName, env);
-  const sync = resolveDevTargetMutagenRuntime({ stackBaseDir: baseDir, sourceDir: getRepoDir(rootDir, env), env });
-  await flushDevTargetSync({ target, env: sync.env }, { runProcess });
+  // A committed source runtime is operated from the tree it was shipped with.
+  if (runtimeMode !== 'source-snapshot') {
+    const sync = resolveDevTargetMutagenRuntime({ stackBaseDir: baseDir, sourceDir: getRepoDir(rootDir, env), env });
+    await flushDevTargetSync({ target, env: sync.env }, { runProcess });
+  }
   const configFile = resolveDevTargetSshConfigFile(target, { stackBaseDir: baseDir, env });
   const sshArgs = configFile ? ['-F', configFile] : [];
   const result = await runProcess({ command: 'ssh', env,

@@ -220,7 +220,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         }] : []),
         ...(daemonRequested ? [{ component: 'daemon', requiresManagedGuest: request.requiresManagedGuest }] : []),
       ];
-      if (request.rev && (placement?.target || placement?.daemonTarget)) {
+      if (placement?.target || placement?.daemonTarget) {
         const { createRemoteStackControlPreparation } = await import('../../utils/dev_targets/source_stack_control.mjs');
         const toolingSourceDir = fileURLToPath(new URL('../../../../../', import.meta.url));
         const toolingRevision = (await resolveSourceRevisionIdentity({ repoDir: toolingSourceDir })).revision;

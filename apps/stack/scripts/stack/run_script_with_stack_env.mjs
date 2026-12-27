@@ -71,7 +71,6 @@ import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_pla
 import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
 import { resolveControlledRuntimePlacement, resolveDevTargetServicePlans } from '../utils/dev_targets/service_placement.mjs';
 import { ensureDevTargetSyncProject, flushDevTargetSync, runDevTargetControlProcess } from '../utils/dev_targets/sync_project.mjs';
-import { repairRecoverableDevTargetSyncConflicts } from '../utils/dev_targets/sync_service.mjs';
 
 const DEFAULT_BACKGROUND_READY_TIMEOUT_MS = 600_000;
 
@@ -840,12 +839,6 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
       targets, requiredTargets, ownerId: process.pid,
       allowIndependentBorrow: true, borrowOnly: true, env }, { runProcess });
     for (const target of requiredTargets) {
-      if (scriptPath === 'run.mjs' && runtimeMode?.mode === 'source-snapshot'
-        && sync.unhealthyTargets.get(target.name) === 'unhealthy') {
-        const recovery = await repairRecoverableDevTargetSyncConflicts({ target, stackBaseDir: baseDir,
-          sourceDir, env: sync.env }, { runControl: runProcess });
-        if (recovery.repaired) continue;
-      }
       await flushDevTargetSync({ target, env: sync.env }, { runProcess });
     }
   };
@@ -854,16 +847,9 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
     if (runtimeMode?.mode !== 'source') {
       // Source preparation may have finished hours ago. Probe the same current
       // placement/sync owner as run.mjs, even for an already-prepared reload.
-      const placement = await resolveControlledRuntimePlacement({ stackName, stackBaseDir: baseDir, sourceDir, env,
+      await resolveControlledRuntimePlacement({ stackName, stackBaseDir: baseDir, sourceDir, env,
         serverRequested: isDevServerRequested(parseArgs(args)) },
         { runCaptureResult: capture });
-      if (runtimeMode?.mode === 'source-snapshot') {
-        // The replacement's supervisor flushes these targets before it can
-        // start; do that wait while the incumbent still serves (reload 201
-        // waited ~10 min here after retirement). Its own flush then converges.
-        await flushRequiredTargets(placement.syncTargets, (placement.targetPlans ?? [])
-          .filter(plan => Object.values(plan.services ?? {}).some(Boolean)).map(plan => plan.target));
-      }
     }
     return;
   }
