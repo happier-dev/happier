@@ -144,6 +144,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   let checkpointEnvelope: string | null = null;
   let resultEnvelope: string | null = null;
   let state: WorkflowRunStateV1 = params.state ?? 'queued';
+  let errorCode: WorkflowRunSummaryV1['errorCode'];
   let revision = 0;
   let custodyState: WorkflowRunSummaryV1['workflowCustodyState'] = 'pending';
   let originDeliveryAckRevision = params.originDeliveryAckRevision ?? null;
@@ -167,6 +168,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
     id: params.runId,
     origin: params.origin,
     state,
+    ...(errorCode === undefined ? {} : { errorCode }),
     revision,
     machineId: params.machineId,
     workflowCustodyState: custodyState,
@@ -569,7 +571,13 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           if (row.index.contentRevision !== item.expectedContentRevision) throw storageError('currentness_conflict');
         }
         revision += 1;
+        const previousState = state;
         state = operation.state as WorkflowRunStateV1;
+        if (state === 'failed' || state === 'interrupted' || state === 'skipped') {
+          errorCode = typeof operation.errorCode === 'string' ? operation.errorCode : undefined;
+        } else if (previousState === 'interrupted') {
+          errorCode = undefined;
+        }
         checkpointEnvelope = String(operation.checkpointEnvelope);
         if (typeof operation.resultEnvelope === 'string') resultEnvelope = operation.resultEnvelope;
         if (operation.custodyState === 'settled') custodyState = 'settled';

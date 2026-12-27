@@ -392,6 +392,7 @@ async function sealDirectAccepted(input: Readonly<{
   machineId?: string;
   accountId?: string;
   deliverResult?: boolean;
+  inputs?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['inputs'];
   runCrypto?: WorkflowRunDataKeyV1;
   executionSeed?: WorkflowRunExecutionSeedV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -415,7 +416,7 @@ async function sealDirectAccepted(input: Readonly<{
     },
     context: {
       source: { kind: 'inline' },
-      inputs: {},
+      inputs: input.inputs ?? {},
       machineId: acceptedMachineId,
       executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId: acceptedMachineId, directory: input.directory, checkoutRootPath: input.directory } },
@@ -4891,21 +4892,26 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
 }
 
 describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (%s)', (mode) => {
-  it.each(['cut output', 'upstream Report'] as const)('runs only the revised cut with the admitted output and an independent destination key (%s)', async (output) => {
+  it.each(['cut output', 'upstream Report', 'refused cut', 'changed input'] as const)('reports reuse for an admitted cut with an independent destination key (%s)', async (output) => {
     const sourceRunId = 'c0c01212-9bc5-4efe-a8ed-b8ff8a399914';
     const destinationRunId = 'd47661d6-e1fd-482b-8fa4-9da4683ef74a';
     const directory = await projectDirectory();
     const { encryption, prepare } = await createDirectRunKeyFixture(mode);
-    const sourceDefinition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
-      step('first'), step('second'), step('third', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
+    const sourceDefinition: WorkflowDefinitionV1 = { version: 1,
+      inputs: [{ name: 'topic', valueType: 'string', required: true }], defaults: retainedConversationDefaults(), blocks: [
+      step('first', { input: [{ kind: 'input', name: 'topic' }] }), step('second'),
+      step('third', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
     ], ...(output === 'upstream Report' ? { finalOutput: { kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] } } : {}) };
-    const execute = async (id: string, definition: WorkflowDefinitionV1, byte: number, executionSeed?: WorkflowRunExecutionSeedV1) => {
+    const execute = async (id: string, definition: WorkflowDefinitionV1, byte: number, executionSeed?: WorkflowRunExecutionSeedV1,
+      refusal?: 'workflow_seed_cut_invalid' | 'workflow_seed_input_changed') => {
       const { runCrypto, keyCensus } = await prepare(id, byte);
-      const acceptedEnvelope = await sealDirectAccepted({ runId: id, definition, directory, runCrypto, executionSeed });
+      const acceptedEnvelope = await sealDirectAccepted({ runId: id, definition, directory, runCrypto, executionSeed,
+        inputs: { topic: refusal === 'workflow_seed_input_changed' ? 'changed' : 'original' } });
       const storage = createWorkflowRunStorageTestkit({ runId: id, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
       const sessionInput = sessionInputBoundary({ first: { kind: 'final_text', text: 'sealed source result' } });
       await expect(workflowDaemonProcess({ storage, sessionInput, directory, encryption })({ runId: id, attempt: 0,
-        expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope })).resolves.toMatchObject({ state: 'succeeded' });
+        expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope })).resolves.toMatchObject(refusal
+        ? { state: 'failed', reason: refusal } : { state: 'succeeded' });
       return { storage, runCrypto, sessionInput };
     };
     const source = await execute(sourceRunId, sourceDefinition, 3);
@@ -4918,8 +4924,23 @@ describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (
     const priorCut = sourceDefinition.blocks[2] as WorkflowStep;
     const revised = { ...sourceDefinition, blocks: [...sourceDefinition.blocks.slice(0, 2),
       { ...priorCut, document: { ...priorCut.document, text: 'revised third' } }] };
-    const destination = await execute(destinationRunId, revised, 4, { kind: 'replay', fromOccurrencePath: cut.progress.invocationPath,
-      source: { seededFromRunId: sourceRunId, sourceAttemptId: cut.index.id, definition: sourceDefinition, frozenChildren: {}, inputs: {}, facts } });
+    const refusal = output === 'refused cut' ? 'workflow_seed_cut_invalid'
+      : output === 'changed input' ? 'workflow_seed_input_changed' : undefined;
+    const targetDefinition = output === 'refused cut' ? { ...revised, defaults: { ...revised.defaults,
+      conversation: { ...retainedConversationDefaults().conversation, sessionId: 'another-session' } } } : revised;
+    const destination = await execute(destinationRunId, targetDefinition, 4, { kind: 'replay', fromOccurrencePath: cut.progress.invocationPath,
+      source: { seededFromRunId: sourceRunId, sourceAttemptId: cut.index.id, definition: sourceDefinition, frozenChildren: {}, inputs: { topic: 'original' }, facts } }, refusal);
+    if (refusal) {
+      expect(destination.sessionInput.enqueue).not.toHaveBeenCalled();
+      const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: destination.storage,
+        definitions: unexpectedWorkflowDefinitions(), resolveEncryption: async () => encryption });
+      const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+        definitions: unexpectedWorkflowDefinitions(), runs: owner });
+      await expect(actions({ actionId: 'workflow.run.get', input: { runId: destinationRunId },
+        context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } }))
+        .resolves.toMatchObject({ run: { state: 'failed', errorCode: refusal }, replay: { sourceRunId, reused: [] } });
+      return;
+    }
     expect(destination.sessionInput.enqueue).toHaveBeenCalledOnce();
     expect(destination.sessionInput.enqueue.mock.calls[0]?.[0]?.text).toContain('sealed source result');
     expect(rowFor(destination.storage, 'first', destination.runCrypto)).toBeUndefined();

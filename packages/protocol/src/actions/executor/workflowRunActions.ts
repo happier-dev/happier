@@ -4522,7 +4522,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
       const replaySeed = 'executionSeed' in accepted && accepted.executionSeed?.kind === 'replay'
         ? accepted.executionSeed : undefined;
-      const replaySource = replaySeed?.source;
+      const seedRefused = snapshot.run.errorCode === 'workflow_seed_cut_invalid'
+        || snapshot.run.errorCode === 'workflow_seed_input_changed';
+      const replaySource = seedRefused ? undefined : replaySeed?.source;
       const locateReplay = replaySource && createWorkflowAuthoredOccurrenceLocatorV1(replaySource.definition, replaySource.frozenChildren);
       const replayCut = replaySeed && locateReplay?.(replaySeed.fromOccurrencePath);
       const completedBranches = new Set(replaySource?.facts.filter(fact => fact.index.lifecycle === 'completed'
@@ -4538,7 +4540,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }).map(fact => fact.progress.invocationPath);
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
         ...(replaySeed === undefined ? {} : { replay: {
-          sourceRunId: replaySeed.source.seededFromRunId, reused,
+          sourceRunId: replaySeed.source.seededFromRunId, reused: reused ?? [],
         } }),
         run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, startWaitReason,
           observedAgentTurns: snapshot.run.state === 'skipped' ? observedAgentTurns : undefined,
