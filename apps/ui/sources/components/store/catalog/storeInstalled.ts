@@ -323,7 +323,7 @@ const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
  * The Home records no declaration for a plugin a computer installed from Git, and its id can be a generated hash.
- * While such plugins are listed, each computer that holds one is asked once for the names it gives them.
+ * The All Computers view asks each holder for these names. A selected computer uses its own detail read.
  */
 function useGitPluginNames(native: PluginAccountInstalledPluginsAdmission | null, scope: ServerAccountScope | null,
     presented: boolean, reachability: unknown): ReadonlyMap<string, string> {
@@ -362,7 +362,9 @@ export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDem
         ? resolveFreshMachineAdministrationExecutionTarget(selectedTarget, { accountScope: admitted.scope }) : null,
     [selectedTarget, demand.presented, admitted.scope, held.snapshot]);
     const details = usePluginMachineDetails({ selectedTarget, executionTarget, enabled: demand.presented });
-    const gitPluginNames = useGitPluginNames(native, admitted.scope, demand.presented, held.snapshot);
+    const needsFleetNames = input.machine === null && input.projectKey === null;
+    const fleetNames = useGitPluginNames(needsFleetNames ? native : null, admitted.scope, demand.presented, held.snapshot);
+    const gitPluginNames = needsFleetNames ? fleetNames : NO_NAMES;
     const detailById = React.useMemo(() => new Map(details.installedPlugins.map(detail => [detail.pluginId, detail])), [details.installedPlugins]);
     return React.useMemo<InstalledPluginsResult>(() => {
         if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };

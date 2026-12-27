@@ -282,25 +282,32 @@ it('demands one daemon detail only for the explicit selected Machine and follows
     await hook.unmount();
 });
 
-it('names a plugin installed from a Git catalog as its computer reports it, before any computer is chosen', async () => {
+it.each(['account', 'machine', 'project'] as const)('reads Git plugin titles only within %s inventory demand', async view => {
     rpc.reset();
     const pluginId = `imported.${'a'.repeat(64)}`;
-    const serverIdentityId = 'srv_store_git_plugin';
+    const serverIdentityId = `srv_store_git_plugin_${view}`;
     const machines = ['git-computer', 'other'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
     await account.restore({ serverIdentityId, machines });
     rpc.intercept('capabilities.detect', () => ({ protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1,
         data: { installedPlugins: [createInstalledPluginCapabilityFixture({ pluginId, title: 'context7' })] } } } }));
     const scope = storage.getState().settingsScope!;
-    const input: StoreInstalledInput = { scope, machine: null, projectKey: null };
+    const input: StoreInstalledInput = { scope,
+        machine: view === 'machine' ? { serverIdentityId, machineId: 'git-computer' } : null,
+        projectKey: view === 'project' ? 'project-git' : null,
+    };
     const hook = await renderHook(() => storeKinds.plugin.useInstalled(input, { presented: true }, useInstalledScope(input)));
     await vi.waitFor(() => expect(hook.getCurrent().coverage).toBe('available'));
+    const holders = view === 'account' ? machines.slice(0, 1) : machines;
     await act(async () => { replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 2, intentReads: [],
-        materializations: [{ serverIdentityId, machineId: 'git-computer', materializationId: 'installed-git', pluginId, version: '1.0.0',
-            sourceClass: 'gitRepository', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1 }],
-        snapshots: [], inventoryComplete: true } }); });
+        materializations: holders.map(({ id: machineId }) => ({
+            serverIdentityId, machineId, materializationId: machineId, pluginId, version: '1.0.0',
+            sourceClass: 'gitRepository', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+        })), snapshots: [], inventoryComplete: true } }); });
     const { presentInventoryRow } = await import('../inventory/inventoryRows');
-    await vi.waitFor(() => expect(presentInventoryRow(hook.getCurrent().rows[0]!, input).facts.title).toBe('context7'));
-    expect(rpc.state.requests.map(request => request.machineId)).toEqual(['git-computer']);
+    if (view === 'project') expect(hook.getCurrent().rows).toEqual([]);
+    else await vi.waitFor(() => expect(presentInventoryRow(hook.getCurrent().rows[0]!, input).facts.title).toBe('context7'));
+    await flushHookEffects();
+    expect(rpc.state.requests.map(request => request.machineId)).toEqual(view === 'project' ? [] : ['git-computer']);
     await hook.unmount();
 });
 
