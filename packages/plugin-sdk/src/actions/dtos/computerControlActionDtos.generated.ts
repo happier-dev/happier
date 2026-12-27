@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_0b0bf12c35139713, ActionDtoShape_11ee155875e3b704, ActionDtoShape_18d82ea2481c929f, ActionDtoShape_25faab656a26ee80, ActionDtoShape_3128d0f702a707ba, ActionDtoShape_35693e0100483c46, ActionDtoShape_3bba8b2c923b962b, ActionDtoShape_611e53e9ae424252, ActionDtoShape_67bb29e1e5e4d69b, ActionDtoShape_9372d2aaf5e56dd8, ActionDtoShape_9b5701f87e1e8d3e, ActionDtoShape_a4d42991ae6475f8, ActionDtoShape_a50a8f5f92f0bc74, ActionDtoShape_a6d56f9a5d8c9b4c, ActionDtoShape_b312890baf85d4ad, ActionDtoShape_b88c3950f28bb73d, ActionDtoShape_bf1652f02ae710ed, ActionDtoShape_c86dee5e02cf6265, ActionDtoShape_cce8ac2fca556210, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_e105e678e3a6dba8, ActionDtoShape_f0c0466bf80d890b, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0b0bf12c35139713, ActionDtoShape_11ee155875e3b704, ActionDtoShape_18d82ea2481c929f, ActionDtoShape_25faab656a26ee80, ActionDtoShape_35693e0100483c46, ActionDtoShape_38b542fcb8190d85, ActionDtoShape_3bba8b2c923b962b, ActionDtoShape_611e53e9ae424252, ActionDtoShape_67bb29e1e5e4d69b, ActionDtoShape_86ed0cfaf9ee1ed9, ActionDtoShape_9372d2aaf5e56dd8, ActionDtoShape_9b5701f87e1e8d3e, ActionDtoShape_a4d42991ae6475f8, ActionDtoShape_a50a8f5f92f0bc74, ActionDtoShape_a6d56f9a5d8c9b4c, ActionDtoShape_b312890baf85d4ad, ActionDtoShape_b88c3950f28bb73d, ActionDtoShape_bf1652f02ae710ed, ActionDtoShape_c86dee5e02cf6265, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_e105e678e3a6dba8, ActionDtoShape_ef7664a170ecaebf, ActionDtoShape_f0c0466bf80d890b, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
 
 export type ComputerControlActionInputById = {
     readonly "computer.targets.list": {
@@ -110,30 +110,41 @@ export type ComputerControlActionInputById = {
     };
     readonly "computer.recording.stop": {
         machineId: string;
-        sourceId: string;
         recordingId: string;
+        sourceId: string;
         provider?: 'agent-desktop' | 'cua' | undefined;
         target?: ActionDtoShape_a6d56f9a5d8c9b4c;
         expiresAtMs?: number | undefined;
     };
-    readonly "computer.recording.cancel": ActionDtoShape_cce8ac2fca556210;
-    readonly "computer.recording.status": ActionDtoShape_cce8ac2fca556210;
-    readonly "computer.recording.listForTarget": ActionDtoShape_3128d0f702a707ba;
-    readonly "computer.recording.discard": ActionDtoShape_cce8ac2fca556210;
-    readonly "computer.recording.cleanupExpired": ActionDtoShape_3128d0f702a707ba;
-    readonly "computer.recording.attachToComposer": {
+    readonly "computer.recording.cancel": ActionDtoShape_ef7664a170ecaebf;
+    readonly "computer.recording.status": ActionDtoShape_ef7664a170ecaebf;
+    readonly "computer.recording.listForTarget": ActionDtoShape_9372d2aaf5e56dd8;
+    readonly "computer.recording.discard": {
+        machineId: string;
+        recordingId: string;
+        provider?: 'agent-desktop' | 'cua' | undefined;
+        target?: ActionDtoShape_a6d56f9a5d8c9b4c;
+        sourceId?: string | undefined;
+    };
+    readonly "computer.recording.cleanupExpired": {
         machineId: string;
         sourceId: string;
+        provider?: 'agent-desktop' | 'cua' | undefined;
+        target?: ActionDtoShape_a6d56f9a5d8c9b4c;
+    };
+    readonly "computer.recording.attachToComposer": {
+        machineId: string;
         recordingId: string;
         destination: {
             kind: 'draft';
         };
         provider?: 'agent-desktop' | 'cua' | undefined;
         target?: ActionDtoShape_a6d56f9a5d8c9b4c;
+        sourceId?: string | undefined;
     } | {
         machineId: string;
-        sourceId: string;
         recordingId: string;
+        sourceId: string;
         provider?: 'agent-desktop' | 'cua' | undefined;
         target?: ActionDtoShape_a6d56f9a5d8c9b4c;
         sessionId?: string | undefined;
@@ -227,6 +238,8 @@ export type ComputerControlActionResultById = {
             targetLabel?: string | undefined;
         };
         activeTarget?: ActionDtoShape_611e53e9ae424252;
+        recording?: undefined | ActionDtoShape_86ed0cfaf9ee1ed9;
+        recordingFailure?: ActionDtoShape_38b542fcb8190d85;
         provider?: 'agent-desktop' | 'cua' | undefined;
     };
     readonly "computer.control.interrupt": ActionDtoShape_a50a8f5f92f0bc74;

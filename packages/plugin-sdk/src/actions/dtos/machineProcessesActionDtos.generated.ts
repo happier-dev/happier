@@ -159,6 +159,7 @@ export type MachineProcessesActionResultById = {
                 kind: 'workspace_sync';
             };
             memoryBytes?: null | number | undefined;
+            reasonCode?: 'ownership_unavailable' | undefined;
             row?: undefined | ActionDtoShape_7c3d8b3ad01c7fec | ActionDtoShape_52886bf571ea3822;
         }[];
     };
