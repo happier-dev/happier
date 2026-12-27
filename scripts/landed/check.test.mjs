@@ -172,7 +172,7 @@ test('an error that another package\'s check reports is left out, until the own 
 });
 
 test('reads the apps every two hours in turn and before other runs, the others whenever they change', async t => {
-  const { repo, write, commit, start, types } = repository(t);
+  const { repo, write, commit, start, types, entry } = repository(t);
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a', 'packages/tests']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
     write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 1;\n");
@@ -191,21 +191,31 @@ test('reads the apps every two hours in turn and before other runs, the others w
   const second = await types();
   assert.deepEqual([second.checked, second.notes], [['packages/a'], {}], 'nor does an app that failed go before others again at once');
   assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/ui \|.*next reading after/u);
+  for (const folder of ['apps/ui', 'apps/cli']) entry.packages[folder].began -= 61 * 60_000;
+  assert.deepEqual((await types()).checked, ['apps/cli'], 'the CLI is read every hour');
 });
 
-test('of the apps the one whose last reading is the oldest comes first', async t => {
-  const { write, commit, start, types, entry } = repository(t);
+test('CLI has a turn independent of Server and App, which still go oldest first', async t => {
+  const { repo, write, commit, start, types, entry } = repository(t);
   const apps = ['apps/server', 'apps/ui', 'apps/cli'];
   for (const folder of apps) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
     write(`${folder}/src/own.ts`, "import 'node:fs';\n");
   }
   start();
-  assert.deepEqual((await types()).checked, apps, 'without a reading in their own order');
-  apps.forEach((folder, i) => { entry.packages[folder].began = [2, 3, 1][i]; });
+  const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const started = [];
+  await check.types({
+    entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
+    large: check.LARGE.find(group => group.includes('apps/cli')),
+    tell: ({ now }) => started.push(...now ?? []),
+  });
+  assert.deepEqual(started, ['apps/cli'], 'an unread Server or App cannot take the CLI turn');
+  assert.deepEqual((await types()).checked, ['apps/server', 'apps/ui']);
+  apps.forEach((folder, i) => { entry.packages[folder].began = [3, 2, 1][i]; });
   for (const folder of apps) write(`${folder}/src/own.ts`, "import 'node:os';\n");
   commit('feat: change all', 'ONE');
-  assert.deepEqual((await types()).checked, ['apps/cli', 'apps/server', 'apps/ui']);
+  assert.deepEqual((await types()).checked, ['apps/ui', 'apps/server', 'apps/cli']);
 });
 
 test('reads first what was never read and changed lately', async t => {

@@ -42,8 +42,8 @@ const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read bef
 // The launcher gives these types a large place each, all others share a small one. Of the apps the one whose
 // last reading is the oldest comes first, without one in this order. All of them come before the runs of others and in the
 // order they asked (--queue-first): everybody needs their lists, and reads them here instead of making them again.
-const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
-export const LARGE = [APPS, ['packages/tests']]; // each group has a loop of its own
+const APPS = [['apps/server', 'apps/ui'], ['apps/cli']];
+export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of its own
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
@@ -185,7 +185,7 @@ const legacyTestWait = ({ reason }) => reason === 'wait for the next rounds';
 const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
 const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
-const EVERY = 120; // minutes between two readings of each of the large ones
+const pause = folder => (folder === 'apps/cli' ? 60 : 120) * MINUTE; // between the starts of two readings of a large one
 const FIRST = ['apps/cli', 'apps/server', 'packages/protocol', 'apps/ui'];
 
 /** The packages whose types can differ after a change, `changed` missing means all. A source file reaches what imports it,
@@ -251,7 +251,7 @@ export async function types({ entry, sha, tell, large }) {
   const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
   for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => large ? large.includes(folder) : !LARGE.flat().includes(folder))) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
-    else if (large && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
+    else if (large && Date.now() < one.began + pause(folder)) one.next = one.began + pause(folder);
     else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
@@ -278,7 +278,7 @@ export async function types({ entry, sha, tell, large }) {
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     const own = Object.values(entry.failures).filter(failure => packageOf(failure.file) === folder && !borrowed(entry, failure));
     const tests = own.filter(inTests).length;
-    tell({ events, now: [], notes: complete && APPS.includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
+    tell({ events, now: [], notes: complete && APPS.flat().includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
   };
   if (large) {
     for (const folder of due) {
@@ -865,7 +865,7 @@ async function follow(folder) {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
-    }, large === APPS ? 'types' : large ? `types (${large})` : 'types (small packages)'))) };
+    }, large ? `types (${large})` : 'types (small packages)'))) };
   // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
   const sweep = async worker => {
     for (;;) {
