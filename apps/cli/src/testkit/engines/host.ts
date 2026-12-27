@@ -442,6 +442,7 @@ export async function openSession(
     sessionInput: buildPluginSessionBindingInput({
       credentials, directory: engine.cwd,
       backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode,
+      sessionModeId: engine.acpSessionModeId,
       ...(stored ? {} : { sessionConfigOptionOverrides: options(engine) }),
       ...(resume ? { resume } : {}),
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
@@ -762,6 +763,7 @@ export async function startRun(
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
     ...(startsWithPendingInput ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
     ...(runOptions?.resultContract ? { resultContract: runOptions.resultContract } : {}),
+    acpSessionModeId: engine.acpSessionModeId,
     notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
     ...(runOptions?.delegatedByParent && session ? { intent: 'delegate' as const, launchOrigin: { kind: 'session' as const, sessionId: session.sessionId } } : {}),
     ioMode: 'request_response',

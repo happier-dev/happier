@@ -279,7 +279,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             const turnId = Math.max(prompts.length, wire.journal === 'kimi' ? readFileSync(journalPath(params.sessionId), 'utf8').split('"turn.ended"').length - 1 : 0);
             live = { socket, sessionId: params.sessionId, promptId: id, correlationId: params._meta?.promptId ?? '', turnId };
             prompts.push({ text: promptText(params.prompt),
-              model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed });
+              model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed, ...(mode ? { mode } : {}) });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
             if (wire.recordPrompt) {
               void replayPrompt(wire.recordPrompt(launchEnv));
@@ -544,7 +544,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   });
 
 export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini' });
-export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime);
+export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: ['code', 'ask', 'debug', 'orchestrator', 'plan'] });
 export const withRecordedKiloEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
   acpEngine('kilo', createKiloAgentRuntime, { recordPrompt });
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });

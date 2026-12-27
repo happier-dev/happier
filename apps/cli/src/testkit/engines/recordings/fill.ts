@@ -16,6 +16,7 @@ export type ConversationRecording = Readonly<{
   madeWith: string;
   name: string;
   input: string;
+  acpSessionModeId?: string;
   steps: readonly Readonly<{
     frames: readonly unknown[];
     approve?: true;

@@ -482,15 +482,6 @@ const refusedToolEnd: Partial<Record<string, (vendor: SimulatedEngine['vendor'])
   Muse: vendor => vendor.finishTurn(),
 };
 
-/**
- * Faults these scenarios found and their fix has not landed yet, by their row in the engine plan; * is every Agent. Such a
- * scenario must fail; once its fault is fixed it turns that Agent's test red until its line is deleted here.
- */
-const OPEN_FAULTS: Readonly<Record<string, string>> = {
-  // Its plan is a to-do list, a tool call; a Run without a Session keeps no record of its tool calls.
-  'Kilo, background Run: shows the drafted plan (conversation recorded': '5',
-};
-
 const checkedFolders: { folder: string; scenario: string }[] = [];
 
 /** One search of all processes for all the cases of this test file; repeated only while one of them is still ending. */
@@ -560,9 +551,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
   describe.each(terminalJourney ? surfaces.slice(0, 1) : surfaces)('as a %s', (surface, start) => {
     /** `notApplicable` reports a scenario as skipped with its reason, never as passed. */
     const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>, fixture = withEngine) => {
-      const fault = Object.entries(OPEN_FAULTS).find(([scenarioStart]) => `${agent}, ${surface}: ${name}`.startsWith(scenarioStart.replace('*', agent)))?.[1];
-      return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name,
-        context => fixture(async engine => {
+      return it(name, context => fixture(async engine => {
           checkedFolders.push({ folder: engine.cwd, scenario: `${agent}, ${surface}: ${context.task.name}` });
           const folders = readTemporaryFolders();
           readStage = () => ({ running: engine.vendor.running, messages: engine.vendor.prompts.length, stops: engine.vendor.stops,
@@ -575,12 +564,14 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     /** Starts the conversation with one message and waits until the vendor runs it. */
     const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>,
       whyNot: (engine: SimulatedEngine) => string | false | Promise<string | false> = () => false,
-      input = 'First message', runInSession = false, fixture = withEngine) => check(name, async (engine, notApplicable) => {
+      { input = 'First message', runInSession = false, acpSessionModeId, fixture = withEngine }:
+        { input?: string; runInSession?: boolean; acpSessionModeId?: string; fixture?: WithSimulatedEngine } = {}) => check(name, async (engine, notApplicable) => {
       const reason = await whyNot(engine);
       if (reason) return notApplicable(reason);
+      const launchEngine = acpSessionModeId === undefined ? engine : { ...engine, acpSessionModeId };
       const conversation = runInSession && surface === 'background Run'
-        ? await startRun(engine, input, { attached: createRunParentSession(engine) })
-        : await start(engine, input);
+        ? await startRun(launchEngine, input, { attached: createRunParentSession(launchEngine) })
+        : await start(launchEngine, input);
       try {
         await waitFor(async () => {
           if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
@@ -594,7 +585,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
 
     const coreScenario = (name: string, act: Parameters<typeof scenario>[1]) => {
       scenario(name, act);
-      if (coreRoute) scenario(`${coreRoute.name}: ${name}`, act, undefined, undefined, undefined, coreRoute.withEngine);
+      if (coreRoute) scenario(`${coreRoute.name}: ${name}`, act, undefined, { fixture: coreRoute.withEngine });
     };
 
     const finishWithFixtureAnswer = async (vendor: SimulatedEngine['vendor']) => {
@@ -617,7 +608,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const expected = [{ kind: 'assistant', text: preamble + 'Hello from the vendor' + (agent === 'Cursor' ? 'Done' : '') }];
       await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
       expect(rows.reopened(), 'reopened App rows').toEqual(expected);
-      expect(vendor.prompts).toEqual([{ text: expect.stringContaining('First message'), model, effort, conversation: expect.any(String), resumed: null }]);
+      expect(vendor.prompts).toMatchObject([{ text: expect.stringContaining('First message'), model, effort, conversation: expect.any(String), resumed: null }]);
     });
 
     scenario('shows the recorded reasoning and answer once and in order', async ({ vendor }, conversation) => {
@@ -630,7 +621,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const expected = [thought, { kind: 'assistant', text: 'Done.' }];
       await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
       expect(rows.reopened(), 'reopened App rows').toEqual(expected);
-    }, () => agent === 'OpenCode' ? false : 'the two reasoning paragraphs were recorded on OpenCode V1 only', 'Reason twice and answer.', true);
+    }, () => agent === 'OpenCode' ? false : 'the two reasoning paragraphs were recorded on OpenCode V1 only', { input: 'Reason twice and answer.', runInSession: true });
 
     scenario('shows the provider compaction before the answer', async ({ vendor }, conversation) => {
       const rows = observeAppRows(conversation);
@@ -674,7 +665,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const expected = [...tools, { kind: 'assistant', text: 'The second query failed.' }];
       await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
       expect(rows.reopened(), 'reopened App rows').toEqual(expected);
-    }, () => agent === 'Pi' || agent === 'OpenCode' ? false : 'this fixture sends native Pi RPC or OpenCode tool result frames', 'First message', true);
+    }, () => agent === 'Pi' || agent === 'OpenCode' ? false : 'this fixture sends native Pi RPC or OpenCode tool result frames', { runInSession: true });
 
     check('removes the marker of every private folder with the folder', async engine => {
       const conversation = await start(engine, 'First message');
@@ -975,9 +966,12 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       });
     }
 
-    for (const { name, cli, input, steps } of conversations.filter(record => record.agent === agent)) {
+    for (const { name, cli, input, steps, acpSessionModeId } of conversations.filter(record => record.agent === agent)) {
       scenario(`${name} (conversation recorded with ${agent} ${cli})`, async ({ vendor }, conversation) => {
         try {
+          if (acpSessionModeId !== undefined) {
+            expect(vendor.prompts[0]?.mode, 'ACP mode at the first prompt').toBe(acpSessionModeId);
+          }
           const missing: string[] = [];
           for (const step of steps) {
             await vendor.replay!(step.frames, step.onStop);
@@ -1009,7 +1003,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         } finally {
           vendor.reportUnreadEvents?.();
         }
-      }, undefined, input);
+      }, undefined, { input, acpSessionModeId });
     }
 
     scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation) => {

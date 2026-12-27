@@ -13,6 +13,8 @@ export type VendorPrompt = Readonly<{
   effort: string | null;
   /** The vendor's own conversation it ran in. */
   conversation: string;
+  /** The active ACP mode when the vendor received the prompt, when offered. */
+  mode?: string;
   /** The vendor conversation this process was told to continue; null when it started a new one. */
   resumed: string | null;
 }>;
@@ -74,6 +76,7 @@ export type SimulatedEngine = Readonly<{
   /** The Agent's id in the catalog; its declaration there says which scenarios apply. */
   agentId: string;
   runtime: AgentRuntime;
+  acpSessionModeId?: string;
   /** Only the process, transport and storage boundaries the plugin reaches; all else is unavailable. */
   services: { readonly [Service in keyof PluginServices]?: object };
   /** Outstanding relay clients when the fixture already owns a process transport. */
