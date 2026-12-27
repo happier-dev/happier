@@ -19,7 +19,7 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import type { DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
-import { createConnectedServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
+import { createConnectedServiceOptionId, createReauthServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1424,6 +1424,72 @@ describe('useNewSessionConnectedServices', () => {
             .toEqual({ source: 'native' });
 
         await hook.unmount();
+    });
+
+    it('keeps an unavailable inherited account distinct from a usable account the draft can choose', async () => {
+        const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const service = { pluginId: consumer.pluginId, localId: 'openai-codex' };
+        publishLegacyTestPurposeBindings({ v: 1, bindings: [{
+            purpose: { consumer, purpose: 'primary' },
+            target: { kind: 'account', account: { service, accountId: 'retired' } },
+        }] });
+        profileState.current = {
+            connectedAccountsV4: [
+                v4Account({ ...service, accountId: 'retired', kind: 'oauth', displayName: 'Retired', status: 'needs_reauth' }),
+                v4Account({ ...service, accountId: 'work', kind: 'oauth', displayName: 'Work' }),
+            ],
+            connectedAccountGroupsV4: [],
+        };
+        const hook = await renderHook(() => {
+            const [agentOptionState, setAgentOptionState] = React.useState<Record<string, unknown> | null>(null);
+            return useNewSessionConnectedServices({
+                agentCore: null,
+                defaultAuthAgentId: 'codex',
+                defaultAuthConsumer: consumer,
+                connectedAccounts: [{ purpose: 'primary', service }],
+                agentOptionState,
+                settings: { connectedServicesDefaultProfileByServiceId: { [CODEX_SERVICE_KEY]: 'work' } },
+                targetServerId: activeHomeId,
+                router: { push() {} },
+                setAgentOptionStateForCurrentAgent: (key, value) => setAgentOptionState(current => ({ ...current, [key]: value })),
+            });
+        });
+        const openPicker = async () => {
+            const renderContent = requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).renderContent;
+            if (typeof renderContent !== 'function') throw new Error('Expected the account picker');
+            return renderScreen(<AuthProvider initialCredentials={null}>{
+                renderContent({ requestClose() {}, maxHeight: 420 })
+            }</AuthProvider>);
+        };
+        const readOptions = (picker: Awaited<ReturnType<typeof openPicker>>) => {
+            const step: SelectionListStep = picker.findByType(SelectionList).props.rootStep;
+            return step.sections.flatMap(section => 'options' in section ? section.options : []);
+        };
+        const workId = createConnectedServiceOptionId(CODEX_SERVICE_KEY, 'work');
+        const retiredId = createReauthServiceOptionId(CODEX_SERVICE_KEY, 'retired');
+        await waitForHomeGovernance(() => expect(hook.getCurrent().connectedAccountDefaultsStatus).toBe('ready'));
+        expect(hook.getCurrent().nativeSourceLabel).toBe('common.unavailable');
+
+        const firstPicker = await openPicker();
+        const firstOptions = readOptions(firstPicker);
+        const work = firstOptions.find(row => row.id === workId);
+        expect(work?.label).toBe('Work');
+        expect(firstOptions.find(row => row.id === retiredId)?.label).toBe('Retired');
+        await act(async () => { await work?.onSelect?.(); });
+        await firstPicker.unmount();
+
+        expect(hook.getCurrent().nativeSourceLabel).toBe('Codex · Work');
+        expect(hook.getCurrent().connectedServicesBindingsPayload?.bindingsByServiceId[CODEX_SERVICE_KEY])
+            .toMatchObject({ source: 'connected', profileId: 'work' });
+        const reopened = await openPicker();
+        expect(readOptions(reopened).find(row => row.id === workId)?.selected).toBe(true);
+        await reopened.unmount();
+        await hook.unmount();
+
+        expect(work?.selected).toBe(false);
+        expect(firstOptions.find(row => row.id === retiredId)?.selected).toBe(true);
     });
 
     it('retains native auth for every declared service when one model selection authors them together', async () => {

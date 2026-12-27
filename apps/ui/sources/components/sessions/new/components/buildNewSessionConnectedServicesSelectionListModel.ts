@@ -13,7 +13,7 @@ import {
     type SelectionListSectionDescriptor,
     type SelectionListStep,
 } from '@/components/ui/selectionList';
-import { connectedServiceProfileKey, resolveConnectedServiceDefaultProfileId } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import {
     areTeamResourceConnectedServiceSelectionsEqual,
     type ConnectedServicesServiceBinding,
@@ -280,26 +280,24 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         const usageSubtitle = (profileIds: readonly string[]) => formatUsageSubtitle(derivePoolUsage({ members: profileIds.map(usageMember), now }));
         const needsReauthProfiles = serviceOptions.filter((option) => !isConnectedServiceProfileOptionSelectable(option));
         const connectedProfileById = new Map<string, ConnectedServicesProfileOption>();
-        const connectedProfileIds: string[] = [];
         for (const option of connectedProfiles) {
             const trimmedId = option.profileId.trim();
             if (!connectedProfileById.has(trimmedId)) connectedProfileById.set(trimmedId, option);
-            if (trimmedId) connectedProfileIds.push(trimmedId);
         }
         const binding = params.bindingsByServiceId[serviceId];
-        const explicitProfileId = binding?.source === 'connected' ? (binding.profileId ?? '').trim() : '';
-        const effectiveProfileId = binding?.source === 'connected' && binding.selection !== 'group'
-            ? explicitProfileId && connectedProfileById.has(explicitProfileId)
-                ? explicitProfileId
-                : params.allowDefaultProfileFallback === false
-                    ? null
-                    : resolveConnectedServiceDefaultProfileId({
-                        serviceId,
-                        connectedProfileIds,
-                        defaultProfileByServiceId: params.defaultProfileIdByServiceId ?? {},
-                    })
+        const profileResolution = binding?.source === 'connected' && binding.selection !== 'group'
+            && (params.allowDefaultProfileFallback !== false || binding.profileId?.trim())
+            ? resolveConnectedServiceSessionSelection({
+                serviceId,
+                binding,
+                availability: { kind: 'known', accountGroupsEnabled: true, profileOptions: connectedProfiles, groupOptions },
+                defaultProfileByServiceId: params.defaultProfileIdByServiceId,
+            })
             : null;
-        const usesConnectedProfile = Boolean(effectiveProfileId);
+        const selectedProfileId = profileResolution && profileResolution.status !== 'no_selection'
+            && profileResolution.selection.selection === 'profile'
+            ? profileResolution.selection.profileId
+            : null;
         const options: SelectionListOption[] = [];
         let usesConnectedGroup = false;
         let usesTeamResource = binding?.source === 'team_resource';
@@ -476,7 +474,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             const profileId = option.profileId.trim();
             if (!profileId) continue;
             const optionId = createConnectedServiceOptionId(serviceId, profileId);
-            const selected = bindingsActive && usesConnectedProfile && effectiveProfileId === profileId;
+            const selected = bindingsActive && selectedProfileId === profileId;
             const optionBinding = { source: 'connected', selection: 'profile', profileId } satisfies ConnectedServiceBindingSelectionV2;
             const availability = resolveAvailability({
                 serviceId,
@@ -506,6 +504,8 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             const name = presentProfile(option, serviceTitle);
             const label = name.primaryLabel;
             const optionId = createReauthServiceOptionId(serviceId, profileId);
+            const selected = bindingsActive && selectedProfileId === profileId;
+            if (selected && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
             markUnavailable(optionId, unsupportedKind
                 ? params.translate(option.unsupportedSubtitleKey ?? 'connectedServices.defaultAuth.warning.connected_service_unsupported')
                 : presentConnectedAccountSignedOut().state);
@@ -517,6 +517,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                     : joinHappierFacts(name.identityLabel, presentConnectedAccountSignedOut().phrase),
                 accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, name.identityLabel) }),
                 icon: params.renderRowIcon({ kind: 'account', variant: 'warning' }),
+                selected,
                 onSelect: unsupportedKind
                     ? (event) => params.onOpenSettings(serviceId, resolvePressTriggerAnchor(event))
                     : params.onReconnectProfile
@@ -527,7 +528,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
 
         if (params.includeNativeAuthOption !== false && (setupAccounts || !params.nativeRoute)) {
             const nativeOptionId = createNativeServiceOptionId(serviceId);
-            const nativeSelected = params.bindingsKnown !== false && !teamRouteApplied && !usesConnectedProfile && !usesConnectedGroup && !usesTeamResource;
+            const nativeSelected = params.bindingsKnown !== false && !teamRouteApplied && !selectedProfileId && !usesConnectedGroup && !usesTeamResource;
             const nativeBinding = { source: 'native' } satisfies ConnectedServiceBindingSelectionV2;
             const nativeAvailability = resolveAvailability({
                 serviceId,
