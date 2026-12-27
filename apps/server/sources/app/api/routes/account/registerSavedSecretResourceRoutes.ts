@@ -3,7 +3,7 @@ import { z } from "zod/mini";
 
 import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { AccountSettingsUpgradeInputV1Schema, AccountSettingsUpgradeOutputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
-import { savedSecretMaterialsPredecessorReadV1, SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -214,13 +214,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                 || isMachineCliSignIn(request))) {
                 return reply.code(403).send({ error: 'forbidden' });
             }
-            const { headerName, headerValue } = savedSecretMaterialsPredecessorReadV1;
-            const ordinaryRead = !selection.requireManage && request.headers[headerName] === headerValue;
-            const exactReveal = ordinaryRead && selection.resourceId !== undefined && selection.expectedRevision !== undefined;
             const result = await inReadSnapshot(async tx => {
                 const rows = await listSavedSecretResourceMaterialsForAccountInTx(tx, request.userId, authentication,
-                    selection.resourceId ? [selection.resourceId] : selection.resourceIds, selection.includeReferenceCensus === true,
-                    exactReveal ? 'exact_reveal' : ordinaryRead ? 'ordinary_read' : 'current_only');
+                    selection.resourceId ? [selection.resourceId] : selection.resourceIds, selection.includeReferenceCensus === true);
                 // The qualified loader is the one decision: an unauthorized resource answers like a missing one,
                 // a visible non-owned resource refuses management, and its row revision decides currentness.
                 if (selection.resourceId && (selection.requireManage || selection.expectedRevision !== undefined)) {

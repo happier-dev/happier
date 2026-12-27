@@ -240,11 +240,11 @@ delivery it left unopened can't be used, and that computer has to be paired agai
 
 ## Saved Secrets after a recovery-key replacement (unreleased 0.3)
 
-The app's envelope repair can send `x-happier-saved-secret-predecessor: read` to the Saved Secret
-materials read. The header is optional. A Home from before it ignores it and withholds the owner's
-earlier envelope; a browser at another origin has the request refused by CORS, and the app reads
-again without it. Those Saved Secrets keep showing "Preparing encrypted access" until the Home is
-updated. No stored format changes.
+The Home returns the Saved Secret recipient envelope stored for the admitted Account.
+The app and CLI can open it with authenticated recovery history. The app can still send
+the optional `x-happier-saved-secret-predecessor: read` header for compatibility with earlier 0.3
+Homes, where shared Secrets can show "Preparing encrypted access" until the owner reseals
+their envelopes. The stored format is unchanged.
 
 ## New Sessions after Account PQ enrollment (unreleased 0.3)
 

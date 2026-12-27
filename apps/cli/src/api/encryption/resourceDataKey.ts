@@ -313,7 +313,7 @@ export async function openResourceDataKeyEnvelope(params: Readonly<{
   return envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credentials, envelope, purpose: params.purpose }) : null;
 }
 
-/** Open the admitted resource envelope. Only an owner read may use the installed sign-in's history. */
+/** Open the admitted resource envelope. An admitted Account read can use the installed sign-in's history. */
 export async function openResourceDataKey(params: Readonly<{
   credentials: ContentEncryption & Readonly<{ token?: string }>;
   mode: 'plain' | 'e2ee';

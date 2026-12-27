@@ -189,13 +189,13 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         let resourceDataKey: Uint8Array | null = null;
         let resourceKeyFailureCause: ActionFailureCauseV1 | undefined;
         let materialStatus = row.entry.materialStatus;
-        const isOwner = row.entry.relationship === 'owner' && row.entry.ownerAccountId === ownerAccountId;
         if (row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
-          && (!ownerRepair || isOwner && ownerRepair.revisions.get(row.resourceId) === row.entry.revision)) {
+          && (!ownerRepair || row.entry.relationship === 'owner' && row.entry.ownerAccountId === ownerAccountId
+            && ownerRepair.revisions.get(row.resourceId) === row.entry.revision)) {
           try {
             const opened = await openResourceDataKey({
               mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
-              ...(input.predecessor !== 'exclude' && isOwner ? { access: 'owner-read' } : {}),
+              ...(input.predecessor !== 'exclude' ? { access: 'owner-read' } : {}),
             });
             if (ownerRepair && opened.mode === 'e2ee' && opened.historical) {
               try {

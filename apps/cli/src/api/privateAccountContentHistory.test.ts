@@ -76,7 +76,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
   let app = fastify();
   afterEach(async () => { await app.close(); app = fastify(); });
 
-  it.each(['read', 'rename', 'replace value', 'edit connection', 'recipient', 'limited token', 'requester Session'] as const)(
+  it.each(['read', 'recipient read', 'rename', 'replace value', 'edit connection', 'recipient', 'limited token', 'requester Session'] as const)(
     'handles a retained Saved Secret after replacement: %s', async operation => {
     const { state, currentness, original, replaced } = await privateContentHome(app);
     const resourceId = 'retained-secret-1';
@@ -89,7 +89,8 @@ describe('ordinary CLI private Account content after two replacements', () => {
     let currentEnvelope: NonNullable<typeof prepared.keyEnvelopes>[number] | undefined;
     let repairs = 0;
     let writes = 0;
-    const recipient = operation === 'recipient';
+    const ordinaryRead = operation === 'read' || operation === 'recipient read';
+    const recipient = operation === 'recipient' || operation === 'recipient read';
     const entry = (ready: boolean) => ({
       source: 'shared_resource', ref, name: displayName, kind: 'token', relationship: recipient ? 'recipient' : 'owner',
       ownerAccountId: recipient ? 'other-account' : accountId, revision,
@@ -98,7 +99,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
     });
     const preference = savedSecretMaterialsPredecessorReadV1;
     app.get('/v1/account/saved-secrets/resources/materials', async request => {
-      const envelope = currentEnvelope ?? (!state.replaced || operation === 'read'
+      const envelope = currentEnvelope ?? (!state.replaced || ordinaryRead
         || request.headers[preference.headerName] === preference.headerValue ? prepared.keyEnvelopes?.[0] : undefined);
       return { resources: [{
         resourceId, encryptionMode: prepared.encryptionMode, storedContent: prepared.storedContent,
@@ -177,14 +178,14 @@ describe('ordinary CLI private Account content after two replacements', () => {
           const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, operationContext, references: [{ ref }] });
           return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref);
         };
-        if (operation === 'read') await expect(read(createOperation(original))).resolves.toMatchObject({ status: 'ready' });
+        if (ordinaryRead) await expect(read(createOperation(original))).resolves.toMatchObject({ status: 'ready' });
         state.replaced = true;
         await writeStoredCredentialsForServerId(configuration.activeServerId, replaced);
         const installed = await readStoredCredentials({ serverId: configuration.activeServerId });
         if (!installed) throw new Error('Expected the installed replacement sign-in');
         const credentials: StoredCredentials = operation === 'limited token' ? { ...installed, credentialProvenance: 'api_token' } : installed;
         const operationContext = createOperation(credentials);
-        if (operation === 'read') {
+        if (ordinaryRead) {
           const reopened = await read(operationContext);
           expect(reopened.status === 'ready' && reopened.value === value).toBe(true);
           await expect(read(createOperation({ ...installed, credentialProvenance: 'api_token' })))

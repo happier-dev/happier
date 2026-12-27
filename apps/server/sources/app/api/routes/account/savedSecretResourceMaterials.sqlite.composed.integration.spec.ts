@@ -161,7 +161,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
         } finally { await app.close(); }
     });
 
-    it('returns a predecessor envelope for an admitted exact Reveal', async () => {
+    it('returns an admitted recipient’s stored envelope for ordinary use after recovery-key replacement', async () => {
         const owner = await createSavedSecretWriteRecipient(124);
         const resourceId = 'predecessor-reveal';
         let predecessorEnvelope = '';
@@ -193,11 +193,14 @@ describe("Saved Secret material route (SQLite integration)", () => {
             const catalog = await app.inject({ method: 'GET', url: homeDomainActionPathForMethod('secrets.shared.list', 'GET'),
                 headers: { 'x-test-user-id': recipient.accountId } });
             expect(catalog.statusCode).toBe(200);
-            expect(catalog.json().resources[0].capabilities).toMatchObject({ reveal: true, use: false });
+            expect(catalog.json().resources[0].capabilities).toMatchObject({ reveal: true, use: true });
             const current = await read(1);
             expect(current.statusCode).toBe(200);
-            expect(current.json().resources[0].recipientEnvelope).toBeNull();
-            expect((await read(2, true)).statusCode).toBe(409);
+            expect(current.json().resources[0].recipientEnvelope?.encryptedDataKey === predecessorEnvelope).toBe(true);
+            expect((await read(2)).statusCode).toBe(409);
+            expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: owner.id, resourceId,
+                expectedRevision: 1, accountGrants: [], teamGrants: [], groupGrants: [] }))).toMatchObject({ ok: true });
+            expect((await read(1)).statusCode).toBe(404);
         } finally { await app.close(); }
     });
 
@@ -1011,7 +1014,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             })).toEqual({ status: "ready", value: "shared-provider-secret" });
 
             const { materializeConfiguredAcpEnvironment } = await importCliTestModule<{
-                materializeConfiguredAcpEnvironment(input: unknown): Record<string, string>;
+                materializeConfiguredAcpEnvironment(input: unknown): { env: Record<string, string>; secretValues: readonly string[] };
             }>("../../../../../../cli/src/agent/acp/catalog/configured/materializeEnvironment");
             expect(materializeConfiguredAcpEnvironment({
                 backend: { env: { ACP_TOKEN: { t: "savedSecret", secretId: sharedRef } } },
@@ -1019,7 +1022,10 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 savedSecretMaterializer: materializer,
                 credentials: { token, encryption: null },
                 processEnv: {},
-            })).toEqual({ ACP_TOKEN: "shared-provider-secret" });
+            })).toEqual({
+                env: { ACP_TOKEN: "shared-provider-secret" },
+                secretValues: ["shared-provider-secret"],
+            });
 
             const provider = await importCliTestModule<{
                 resolveProviderCredentialReference(input: unknown): Readonly<{

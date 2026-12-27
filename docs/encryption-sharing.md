@@ -178,12 +178,10 @@ resource and Team label repairs. A failed label read retries independently of
 the Saved Secret, Task, Artifact and Machine Preset censuses. Until a custodian
 client is online, the member sees "Preparing encrypted access".
 
-After the owner replaces their recovery key, their own envelope is owed too. The ordinary
-materials read withholds it, because it is sealed for the replaced key. When the census names the
-app's own Account, the app's repair sends the optional `x-happier-saved-secret-predecessor: read`
-request header. The Home then returns the retained envelope only on Saved Secrets the caller owns.
-The app opens it through recovery history and reseals the same data key. If that read is refused,
-the app repeats it without the header, so other people's envelopes are still repaired.
+After a recovery-key replacement, the Home returns the envelope stored for each Account that
+still has access to the Saved Secret. The person's device can open that copy through
+authenticated recovery history to reveal or use the secret. An owner device can also reseal the
+same data key for recipients who still need their copies repaired.
 
 ### The owner's record of shared items (0.3 development contract)
 

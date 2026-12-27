@@ -2482,7 +2482,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const where = { resourceId_recipientAccountId: { resourceId, recipientAccountId: owner.accountId } };
         const legacyFingerprint = computeContentPublicKeyFingerprint(owner.retiredContent.publicKey);
         await db.savedSecretResourceKeyEnvelope.update({ where, data: { recipientContentPublicKeyFingerprint: legacyFingerprint } });
-        await expect(read()).resolves.toMatchObject([{ entry: { materialStatus: "preparing_encrypted_access" }, encryptedDataKey: null }]);
+        await expect(read()).resolves.toMatchObject([{ entry: { materialStatus: "ready" }, encryptedDataKey: new Uint8Array(currentEnvelope.encryptedDataKey) }]);
         await db.savedSecretResourceKeyEnvelope.update({ where, data: {
             encryptedDataKey: Buffer.from(sealTestDataKey(owner.retiredContent.publicKey)),
             recipientContentPublicKeyFingerprint: legacyFingerprint,
@@ -2559,7 +2559,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         });
     });
 
-    it("matches the stored envelope fingerprint to the caller's current verified binding", async () => {
+    it("keeps the stored recipient envelope available while the current envelope census reports it owed", async () => {
         const owner = await createSavedSecretWriteRecipient(120);
         const recipient = await createSavedSecretWriteRecipient(121);
         await db.userRelationship.create({
@@ -2597,8 +2597,14 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         await createSavedSecretWriteRecipient(122, recipient.id);
 
         const stale = await inTx((tx) => listSavedSecretResourceMaterialsForAccountInTx(tx, recipient.id));
-        expect(stale[0]?.entry.materialStatus).toBe("preparing_encrypted_access");
-        expect(await validateReference()).toBe(false);
+        expect(stale[0]?.entry.materialStatus).toBe(recipient.rotated ? "ready" : "preparing_encrypted_access");
+        expect(await validateReference()).toBe(Boolean(recipient.rotated));
+        const census = await inTx(tx => resourceService.listSavedSecretResourceEnvelopeCensusInTx(tx, {
+            accountId: owner.id, resourceId: "resource_stale_envelope", limit: 10,
+        }));
+        expect(census).toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([
+            expect.objectContaining({ account: expect.objectContaining({ accountId: recipient.id }), envelopeStatus: "stale" }),
+        ]) } });
     });
 
     it("repairs newly eligible E2EE recipient material at the exact resource revision", async () => {
