@@ -7,7 +7,7 @@ import { fetchAccountProfile } from '@/api/accountProfile';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareExternalActionRequesterAccountAuthorizationResult, resolveSessionTelemetryCollectorMachineId } from '@/api/externalActionExecutionAuthorization';
-import { projectSessionActionIssuerRefusal, type ExternalActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
+import { projectSessionActionIssuerRefusal, REVIEW_NEW_ROUND_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
@@ -21,7 +21,7 @@ import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/ac
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -250,7 +250,11 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     }
     // A plugin's Action says itself when it needs what the person saved, and then asks them.
     if (keyless && (selectedMachineId !== params.machineId
-      || operation.actionId !== ACTION_INVOKE_ACTION_ID_V1 && doesExternalActionConsumeRequesterAccountContentV1({ actionId: operation.actionId, input: operation.input, target }))) return ACCOUNT_KEY_NOT_HERE;
+      || operation.actionId !== ACTION_INVOKE_ACTION_ID_V1 && doesExternalActionConsumeRequesterAccountContentV1({ actionId: operation.actionId, input: operation.input, target }))) {
+      return operation.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+        ? { ...ACCOUNT_KEY_NOT_HERE, error: REVIEW_NEW_ROUND_IN_APP_MESSAGE }
+        : ACCOUNT_KEY_NOT_HERE;
+    }
     const isCurrent = async () => {
       const current = readInstallationIdentityIfExistsSync();
       return (

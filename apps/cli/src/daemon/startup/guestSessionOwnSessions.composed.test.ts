@@ -1339,7 +1339,7 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   const started: Record<string, unknown>[] = [];
   let sessionCalls: RpcHandlerManager | undefined;
   const key = randomBytes(32);
-  const { fixture, guest, sessionId, createExecutor, bootstrap } = await openGuestJourney('e2ee', undefined, 'admin', { key, serve: calls => {
+  const { fixture, guest, sessionId, createExecutor, bootstrap, run } = await openGuestJourney('e2ee', undefined, 'admin', { key, serve: calls => {
     sessionCalls = calls;
     const receives = (method: string, answer: (runId: string) => object) => calls.registerHandler(method, async (request: object, context) => {
       const env = createEnvKeyScope([REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV]);
@@ -1411,6 +1411,15 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
     backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Check it', permissionMode: 'read_only',
     retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
     intentInput: { reviewRound: { reviewId: record.id, roundOrdinal: 1 } }, requesterWorkAttributionV1: startedBy }, undefined, startedBy);
+  const attachedRound = await run('review.new_round', { runId: 'review-run-1', sessionId });
+  const retainedRound = await run('review.new_round', { runId: 'review-run-1', continuedReviewId: record.id });
+  const newRoundInApp = { ok: false, error: 'Open this Review in the app and press New round.' };
+  expect([attachedRound, retainedRound]).toMatchObject([
+    { ...newRoundInApp, errorCode: 'pq_account_foreign_machine' },
+    { ...newRoundInApp, errorCode: 'encryption_material_unavailable', effectAttempted: false },
+  ]);
+  expect(started).toHaveLength(1);
+
   const next = await act('review.new_round', { runId: 'review-run-1', continuedReviewId: record.id });
   expect(next, JSON.stringify({ next, started })).toMatchObject({ ok: true, result: { runId: 'review-run-2' } });
   expect(started[1]).toMatchObject({ runId: 'review-run-1', actionId: 'review.new_round', asks: guest.accountId, key: { discussionId: record.id } });

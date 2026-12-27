@@ -1,7 +1,7 @@
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/agentStartRefusalCodesV1';
 import { DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1, isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { refuseExternalActionPhase } from '@/daemon/externalActions/externalActionPhase';
 
@@ -19,6 +19,8 @@ export type ExternalActionIssuerRefusal = Readonly<{
   failureCause?: ActionExecuteFailure['failureCause'];
 }>;
 
+export const REVIEW_NEW_ROUND_IN_APP_MESSAGE = 'Open this Review in the app and press New round.';
+
 /** Existing Action failure vocabulary carries the issuer's decision to the agent. */
 export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerRefusal,
   machineId?: string, signal?: AbortSignal, actionId?: string): ActionExecuteFailure {
@@ -26,6 +28,12 @@ export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerR
   const phase = `session.authorization.${refusal.phase}`;
   const errorCode = refusal.code ?? 'action_forbidden';
   const failureCause = refusal.failureCause ?? readActionFailureCauseV1({ phase, errorClass: 'Error', errorCode, httpStatus: null });
+  if (refusal.phase === 'mint' && errorCode === PQ_ACCOUNT_FOREIGN_MACHINE && actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+    return { ok: false, errorCode, error: REVIEW_NEW_ROUND_IN_APP_MESSAGE,
+      ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
+      ...(refusal.details === undefined ? {} : { details: refusal.details }),
+      failureCause };
+  }
   if (refusal.phase === 'mint' && errorCode === PQ_ACCOUNT_FOREIGN_MACHINE && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
     const upgradeRequired = !('kind' in failureCause) && failureCause.nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON;
     return { ok: false, errorCode,
