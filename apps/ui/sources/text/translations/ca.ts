@@ -19905,6 +19905,12 @@ La meva pregunta: `,
             recipientReadinessUnavailable: 'No s\'ha pogut comprovar qui pot obrir aquest secret. Torna-ho a provar.',
             convertToPlainTitle: 'Vols que el Home gestioni aquest secret?',
             convertToPlainBody: 'El seu valor deixarà d’estar xifrat d’extrem a extrem. Aquest Home l’emmagatzema i el pot llegir, i tothom amb qui el comparteixes manté l’accés.',
+            convertToPlainBodyServerSealed:
+              "El seu valor deixarà d’estar xifrat d’extrem a extrem. Aquest Home xifra el valor emmagatzemat amb una clau pròpia i el pot llegir quan calgui. Tothom amb qui el comparteixes manté l’accés.",
+            convertToPlainBodyUnencrypted:
+              "El seu valor deixarà d’estar xifrat d’extrem a extrem. Aquest Home emmagatzema el valor sense xifrar i el pot llegir. Tothom amb qui el comparteixes manté l’accés.",
+            encryptedRotationAdvice:
+              "Aquest Home podia llegir el valor anterior. Per seguretat, crea’n un de nou al proveïdor i desa’l aquí.",
             convertToPlainConfirm: 'Que ho gestioni el Home',
             approvalPending: 'A l’espera d’aprovació. Els teus canvis es conserven fins que es decideixi.',
             approvalDeclined: 'Aquesta sol·licitud no s’ha aprovat, així que no ha canviat res.',

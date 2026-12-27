@@ -10,7 +10,7 @@ describe('EncryptionCapabilitiesSchema', () => {
       defaultAccountMode: 'plain',
     });
     expect(parsed.plainAccountSettingsAtRest).toBe('server_sealed');
-    expect(parsed.plainAccountCredentialsAtRest).toBe('server_sealed');
+    expect(parsed.plainAccountCredentialsAtRest).toBeUndefined();
   });
 
   it('matches DEFAULT_ENCRYPTION_CAPABILITIES shape', () => {

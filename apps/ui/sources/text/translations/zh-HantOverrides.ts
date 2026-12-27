@@ -2119,6 +2119,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             recipientReadinessUnavailable: '無法檢查誰可以開啟這個機密。請再試一次。',
             convertToPlainTitle: '將此機密改為由 Home 管理？',
             convertToPlainBody: '它的值將不再端對端加密。此 Home 會儲存並且可以讀取它，共用對象仍保留存取權。',
+            convertToPlainBodyServerSealed:
+              "它的值將不再端對端加密。此 Home 使用自己的金鑰加密儲存的值，並可在需要時讀取它。共用對象仍保留存取權。",
+            convertToPlainBodyUnencrypted:
+              "它的值將不再端對端加密。此 Home 儲存該值時不加密，且可以讀取它。共用對象仍保留存取權。",
+            encryptedRotationAdvice:
+              "此 Home 先前可以讀取舊值。為了安全起見，請到供應商處建立新值並儲存在這裡。",
             convertToPlainConfirm: '改為 Home 管理',
             approvalPending: '正在等待核准。在決定之前會保留你的變更。',
             approvalDeclined: '這項請求未獲核准，因此沒有任何變更。',

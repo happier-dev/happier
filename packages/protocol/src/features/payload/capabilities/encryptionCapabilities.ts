@@ -18,7 +18,8 @@ export const EncryptionCapabilitiesSchema = lazyZodSchema(() => z.object({
   allowAccountOptOut: z.boolean(),
   defaultAccountMode: AccountEncryptionModeSchema,
   plainAccountSettingsAtRest: z._default(z.optional(PlainAccountAtRestPolicySchema), 'server_sealed'),
-  plainAccountCredentialsAtRest: z._default(z.optional(PlainAccountAtRestPolicySchema), 'server_sealed'),
+  // An older Home can omit its credential custody policy.
+  plainAccountCredentialsAtRest: z.optional(PlainAccountAtRestPolicySchema),
 }));
 
 export type EncryptionCapabilities = z.infer<typeof EncryptionCapabilitiesSchema>;
@@ -28,5 +29,4 @@ export const DEFAULT_ENCRYPTION_CAPABILITIES: EncryptionCapabilities = {
   allowAccountOptOut: false,
   defaultAccountMode: 'e2ee',
   plainAccountSettingsAtRest: 'server_sealed',
-  plainAccountCredentialsAtRest: 'server_sealed',
 };

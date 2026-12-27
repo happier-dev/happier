@@ -21128,6 +21128,12 @@ settingsSession: {
       recipientReadinessUnavailable: "Não foi possível verificar quem pode abrir este segredo. Tente novamente.",
       convertToPlainTitle: 'Deixar este segredo gerenciado pelo Home?',
       convertToPlainBody: 'O valor deixa de ser criptografado de ponta a ponta. Este Home o armazena e pode lê-lo, e todas as pessoas com quem você o compartilha mantêm o acesso.',
+      convertToPlainBodyServerSealed:
+        "O valor deixa de ser criptografado de ponta a ponta. Este Home criptografa o valor armazenado com sua própria chave e pode lê-lo quando necessário. Todas as pessoas com quem você o compartilha mantêm o acesso.",
+      convertToPlainBodyUnencrypted:
+        "O valor deixa de ser criptografado de ponta a ponta. Este Home armazena o valor sem criptografia e pode lê-lo. Todas as pessoas com quem você o compartilha mantêm o acesso.",
+      encryptedRotationAdvice:
+        "Este Home podia ler o valor anterior. Por segurança, crie um novo valor no provedor e salve-o aqui.",
       convertToPlainConfirm: 'Deixar gerenciado pelo Home',
       approvalPending: "Aguardando aprovação. Suas alterações são mantidas até a decisão.",
       approvalDeclined: "Esse pedido não foi aprovado, então nada mudou.",

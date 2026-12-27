@@ -7,6 +7,8 @@ import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
@@ -143,6 +145,52 @@ it('renames and replaces a private resource directly, but confirms deletion once
     expect(home.persistedSettings.secrets).toEqual([]);
     expect(home.settingsWrites).toHaveLength(settingsWritesBeforeEdit);
     expect(alert).not.toHaveBeenCalled();
+});
+
+it.each([
+    ['server_sealed', 'secrets.catalog.convertToPlainBodyServerSealed'],
+    ['none', 'secrets.catalog.convertToPlainBodyUnencrypted'],
+    [undefined, 'secrets.catalog.convertToPlainBody'],
+] as const)('uses the Home’s advertised custody copy when converting an encrypted secret (%s)', async (mode, body) => {
+    const serverIdentityId = 'srv_secret_custody';
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    home = await createSecretSettingsTestHarness({ mode: 'e2ee', serverIdentityId, features, plaintextStorageEnabled: true,
+        handleRequest: async path => path === '/v1/features' || path === '/v1/features/authenticated'
+            ? Response.json({ ...features, capabilities: { ...features.capabilities, encryption: {
+                ...features.capabilities.encryption, plainAccountCredentialsAtRest: mode,
+            } } })
+            : null,
+    });
+    const { entry } = await home.addOwnerResource('e2ee');
+    const screen = await renderSecretPage(entry.ref);
+    await waitForSecretPage(entry.ref, screen);
+    confirm.mockResolvedValue(false);
+    await selectSecretConversion(screen, entry.ref);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(
+        'secrets.catalog.convertToPlainTitle', body, expect.objectContaining({ confirmText: 'secrets.catalog.convertToPlainConfirm' }),
+    ));
+    expect(home.updates).toHaveLength(0);
+});
+
+it.each([true, false])('advises replacement only after the Home accepts encryption of the old value (%s)', async accepted => {
+    home = await createSecretSettingsTestHarness({ mode: 'e2ee', settings: settingsParse({
+        actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] } }),
+    }), handleRequest: async (path, init) => !accepted && path === '/v1/account/saved-secrets/resources/update' && init?.method === 'POST'
+        ? Response.json({ error: 'conflict' }, { status: 409 }) : null });
+    const { entry } = await home.addOwnerResource('plain');
+    const screen = await renderSecretPage(entry.ref);
+    await waitForSecretPage(entry.ref, screen);
+    await selectSecretConversion(screen, entry.ref);
+    await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    const advice = 'secrets.catalog.encryptedRotationAdvice';
+    if (accepted) {
+        expect(home.updates).toEqual([expect.objectContaining({ toMode: 'e2ee', storedContent: expect.objectContaining({ t: 'encrypted' }) })]);
+        expect(alert.mock.calls[0]?.[1]).toBe(advice);
+    } else {
+        expect(home.updates).toHaveLength(0);
+        expect(alert.mock.calls[0]?.[1]).not.toBe(advice);
+    }
+    expect(confirm).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -497,4 +545,15 @@ async function renderSecretPage(ref: string) {
 
 async function waitForSecretPage(ref: string, screen: Awaited<ReturnType<typeof renderScreen>>) {
     await vi.waitFor(() => expect(screen.findAll(node => node.props.testID === `saved-secret:${ref}:page-header`).length).toBeGreaterThan(0));
+}
+
+async function selectSecretConversion(screen: Awaited<ReturnType<typeof renderScreen>>, ref: string) {
+    const menu = await vi.waitFor(() => {
+        const action = screen.findAllByType(PageHeaderMenu)
+            .find(node => node.props.triggerTestID === `saved-secret:${ref}:more`)?.props.actions
+            .find((item: React.ComponentProps<typeof PageHeaderMenu>['actions'][number]) => item.id === 'convert');
+        expect(action).toBeDefined();
+        return action!;
+    });
+    await act(async () => { await menu.onSelect(); });
 }

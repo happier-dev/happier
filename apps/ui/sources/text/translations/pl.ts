@@ -20485,6 +20485,12 @@ settingsSession: {
       recipientReadinessUnavailable: "Nie udało się sprawdzić, kto może otworzyć ten sekret. Spróbuj ponownie.",
       convertToPlainTitle: 'Przekazać ten sekret pod zarząd Home?',
       convertToPlainBody: 'Jego wartość przestanie być szyfrowana end-to-end. Ten Home ją przechowuje i może ją odczytać, a wszyscy, którym go udostępniasz, zachowują dostęp.',
+      convertToPlainBodyServerSealed:
+        "Jego wartość przestanie być szyfrowana end-to-end. Ten Home szyfruje zapisaną wartość własnym kluczem i w razie potrzeby może ją odczytać. Wszyscy, którym go udostępniasz, zachowują dostęp.",
+      convertToPlainBodyUnencrypted:
+        "Jego wartość przestanie być szyfrowana end-to-end. Ten Home zapisuje wartość bez szyfrowania i może ją odczytać. Wszyscy, którym go udostępniasz, zachowują dostęp.",
+      encryptedRotationAdvice:
+        "Ten Home mógł odczytać poprzednią wartość. Dla bezpieczeństwa utwórz nową u dostawcy i zapisz ją tutaj.",
       convertToPlainConfirm: 'Przekaż Home',
       approvalPending: "Czekamy na zatwierdzenie. Twoje zmiany są zachowane do czasu decyzji.",
       approvalDeclined: "Ta prośba nie została zatwierdzona, więc nic się nie zmieniło.",

@@ -20943,6 +20943,12 @@ settingsSession: {
       recipientReadinessUnavailable: "このシークレットを開けるユーザーを確認できませんでした。もう一度お試しください。",
       convertToPlainTitle: 'このシークレットを Home 管理にしますか？',
       convertToPlainBody: '値はエンドツーエンド暗号化されなくなります。この Home が保存し、読み取れるようになります。共有相手のアクセスはそのままです。',
+      convertToPlainBodyServerSealed:
+        "値はエンドツーエンド暗号化されなくなります。この Home は保存した値を独自の鍵で暗号化し、必要なときに読み取れます。共有相手のアクセスはそのままです。",
+      convertToPlainBodyUnencrypted:
+        "値はエンドツーエンド暗号化されなくなります。この Home は値を暗号化せずに保存し、読み取ることができます。共有相手のアクセスはそのままです。",
+      encryptedRotationAdvice:
+        "この Home は以前の値を読み取れる状態でした。安全のため、プロバイダーで新しい値を作成して、ここに保存してください。",
       convertToPlainConfirm: 'Home 管理にする',
       approvalPending: "承認待ちです。決定されるまで変更は保持されます。",
       approvalDeclined: "このリクエストは承認されなかったため、何も変更されていません。",

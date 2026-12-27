@@ -21032,6 +21032,12 @@ settingsSession: {
       recipientReadinessUnavailable: "Impossibile verificare chi può aprire questo segreto. Riprova.",
       convertToPlainTitle: 'Far gestire questo segreto dal Home?',
       convertToPlainBody: 'Il suo valore non sarà più cifrato end-to-end. Questo Home lo memorizza e può leggerlo, e tutte le persone con cui lo condividi mantengono l’accesso.',
+      convertToPlainBodyServerSealed:
+        "Il suo valore non sarà più cifrato end-to-end. Questo Home cifra il valore memorizzato con la propria chiave e può leggerlo quando serve. Tutte le persone con cui lo condividi mantengono l’accesso.",
+      convertToPlainBodyUnencrypted:
+        "Il suo valore non sarà più cifrato end-to-end. Questo Home memorizza il valore senza cifrarlo e può leggerlo. Tutte le persone con cui lo condividi mantengono l’accesso.",
+      encryptedRotationAdvice:
+        "Questo Home poteva leggere il valore precedente. Per sicurezza, creane uno nuovo presso il fornitore e salvalo qui.",
       convertToPlainConfirm: 'Fallo gestire dal Home',
       approvalPending: "In attesa di approvazione. Le tue modifiche restano salvate fino alla decisione.",
       approvalDeclined: "La richiesta non è stata approvata, quindi non è cambiato nulla.",

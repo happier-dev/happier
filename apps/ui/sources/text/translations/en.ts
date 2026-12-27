@@ -23091,6 +23091,12 @@ const enSecrets = {
     convertToPlainTitle: 'Make this secret Home-managed?',
     convertToPlainBody:
       'Its value stops being end-to-end encrypted. This Home stores it and can read it, and everyone you share it with keeps access.',
+    convertToPlainBodyServerSealed:
+      "Its value stops being end-to-end encrypted. This Home encrypts the stored value with its own key and can read it when needed. Everyone you share it with keeps access.",
+    convertToPlainBodyUnencrypted:
+      "Its value stops being end-to-end encrypted. This Home stores the value without encryption and can read it. Everyone you share it with keeps access.",
+    encryptedRotationAdvice:
+      "This Home could read the old value. To be safe, create a new one at the provider and save it here.",
     convertToPlainConfirm: 'Make Home-managed',
     approvalPending:
       'Waiting for approval. Your changes are kept until it is decided.',

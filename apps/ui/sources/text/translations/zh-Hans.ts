@@ -20657,6 +20657,12 @@ settingsSession: {
       recipientReadinessUnavailable: "无法检查谁可以打开此机密。请重试。",
       convertToPlainTitle: '将此机密改为由 Home 管理？',
       convertToPlainBody: '它的值将不再端到端加密。此 Home 会存储并且可以读取它，共享给的人仍保留访问权限。',
+      convertToPlainBodyServerSealed:
+        "它的值将不再端到端加密。此 Home 使用自己的密钥加密存储的值，并可在需要时读取它。共享对象仍保留访问权限。",
+      convertToPlainBodyUnencrypted:
+        "它的值将不再端到端加密。此 Home 不加密就存储该值，并且可以读取它。共享对象仍保留访问权限。",
+      encryptedRotationAdvice:
+        "此 Home 之前可以读取旧值。为安全起见，请在提供商处创建一个新值并保存到这里。",
       convertToPlainConfirm: '改为 Home 管理',
       approvalPending: "正在等待审批。在作出决定前会保留你的更改。",
       approvalDeclined: "该请求未获批准，因此没有任何更改。",

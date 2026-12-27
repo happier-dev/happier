@@ -19,6 +19,7 @@ import { Modal } from '@/modal';
 import { joinList } from '@/utils/text/joinList';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -175,15 +176,18 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             if (currentScopeKey.current !== requestedScopeKey) return;
         }
         // A recipient without a key can't use the changed secret: show the person who, where they can finish sharing.
-        const showWaitingRecipients = (settled: Pick<Extract<SavedSecretResourceUpdateResult, { ok: true }>, 'preparation'>) => {
+        const showUpdateResult = (settled: Pick<Extract<SavedSecretResourceUpdateResult, { ok: true }>, 'preparation'>) => {
             if (settled.preparation && requestedScopeKey && !editorDirtyRef.current) {
                 setAccessSelection({ scopeKey: requestedScopeKey, ref: entry.ref });
+            }
+            if (update.toMode === 'e2ee' && entry.encryptionMode === 'plain') {
+                Modal.alert(t('secretsSettings.storageTitle'), t('secrets.catalog.encryptedRotationAdvice'));
             }
         };
         const finish: NonNullable<Parameters<typeof catalog.updateResource>[0]['onApprovalSucceeded']> = async (value) => {
             if (currentScopeKey.current !== requestedScopeKey) return;
             setSharedMutationPending(false);
-            showWaitingRecipients(value);
+            showUpdateResult(value);
         };
         const request: Parameters<typeof catalog.updateResource>[0] = {
             resourceId: parsed.id,
@@ -214,7 +218,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                 alertSavedSecretOperationFailure(result.reason, 'failure' in result ? result.failure : undefined);
                 return;
             }
-            showWaitingRecipients(result);
+            showUpdateResult(result);
             return true;
         };
         return await settleResult(await catalog.updateResource(request));
@@ -253,9 +257,16 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     ) => {
         if (entry.encryptionMode === null || entry.encryptionMode === toMode) return;
         if (toMode === 'plain') {
+            const snapshot = scope ? readKnownServerFeaturesSnapshot({ serverId: scope.serverId }) : null;
+            const custody = snapshot?.status === 'ready' ? snapshot.features.capabilities.encryption.plainAccountCredentialsAtRest : undefined;
+            const description = custody === 'server_sealed'
+                ? t('secrets.catalog.convertToPlainBodyServerSealed')
+                : custody === 'none'
+                    ? t('secrets.catalog.convertToPlainBodyUnencrypted')
+                    : t('secrets.catalog.convertToPlainBody');
             const confirmed = await Modal.confirm(
                 t('secrets.catalog.convertToPlainTitle'),
-                t('secrets.catalog.convertToPlainBody'),
+                description,
                 {
                     cancelText: t('common.cancel'),
                     confirmText: t('secrets.catalog.convertToPlainConfirm'),
@@ -264,7 +275,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             if (!confirmed) return;
         }
         await updateResource(entry, { toMode });
-    }, [updateResource]);
+    }, [scope, updateResource]);
 
     const removeSharedResource = React.useCallback(async (resourceId: string, expectedRevision: number, confirmation: Readonly<{
         /** The secret's name, or null when the Home cannot read it. */

@@ -20831,6 +20831,12 @@ settingsSession: {
             recipientReadinessUnavailable: 'Konnte nicht prüfen, wer dieses Secret öffnen kann. Versuche es erneut.',
             convertToPlainTitle: 'Dieses Secret vom Home verwalten lassen?',
             convertToPlainBody: 'Sein Wert ist dann nicht mehr Ende-zu-Ende-verschlüsselt. Dieses Home speichert ihn und kann ihn lesen; alle, mit denen du ihn teilst, behalten ihren Zugriff.',
+            convertToPlainBodyServerSealed:
+              "Sein Wert ist dann nicht mehr Ende-zu-Ende-verschlüsselt. Dieses Home verschlüsselt den gespeicherten Wert mit einem eigenen Schlüssel und kann ihn bei Bedarf lesen. Alle, mit denen du ihn teilst, behalten ihren Zugriff.",
+            convertToPlainBodyUnencrypted:
+              "Sein Wert ist dann nicht mehr Ende-zu-Ende-verschlüsselt. Dieses Home speichert den Wert unverschlüsselt und kann ihn lesen. Alle, mit denen du ihn teilst, behalten ihren Zugriff.",
+            encryptedRotationAdvice:
+              "Dieses Home konnte den alten Wert lesen. Erstelle zur Sicherheit einen neuen Wert beim Anbieter und speichere ihn hier.",
             convertToPlainConfirm: 'Vom Home verwalten lassen',
             approvalPending: 'Warten auf Freigabe. Deine Änderungen bleiben erhalten, bis entschieden ist.',
             approvalDeclined: 'Diese Anfrage wurde nicht freigegeben, es hat sich also nichts geändert.',

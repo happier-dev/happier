@@ -234,7 +234,6 @@ describe('FeaturesResponseSchema', () => {
       allowAccountOptOut: false,
       defaultAccountMode: 'e2ee',
       plainAccountSettingsAtRest: 'server_sealed',
-      plainAccountCredentialsAtRest: 'server_sealed',
     });
     expect(parsed.capabilities.auth.methods).toBeUndefined();
     expect(parsed.capabilities.auth.login.methods).toEqual([]);
