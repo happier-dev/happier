@@ -9451,6 +9451,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           unauthorized: "El proveïdor ha rebutjat la credencial. Actualitza-la abans de tornar a enviar el missatge.",
         },
         runtimeFailure: {
+          outputLimit: 'L’agent s’ha aturat en arribar al límit de sortida.',
           cursorPaymentMethodRequired: "Cursor requereix un mètode de pagament.",
           cursorProviderConnectionReset: "Cursor ha perdut la connexió abans d’acabar la resposta. Torna-ho a provar.",
           providerCreditRequired: "El proveïdor ho ha rebutjat per la facturació. Afegeix-hi crèdit o tria un altre model.",

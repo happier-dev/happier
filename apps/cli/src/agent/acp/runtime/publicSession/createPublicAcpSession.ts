@@ -1722,8 +1722,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               outcome.kind === 'failed' ? outcome.error : undefined,
             ),
           });
-        } else if (lengthStop && !executionRunRequest) {
-          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: lengthStop });
         } else {
           // A Run hands its last text on as the result, so a sentence of ours must not stand there.
           if (showEmptyAnswerNotice && stopReason === 'end_turn' && !current.hasVisibleOutput) {

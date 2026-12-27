@@ -166,9 +166,6 @@ export interface AgentConversationOpener {
 export type AgentExecutionRunConversationEventV1 = AgentSessionRuntimeEvent extends infer Event
   ? Event extends AgentSessionRuntimeEvent
     ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> & Readonly<{ emittedAtMs?: number }>
-      & (Event extends { kind: 'turn-complete' }
-        ? Readonly<{ /** The provider's length-stop diagnostic, used by finite Runs. */ lengthStop?: PluginDiagnosticData }>
-        : unknown)
     : never
   : never;
 

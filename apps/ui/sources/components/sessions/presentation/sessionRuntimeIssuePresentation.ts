@@ -6,6 +6,7 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happie
 import {
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
     AGENT_STARTUP_FAILURE_PREVIEWS,
+    AGENT_TURN_OUTPUT_LIMIT,
     SESSION_WORKSPACE_FAILURE_PREVIEWS,
     type SessionWorkspaceFailureCodeV1,
     readAgentStartupFailureCode,
@@ -812,7 +813,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t('session.runtimeFailure.freeModelsLimit', { agent: resolveAgentCatalogTitle(issue.agentId) }) : null;
     const visitorFailure = issue?.inputRejected ? null : readVisitorFailureCode(issue?.code);
     const setupFailure = presentSetupProcessFailure(issue?.failureCause?.finiteCommandFailure);
-    const localized = setupFailure ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const outputLimit = issue?.code === AGENT_TURN_OUTPUT_LIMIT ? t('session.runtimeFailure.outputLimit') : null;
+    const localized = outputLimit ?? setupFailure ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
             ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
@@ -853,7 +855,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,
         unexplained: summary === t('errors.agentStoppedWithError'),

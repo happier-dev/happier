@@ -1,7 +1,7 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_TURN_OUTPUT_LIMIT, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ExecutionRunRefusedToolSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -35,7 +35,7 @@ function formatRuntimeIssueTranscriptMessage(
   // The Agent's display name ("Muse"), never its id ("muse"); the id only stands in when no name exists.
   const providerLabel = providerName.trim() || issue.agentId?.trim() || 'Agent';
   const detail = issue.sanitizedPreview?.trim() || issue.code.trim() || issue.source;
-  if (issue.source === 'permission_blocked' || issue.source === 'team_credential'
+  if (issue.code === AGENT_TURN_OUTPUT_LIMIT || issue.source === 'permission_blocked' || issue.source === 'team_credential'
     || readSessionRuntimeIssueNativeAuthAgentId(issue)) return detail;
   if (issue.failureCause?.phase === 'client_start') return `${providerLabel} couldn't start: ${nativeReason ?? detail}`;
   if (issue.source === 'agent_process_exit') return nativeReason ?? detail;

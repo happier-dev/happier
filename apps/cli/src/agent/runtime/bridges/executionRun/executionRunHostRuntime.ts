@@ -1,6 +1,7 @@
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type {
     ActionExecuteResult,
+    ExecutionRunError,
     ExecutionRunInteractionV1,
     ExecutionRunResultContractV1,
     SessionUsageLimitRecoveryV1,
@@ -134,7 +135,7 @@ export type ExecutionRunHostRuntime = Readonly<{
     respondToPermission?: (requestId: string, approved: boolean, response?: import('@/agent/permissions/BasePermissionHandler').PermissionResult) => Promise<RuntimePermissionResponseOutcome>;
     /** Rejects and durably settles only permission waits owned by this Run occurrence. */
     abortPendingPermissionRequests?: (reason: string) => Promise<void>;
-    waitForTurnCompletion?: (timeoutMs?: number | null) => Promise<void>;
+    waitForTurnCompletion?: (timeoutMs?: number | null) => Promise<ExecutionRunError | void>;
     probeTurnLiveness?: (runtimeId: string) => Promise<ExecutionRunTurnLivenessProbeResult>;
     dispose: () => Promise<void>;
 }>;

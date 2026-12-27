@@ -247,7 +247,13 @@ export function mapOpenCodeRuntimeEvent(
       ...(event.messageId ? { messageId: event.messageId } : {}) };
   }
   if (event.kind === 'turn-complete') {
-    return { kind: 'turn-complete', turnId: event.turnId };
+    return { kind: 'turn-complete', turnId: event.turnId, ...(event.outputLimitReached ? {
+      lengthStop: {
+        code: 'opencode_output_limit',
+        severity: 'error',
+        details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'length' } },
+      },
+    } : {}) };
   }
   if (event.kind === 'turn-failed') {
     return {

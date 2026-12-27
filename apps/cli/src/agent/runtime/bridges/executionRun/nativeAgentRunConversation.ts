@@ -20,7 +20,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
     signal: AbortSignal;
     runtime: AgentExecutionRunConversationRuntimeV1;
     supportsSteer?: boolean;
-    bounded: boolean;
+    keepPartialTurnResult: () => boolean;
     publish(event: AgentExecutionRunConversationEventV1, runtimeEndedDuringTurn?: boolean): void;
 }>) {
     const { runId, runtime, signal } = params;
@@ -42,15 +42,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
                 // The old SDK wire format calls its event routing key sessionId.
                 // This stream has only a conversation identity scoped to this port.
                 const { emittedAtMs = Date.now(), ...evidence } = event;
-                if (evidence.kind === 'turn-complete') {
-                    const { lengthStop, ...completion } = evidence;
-                    const outcome = params.bounded && lengthStop
-                        ? { ...completion, kind: 'turn-failed' as const, diagnostic: lengthStop }
-                        : completion;
-                    listener({ ...outcome, emittedAtMs, sessionId: runId, sequence: sequence++ });
-                } else {
-                    listener({ ...evidence, emittedAtMs, sessionId: runId, sequence: sequence++ });
-                }
+                listener({ ...evidence, emittedAtMs, sessionId: runId, sequence: sequence++ });
             });
         },
         async send(request) {
@@ -80,6 +72,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
         expectedProviderSessionId: params.providerConversationId,
         conversation: {
             signal,
+            keepPartialTurnResult: params.keepPartialTurnResult,
             delivery: params.supportsSteer ? ['newTurn', 'steer'] : ['newTurn'],
             cancellation: cancel ? {
                 declared: true,

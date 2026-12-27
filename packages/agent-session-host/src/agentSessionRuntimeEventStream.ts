@@ -1,5 +1,5 @@
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
-import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { AgentRuntimeDiagnosticDataV1Schema, AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -200,6 +200,16 @@ export function parseAgentSessionRuntimeEventFast(
   if (event !== null && typeof event === 'object' && !Array.isArray(event)) {
     const record = event as Record<string, unknown>;
     const kind = record.kind;
+
+    if (kind === 'turn-complete' && record.lengthStop !== undefined) {
+      // The SDK accepts private terminal evidence. The public event keeps its existing wire shape.
+      const { lengthStop, ...completion } = record;
+      const parsed = AgentSessionRuntimeEventSchema.safeParse(completion);
+      const evidence = AgentRuntimeDiagnosticDataV1Schema.safeParse(lengthStop);
+      return parsed.success && parsed.data.kind === 'turn-complete' && evidence.success
+        ? { success: true, data: { ...parsed.data, lengthStop: evidence.data } }
+        : { success: false };
+    }
 
     if (kind === 'message-delta') {
       if (

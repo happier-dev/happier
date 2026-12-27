@@ -62,6 +62,7 @@ import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js
 import type { NativeSessionGoalOptions, NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
+import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
@@ -283,6 +284,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     directFacets?: NativeAgentSessionDirectFacets;
     conversation?: Readonly<{
         signal: AbortSignal;
+        keepPartialTurnResult?: () => boolean;
         delivery: AgentSessionCapabilities['delivery'];
         cancellation: NativeAgentSessionCancellation;
     }>;
@@ -914,6 +916,23 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
         }
         let runtimeEvent = input;
+        if (input.kind === 'turn-complete' && input.lengthStop) {
+            const { lengthStop, ...completion } = input;
+            const details = lengthStop.details;
+            const failureCause = details && typeof details === 'object' && !Array.isArray(details)
+                ? SessionRuntimeFailureCauseV1Schema.safeParse(details.failureCause).data
+                : undefined;
+            // ACP historically uses the same event for max_turn_requests.
+            const requestLimit = failureCause?.providerErrorCode === 'acp_stop_max_turn_requests';
+            const diagnostic = requestLimit || lengthStop.code === 'execution_run_output_limit_exceeded' ? lengthStop : {
+                ...lengthStop,
+                code: AGENT_TURN_OUTPUT_LIMIT,
+                message: AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
+            };
+            runtimeEvent = conversation?.keepPartialTurnResult?.()
+                ? requestLimit ? completion : { ...completion, lengthStop: diagnostic }
+                : { ...completion, kind: 'turn-failed', diagnostic };
+        }
         if (input.kind === 'turn-rollback-boundary' && input.inputId !== undefined) {
             // Select the opening input before the invariant consumes the turn's boundary.
             const { inputId, ...boundary } = input;

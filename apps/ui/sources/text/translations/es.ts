@@ -10133,6 +10133,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       unauthorized: "El proveedor rechazó la credencial. Actualízala antes de volver a enviar el mensaje.",
     },
     runtimeFailure: {
+      outputLimit: 'El agente se detuvo al alcanzar su límite de salida.',
       cursorPaymentMethodRequired: "Cursor requiere un método de pago.",
       cursorProviderConnectionReset: "Cursor perdió la conexión antes de terminar la respuesta. Vuelve a intentarlo.",
       providerCreditRequired: "El proveedor lo rechazó por facturación. Añade crédito allí o elige otro modelo.",

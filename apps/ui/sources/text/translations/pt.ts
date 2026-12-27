@@ -10232,6 +10232,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       unauthorized: "O provedor rejeitou a credencial. Atualize-a antes de enviar a mensagem novamente.",
     },
     runtimeFailure: {
+      outputLimit: 'O agente parou ao atingir o limite de saída.',
       cursorPaymentMethodRequired: "O Cursor requer um método de pagamento.",
       cursorProviderConnectionReset: "O Cursor perdeu a conexão antes de terminar a resposta. Tente novamente.",
       providerCreditRequired: "O provedor recusou por causa da cobrança. Adicione crédito lá ou escolha outro modelo.",

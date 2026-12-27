@@ -1000,9 +1000,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       if (parts.length > 0) currentTurnAssistantWithPartsCount += 1;
       if (terminalAssistant && terminalAssistant.message === message && terminalAssistant.providerError === null) {
-        if (params.scope.kind === 'execution_run' && terminalAssistant.finish === 'length') {
-          state.currentTurnOutputLimitReached = true;
-        }
+        state.currentTurnOutputLimitReached = terminalAssistant.finish === 'length';
         if (text) {
           terminalAssistantMessageCount += 1;
           state.currentTurnTerminalAssistantMessageIds.add(messageId);
@@ -1410,7 +1408,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (state.currentTurnPromptAcceptedAtMs === null) return;
     if (readStatusType(status) === 'busy'
       || providerStatus?.type === 'busy') return;
-    const hasTerminalAssistantHistory = historyProjection.terminalAssistantMessageCount > 0
+    const hasTerminalAssistantHistory = state.currentTurnOutputLimitReached
+      || historyProjection.terminalAssistantMessageCount > 0
       || state.currentTurnTerminalAssistantMessageIds.size > 0
       || (historyProjection.v1CompletedToolBeforeStop && providerStatus?.type === 'idle'
         && !currentTurnSessionError && !currentTurnPermissionRejected && pendingCancellation?.turnId !== state.activeTurnId);

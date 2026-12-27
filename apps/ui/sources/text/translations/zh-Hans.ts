@@ -9823,6 +9823,7 @@ export const zhHans: TranslationStructure = {
       unauthorized: "提供商拒绝了凭据。请更新凭据后再重新发送消息。",
     },
     runtimeFailure: {
+      outputLimit: '智能体已达到输出上限，因而停止。',
       cursorPaymentMethodRequired: "Cursor 需要付款方式。",
       cursorProviderConnectionReset: "Cursor 在回答完成前断开了连接。请重试。",
       providerCreditRequired: "提供商因账单问题拒绝了此请求。请在提供商处充值，或选择其他模型。",

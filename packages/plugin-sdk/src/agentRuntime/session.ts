@@ -319,6 +319,8 @@ export type AgentSessionRuntimeEvent =
       turnId: string;
       agentTurnId?: string;
       kind: 'turn-complete';
+      /** Native terminal evidence that generation reached the provider's limit. */
+      lengthStop?: PluginDiagnosticData;
     }>
   | Readonly<{
       sequence: number;

@@ -1,3 +1,4 @@
+import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readDeclaredNativeRuntimeIssueSource } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { projectProviderSessionFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -787,7 +788,8 @@ export function classifyPrimarySessionRuntimeIssue(
     ...(sessionSeq === null ? {} : { sessionSeq }),
     ...(agentId === null ? {} : { agentId }),
     ...(agentTurnId === null ? {} : { agentTurnId }),
-    sanitizedPreview: (missingCli ? AGENT_CLI_MISSING_PREVIEW : null)
+    sanitizedPreview: (code === AGENT_TURN_OUTPUT_LIMIT ? AGENT_TURN_OUTPUT_LIMIT_PREVIEW : null)
+      ?? (missingCli ? AGENT_CLI_MISSING_PREVIEW : null)
       ?? (catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_PREVIEW : null)
       ?? (metadataPrivacyUpgradeRequired ? 'Session startup needs a compatible Home. Update or reconnect, then retry the Session.' : null)
       ?? (reLinkRequired ? "This Machine can't open your Account's encrypted content. If the Machine is yours, sign it in again, then retry the Session." : null)

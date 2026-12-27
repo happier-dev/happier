@@ -10813,6 +10813,7 @@ const enSession = {
     unauthorized: "The provider rejected the credential. Update it before sending again.",
   },
   runtimeFailure: {
+    outputLimit: 'The agent stopped at its output limit.',
     cursorPaymentMethodRequired: 'Cursor requires a payment method.',
     cursorProviderConnectionReset: 'Cursor lost its connection before finishing the answer. Try again.',
     providerCreditRequired: "The provider refused this for billing. Add credit there, or choose another model.",

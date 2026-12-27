@@ -306,7 +306,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     readWaitForTurnCompletion: () => resolvedRuntime?.waitForTurnCompletion
       ? async (timeoutMs) => {
           const runtime = await resolveRuntime();
-          await runtime.waitForTurnCompletion?.(timeoutMs);
+          return await runtime.waitForTurnCompletion?.(timeoutMs);
         }
       : undefined,
     readProbeTurnLiveness: () => resolvedRuntime?.probeTurnLiveness

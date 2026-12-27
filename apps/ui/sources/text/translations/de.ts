@@ -10167,6 +10167,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           unauthorized: "Der Provider hat die Zugangsdaten abgelehnt. Aktualisiere sie, bevor du die Nachricht erneut sendest.",
         },
         runtimeFailure: {
+          outputLimit: 'Der Agent hat sein Ausgabelimit erreicht und angehalten.',
           cursorPaymentMethodRequired: "Cursor benötigt eine Zahlungsmethode.",
           cursorProviderConnectionReset: "Cursor hat die Verbindung verloren, bevor die Antwort fertig war. Versuche es erneut.",
           providerCreditRequired: "Der Anbieter hat dies wegen der Abrechnung abgelehnt. Lade dort Guthaben auf oder wähle ein anderes Modell.",

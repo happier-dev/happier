@@ -10364,6 +10364,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       unauthorized: "Il provider ha rifiutato la credenziale. Aggiornala prima di inviare di nuovo il messaggio.",
     },
     runtimeFailure: {
+      outputLimit: 'L’agente si è fermato dopo aver raggiunto il limite di output.',
       cursorPaymentMethodRequired: "Cursor richiede un metodo di pagamento.",
       cursorProviderConnectionReset: "Cursor ha perso la connessione prima di completare la risposta. Riprova.",
       providerCreditRequired: "Il provider ha rifiutato per un problema di fatturazione. Aggiungi credito lì o scegli un altro modello.",

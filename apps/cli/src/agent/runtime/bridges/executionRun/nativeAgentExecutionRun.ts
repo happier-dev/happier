@@ -119,7 +119,8 @@ import { logger } from '@/ui/logger';
 import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { createRefusedToolTurnEndReader } from './refusedToolTurnEnd';
 import { publishSkillLaunchNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
-import { createExecutionRunCodedError, createExecutionRunDiagnosticError, readExecutionRunErrorCode, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { projectResolvedMcpServers } from '@/mcp/runtime/projectResolvedMcpServers';
@@ -1307,11 +1308,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         ? params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost() : null;
     const runtimeEventListeners = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
     let turnSettled = false;
-    let resolveTerminal!: () => void;
+    let resolveTerminal!: (notice?: ReturnType<typeof projectExecutionRunError>) => void;
     let rejectTerminal!: (error: Error) => void;
-    let terminalPromise!: Promise<void>;
+    let terminalPromise!: Promise<ReturnType<typeof projectExecutionRunError> | void>;
     function resetTurnCompletion(): void {
-        terminalPromise = new Promise<void>((resolve, reject) => {
+        terminalPromise = new Promise<ReturnType<typeof projectExecutionRunError> | void>((resolve, reject) => {
             resolveTerminal = resolve;
             rejectTerminal = reject;
         });
@@ -1395,7 +1396,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function settleEvent(normalizedEvent: Exclude<AgentExecutionRunEvent, { kind: 'usage-observed' }>, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string): void {
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string,
+        completedWithLimit?: PluginDiagnosticData): void {
         const message = toHostMessage(normalizedEvent, sanitizeProviderDiagnosticText);
         if (message) emit(message.type === 'model-output' && autonomousReportTurnId
             ? { ...message, autonomousReportTurnId } : message);
@@ -1412,7 +1414,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 rejectTerminal(refusedTurn ?? new ExecutionRunTurnCancelledError(error));
                 return;
             }
-            const settleTurn = () => { if (refusedTurn) rejectTerminal(refusedTurn); else resolveTerminal(); };
+            const settleTurn = () => {
+                if (refusedTurn) rejectTerminal(refusedTurn);
+                else resolveTerminal(completedWithLimit ? projectExecutionRunError(
+                    createExecutionRunDiagnosticError(completedWithLimit, normalizedEvent.emittedAtMs, params.lease.agentId), { runId },
+                ) : undefined);
+            };
             if (normalizedEvent.kind === 'run-complete' && params.options.connectedServiceRuntimeTurnCompleted) {
                 void params.options.connectedServiceRuntimeTurnCompleted().then(settleTurn, settleTurn);
             } else settleTurn();
@@ -1525,7 +1532,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function handleEvent(event: AgentExecutionRunEvent, allowRecovery = true, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string): void {
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string,
+        completedWithLimit?: PluginDiagnosticData): void {
         const parsed = AgentExecutionRunEventSchema.safeParse(event);
         if (!parsed.success) {
             failRuntime(`Native Agent execution run '${runId}' emitted an invalid runtime event`);
@@ -1590,7 +1598,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt, failedTurn);
             return;
         }
-        settleEvent(normalizedEvent, refusedTurn, failedTurn, autonomousReportTurnId);
+        settleEvent(normalizedEvent, refusedTurn, failedTurn, autonomousReportTurnId, completedWithLimit);
     }
 
     function handleConversationEvent(
@@ -1622,7 +1630,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 'stopped_by_person',
             ) : undefined);
             handleEvent({ ...value, runId, sequence: lastSequence + 1, emittedAtMs }, allowRecovery,
-                turnEndError, failedTurn, reportTurnId);
+                turnEndError, failedTurn, reportTurnId, event.kind === 'turn-complete' ? event.lengthStop : undefined);
         };
         if (event.kind === 'usage-observed') {
             emitRunEvent(event);
@@ -1977,7 +1985,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     watchDisposable = opened.runtime.watch(event => { if (nativeRuntime === opened) handleEvent(event); });
                 } else {
                     opened.conversation = createNativeAgentRunConversation({
-                        runId, runtime: opened.runtime, signal, supportsSteer, bounded,
+                        runId, runtime: opened.runtime, signal, supportsSteer,
+                        keepPartialTurnResult: () => !bounded && !params.options.workflowActionContext?.readRunId(),
                         ...(request.kind === 'resume' ? { providerConversationId: request.checkpointId } : {}),
                         publish: function publish(event, runtimeEndedDuringTurn = false) {
                             if (nativeRuntime !== opened) return;
@@ -2275,7 +2284,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         },
         async waitForTurnCompletion() {
             if (!nativeRuntimePromise && !recovery) return;
-            await terminalPromise;
+            return await terminalPromise;
         },
         async dispose() {
             if (disposePromise) return disposePromise;

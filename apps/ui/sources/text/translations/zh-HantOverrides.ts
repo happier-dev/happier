@@ -8523,6 +8523,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             unauthorized: "提供者拒絕了憑證。請先更新憑證，再重新傳送訊息。",
           },
           runtimeFailure: {
+            outputLimit: '代理程式已達到輸出上限，因此停止。',
             cursorPaymentMethodRequired: 'Cursor 需要付款方式。',
             cursorProviderConnectionReset: 'Cursor 在回答完成前中斷了連線。請再試一次。',
             providerCreditRequired: "提供者因帳單問題拒絕了此請求。請在提供者處儲值，或選擇其他模型。",

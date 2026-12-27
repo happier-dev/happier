@@ -708,6 +708,7 @@ function mapSdkRuntimeEvent(params: Readonly<{
             emittedAtMs: Date.now(),
             kind: 'turn-complete',
             turnId: params.turnId,
+            ...(params.message.stop_reason === 'max_tokens' ? { outputLimitReached: true } : {}),
             summary: {
                 agentId: 'claude',
                 result: params.message.result ?? null,

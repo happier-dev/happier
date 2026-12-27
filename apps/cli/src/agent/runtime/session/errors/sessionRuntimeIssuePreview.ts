@@ -1,5 +1,6 @@
 import {
   AGENT_STOPPED_WITH_ERROR_MESSAGE,
+  AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
   readSessionRuntimeIssueNativeAuthAgentId,
   readSessionStartupFailurePreview,
   TEAM_CREDENTIAL_FAILURE_PREVIEW,
@@ -73,7 +74,7 @@ const PROVIDER_BILLING_REFUSED_PREVIEW = 'The provider refused this for billing.
 
 const ACP_TERMINAL_PREVIEWS: Readonly<Record<string, string>> = Object.freeze({
   acp_stop_refusal: 'The agent refused to answer.',
-  acp_stop_max_tokens: 'The agent stopped at its output limit.',
+  acp_stop_max_tokens: AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
   acp_stop_max_turn_requests: 'The agent stopped at its request limit.',
 });
 

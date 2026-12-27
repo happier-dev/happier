@@ -1086,7 +1086,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const failedTurn = lastIdleTurn?.state === 'failed' ? lastIdleTurn : null;
     const stoppedDetachedTurn = props.sessionId === null && lastIdleTurn?.state === 'cancelled';
     // A failed Run says its typed cause the same way a failed turn does: one line and its account action.
-    const runError = failedTurn?.error ?? (state.status === 'loaded' && state.run.status === 'failed' ? state.run.error : undefined);
+    const runError = (lastIdleTurn?.state === 'completed' ? lastIdleTurn.error : failedTurn?.error)
+        ?? (state.status === 'loaded' && state.run.status === 'failed' ? state.run.error : undefined);
     const turnIssue = runError?.runtimeIssueV1;
     // A failed Run whose transcript page already says its failure (the SubAgentRun marker) says it once there.
     const transcriptStatesFailure = failedTurn === null && transcriptMessage?.kind === 'tool-call'

@@ -1,4 +1,6 @@
 import {
+    AGENT_TURN_OUTPUT_LIMIT,
+    AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
     readProviderConnectionLostPreview,
     readSessionStartupFailurePreview,
     type SessionRuntimeIssueV1,
@@ -62,6 +64,7 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
             ? unscopedTeamReason : undefined);
     const staticPreview = (teamReason ? presentSessionTeamCredentialRefusalPreview(teamReason, issue.teamCredential?.usageLimit?.resetsAtUtc) : null)
         ?? (readSessionModelTransitionFailureStatus(issue.code) === 'team_account_not_restored' ? SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW : null)
+        ?? (issue.code === AGENT_TURN_OUTPUT_LIMIT ? AGENT_TURN_OUTPUT_LIMIT_PREVIEW : null)
         ?? (issue.code === INPUT_STOPPED_BEFORE_READ ? INPUT_STOPPED_PREVIEW : null)
         ?? readSessionStartupFailurePreview(issue.code, null, issue.failureCause)
         ?? presentNativeSessionSignInPreview(issue)

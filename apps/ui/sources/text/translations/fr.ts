@@ -9976,6 +9976,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       unauthorized: "Le provider a refusé l’identifiant. Mets-le à jour avant de renvoyer le message.",
     },
     runtimeFailure: {
+      outputLimit: 'L’agent s’est arrêté après avoir atteint sa limite de sortie.',
       cursorPaymentMethodRequired: "Cursor nécessite un moyen de paiement.",
       cursorProviderConnectionReset: "Cursor a perdu la connexion avant de terminer sa réponse. Réessaie.",
       providerCreditRequired: "Le fournisseur a refusé pour un problème de facturation. Ajoutez du crédit chez lui ou choisissez un autre modèle.",

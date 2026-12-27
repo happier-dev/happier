@@ -9970,6 +9970,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       unauthorized: "Dostawca odrzucił dane uwierzytelniające. Zaktualizuj je przed ponownym wysłaniem wiadomości.",
     },
     runtimeFailure: {
+      outputLimit: 'Agent zatrzymał się po osiągnięciu limitu wyjścia.',
       cursorPaymentMethodRequired: "Cursor wymaga metody płatności.",
       cursorProviderConnectionReset: "Cursor utracił połączenie przed zakończeniem odpowiedzi. Spróbuj ponownie.",
       providerCreditRequired: "Dostawca odrzucił to z powodu rozliczeń. Doładuj tam środki albo wybierz inny model.",

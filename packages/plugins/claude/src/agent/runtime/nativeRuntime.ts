@@ -363,7 +363,12 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
       return { kind: 'turn-rollback-boundary', turnId: event.turnId, providerCheckpoint: event.providerCheckpoint,
         ...(event.inputId ? { inputId: event.inputId } : {}) };
     case 'turn-complete':
-      return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}) };
+      return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
+        ...(event.outputLimitReached ? { lengthStop: {
+          code: 'claude_output_limit',
+          severity: 'error',
+          details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'max_tokens' } },
+        } } : {}) };
     case 'turn-failed': {
       const runtimeAuthClassification = claudeRuntimeAuthAdapter.classifyRuntimeAuthFailure({
         target: { agentId: 'claude' }, error: event.issue, normalizedDetails: event.issue,

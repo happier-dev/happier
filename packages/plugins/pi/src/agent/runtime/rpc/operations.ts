@@ -46,10 +46,7 @@ import {
   resolveVerifiedAgentInputImages,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import {
-  PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
-} from '../../auth/services/requestAuth/index.js';
+import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../auth/services/requestAuth/index.js';
 import { describeOpenedPiTranscriptSource } from '../../externalSessions/source.js';
 import { PI_THINKING_LEVEL_ENV, resolvePiThinkingLevelFromEnv } from '../../../protocol/thinking.js';
 import { buildPiRpcLaunch, readPiConnectedServiceIdFromEnv, readPiSessionStoreEnvironment, resolvePiRpcSessionDirectory, supportsPiRegularTuiMode } from './args.js';
@@ -66,7 +63,7 @@ import {
   readPiRuntimeRecordType,
   type PiRuntimeEvent,
 } from './events.js';
-import { classifyPiAgentEndBoundary, supportsPiAgentSettled } from './lifecycle.js';
+import { classifyPiAgentEndBoundary, readPiAgentEndStopReason, supportsPiAgentSettled } from './lifecycle.js';
 import {
   forkPiNativeTurn,
   PI_TURN_CHECKPOINT_RECORD_TYPE,
@@ -627,7 +624,7 @@ function createRuntimeOperations(params: Readonly<{
     failureCause: ReturnType<typeof projectSessionRuntimeFailureCause>;
   }>;
   let activeTurnProviderFailure: ProviderFailureObservation | null = null;
-  let retryingTurnProviderFailure: ProviderFailureObservation | null = null;
+  let retryingTurnProviderFailure: ProviderFailureObservation | 'length' | null = null;
   let replayingPromptAckFailureRecords = false;
   let settledTurnFailure: Error | null = null;
   let pendingCompletion: PendingCompletion | null = null;
@@ -802,12 +799,13 @@ function createRuntimeOperations(params: Readonly<{
     return true;
   }
 
-  function settleTurnComplete(agentTurnId: string | null = null, terminatedAfterTools = false): void {
+  function settleTurnComplete(agentTurnId: string | null = null, terminatedAfterTools = false, outputLimitReached = false): void {
     const turn = activeTurn;
     if (!turn) return;
     const terminalProviderTurnId = agentTurnId ?? turn.agentTurnId;
     const completion = pendingCompletion;
-    if (settleTurnFailedForEmptyResponse(turn, terminalProviderTurnId, completion, terminatedAfterTools)) {
+    if ((!outputLimitReached || activeTurnProviderFailure)
+      && settleTurnFailedForEmptyResponse(turn, terminalProviderTurnId, completion, terminatedAfterTools)) {
       return;
     }
     if (nativeMcpInventory !== null || nativeMcpCalls.size > 0) {
@@ -843,6 +841,11 @@ function createRuntimeOperations(params: Readonly<{
         kind: 'turn-complete',
         turnId: turn.turnId,
         ...(terminalProviderTurnId ? { agentTurnId: terminalProviderTurnId } : {}),
+        ...(outputLimitReached ? { lengthStop: {
+          code: 'pi_output_limit',
+          severity: 'error',
+          details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'length' } },
+        } } : {}),
       }, Date.now());
     settledTurnFailure = null;
     clearActiveTurn();
@@ -870,7 +873,8 @@ function createRuntimeOperations(params: Readonly<{
     const turn = activeTurn;
     if (!turn || turn.turnId !== turnId) return;
     const completion = pendingCompletion;
-    const providerFailure = activeTurnProviderFailure ?? retryingTurnProviderFailure;
+    const providerFailure = activeTurnProviderFailure
+      ?? (retryingTurnProviderFailure === 'length' ? null : retryingTurnProviderFailure);
     admissionOutput.emit({
       kind: 'turn-cancelled',
       turnId: turn.turnId,
@@ -1003,13 +1007,14 @@ function createRuntimeOperations(params: Readonly<{
       if (agentTurnId) readOrBeginTurn(agentTurnId);
       return;
     }
+    const nativeLengthStop = readPiAgentEndStopReason(record) === 'length';
     const agentEndBoundary = classifyPiAgentEndBoundary(record, {
       supportsAgentSettled: params.supportsAgentSettled,
       piRetryableProviderFailure: activeTurnProviderFailure?.diagnostic.piRetryable,
     });
     if (agentEndBoundary === 'retrying') {
       activeTurnCheckpoint = null;
-      retryingTurnProviderFailure = activeTurnProviderFailure;
+      retryingTurnProviderFailure = activeTurnProviderFailure ?? (nativeLengthStop ? 'length' : null);
       activeTurnProviderFailure = null;
       return;
     }
@@ -1017,7 +1022,9 @@ function createRuntimeOperations(params: Readonly<{
     if (agentEndBoundary === 'final') {
       // An earlier successful agent_end may already have settled this turn.
       if (type === 'agent_settled' && !retryingTurnProviderFailure) return;
-      if (type !== 'agent_end') activeTurnProviderFailure ??= retryingTurnProviderFailure;
+      if (type !== 'agent_end' && retryingTurnProviderFailure !== 'length') {
+        activeTurnProviderFailure ??= retryingTurnProviderFailure;
+      }
       if (type !== 'auto_retry_end') {
         params.observeUsage?.(resolvePromptCacheLastUseAtMs({
           turnStartedAtMs,
@@ -1029,7 +1036,8 @@ function createRuntimeOperations(params: Readonly<{
         pendingCancellation.finalBoundaryAgentTurnId = agentTurnId ?? turn.agentTurnId;
         return;
       }
-      settleTurnComplete(activeTurn?.agentTurnId ?? null, hasTerminatingToolBatch(record.messages));
+      settleTurnComplete(activeTurn?.agentTurnId ?? null, hasTerminatingToolBatch(record.messages),
+        type === 'agent_end' ? nativeLengthStop : retryingTurnProviderFailure === 'length');
       return;
     }
     const projectedEvents = runtimeEventProjector.project(record, {
@@ -1043,7 +1051,8 @@ function createRuntimeOperations(params: Readonly<{
     }
     for (const event of projectedEvents) {
       if (event.kind === 'context-compaction' && event.trigger === 'overflow'
-        && event.phase === 'failed' && event.diagnostic?.message && retryingTurnProviderFailure) {
+        && event.phase === 'failed' && event.diagnostic?.message
+        && retryingTurnProviderFailure && retryingTurnProviderFailure !== 'length') {
         const failureCause = {
           phase: 'turn',
           failureReason: 'unknown',
@@ -1829,12 +1838,7 @@ async function createPiConversationRuntimeOperations(
   const spec = createPiExecSpec({
     ...params,
     happierToolsExtension,
-    env: {
-      ...normalizedEnv,
-      ...(requestAuthProducerVersion
-        ? { [PI_REQUEST_AUTH_PRODUCER_VERSION_ENV]: requestAuthProducerVersion }
-        : {}),
-    },
+    env: normalizedEnv,
   }, executable, { modelDiscoveryExtensionPath, nativeVersion: managedVersion, sessionDirectory, resumeSessionId });
   // The Session opener supplies Pi's admitted launch overlay. The broker
   // substitutes the credential in that same environment slot.
@@ -1932,16 +1936,21 @@ async function createPiConversationRuntimeOperations(
   const publishRuntimeEvent = (event: PiRuntimeEvent): void => {
     let observedEvent: PiRuntimeEvent = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
     if (happierSessionId) {
-      const parsed = AgentSessionRuntimeEventSchema.safeParse({
+      const evidence = observedEvent.kind === 'turn-complete' ? observedEvent.lengthStop : undefined;
+      const eventForValidation = {
         ...observedEvent,
         sequence: sequence + 1,
         sessionId: happierSessionId,
-      });
+      };
+      if (eventForValidation.kind === 'turn-complete') delete eventForValidation.lengthStop;
+      const parsed = AgentSessionRuntimeEventSchema.safeParse(eventForValidation);
       if (!parsed.success) {
         publishMalformedRuntimeEventDiagnostic();
         return;
       }
-      observedEvent = parsed.data;
+      observedEvent = evidence && parsed.data.kind === 'turn-complete'
+        ? { ...parsed.data, lengthStop: evidence }
+        : parsed.data;
     }
     sequence += 1;
     publishParsedRuntimeEvent(observedEvent);
@@ -2102,7 +2111,7 @@ async function createPiConversationRuntimeOperations(
         return;
       }
       if (record.type === 'runtime_event') {
-        if (!happierSessionId || !isRecord(record.event)) {
+        if (!happierSessionId || !isRecord(record.event) || 'lengthStop' in record.event) {
           publishMalformedRuntimeEventDiagnostic();
           return;
         }

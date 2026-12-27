@@ -5,7 +5,7 @@ import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/m
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import type { ExecutionRunResultContractV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
+import type { ExecutionRunError, ExecutionRunResultContractV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -174,7 +174,10 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         const turn = { turnId: event.turnId, inputIds: report.turn.inputIds, rawText, finishedAtMs: event.emittedAtMs };
         // A report may finish while another input is in flight. Its result has its own identity.
         controller.lastInputTurn = event.kind === 'turn-complete'
-            ? { ...report.turn, state: 'completed', ...readExecutionRunTurnResult(rawText.trim(), undefined) }
+            ? { ...report.turn, state: 'completed', ...readExecutionRunTurnResult(rawText.trim(), undefined),
+                ...(event.lengthStop ? { error: projectExecutionRunError(
+                    createExecutionRunDiagnosticError(event.lengthStop, event.emittedAtMs, options.agentId), { runId },
+                ) } : {}) }
             : event.kind === 'turn-cancelled'
                 ? { ...report.turn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(rawText) }
                 : { ...report.turn, state: 'failed', ...readUnfinishedExecutionRunTurnResult(rawText),
@@ -302,7 +305,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
 export async function waitForPublishedExecutionRunTurn(
     controller: ExecutionRunBackendController,
     runClass: 'bounded' | 'long_lived' = 'long_lived',
-): Promise<void> {
+): Promise<ExecutionRunError | void> {
     const epoch = controller.turnEpoch;
     const takePersonStop = () => {
         if (controller.turnCancelEpoch !== epoch || controller.turnCancelReason !== 'cancel') return false;
@@ -310,10 +313,11 @@ export async function waitForPublishedExecutionRunTurn(
         controller.turnCancelEpoch = null;
         return true;
     };
+    let notice: ExecutionRunError | void;
     try {
-        if (controller.backend.waitForTurnCompletion) {
-            await raceExecutionRunControllerFailure(controller, controller.backend.waitForTurnCompletion());
-        }
+        notice = controller.backend.waitForTurnCompletion
+            ? await raceExecutionRunControllerFailure(controller, controller.backend.waitForTurnCompletion())
+            : undefined;
     } catch (error) {
         const stopped = takePersonStop();
         await controller.pendingHostBarrier?.catch(() => {});
@@ -327,6 +331,7 @@ export async function waitForPublishedExecutionRunTurn(
     takePersonStop();
     await controller.pendingHostBarrier;
     throwIfExecutionRunControllerFailed(controller);
+    return notice;
 }
 
 /** A refused Stop prevents delivery. Once accepted, only that turn's result may be ignored. */

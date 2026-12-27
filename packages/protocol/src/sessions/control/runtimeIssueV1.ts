@@ -23,6 +23,9 @@ import { TeamCredentialUsageLimitDenialV1Schema } from '../../teams/credentials/
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { LocalServiceEstablishmentFailureV1Schema } from '../../local/services/launcher/establishmentFailureV1.js';
 
+export const AGENT_TURN_OUTPUT_LIMIT = 'agent_turn_output_limit';
+export const AGENT_TURN_OUTPUT_LIMIT_PREVIEW = 'The agent stopped at its output limit.';
+
 /** The transcript row that records an input or turn's runtime failure. */
 export function runtimeFailureDiagnosticLocalId(inputOrTurnId: string): string {
   return `${inputOrTurnId}:runtime_issue`;

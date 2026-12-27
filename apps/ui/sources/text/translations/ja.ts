@@ -10442,6 +10442,7 @@ localTailscale: {
       unauthorized: "プロバイダーが認証情報を拒否しました。更新してからメッセージを再送信してください。",
     },
     runtimeFailure: {
+      outputLimit: 'エージェントは出力上限に達したため停止しました。',
       cursorPaymentMethodRequired: "Cursor にはお支払い方法が必要です。",
       cursorProviderConnectionReset: "回答が完了する前に Cursor の接続が切れました。もう一度お試しください。",
       providerCreditRequired: "プロバイダーが請求上の理由で拒否しました。プロバイダーで残高を追加するか、別のモデルを選んでください。",

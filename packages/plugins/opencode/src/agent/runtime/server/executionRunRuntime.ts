@@ -12,20 +12,11 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
-import { buildOpenCodeProviderErrorIssue, createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
+import { createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent } from './openCodeRuntimeEvents.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { buildOpenCodePromptParts, OpenCodePromptProjectionError } from './promptParts.js';
 import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
 
-
-function readOutputLimitFailure(event: Extract<OpenCodeRuntimeEvent, { kind: 'turn-complete' }>) {
-  if (!event.outputLimitReached) return {};
-  return { lengthStop: projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
-    code: 'opencode_provider_session_error',
-    error: new Error('OpenCode stopped at its output limit before the finite helper completed.'),
-    occurredAt: event.emittedAtMs,
-  })) };
-}
 
 /** Scope-neutral projection of the one OpenCode provider conversation owner. */
 export function createOpenCodeExecutionRunConversation(params: Readonly<{
@@ -87,7 +78,6 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     publishTurnEvent({
       ...mapped,
       ...(event.kind === 'turn-start' && pending?.request.inputIds[0] ? { startingInputId: pending.request.inputIds[0] } : {}),
-      ...(event.kind === 'turn-complete' ? readOutputLimitFailure(event) : {}),
       emittedAtMs: event.emittedAtMs,
     });
   });

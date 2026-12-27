@@ -108,6 +108,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   }),
   zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('turn-complete'),
+    outputLimitReached: zOptional(zLiteral(true)),
     summary: zOptional(zUnknown()),
   }),
   zExtend(ProviderTurnEventBaseSchema, {

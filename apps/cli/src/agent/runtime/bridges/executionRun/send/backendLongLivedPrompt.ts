@@ -438,7 +438,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       };
     };
     try {
-      await waitForPublishedExecutionRunTurn(ctrl2);
+      const notice = await waitForPublishedExecutionRunTurn(ctrl2);
 
       if (ctrl2.turnEpoch === thisEpoch) {
         endTurnOnceAnswerIsStored();
@@ -476,7 +476,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           inputIds: [localInputId],
           state: error ? 'failed' : 'completed',
           ...(!error && consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount } : {}),
-          ...(error ? { error } : answered.result ? { result: answered.result } : {}),
+          ...(error ? { error } : {
+            ...(notice ? { error: notice } : {}),
+            ...(answered.result ? { result: answered.result } : {}),
+          }),
         };
         ctrl2.currentInputTurn = undefined;
         clearWorkflowObservation();

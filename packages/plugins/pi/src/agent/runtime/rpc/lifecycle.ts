@@ -10,6 +10,12 @@ export function supportsPiAgentSettled(version: string): boolean {
     || (parsed.minor === 80 && (parsed.patch > 4 || (parsed.patch === 4 && parsed.prerelease === null))));
 }
 
+export function readPiAgentEndStopReason(record: Readonly<Record<string, unknown>>): unknown {
+  if (record.type !== 'agent_end' || !Array.isArray(record.messages)) return undefined;
+  const lastMessage: unknown = record.messages.at(-1);
+  return isRecord(lastMessage) && lastMessage.role === 'assistant' ? lastMessage.stopReason : undefined;
+}
+
 export function classifyPiAgentEndBoundary(
   record: unknown,
   opts: Readonly<{ supportsAgentSettled: boolean; piRetryableProviderFailure?: boolean }>,
@@ -21,13 +27,9 @@ export function classifyPiAgentEndBoundary(
   }
   if (record.type !== 'agent_end') return null;
   if (record.willRetry === true) return 'retrying';
-  if (opts.supportsAgentSettled && Array.isArray(record.messages)) {
-    const lastMessage: unknown = record.messages.at(-1);
-    // A native attempt can end with an error before Pi checks for overflow.
-    if (isRecord(lastMessage) && lastMessage.role === 'assistant' && lastMessage.stopReason === 'error') {
-      return 'retrying';
-    }
-  }
+  const stopReason = readPiAgentEndStopReason(record);
+  // Pi may compact or continue after the native attempt ends.
+  if (opts.supportsAgentSettled && (stopReason === 'error' || stopReason === 'length')) return 'retrying';
   if (record.willRetry === false) return 'final';
   return opts.piRetryableProviderFailure === true ? 'retrying' : 'final';
 }

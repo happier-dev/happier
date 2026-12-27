@@ -82,6 +82,10 @@ export function projectPublicNativeAgentRuntimeEvent(
     const projectDiagnostic = (diagnostic: NativeAgentRuntimeDiagnostic) =>
         projectPublicNativeAgentRuntimeDiagnostic(diagnostic, projectPublicAuthClassification);
     switch (event.kind) {
+        case 'turn-complete': {
+            const { lengthStop: _terminalEvidence, ...completion } = event;
+            return completion;
+        }
         case 'input-rejected':
             return {
                 ...event,
