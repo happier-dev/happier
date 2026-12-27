@@ -4,6 +4,10 @@ import { delimiter, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import axios from 'axios';
 import fastify from 'fastify';
+import { Server as SocketServer, type Socket as HomeSocket } from 'socket.io';
+import { io as connectSocket } from 'socket.io-client';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -27,7 +31,9 @@ import { createLinkedNativeTranscriptFollowStore } from '@/api/session/createLin
 import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { createSettledTranscriptHistoryFollow } from '@/api/session/createServerBackedSessionTranscriptStore';
+import { createSessionTranscriptFollowLeaseRegistry, followSessionTranscript } from '@/api/session/followSessionTranscript';
 import { readLinkedNativeTranscriptSource } from '@/session/services/transcript/linkedNativeTranscript';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -516,12 +522,45 @@ const FIRST_PARTY_AGENT_LINK_FIXTURES: readonly FirstPartyAgentLinkFixture[] = [
 ];
 
 describe('first-party Agent link identities and host owner metadata', () => {
-  it('follows a linked native conversation using the identity stored by link.ensure', async () => {
+  it('resumes a linked native transcript from the last delivered cursor after a daemon restart and a short disconnect', async () => {
     const app = fastify();
+    const sockets = new SocketServer(app.server, { path: '/v1/updates/' });
     const machineId = 'native-follow-machine';
     const sessionId = 'native-follow-link';
     const remoteSessionId = 'ses_native_follow';
     const credentials = { token: 'native-follow-account', encryption: null };
+    let daemonSocket: HomeSocket | undefined;
+    const methods: string[] = [];
+    // The Home fixture relays real RPC packets to the currently connected
+    // daemon and gives Machine presence only to Account-scoped sockets.
+    const publishPresence = (id: string, active: boolean, reconnected = false) => {
+      sockets.to('account').emit('ephemeral', {
+        type: 'machine-activity', id, active, activeAt: Date.now(), ...(reconnected ? { reconnected: true } : {}),
+      });
+    };
+    sockets.on('connection', socket => {
+      if (socket.handshake.auth.clientType === 'machine-scoped') {
+        daemonSocket = socket;
+        publishPresence(machineId, true, true);
+        socket.on('disconnect', () => {
+          daemonSocket = undefined;
+          publishPresence(machineId, false);
+        });
+      }
+      if (socket.handshake.auth.clientType === 'user-scoped') void socket.join('account');
+      socket.on('rpc-call', (packet: SocketRpcRequestPayload, reply: (value: unknown) => void) => {
+        methods.push(packet.method);
+        if (!daemonSocket) {
+          reply({ ok: false, errorCode: 'target_unavailable' });
+          return;
+        }
+        daemonSocket.emit('rpc-request', packet, (result: unknown) => reply({ ok: true, result }));
+      });
+    });
+    app.get(`/v1/machines/${machineId}`, async () => {
+      return { machine: { id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        active: daemonSocket !== undefined, presenceProtocolVersion: 1 } };
+    });
     const turns = [{ info: { id: 'initial', sessionID: remoteSessionId, role: 'user', time: { created: 1, completed: 1 } },
       parts: [{ id: 'initial-part', type: 'text', text: 'First prompt' }] }];
     const native = await startOpenCodeAttachStub(url => {
@@ -572,45 +611,100 @@ describe('first-party Agent link identities and host owner metadata', () => {
               writeRecord: async () => { throw new Error('Linking must only read Account settings'); },
             }),
           } } });
-        const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain' });
-        const registration = registerMachineExternalSessionsRpcHandlers({ machineId, rpcHandlerManager: rpc });
-        const invoke = async (method: string, input: unknown) => rpc.handleRequest({
-          method: `${machineId}:${method}`, params: input, timeoutMs: null,
-        });
-        // The daemon uses its real registered handlers behind the Machine transport.
-        const deliverMachineRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
-          expect(request.machineId).toBe(machineId);
-          return invoke(request.method, request.request);
-        });
+        const startDaemon = () => {
+          const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain' });
+          const registration = registerMachineExternalSessionsRpcHandlers({ machineId, rpcHandlerManager: rpc });
+          const socket = connectSocket(origin, { path: '/v1/updates/', reconnection: false,
+            auth: { token: credentials.token, clientType: 'machine-scoped', machineId } });
+          socket.on('rpc-request', (packet: SocketRpcRequestPayload, reply: (value: unknown) => void) => {
+            void rpc.handleRequest(packet, reply);
+          });
+          return { socket, async stop() { socket.disconnect(); await registration.dispose(); } };
+        };
+        let daemon = startDaemon();
+        const registry = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 600_000 });
+        const controller = new AbortController();
         const diagnostics = vi.spyOn(logger, 'debug');
         try {
-          const outcome = await invoke(RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE,
-            { machineId, agentId: 'opencode', remoteSessionId,
-              source: { kind: 'opencodeServer', baseUrl: native.baseUrl, directory: '/repo' }, directoryHint: '/repo' });
-          expect(outcome, JSON.stringify({ outcome, requests, errors: diagnostics.mock.calls.filter(([line]) =>
+          await vi.waitFor(() => expect(daemon.socket.connected).toBe(true));
+          const link = await callExactMachineRpc({ credentials, machineId,
+            method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE,
+            request: { machineId, agentId: 'opencode', remoteSessionId,
+              source: { kind: 'opencodeServer', baseUrl: native.baseUrl, directory: '/repo' }, directoryHint: '/repo' } });
+          expect(link, JSON.stringify({ link, requests, errors: diagnostics.mock.calls.filter(([line]) =>
             typeof line === 'string' && line.includes('[externalSessions][internal_error]')) })).toMatchObject({ ok: true, sessionId });
           const owned = await authenticateOwnedExternalSessionRecord({ credentials, sessionId });
           if (!owned.ok) throw new Error(owned.error);
           const linked = readLinkedNativeTranscriptSource(owned.ownerMetadata);
           if (!linked) throw new Error('The saved link does not designate a native transcript');
-          const follow = createLinkedNativeTranscriptFollowStore({ credentials, linked, sessionId,
-            token: credentials.token, mode: 'plain', ctx: null });
-          const initial = await follow.readAfter({ cursor: 'tail' });
+          const store = createLinkedNativeTranscriptFollowStore({ credentials, linked, sessionId,
+            token: credentials.token, mode: 'plain', ctx: null, settledHistoryFollow: createSettledTranscriptHistoryFollow() });
+          const initial = await store.readAfter({ cursor: 'tail', signal: controller.signal });
           expect(initial.items).toEqual([]);
-          turns.push({ info: { id: 'next', sessionID: remoteSessionId, role: 'assistant', time: { created: 2, completed: 3 } },
-            parts: [{ id: 'next-part', type: 'text', text: 'Complete native answer' }] });
-          const advanced = await follow.readAfter({ cursor: initial.nextCursor });
-          expect(advanced.items).toHaveLength(1);
-          expect(advanced.items[0]?.text).toBe('Complete native answer');
-          await expect(follow.readAfter({ cursor: advanced.nextCursor })).resolves.toMatchObject({ items: [] });
+          const append = (id: string, time: number, content: string) => {
+            turns.push({ info: { id, sessionID: remoteSessionId, role: 'assistant', time: { created: time, completed: time + 1 } },
+              parts: [{ id: `${id}-part`, type: 'text', text: content }] });
+          };
+          const follow = (cursor: string | null) => {
+            if (!cursor) throw new Error('The native follower did not return a cursor');
+            const pending = followSessionTranscript({ store, registry, sessionId, signal: controller.signal,
+              input: { cursor, leaseId: 'open-follower', waitForChanges: true } });
+            void pending.catch(() => undefined);
+            return pending;
+          };
+          append('next', 2, 'Complete native answer');
+          const advanced = await follow(initial.nextCursor);
+          expect(advanced).toMatchObject({ ok: true, items: [{ text: 'Complete native answer' }] });
+          if (!advanced.ok) throw new Error(advanced.message);
+          const attachMethod = `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`;
+          const readAfterMethod = `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`;
+          const accountSocketId = await vi.waitFor(async () => {
+            expect(methods.filter(method => method === attachMethod)).toHaveLength(2);
+            const accountSockets = await sockets.in('account').fetchSockets();
+            expect(accountSockets).toHaveLength(1);
+            return accountSockets[0]!.id;
+          });
+
+          const acrossRestart = follow(advanced.nextCursor);
+          await daemon.stop();
+          await vi.waitFor(() => expect(daemonSocket).toBeUndefined());
+          append('after-restart', 4, 'Written while the daemon was stopped');
+          const beforeRestart = methods.length;
+          publishPresence('another-machine', true, true);
+          publishPresence(machineId, true);
+          daemon = startDaemon();
+          await vi.waitFor(() => expect(daemon.socket.connected).toBe(true));
+          await vi.waitFor(() => expect(methods.slice(beforeRestart, beforeRestart + 2)).toEqual([attachMethod, readAfterMethod]));
+          const restarted = await acrossRestart;
+          expect(restarted).toMatchObject({ ok: true, items: [{ text: 'Written while the daemon was stopped' }] });
+          if (!restarted.ok) throw new Error(restarted.message);
+          await vi.waitFor(async () => {
+            expect(methods.slice(beforeRestart)).toEqual([attachMethod, readAfterMethod, attachMethod]);
+            expect(await sockets.in('account').fetchSockets()).toHaveLength(1);
+          });
+
+          const acrossDisconnect = follow(restarted.nextCursor);
+          daemon.socket.disconnect();
+          await vi.waitFor(() => expect(daemonSocket).toBeUndefined());
+          append('after-disconnect', 6, 'Written during a short disconnect');
+          const beforeReconnect = methods.length;
+          daemon.socket.connect();
+          await vi.waitFor(() => expect(methods.slice(beforeReconnect, beforeReconnect + 2)).toEqual([attachMethod, readAfterMethod]));
+          await expect(acrossDisconnect).resolves.toMatchObject({ ok: true,
+            items: [{ text: 'Written during a short disconnect' }] });
+          expect((await sockets.in('account').fetchSockets()).some(socket => socket.id === accountSocketId)).toBe(true);
         } finally {
-          deliverMachineRpc.mockRestore();
-          await registration.dispose();
-          await runtime.dispose();
-          diagnostics.mockRestore();
+          try { await registry.dispose(); }
+          finally {
+            controller.abort();
+            await daemon.stop();
+            await runtime.dispose();
+            diagnostics.mockRestore();
+          }
         }
       });
     } finally {
+      await sockets.close();
       await native.close();
       await app.close();
     }
