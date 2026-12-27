@@ -24,6 +24,16 @@ it('carries the API token refusal from the Home to the terminal', () => {
   });
 });
 
+it('says in words that the person turned an Action off', () => {
+  const details = { reason: 'disabled_by_settings', surface: 'cli' };
+  const off = normalizeActionExecuteResult({ ok: false, errorCode: 'action_disabled', error: 'action_disabled', details,
+    failureCause: { phase: 'action.policy', errorClass: 'Error', errorCode: 'action_disabled', httpStatus: null, nativeErrorReason: details.reason } });
+  expect(off).toMatchObject({ ok: false, errorCode: 'action_disabled', errorMessage: expect.stringContaining('Settings → Actions') });
+  // Another reason keeps its own words.
+  expect(normalizeActionExecuteResult({ ok: false, errorCode: 'action_disabled', error: 'Disabled by policy' }))
+    .toMatchObject({ errorMessage: 'Disabled by policy' });
+});
+
 it('tells a terminal on an unregistered computer to register it when the Account limits its computers', () => {
   const refusal = { ok: false as const, errorCode: 'machine_reach_denied', error: 'machine_reach_denied',
     details: { rule: { kind: 'machines' as const, machineIds: [] } } };

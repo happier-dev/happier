@@ -2266,11 +2266,12 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       let asks = 0;
       const result = await h.runPublicCli({ action: 'stop_managed', target: service.request.currentTarget, force: false }, actionId,
         { readHomeSettings: true, friendlyStop: true, fromAnotherComputer: true, beforeApproval: () => { asks++; } });
-      const failure = result.error as { code?: string; failureCause?: { phase?: string; nativeErrorReason?: string } } | undefined;
+      const failure = result.error as { code?: string; message?: string; failureCause?: { phase?: string; nativeErrorReason?: string } } | undefined;
       expect(asks).toBe(0);
       expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(0);
       if (policy === 'denied') {
         expect(failure?.code).toBe('action_disabled');
+        expect(failure?.message).toContain('Settings → Actions');
         expect(service.snapshot().state).toBe('running');
         expect(service.stopCalls()).toBe(0);
       } else {
