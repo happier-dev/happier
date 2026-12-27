@@ -22635,6 +22635,7 @@ const ca: VoiceSettingsPagesCopy = {
       externalModeTitle: "Veu externa en temps real",
       externalModeSubtitle: "El compte del teu proveïdor",
       externalModeNoServices: "No hi ha serveis externs en temps real disponibles en aquesta màquina.",
+      externalModeMachineCatalog: "Connecta o tria una màquina per veure els seus serveis de veu.",
       balanceDepleted: "Has esgotat els minuts de Happier Voice.",
       serviceTitle: "Converses",
       serviceDescription: 'Qui t’escolta, pensa i parla. Pots canviar quan vulguis; cadascun conserva la seva configuració.',

@@ -22695,6 +22695,7 @@ const fr: VoiceSettingsPagesCopy = {
       externalModeTitle: "Voix externe en temps réel",
       externalModeSubtitle: "Ton compte fournisseur",
       externalModeNoServices: "Aucun service externe en temps réel n’est disponible sur cette machine.",
+      externalModeMachineCatalog: "Connectez ou choisissez une machine pour voir ses services vocaux.",
       balanceDepleted: "Vous avez épuisé vos minutes Happier Voice.",
       serviceTitle: "Conversations",
       serviceDescription: 'Qui t’écoute, réfléchit et parle. Tu peux changer à tout moment ; chacun garde sa configuration.',

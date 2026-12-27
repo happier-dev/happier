@@ -22498,6 +22498,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       externalModeTitle: "外部实时语音",
       externalModeSubtitle: "你的提供方账户",
       externalModeNoServices: "这台机器上没有可用的外部实时服务。",
+      externalModeMachineCatalog: "连接或选择一台计算机，查看其语音服务。",
       balanceDepleted: "你的 Happier Voice 分钟数已用完。",
       serviceTitle: "对话",
       serviceDescription: '谁来听、思考和说话。你可以随时切换，每个服务都保留自己的设置。',

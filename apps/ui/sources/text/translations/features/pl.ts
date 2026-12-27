@@ -22650,6 +22650,7 @@ const pl: VoiceSettingsPagesCopy = {
       externalModeTitle: "Zewnętrzny głos w czasie rzeczywistym",
       externalModeSubtitle: "Twoje konto dostawcy",
       externalModeNoServices: "Na tym komputerze nie ma dostępnych zewnętrznych usług czasu rzeczywistego.",
+      externalModeMachineCatalog: "Połącz lub wybierz komputer, aby zobaczyć jego usługi głosowe.",
       balanceDepleted: "Minuty Happier Voice zostały wykorzystane.",
       serviceTitle: "Rozmowy",
       serviceDescription: 'Kto cię słucha, myśli i mówi. Możesz zmienić w każdej chwili; każda zachowuje swoją konfigurację.',

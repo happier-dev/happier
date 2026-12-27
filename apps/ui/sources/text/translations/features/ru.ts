@@ -22661,6 +22661,7 @@ const ru: VoiceSettingsPagesCopy = {
       externalModeTitle: "Внешний голос в реальном времени",
       externalModeSubtitle: "Ваш аккаунт провайдера",
       externalModeNoServices: "На этом компьютере нет доступных внешних сервисов реального времени.",
+      externalModeMachineCatalog: "Подключите или выберите компьютер, чтобы увидеть его голосовые сервисы.",
       balanceDepleted: "Минуты Happier Voice закончились.",
       serviceTitle: "Разговоры",
       serviceDescription: 'Кто вас слышит, думает и говорит. Менять можно в любой момент; у каждого своя настройка.',

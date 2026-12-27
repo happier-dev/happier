@@ -22137,6 +22137,7 @@ const de: VoiceSettingsPagesCopy = {
       externalModeTitle: "Externe Echtzeit-Voice",
       externalModeSubtitle: "Dein Anbieterkonto",
       externalModeNoServices: "Auf diesem Computer sind keine externen Echtzeitdienste verfügbar.",
+      externalModeMachineCatalog: "Verbinde oder wähle einen Computer, um seine Sprachdienste zu sehen.",
       balanceDepleted: "Deine Happier-Voice-Minuten sind aufgebraucht.",
       serviceTitle: "Gespräche",
       serviceDescription: 'Wer dir zuhört, denkt und spricht. Du kannst jederzeit wechseln; jeder behält seine Einrichtung.',

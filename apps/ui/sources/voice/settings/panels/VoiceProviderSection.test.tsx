@@ -435,6 +435,18 @@ await import('./VoiceProviderSection');
 await import('./BundledConversationSettingsSection');
 
 describe('VoiceProviderSection', () => {
+    it('explains the missing machine catalog while bundled External Realtime remains selectable', async () => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId: null,
+            executionMachine: { mode: 'fixed', machineId: null } });
+        const screen = await renderScreen(<VoiceProviderSection voice={accountFixture.settings.voice}
+            setVoice={vi.fn()} happierVoiceSupported={false} platformOs="web" />);
+
+        const row = findModeRow(screen.tree, 'external');
+        expect(isChoiceDisabled(row)).toBe(false);
+        expect(providerChoiceDetail(row)).toContain(t('settingsVoice.pages.conversations.externalModeMachineCatalog'));
+    });
+
     it('says a Voice machine is needed when External Realtime has no selectable service', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =

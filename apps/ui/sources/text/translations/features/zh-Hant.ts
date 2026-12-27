@@ -22518,6 +22518,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       externalModeTitle: "外部即時語音",
       externalModeSubtitle: "你的提供者帳戶",
       externalModeNoServices: "這台機器上沒有可用的外部即時服務。",
+      externalModeMachineCatalog: "連接或選擇一台電腦，查看其語音服務。",
       balanceDepleted: "你的 Happier Voice 分鐘數已用完。",
       serviceTitle: "對話",
       serviceDescription: '誰來聽、思考和說話。你可以隨時切換，每個服務都保留自己的設定。',

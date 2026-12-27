@@ -232,6 +232,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       externalModeTitle: string;
       externalModeSubtitle: string;
       externalModeNoServices: string;
+      externalModeMachineCatalog: string;
       balanceDepleted: string;
       serviceDescription: string;
       offDescription: string;
@@ -581,6 +582,7 @@ export const en: VoiceSettingsPagesCopy = {
       externalModeTitle: "External Realtime",
       externalModeSubtitle: "Your provider account",
       externalModeNoServices: "No External Realtime services are available on this machine.",
+      externalModeMachineCatalog: "Connect or choose a machine to see its Voice services.",
       balanceDepleted: "You’re out of Happier Voice minutes.",
       serviceTitle: "Conversations",
       serviceDescription: 'Who hears you, thinks and speaks. You can switch any time; each keeps its own setup.',

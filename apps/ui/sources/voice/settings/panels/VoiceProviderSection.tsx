@@ -1325,6 +1325,9 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
           externalDetail={externalDetail}
           externalServiceTitles={externalProviders.filter((provider) => provider.row).map((provider) => provider.title)}
           externalUnavailableReason={externalUnavailableReason}
+          externalMachineCatalogHint={machineReadiness === 'missing'
+            ? t('settingsVoice.pages.conversations.externalModeMachineCatalog')
+            : undefined}
           availability={modeAvailability}
           readiness={readiness}
         />

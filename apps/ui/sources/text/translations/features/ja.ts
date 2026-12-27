@@ -22558,6 +22558,7 @@ const ja: VoiceSettingsPagesCopy = {
       externalModeTitle: "外部リアルタイム音声",
       externalModeSubtitle: "プロバイダーのアカウント",
       externalModeNoServices: "このマシンで利用できる外部リアルタイムサービスはありません。",
+      externalModeMachineCatalog: "マシンを接続するか選択すると、そのマシンの音声サービスが表示されます。",
       balanceDepleted: "Happier Voice の利用時間を使い切りました。",
       serviceTitle: "会話",
       serviceDescription: '聞いて、考えて、話す担当です。いつでも切り替えられ、それぞれの設定は保たれます。',
