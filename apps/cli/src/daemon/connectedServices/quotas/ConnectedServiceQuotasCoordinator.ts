@@ -33,7 +33,7 @@ import { ConnectedServiceCredentialRevisionV1Schema, isConnectedServiceCredentia
 import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { compareConnectedServiceQuotaObservationRecency, isConnectedServiceQuotaObservationAtOrBeforeNow, isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4, openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { buildProviderAccountUsageIdentityFromQualifiedAccount, isOwnedQualifiedConnectedAccountGroupMemberV4, openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readConnectedAccountUsageConsentPoolMembers } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
 import { isProviderAccountUsageIdentityMatch, projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1, sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { createProviderAccountUsageRecoveryReader, openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -3517,7 +3517,7 @@ export class ConnectedServiceQuotasCoordinator {
     signal?: AbortSignal;
     group: QualifiedConnectedAccountGroupV4;
     profiles: readonly QualifiedConnectedAccountProfileV4[];
-  }>): Promise<void> {
+  }>): Promise<ReadonlyMap<string, ProviderAccountUsageSnapshotV1> | undefined> {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (!this.accountUsageStore || runtime?.resolvePeerClass() !== 'advertised_v4') return;
     const serviceId = buildQualifiedPluginContributionKey(input.group.ref.service);
@@ -3536,15 +3536,25 @@ export class ConnectedServiceQuotasCoordinator {
     });
     if (!storage) return;
     const readQuota = runtime.readQuota ?? createQualifiedConnectedAccountQuotaBatchReader(profiles.map(profile => profile.ref));
+    const localSnapshots = new Map<string, ProviderAccountUsageSnapshotV1>();
     try {
       await Promise.allSettled(profiles.map(async profile => {
         try {
-          const usageIdentity = await resolveUsageIdentity(profile.ref.service);
+          const usageIdentity = (await resolveUsageIdentity(profile.ref.service)) ?? undefined;
           input.signal?.throwIfAborted();
           const { response, snapshot } = await this.readStoredQualifiedAccountQuota(profile, usageIdentity, storage, input.signal, readQuota);
           if (!response || !snapshot) return;
+          const observed = buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({ ref: profile.ref, quota: snapshot });
+          const identity = buildProviderAccountUsageIdentityFromQualifiedAccount({ ref: profile.ref, providerIdentity: profile.providerIdentity, usageIdentity });
+          // A provisional row can answer for the exact pool member in this read.
+          // Shared source links require a confirmed provider identity.
+          if (identity.accountSubject.kind === 'provisionalLocalSubject' && identity.recordKey.quotaScope === 'account'
+            && response.sourceResolution.recordId === identity.recordId) {
+            localSnapshots.set(profile.ref.accountId, { ...observed, ...identity });
+            return;
+          }
           await this.recordQualifiedPolledAccountUsageLocally({
-            signal: input.signal, profile, usageIdentity, snapshot: buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({ ref: profile.ref, quota: snapshot }),
+            signal: input.signal, profile, usageIdentity, snapshot: observed,
             sourceProviderAccountId: response.sourceResolution.providerAccountId,
             groupContexts: [{ groupId: input.group.ref.groupId, groupGeneration: input.group.generation }],
             qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: false,
@@ -3555,6 +3565,7 @@ export class ConnectedServiceQuotasCoordinator {
         }
       }));
       input.signal?.throwIfAborted();
+      return localSnapshots;
     } finally {
       storage.recoveryReader.dispose();
     }

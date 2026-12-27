@@ -2708,7 +2708,7 @@ export async function startDaemonSessionControlRuntime(
     hydrateQuotaSnapshotsForGroup: async (
       input: Parameters<ConnectedServiceQuotasCoordinator['hydrateQualifiedGroupQuotaSnapshots']>[0],
     ) => {
-      await params.getConnectedServiceQuotasCoordinator('hydrate_accepted_quota')?.hydrateQualifiedGroupQuotaSnapshots(input);
+      return await params.getConnectedServiceQuotasCoordinator('hydrate_accepted_quota')?.hydrateQualifiedGroupQuotaSnapshots(input);
     },
     probeQuotaSnapshotsForGroup: async (
       input: Readonly<{
@@ -7284,7 +7284,7 @@ export async function startDaemonSessionControlRuntime(
             hydrateQuotaSnapshotsForGroup: async (
               request: Parameters<ConnectedServiceQuotasCoordinator['hydrateQualifiedGroupQuotaSnapshots']>[0],
             ) => {
-              await accountContext.connectedServiceQuotasCoordinator?.hydrateQualifiedGroupQuotaSnapshots(request);
+              return await accountContext.connectedServiceQuotasCoordinator?.hydrateQualifiedGroupQuotaSnapshots(request);
             },
             probeQuotaSnapshotsForGroup: async (
               request: Parameters<
@@ -9510,6 +9510,7 @@ export async function startDaemonSessionControlRuntime(
       // failing profile is no longer the session's spawned active profile; in-band reports
       // (default `daemon_report`) are fresh evidence and always run the pipeline.
       recoveryInvocationSource?: 'daemon_report' | 'scheduler_retry';
+      quotaObserved?: true;
       signal?: AbortSignal;
       classification: ConnectedServiceRuntimeFailureClassification;
       sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
@@ -9523,8 +9524,10 @@ export async function startDaemonSessionControlRuntime(
       : () => false;
     const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
     const modelSourceRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
-    // A pool that doesn't move by itself also ends here; its owner's own request still looks for a usable account.
-    if (modelSourceRefusal?.usedUp && !input.requestedSwitch) return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs };
+    // Once the turn has tried the pool, a matching quota observation can wake its wait.
+    if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved) {
+      return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs };
+    }
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;

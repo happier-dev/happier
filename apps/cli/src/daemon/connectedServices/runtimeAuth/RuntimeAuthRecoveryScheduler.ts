@@ -387,6 +387,7 @@ function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
     classificationProfileId: input.intent.classification.profileId,
     classificationResetsAtMs: input.intent.classification.resetsAtMs ?? null,
     additionalWaitCandidatesMs: [input.intent.nextRetryAtMs],
+    preservePoolWait: input.intent.classification.kind === 'usage_limit' && input.intent.groupId !== null,
     nowMs: input.nowMs,
   });
 }
@@ -1065,6 +1066,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       classification: ConnectedServiceRuntimeFailureClassification;
       resumePromptMode: 'standard' | 'off' | 'custom';
       recoveryInvocationSource: 'scheduler_retry';
+      quotaObserved?: true;
       signal: AbortSignal;
       interruptedOriginId?: string;
     }>) => Promise<unknown>;
@@ -1185,6 +1187,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                   ? intent.resumePromptMode
                   : 'standard',
                 recoveryInvocationSource: 'scheduler_retry',
+                ...(context.reason === 'quota_observed' ? { quotaObserved: true } : {}),
                 signal: context.signal,
                 interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
               });

@@ -2,7 +2,7 @@ import { projectBorrowedPoolQuotaMeter } from '@happier-dev/protocol/connect/con
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { PredictiveSoftSwitchCapability } from '../accountGroups/switching/predictiveSoftSwitchPolicy';
-import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
+import type { ProviderAccountUsageSnapshotV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
 
 import {
     QualifiedConnectedAccountGroupConflictError,
@@ -136,7 +136,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             signal?: AbortSignal;
             group: QualifiedConnectedAccountGroupV4;
             profiles: readonly QualifiedConnectedAccountProfileV4[];
-        }>) => Promise<void>;
+        }>) => Promise<ReadonlyMap<string, ProviderAccountUsageSnapshotV1> | void>;
         probeQuotaSnapshotsForGroup?: (input: Readonly<{
             signal?: AbortSignal;
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileIds: ReadonlyArray<string>; reason: string;
@@ -180,12 +180,19 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         if (params.isCurrent && !await params.isCurrent(signal)) throw new Error('requester_session_not_current');
         signal?.throwIfAborted();
     };
-    const buildState = (input: Parameters<typeof buildQualifiedConnectedAccountAuthGroupSwitchState>[0]) => {
+    const buildState = (
+        input: Parameters<typeof buildQualifiedConnectedAccountAuthGroupSwitchState>[0],
+        localSnapshots?: ReadonlyMap<string, ProviderAccountUsageSnapshotV1>,
+    ) => {
         const state = { ...buildQualifiedConnectedAccountAuthGroupSwitchState(input),
             requiredModelIds: params.resolveRequiredModelIds?.({ serviceId: input.group.ref.service, groupId: input.group.ref.groupId }),
         };
-        const usage = params.accountUsageStore ? buildConnectedServiceAuthGroupSwitchStateFromAccountUsage({
-            group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(input.group), accountUsageStore: params.accountUsageStore,
+        const { accountUsageStore } = params;
+        const usage = accountUsageStore ? buildConnectedServiceAuthGroupSwitchStateFromAccountUsage({
+            group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(input.group),
+            accountUsageStore: {
+                resolveBySource: source => localSnapshots?.get(source.profileId) ?? accountUsageStore.resolveBySource(source),
+            },
         }) : null;
         if (!usage) return state;
         return { ...state, memberStatesByProfileId: new Map([...state.memberStatesByProfileId].map(([profileId, member]) => [
@@ -260,13 +267,13 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             }
             profiles = listed.accounts;
         }
-        const [borrowedQuotaByResourceId] = await Promise.all([
+        const [borrowedQuotaByResourceId, localSnapshots] = await Promise.all([
             includeBorrowedForSelectionRead ? readBorrowedQuota(group, input) : undefined,
             profiles.length > 0 ? params.hydrateQuotaSnapshotsForGroup?.({ signal: input.signal, group, profiles }) : undefined,
         ]);
         return buildState({
             group, profiles, includeBorrowedForSelectionRead, borrowedQuotaByResourceId,
-        });
+        }, localSnapshots ?? undefined);
     };
 
     return new ConnectedServiceAuthGroupSwitchCoordinator({

@@ -15,6 +15,7 @@ import {
     hasConnectedServiceAuthGroupCandidateEvidenceForSwitchReason,
     isConnectedServiceAuthGroupLimiterFailureKind,
     isConnectedServiceAuthGroupProviderLimitSelected,
+    projectConnectedServiceAuthGroupQuotaSnapshot,
     selectConnectedServiceAuthGroupCandidate,
     hasConnectedServiceAuthGroupIncludedQuotaSelection,
     resolveConnectedServiceAuthGroupQuotaResetCandidates,
@@ -37,6 +38,7 @@ import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { evaluatePredictiveSoftSwitchSessionApplyPolicy } from './predictiveSoftSwitchPolicy';
+import { connectedServiceAuthGroupSnapshotProvesQuotaUsable } from '../quotas/quotaUsability';
 import { resolveConnectedServiceAuthGroupQuotaProbeWait, type ConnectedServiceAuthGroupQuotaProbeResult } from '../quotas/preTurnQuotaProbe';
 import type {
     ConnectedServiceCredentialRevisionV1,
@@ -86,6 +88,7 @@ type ConnectedServiceAuthGroupQuotaRecoveryProof = Extract<
 function resolveCurrentProfileQuotaRecoveryProof<TServiceIdentity>(input: Readonly<{
     selected: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>;
     loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
+    request: Readonly<{ reason: string; modelId?: string | null }>;
     receipt?: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1;
 }>): ConnectedServiceAuthGroupQuotaRecoveryProof {
     const chosen = input.selected.selected;
@@ -93,14 +96,16 @@ function resolveCurrentProfileQuotaRecoveryProof<TServiceIdentity>(input: Readon
     const evidence = input.selected.decisionTrace.candidates.find(
         (entry) => entry.profileId === chosen.profileId,
     )?.quotaEvidence;
-    const snapshot = input.loaded.memberStatesByProfileId.get(chosen.profileId)?.quotaSnapshot;
-    if (
-        !snapshot
-        || evidence?.status !== 'fresh'
-        || chosen.leastLimitedScore === null
-        || chosen.leastLimitedScore <= 0
-        || input.receipt?.status === 'unknown_after_timeout'
-    ) return undefined;
+    const snapshot = projectConnectedServiceAuthGroupQuotaSnapshot(
+        input.loaded.memberStatesByProfileId.get(chosen.profileId)?.quotaSnapshot ?? null,
+        input.loaded.policy,
+        input.request.modelId,
+    );
+    if (!snapshot || evidence?.status !== 'fresh' || input.receipt?.status === 'unknown_after_timeout') return undefined;
+    const usable = input.request.reason === 'usage_limit'
+        ? connectedServiceAuthGroupSnapshotProvesQuotaUsable(snapshot)
+        : chosen.leastLimitedScore !== null && chosen.leastLimitedScore > 0;
+    if (!usable) return undefined;
     return {
         ...(input.receipt ? { receipt: input.receipt } : {}),
         quotaSnapshot: {
@@ -956,7 +961,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             reason: input.request.reason, allowCurrentProfileRetry: input.allowCurrentProfileRetry,
             providerLimitId: input.request.providerLimitId });
         let quotaRecovery = input.allowCurrentProfileRetry === true
-            ? resolveCurrentProfileQuotaRecoveryProof({ selected, loaded })
+            ? resolveCurrentProfileQuotaRecoveryProof({ selected, loaded, request: input.request })
             : undefined;
         if (selected.selected?.profileId === loaded.activeProfileId && !quotaRecovery && !allowUnprovenUsageLimitRetry
             && !(input.trigger === 'pre_turn' && input.allowCurrentProfileRetry === true)) {
@@ -1000,6 +1005,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             quotaRecovery = resolveCurrentProfileQuotaRecoveryProof({
                 selected,
                 loaded,
+                request: input.request,
                 ...(receipt ? { receipt } : {}),
             });
             if (chosen?.profileId === loaded.activeProfileId && !quotaRecovery && !allowUnprovenUsageLimitRetry) {
@@ -1691,7 +1697,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         });
         // A probe of a superseded member cannot lend its retry boundary to the replacement.
         const currentProbeResult = loaded.activeProfileId === initial.activeProfileId ? probeResult : undefined;
-        const quotaRecovery = resolveCurrentProfileQuotaRecoveryProof({ selected, loaded });
+        const quotaRecovery = resolveCurrentProfileQuotaRecoveryProof({ selected, loaded, request });
         const wait = resolveConnectedServiceAuthGroupQuotaProbeWait({ probeResult: quotaRecovery ? undefined : currentProbeResult,
             hasSelectedProfile: Boolean(selected.selected), nowMs: this.deps.nowMs() });
         const diagnostics = buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace });

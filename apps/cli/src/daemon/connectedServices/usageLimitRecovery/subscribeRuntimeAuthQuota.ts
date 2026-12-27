@@ -53,7 +53,8 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
           if (members.length > 0 && !members.includes(failure.profileId)) return true;
           if (snapshot.accountSubject.kind === 'provisionalLocalSubject') {
             return members.includes(failure.profileId) && !failure.sourceProviderAccountId
-              && failure.quotaScope === 'account' && snapshot.recordKey.quotaScope === 'account'
+              && snapshot.recordKey.quotaScope === 'account'
+              && (failure.quotaScope === 'account' || (failure.quotaScope === 'unknown' && Boolean(failure.providerLimitId)))
               && matchesAllowance(failure.providerLimitId ?? null);
           }
         }

@@ -718,12 +718,7 @@ async function maybeRestartAfterRuntimeGroupSwitch(input: Readonly<{
 }
 
 function hasUsableQuotaRecovery(result: ConnectedServiceAuthGroupSwitchResult): boolean {
-  if (result.status !== 'observed_generation') return false;
-  const recovery = result.quotaRecovery;
-  if (!recovery || recovery.receipt?.status === 'unknown_after_timeout') return false;
-  const remainingPercent = recovery.quotaSnapshot.effectiveRemainingPercent;
-  return typeof remainingPercent === 'number' && Number.isFinite(remainingPercent) && remainingPercent > 0
-    && Number.isFinite(recovery.quotaSnapshot.capturedAtMs);
+  return result.status === 'observed_generation' && result.quotaRecovery !== undefined;
 }
 
 async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{

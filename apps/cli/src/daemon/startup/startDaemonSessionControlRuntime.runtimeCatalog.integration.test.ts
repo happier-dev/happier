@@ -21,7 +21,7 @@ import { projectExternalActionManagedAdmissionV1, projectExternalActionDeploymen
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
@@ -31,6 +31,17 @@ import { dirname, join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { answerLatestTurnInputsRead, createLatestTurnProjectionFixture } from '@/testkit/backends/latestTurnInputs';
 import axios, { CanceledError } from 'axios';
+import * as undiciRuntime from '@/utils/loadUndici';
+import { buildProviderAccountUsageRefreshChangeV1, readProviderAccountUsageRefreshRecordIdV1 } from '@happier-dev/protocol/changes';
+import { CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
+import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { activate as activateOpenRouter, PLUGIN_MANIFEST as openRouterManifest } from '@happier-dev/plugins-openrouter/manifest';
+import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
+import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { executeConnectedServiceConfigurationActionV1 } from '@happier-dev/protocol/connect/executeConfigurationActionV1';
+import { routeSessionUsageLimitRecoveryWaitResumeEnable } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
+
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
@@ -8360,6 +8371,9 @@ describe('startDaemonSessionControlRuntime', () => {
         parkOnUsedUpPool: (resetsAtMs: number) => Promise<void>; switchByHand: (accountId: string) => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
         switchAccountNow: (failed?: Readonly<{ accountId: string | null }>) => Promise<unknown>;
+        readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
+        enableLimitWait: () => Promise<unknown>;
+        refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
         /** The Session's process ended; only its saved state is left. */
         endRunner: () => void;
         /** The Agent reports a limit without saying whose it is; the daemon waits for its reset. */
@@ -8376,8 +8390,10 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true) => {
-        const service = { pluginId: 'acme.accounts', localId: 'keys' };
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi') => {
+        const service = gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
+            : { pluginId: 'acme.accounts', localId: 'keys' };
+        const serviceId = buildQualifiedPluginContributionKey(service);
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         let active = 'first';
         let generation = 1;
@@ -8395,7 +8411,8 @@ describe('startDaemonSessionControlRuntime', () => {
         // Only the Home's saved pool is substituted beneath the real switch.
         createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(((params: Parameters<
             typeof actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]) =>
-            actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ ...params, probeQuotaSnapshotsForGroup: undefined, api: {
+            actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ ...params,
+                ...(gatewayAgent ? {} : { probeQuotaSnapshotsForGroup: undefined }), api: {
                 readGroup,
                 listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
                     accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
@@ -8423,8 +8440,12 @@ describe('startDaemonSessionControlRuntime', () => {
         let turn = 0;
         // The Session's owner sent the stopped turn's message.
         fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
-        const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url =>
-            answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? answerLatestTurnInputsRead(url, 'other-session', 'stopped') ?? { status: 404, data: null });
+        const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (gatewayAgent && new URL(String(url)).pathname === '/v4/connect/qualified/group') {
+                return { status: 200, data: { group: await readGroup() } };
+            }
+            return answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? answerLatestTurnInputsRead(url, 'other-session', 'stopped') ?? { status: 404, data: null };
+        });
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), happySessionId: 'pool-session', pid: 7791,
@@ -8472,17 +8493,32 @@ describe('startDaemonSessionControlRuntime', () => {
         const staged: unknown[] = [];
         const stagedEventIds = new Set<string>();
         const waits = new Map<string, string>();
+        let waitMetadata: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
+        let runtimeIssue: SessionRuntimeIssueV1 | undefined;
+        const credentials = { token: 'token-daemon', encryption: null };
+        const keyLimits = new Map([['first', true], ['second', false]]);
+        const quotaWrites = new Map<string, ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>>();
+        const quotaRefreshTimes = new Map<string, number>();
+        let quotaCoordinator: ConnectedServiceQuotasCoordinator | null = null;
+        const profiles = QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+            accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'token',
+                revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
+        }).accounts;
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
-            api: { push: () => ({}) } as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            api: { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, eventId, data, usageLimitRecovery }) => {
-                if (usageLimitRecovery) waits.set(sessionId, usageLimitRecovery.status);
+                if (usageLimitRecovery) {
+                    waits.set(sessionId, usageLimitRecovery.status);
+                    if (sessionId === 'pool-session') waitMetadata = usageLimitRecovery;
+                }
                 // A Session's transcript keeps one row per event id.
                 if (data && !stagedEventIds.has(`${sessionId}/${eventId}`)) staged.push({ sessionId, data });
                 stagedEventIds.add(`${sessionId}/${eventId}`);
                 return { persisted: true, delivered: true };
             } },
-            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => quotaCoordinator,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised', connectedServiceRuntimeRegistry: registry,
             trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
@@ -8490,11 +8526,89 @@ describe('startDaemonSessionControlRuntime', () => {
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
         try {
-            registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: 'opencode',
+            registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: gatewayAgent ?? 'opencode',
                 connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
-                    'acme.accounts/keys': { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
+                    [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
                 ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
                     serviceId: 'acme.accounts/keys', groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1 }]) } } : {}) });
+            if (gatewayAgent) {
+                const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/openrouter');
+                const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
+                    resolveContributes: async happyHomeDir => createResolvedContributionRegistry(await resolvePluginContributes({ happyHomeDir })),
+                    plugins: [{ manifest: openRouterManifest, files: {
+                        [requireDaemonEntrypoint(openRouterManifest)]: 'export function activate() {}',
+                        'assets/brand.png': await readFile(resolve(projectRoot, 'assets/brand.png')),
+                        'assets/brand.svg': await readFile(resolve(projectRoot, 'assets/brand.svg')),
+                    }, instantiateCommittedModule: () => ({ activate: activateOpenRouter }) }],
+                });
+                onTestFinished(() => admitted.dispose());
+                const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+                    reloadController: admitted.controller, credentials, getAccountEncryptionMode: async () => 'plain',
+                    readCredential: async ({ ref }) => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                        ref, authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision,
+                        configurationRevision: null, content: { t: 'plain', v: { v: 1, values: { token: ref.accountId } } }, metadata: { scopes: [] },
+                    }),
+                    readConfiguration: async () => null,
+                    configuration: { read: unexpected, secrets: { admit: unexpected, has: unexpected, read: unexpected } },
+                });
+                const undici = await undiciRuntime.loadUndici();
+                const vendor = vi.spyOn(undiciRuntime, 'loadUndici').mockResolvedValue({
+                    ...undici,
+                    fetch: async (url, init) => {
+                        expect(String(url)).toBe('https://openrouter.ai/api/v1/key');
+                        const token = new undici.Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
+                        expect(keyLimits.has(token)).toBe(true);
+                        const spent = keyLimits.get(token);
+                        return new undici.Response(JSON.stringify({ data: {
+                            usage: 1, limit: spent ? 1 : null, limit_remaining: spent ? 0 : null, limit_reset: null,
+                        } }), { status: 200 });
+                    },
+                });
+                onTestFinished(() => { vendor.mockRestore(); });
+                quotaCoordinator = new ConnectedServiceQuotasCoordinator({
+                    api: { getAccountEncryptionCurrentness: async () => ({
+                        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                    }) } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
+                    credentials, randomBytes, now: Date.now, accountUsageStore: runtime.providerAccountUsageStore,
+                    readAccountSettings: () => ({ [CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY]: { [serviceId]: true } }),
+                    qualifiedConnectedAccountRuntime: {
+                        resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: owner,
+                        listScheduledAccounts: async () => profiles, listAccounts: async () => profiles,
+                        listGroupQuotaTargets: async ({ groupId, accountIds }) => groupId === 'two-keys'
+                            ? profiles.filter(profile => !accountIds || accountIds.includes(profile.ref.accountId))
+                                .map(profile => ({ profile, groupGeneration: generation }))
+                            : [],
+                        listGroups: async () => [await readGroup()], readGroup,
+                        readQuota: async ({ ref }) => {
+                            const snapshot = [...quotaWrites.values()].find(write => write.source.ref.accountId === ref.accountId)?.snapshot;
+                            if (!snapshot) return null;
+                            const { fetchedAtMs: fetchedAt, staleAfterMs } = snapshot;
+                            const refreshRequestedAt = quotaRefreshTimes.get(snapshot.recordId);
+                            return {
+                                ref, sourceResolution: { source: { ref, bindingKind: 'account' }, recordId: snapshot.recordId,
+                                    providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt, staleAfterMs },
+                                content: { t: 'plain', v: projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ ref, snapshot }) },
+                                metadata: { fetchedAt, staleAfterMs, status: 'ok', refreshRequestedAt },
+                            };
+                        },
+                        writeProviderAccountUsage: async ({ write }) => {
+                            const accepted = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
+                            quotaWrites.set(accepted.recordId, accepted);
+                            return { success: true };
+                        },
+                        updateGroupRuntimeState: async ({ runtimeState }) => {
+                            for (const member of runtimeState.memberStates ?? []) {
+                                if ('connectedAccountId' in member) memberStates.set(member.connectedAccountId, member.state);
+                            }
+                            runtimeStateRevision += 1;
+                            return await readGroup();
+                        },
+                    },
+                });
+                // The normal daemon read gives Home a Usage record for each key.
+                await quotaCoordinator.tickOnce(new AbortController().signal);
+                expect([...quotaWrites.values()].map(({ source }) => source.ref.accountId).sort()).toEqual(['first', 'second']);
+            }
             const dependencies = connectedAccountRequestAuthServiceDependenciesCapture.current;
             const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
             if (!dependencies || !controlServerInput) throw new Error('Expected the daemon request-auth and control owners');
@@ -8535,9 +8649,16 @@ describe('startDaemonSessionControlRuntime', () => {
             /** The Session's process knows its turn failed on a usage limit, but not on which account. */
             const reportFailedTurn = async (sessionId = 'pool-session') => {
                 turn += 1;
+                if (gatewayAgent) runtimeIssue = {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+                    code: 'usage_limit', agentId: gatewayAgent, agentTurnId: `turn-${turn}`, occurredAt: Date.now(),
+                    usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' },
+                };
                 const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                     headers: { 'x-happier-daemon-token': 'control' },
-                    payload: { reportId: `report-${turn}`, sessionId, modelSourceFailure: { runtimeIssueFingerprint: `limit-${turn}` } } });
+                    payload: { reportId: `report-${turn}`, sessionId, modelSourceFailure: {
+                        runtimeIssueFingerprint: runtimeIssue ? buildUsageLimitIssueFingerprint(runtimeIssue) : `limit-${turn}`,
+                    } } });
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
@@ -8564,6 +8685,57 @@ describe('startDaemonSessionControlRuntime', () => {
                         return response.json();
                     },
                     refuseCurrentAccount, reportFailedTurn, sendRequest,
+                    readLimitWait: () => waitMetadata,
+                    enableLimitWait: async () => {
+                        if (!runtimeIssue || !waitMetadata) throw new Error('Expected the Home’s projected gateway wait');
+                        const sessionId = 'pool-session';
+                        const credentials = { token: 'token-daemon', encryption: null };
+                        const metadata = { machineId: 'machine-1', sessionUsageLimitRecoveryV1: waitMetadata };
+                        return await routeSessionUsageLimitRecoveryWaitResumeEnable({
+                            token: credentials.token, credentials, mode: 'plain', ctx: null,
+                            sessionId, rawSession: { id: sessionId, active: false, lastRuntimeIssue: runtimeIssue,
+                                latestTurnStatus: 'failed' } as Parameters<typeof routeSessionUsageLimitRecoveryWaitResumeEnable>[0]['rawSession'],
+                            metadata, currentMachineId: 'machine-1',
+                            callLiveSessionRpc: async () => { throw new Error('Expected the daemon wait owner'); },
+                            checkRuntimeAuthUsageLimitRecovery: runtime.checkRuntimeAuthUsageLimitRecovery,
+                            stageUsageLimitRecoveryMutation: async () => { throw new Error('Expected the daemon wait owner'); },
+                            request: { sessionId, issueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue), resumePromptMode: 'standard' },
+                        });
+                    },
+                    refreshPoolQuota: async (accountId, spent) => {
+                        const coordinator = quotaCoordinator;
+                        if (!coordinator) throw new Error('Expected the daemon quota coordinator');
+                        const account = { service, accountId };
+                        const record = [...quotaWrites.values()].find(({ source }) => source.ref.accountId === accountId)!;
+                        const changes: ReturnType<typeof buildProviderAccountUsageRefreshChangeV1>[] = [];
+                        keyLimits.set(accountId, spent);
+                        await expect(executeConnectedServiceConfigurationActionV1({
+                            assertCurrent() {},
+                            mutatePurposeBindings: unexpected, resolveAgent: unexpected, resetQuota: unexpected,
+                            async controlCommand(machineId, command) {
+                                expect(machineId).toBe('machine-1');
+                                expect(command).toEqual({ operation: 'describeService', service, requiredOperation: 'quota_refresh' });
+                                return { status: 'described', service, occurrenceId: 'openrouter', accounts: profiles,
+                                    sourceCustody: { kind: 'development', registeredRootId: 'openrouter' }, operationTransport: { kind: 'v4' },
+                                    descriptor: { id: service.localId, title: 'OpenRouter', authentication: {
+                                        defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', fields: [], outcomeReconciliation: 'none' }],
+                                    } },
+                                };
+                            },
+                            async request(request) {
+                                expect(request).toEqual({ method: 'POST', path: '/v4/connect/qualified/quotas/refresh', body: { ref: account } });
+                                quotaRefreshTimes.set(record.recordId, Math.max(Date.now(), (record.snapshot?.fetchedAtMs ?? 0) + 1));
+                                changes.push(buildProviderAccountUsageRefreshChangeV1(record.recordId));
+                                return { success: true };
+                            },
+                        }, 'connectedServices.quota.refresh', { account, machineId: 'machine-1' })).resolves.toEqual({ applied: true });
+                        const recordIds = changes.map(change => readProviderAccountUsageRefreshRecordIdV1(change)!);
+                        expect(recordIds).toEqual([record.recordId]);
+                        coordinator.invalidateInventory({ quotaRefreshOnly: true, quotaRefreshRecordIds: recordIds });
+                        await coordinator.tickOnce(new AbortController().signal, new Set(recordIds));
+                        expect(runtime.providerAccountUsageStore.resolveRecordId(record.recordId)?.meters)
+                            .toContainEqual(expect.objectContaining({ meterId: 'openrouter_key_limit', status: 'ok', isExhausted: spent }));
+                    },
                     switchAccountNow: async failed => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...failed }),
                     endRunner: () => {
                         trackedSessionsByKey.delete(tracked.trackingKey);
@@ -8818,6 +8990,49 @@ describe('startDaemonSessionControlRuntime', () => {
 
     const continuation = { idOrPrefix: 'pool-session', message: 'Continue where you left off',
         pendingAdmissionMode: 'continuation_if_no_queued_user_input' };
+
+    it.each([
+        { agent: 'claude', recoveredAccount: 'second', queuedInput: null },
+        { agent: 'pi', recoveredAccount: 'first', queuedInput: 'next user message' },
+    ] as const)('wakes $agent from the limit wait after an Account quota refresh', async ({ agent, recoveredAccount, queuedInput }) => {
+        await withSessionsOnPool('gateway', false, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive, readRecoveryStatus, staged,
+            enableLimitWait, refreshPoolQuota }) => {
+            await refuseCurrentAccount();
+            expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+            expect(readActive()).toBe('second');
+            await refreshPoolQuota('second', true);
+            await refuseCurrentAccount();
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs: null });
+            sendSessionMessageMock.mockClear();
+
+            // The message transport honors the normal admission preference for pending user input.
+            const sent: string[] = [];
+            sendSessionMessageMock.mockImplementation(async (input) => {
+                expect(readActive()).toBe(recoveredAccount);
+                const pending = input.pendingAdmissionMode === 'continuation_if_no_queued_user_input' ? queuedInput : null;
+                sent.push(pending ?? input.message);
+                return { ok: true, sessionId: input.idOrPrefix, localId: input.localId, waited: false,
+                    ...(pending === null ? {} : { suppressed: true }) };
+            });
+
+            await refreshPoolQuota('first', true);
+            await refreshPoolQuota('second', true);
+            await vi.waitFor(() => expect({ projection: readLimitWait(), scheduler: readRecoveryStatus(), staged }).toMatchObject({
+                projection: { status: 'cancelled', resetAtMs: null, nextCheckAtMs: null,
+                    runtimeAuthRecoveryAttemptId: expect.any(String) },
+            }), { timeout: 5000 });
+            await expect(enableLimitWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'waiting', nextCheckAtMs: null }), { timeout: 5000 });
+            await refreshPoolQuota('first', true);
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+
+            await refreshPoolQuota(recoveredAccount, false);
+            await vi.waitFor(() => expect(sent).toEqual([queuedInput ?? continuation.message]));
+            expect(readActive()).toBe(recoveredAccount);
+            await refreshPoolQuota(recoveredAccount === 'first' ? 'second' : 'first', false);
+            expect(sent).toEqual([queuedInput ?? continuation.message]);
+        }, true, agent);
+    }, 30_000);
 
     it('sends the refused message again once its pool moved, and stops when every account is used up', async () => {
         await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
