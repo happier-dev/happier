@@ -279,6 +279,28 @@ describe("light env helpers", () => {
     }
   });
 
+  it("uses an explicit database URL even when the unused default path is invalid", async () => {
+    const root = await mkdtemp(join(tmpdir(), "happy-server-packaged-sqlite-url-"));
+    try {
+      const migrationsDir = join(root, "prisma", "sqlite", "migrations");
+      await mkdir(migrationsDir, { recursive: true });
+      const executablePath = join(root, "happier-server");
+      const defaults = { HAPPIER_SERVER_LIGHT_DATA_DIR: join(root, "data#unused") };
+      const databaseUrl = "file:custom.sqlite";
+      const env: NodeJS.ProcessEnv = { ...defaults, DATABASE_URL: databaseUrl };
+
+      expect(() => applyPackagedLightRuntimeSqliteDefaults({ ...defaults }, { executablePath }))
+        .toThrow(/SQLite database path cannot contain/);
+      applyPackagedLightRuntimeSqliteDefaults(env, { executablePath });
+
+      expect(env.DATABASE_URL).toBe(databaseUrl);
+      expect(env.HAPPIER_SQLITE_AUTO_MIGRATE).toBe("1");
+      expect(env.HAPPIER_SQLITE_MIGRATIONS_DIR).toBe(migrationsDir);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("ensureHandyMasterSecret persists a generated secret and reuses it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "happy-server-light-"));
     try {

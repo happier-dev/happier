@@ -122,7 +122,7 @@ export function applyPackagedLightRuntimeSqliteDefaults(
     const dataDir = firstNonEmpty(env.HAPPIER_SERVER_LIGHT_DATA_DIR, env.HAPPY_SERVER_LIGHT_DATA_DIR);
     if (!dataDir) return;
 
-    env.DATABASE_URL = firstNonEmpty(env.DATABASE_URL, resolveLightSqliteDatabaseUrl(dataDir, process.platform, env));
+    env.DATABASE_URL = firstNonEmpty(env.DATABASE_URL) || resolveLightSqliteDatabaseUrl(dataDir, process.platform, env);
 
     const packagedMigrationsDir = resolvePackagedLightSqliteMigrationsDir(opts?.executablePath);
     if (!packagedMigrationsDir) return;
