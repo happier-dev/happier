@@ -26,6 +26,7 @@ installAccountSettingsRouteModuleMocks({ storageModule: (importOriginal) => impo
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -51,7 +52,10 @@ vi.mock('expo-camera', () => ({
 }));
 
 async function restoreAccount() {
-    account = await createSecretSettingsTestHarness({ features: createAccountFeaturesResponse() });
+    account = await createSecretSettingsTestHarness({
+        features: accountFeatures(),
+        settings: settingsParse({ experiments: true, featureToggles: { 'account.publicProfiles': true } }),
+    });
     restoreExecutor = await installRealActionExecutorModuleLoader();
     storage.setState({ isDataReady: true, profileScope: account.scope });
 }
@@ -65,12 +69,17 @@ async function renderAccount() {
 
 type Home = { name: string | null; username: string | null; nameRequests: unknown[]; failName: boolean; whileSaving?: () => void };
 
+function accountFeatures() {
+    const base = createAccountFeaturesResponse();
+    return { ...base, features: { ...base.features, account: { ...base.features.account, publicProfiles: { enabled: true } } } };
+}
+
 function installHome(home: Home) {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = getRequestUrl(input);
         const path = new URL(url).pathname;
         if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) return Response.json({});
-        if (isFeaturesRequest(url)) return Response.json(createAccountFeaturesResponse());
+        if (isFeaturesRequest(url)) return Response.json(accountFeatures());
         if (path === '/v1/account/profile' && init?.method === 'POST') {
             const body: unknown = JSON.parse(String(init.body));
             home.nameRequests.push(body);
@@ -79,6 +88,10 @@ function installHome(home: Home) {
             const name = body && typeof body === 'object' ? Reflect.get(body, 'name') : null;
             home.name = typeof name === 'string' ? name : null;
             return Response.json({ name: home.name, firstName: home.name, lastName: null, timestamp: Date.now() });
+        }
+        if (path === '/v1/account/username/check') {
+            const { username } = JSON.parse(String(init?.body));
+            return Response.json({ username, availability: 'available', suggestions: [] });
         }
         if (isUsernameRequest(url)) {
             const body: unknown = JSON.parse(String(init?.body));
@@ -178,5 +191,26 @@ describe('Settings → Account (name)', () => {
         await vi.waitFor(() => expect(screen.findByTestId('settings-account-name-field')).toBeNull());
         expect(storage.getState().profile.username).toBe('leeroy');
         expect(headerTitle(screen)).toBe('Leeroy Brun');
+    }, 40_000);
+
+    it.each([
+        { field: 'name', peerField: 'username', draft: 'My Name', peerValue: 'peer-handle' },
+        { field: 'username', peerField: 'name', draft: 'my-handle', peerValue: 'Peer Name' },
+    ] as const)('saves the edited $field and preserves the other device’s $peerField', async ({ field, peerField, draft, peerValue }) => {
+        const home: Home = { name: 'Original Name', username: 'original-handle', nameRequests: [], failName: false };
+        const screen = await openEditor({ name: home.name, username: home.username }, home);
+        const input = `settings-account-${field}-field`;
+        await vi.waitFor(() => expect(screen.findByTestId(input)).not.toBeNull());
+
+        await act(async () => {
+            home[peerField] = peerValue;
+            storage.getState().applyProfile({ ...storage.getState().profile, [peerField]: peerValue });
+        });
+        await act(async () => screen.changeTextByTestId(input, draft));
+        await screen.pressByTestIdAsync('settings-account-profile-save');
+
+        await vi.waitFor(() => expect(screen.findByTestId(input)).toBeNull());
+        expect(home[field]).toBe(draft);
+        expect(home[peerField]).toBe(peerValue);
     }, 40_000);
 });

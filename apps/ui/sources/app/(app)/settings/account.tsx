@@ -102,7 +102,8 @@ export const WorkspaceRouteBody = React.memo(() => {
         setNameError(null);
         setUsernameError(null);
         setUsernameCheck(null);
-        setProfileDraft({ name: profile.name ?? '', username: profile.username ?? '' });
+        const initial = { name: profile.name ?? '', username: profile.username ?? '' };
+        setProfileDraft({ ...initial, initial });
     };
     // Public profile sends the person here for a username (`?edit=username`): the editor opens on that field, once.
     const usernameRequested = useLocalSearchParams<{ edit?: string }>().edit === 'username';
@@ -114,8 +115,8 @@ export const WorkspaceRouteBody = React.memo(() => {
         router.setParams({ edit: undefined });
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the request itself opens the editor, not later profile changes
     }, [usernameRequested, canSetUsername, profile.id]);
-    const nameChanged = profileDraft !== null && profileDraft.name.trim() !== (profile.name ?? '');
-    const usernameChanged = canSetUsername && profileDraft !== null && profileDraft.username.trim() !== (profile.username ?? '');
+    const nameChanged = profileDraft !== null && profileDraft.name.trim() !== profileDraft.initial.name.trim();
+    const usernameChanged = canSetUsername && profileDraft !== null && profileDraft.username.trim() !== profileDraft.initial.username.trim();
     // The service's answer is advisory; a service that cannot answer still decides on Save.
     const checkUsername = async (raw: string): Promise<AccountUsernameCheck | null> => {
         if (!auth.credentials || !raw) return null;
@@ -137,7 +138,11 @@ export const WorkspaceRouteBody = React.memo(() => {
             setNameError(null);
             try {
                 // The API publishes the Home's acknowledgment itself; nothing captured here is re-applied.
-                await setAccountName(auth.credentials, profileDraft.name, accountExecution);
+                const saved = await setAccountName(auth.credentials, profileDraft.name, accountExecution);
+                // If the username write fails, retry it without resending the acknowledged name.
+                setProfileDraft(current => current === profileDraft
+                    ? { ...current, initial: { ...current.initial, name: saved.name ?? '' } }
+                    : current);
             } catch {
                 setNameError(t('settingsAccount.nameSaveFailed'));
                 return;
@@ -547,7 +552,8 @@ export const WorkspaceRouteBody = React.memo(() => {
 
 const ACCOUNT_LIST_STYLE = { paddingTop: 0 } as const;
 
-type ProfileDraft = Readonly<{ name: string; username: string }>;
+type ProfileFields = Readonly<{ name: string; username: string }>;
+type ProfileDraft = ProfileFields & Readonly<{ initial: ProfileFields }>;
 
 const accountStyles = StyleSheet.create((theme) => ({
     identifier: {
