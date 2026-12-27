@@ -217,7 +217,7 @@ describe('public share guest review client', () => {
         const rendered = result.value.comments[0]?.opened?.parts;
         expect(rendered).toEqual([{ fallback: ':ship-it:', label: 'ship-it', readImage: expect.any(Function) }, ':ship-it:']);
         const sticker = rendered?.[0];
-        if (!sticker || typeof sticker === 'string') throw new Error('Expected a published sticker');
+        if (!sticker || typeof sticker === 'string' || !sticker.readImage) throw new Error('Expected a published sticker');
         expect(await sticker.readImage(new AbortController().signal)).toBe('data:image/png;base64,iVBORw==');
         expect(fetch).toHaveBeenCalledTimes(2);
         const [target, init] = fetch.mock.calls[1]!;
@@ -264,7 +264,7 @@ describe('public share guest review client', () => {
             const result = await reviewClient.list();
             if (!result.ok) throw new Error(result.failure);
             const sticker = result.value.comments[0]?.opened?.parts[0];
-            if (!sticker || typeof sticker === 'string') throw new Error('Expected a published sticker');
+            if (!sticker || typeof sticker === 'string' || !sticker.readImage) throw new Error('Expected a published sticker');
             return { fallback: sticker.fallback, image: await sticker.readImage(new AbortController().signal) };
         };
         expect(await reopen()).toEqual({ fallback: ':wave:', image: 'data:image/png;base64,iVBORw==' });
