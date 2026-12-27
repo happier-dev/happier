@@ -526,6 +526,20 @@ describe('a Key flow check names its routes and reads its trend from the collect
     expect(listed(keyFlow).title).toBe('POST /checkout, GET /api/cart');
   });
 
+  it('includes currency in the saved spend limit', async () => {
+    const { TelemetryKeyFlowConfigV1Schema } = await import('@happier-dev/database-protocol');
+    const { serviceCheckKeyFlowCause } = await import('./serviceCheckPresentation');
+    const config = TelemetryKeyFlowConfigV1Schema.parse({
+      ...keyFlow, measure: { kind: 'spend', costMode: 'api_equivalent' }, threshold: { operator: 'above', value: 12.5 },
+    });
+    const check = serviceCheckKeyFlowCause(config, {
+      status: 'down', observedAt: today, evidence: { kind: 'none' },
+      measurements: { measure: 'spend', unit: 'USD', value: 15, basis: 'catalog_estimate', producers: [],
+        window: { since: today - config.windowMs, until: today }, completeness: 'complete', reasons: [] },
+    });
+    expect(check.text).toContain('$12.50');
+  });
+
   it('states a latency to the precision a p95 is read at, the same way on every check', async () => {
     const { formatServiceCheckLatency } = await import('./serviceCheckPresentation');
     expect(formatServiceCheckLatency(1420)).toMatch(/^1\.42\b/);

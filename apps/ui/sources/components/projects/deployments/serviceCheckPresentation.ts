@@ -38,6 +38,7 @@ import {
 markBundledPluginUiArtifactsConsumerLoaded();
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
 
 type Checks = Extract<
@@ -598,6 +599,12 @@ export function formatServiceCheckKeyFlowValue(config: TelemetryKeyFlowConfigV1,
   return measure.kind === 'route' ? formatServiceCheckLatency(value) : String(value);
 }
 
+export function formatServiceCheckKeyFlowLimit(config: TelemetryKeyFlowConfigV1): string {
+  return config.measure.kind === 'spend'
+    ? formatUsageCost(config.threshold.value, 'USD')
+    : formatServiceCheckKeyFlowValue(config, config.threshold.value);
+}
+
 type ServiceCheckMeasurements = NonNullable<RetainedCheck['result']['measurements']>;
 
 /** A measured value without its saved flow (a colleague's Key flow): the result names its own measure and unit. */
@@ -665,7 +672,7 @@ export function serviceCheckKeyFlowCause(config: TelemetryKeyFlowConfigV1, resul
   if (result.status === 'unknown') return unknownMeasurementCause(result.cause?.reason ?? measured?.reasons?.[0], window);
   const text = measured?.value === undefined ? null
     : t(`${k}.keyFlowMeasured`, { measure: serviceCheckKeyFlowMeasureWord(config), value: formatServiceCheckKeyFlowValue(config, measured.value), window,
-      limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) });
+      limit: formatServiceCheckKeyFlowLimit(config) });
   return { text, noTraffic: false };
 }
 
@@ -685,7 +692,7 @@ function keyFlowRuleText(config: TelemetryKeyFlowConfigV1): string {
   const k = 'projects.deployments.monitoring' as const;
   const window = formatServiceCheckPeriod(config.windowMs);
   return t(`${k}.keyFlowWindowLimit`, { measure: serviceCheckKeyFlowMeasureWord(config), window,
-    limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) });
+    limit: formatServiceCheckKeyFlowLimit(config) });
 }
 
 type ShownDefinition = Extract<ConfiguredCheckDefinitionFacts, { kind: 'available' }>['checks'][number];
@@ -881,7 +888,7 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
         : bar.status !== 'up',
     }]),
     limit: keyFlow ? { value: keyFlow.threshold.value, label: t('projects.deployments.monitoring.yourLimit', {
-      limit: formatServiceCheckKeyFlowValue(keyFlow, keyFlow.threshold.value) }) } : null,
+      limit: formatServiceCheckKeyFlowLimit(keyFlow) }) } : null,
     latencyMs: shown?.result.latencyMs ?? null,
     response24h: recent && !keyFlow && !measured ? serviceCheckResponseSeries(recent, SERVICE_CHECK_RESPONSE_WINDOW_MS) : [],
     collectorTrend,

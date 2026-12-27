@@ -62,7 +62,7 @@ export function CaptureAppLlmCalls(
     };
     // Line 2 says which request made the call and when, so two calls to one model read as two calls.
     const facts = (item: CaptureAppLlmCallV1) => {
-      const tokens = item.genAi?.tokens.total ?? null;
+      const tokens = item.genAi?.tokens;
       const provider = item.genAi?.provider;
       const cost = item.genAi?.reportedCost;
       const route = item.endpointMethod && item.endpointRoute ? `${item.endpointMethod} ${item.endpointRoute}` : null;
@@ -72,10 +72,15 @@ export function CaptureAppLlmCalls(
         item.serviceName || null,
         item.serviceVersion ?? null,
         provider ? providerLabel?.(provider) ?? provider : null,
-        tokens === null
+        tokens?.input == null
           ? null
-          : text('plugins.telemetry.capture.tokens', '{count} tokens', {
-              count: formatHappierDataValue(tokens, locale),
+          : text('plugins.telemetry.capture.inputTokens', '{count} input tokens', {
+              count: formatHappierDataValue(tokens.input, locale),
+            }),
+        tokens?.output == null
+          ? null
+          : text('plugins.telemetry.capture.outputTokens', '{count} output tokens', {
+              count: formatHappierDataValue(tokens.output, locale),
             }),
         cost ? formatCost(cost.amount, cost.currency)
           : text('plugins.telemetry.capture.costNotReported', 'Cost not reported'),

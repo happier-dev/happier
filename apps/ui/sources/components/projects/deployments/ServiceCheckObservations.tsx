@@ -19,6 +19,7 @@ import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import {
+  formatServiceCheckKeyFlowLimit,
   formatServiceCheckKeyFlowValue,
   formatServiceCheckLatency,
   formatServiceCheckMeasurement,
@@ -307,7 +308,7 @@ function measuredFacts(
     label: config ? serviceCheckKeyFlowMeasureWord(config) : measured ? serviceCheckMeasurementWord(measured) : t(`${k}.response`),
     value: latest ?? '—',
     detail: unknownCause ?? (latest === null ? undefined
-      : config ? t(`${m}.keyFlowLatestLimit`, { limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) }) : t(`${m}.latest`)),
+      : config ? t(`${m}.keyFlowLatestLimit`, { limit: formatServiceCheckKeyFlowLimit(config) }) : t(`${m}.latest`)),
   }];
   if (!errorsMeasured && (config ? config.measure.kind === 'route' : measured?.errorRate !== undefined)) {
     facts.push({ key: 'errors', label: t(`${m}.keyFlowErrors`),

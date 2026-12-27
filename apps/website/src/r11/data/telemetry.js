@@ -142,12 +142,12 @@ const QUERIES = [
 ];
 
 const LLM = [
-  ['claude-haiku-5-5', 'POST /api/summarize', '412 tokens', '1.9 s', '$0.0011'],
-  ['claude-haiku-5-5', 'POST /api/summarize', '388 tokens', '1.7 s', '$0.0010'],
+  ['claude-haiku-5-5', 'POST /api/summarize', '320 input · 92 output', '1.9 s', '$0.0011'],
+  ['claude-haiku-5-5', 'POST /api/summarize', '300 input · 88 output', '1.7 s', '$0.0010'],
   [
     'gpt-6.1-mini',
     'POST /api/classify',
-    '96 tokens',
+    '96 input',
     '0.4 s',
     'Cost not reported',
   ],

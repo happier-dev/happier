@@ -18,7 +18,7 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
 import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 
 import {
-  formatServiceCheckKeyFlowValue,
+  formatServiceCheckKeyFlowLimit,
   formatServiceCheckLatency,
   formatServiceCheckShare,
   serviceCheckKeyFlowCause,
@@ -126,7 +126,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
           <View style={[styles.charts, twoUp ? styles.chartsRow : null]} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
             <View style={styles.chart} testID="services.check.keyFlow.latency">
               <ChartHead title={charts.latency.label} latest={emptyRequestWindow ? null : latestOf(charts.latency, formatValue)}
-                detail={errorsMeasured || spend ? span : `${limitLabel} ${formatServiceCheckKeyFlowValue(config, threshold.value)} · ${span}`} />
+                detail={errorsMeasured || spend ? span : `${limitLabel} ${formatServiceCheckKeyFlowLimit(config)} · ${span}`} />
               <StackedSeriesChart theme={pluginTheme} label={charts.latency.label} series={[charts.latency]} variant="line" size="full"
                 coordinateFormatter={formatExactChartTime}
                 showLegend={false} showReadout={false} {...(routeFlow || spend ? { valueFormatter: formatValue } : {})} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})}
@@ -135,7 +135,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
             {routeFlow ? (
               <View style={styles.chart} testID="services.check.keyFlow.errors">
                 <ChartHead title={charts.errors.label} latest={emptyRequestWindow ? null : latestOf(charts.errors, formatServiceCheckShare)}
-                  detail={errorsMeasured ? `${limitLabel} ${formatServiceCheckKeyFlowValue(config, threshold.value)} · ${span}` : span} />
+                  detail={errorsMeasured ? `${limitLabel} ${formatServiceCheckKeyFlowLimit(config)} · ${span}` : span} />
                 <StackedSeriesChart theme={pluginTheme} label={charts.errors.label} series={[charts.errors]} variant="line" size="full"
                   coordinateFormatter={formatExactChartTime}
                   showLegend={false} showReadout={false} valueFormatter={formatServiceCheckShare} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})}

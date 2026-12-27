@@ -59,7 +59,7 @@ import {
   serviceCheckTitle,
   serviceCheckCauseText,
   serviceCheckKeyFlowCause,
-  formatServiceCheckKeyFlowValue,
+  formatServiceCheckKeyFlowLimit,
   serviceCheckInvestigationSubject,
   serviceCheckSavedAutomationSubject,
   serviceCheckListFacts,
@@ -558,7 +558,7 @@ export function ServiceCheckDetail(
 function keyFlowRuleText(config: NonNullable<ServiceCheckSettings['keyFlow']>): string {
   const measure = config.measure;
   const errors = measure.kind === 'route' && measure.statistic === 'errorRate';
-  const value = formatServiceCheckKeyFlowValue(config, config.threshold.value);
+  const value = formatServiceCheckKeyFlowLimit(config);
   return t(`${m}.keyFlowRule`, {
     measure: measure.kind === 'route' ? (errors ? t(`${m}.keyFlowErrors`) : measure.statistic)
       : measure.kind === 'runtime' ? measure.metricName : t(`${m}.keyFlowSpend`),

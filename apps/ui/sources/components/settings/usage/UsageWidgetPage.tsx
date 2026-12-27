@@ -512,7 +512,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const costBasisPending = ready !== null ? costBasis.pending : layoutLoading;
   const publishedLayouts = React.useMemo(() => tabs.map((tab) => ({ id: tab.id, name: tab.name })), [tabs]);
   const [sourcesOpen, setSourcesOpen] = React.useState(false);
-  const appEnvironments = useUsageAppEnvironments(
+  const { environments: appEnvironments, retry: retryAppEnvironments, retrying: retryingAppEnvironments } = useUsageAppEnvironments(
     props.sessionId === undefined ? props.authority ?? null : null,
     sourcesOpen || appsShown,
   );
@@ -622,6 +622,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     scopeFilters={admittedFilters}
     openScopeFilter={openScopeFilter}
     onSourcesOpenChange={setSourcesOpen}
+    retryAppEnvironments={retryAppEnvironments}
+    retryingAppEnvironments={retryingAppEnvironments}
     onClearScope={clearScope}
     onClearSession={linkedSession ? clearSession : undefined}
     onPeriodChange={selectPeriod}
@@ -636,7 +638,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     showPeriod={props.sessionId === undefined}
     testID="usage-filters"
   />, [page.scope.period, page.queryOverrides.timeZoneOffsetMinutes, page.scope.costBasis, resolvedCostBasisLabel, facts.coverageIncomplete, admittedFilters, clearScope, selectPeriod, selectCostBasis, costBasisOptions,
-    costBasisPending, metricOptions, metric, layoutLoading, changeMetric, props.sessionId, linkedSession, clearSession]);
+    costBasisPending, metricOptions, metric, layoutLoading, changeMetric, props.sessionId, linkedSession, clearSession, retryAppEnvironments, retryingAppEnvironments]);
 
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.
   const appsNothing = appsShown && facts.nothingRecorded;

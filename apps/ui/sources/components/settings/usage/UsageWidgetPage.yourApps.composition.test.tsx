@@ -198,7 +198,7 @@ const visibleGeometry = {
 async function mountUsagePageWithApps(
   items: readonly ReturnType<typeof operand>[],
   costMode?: 'reported',
-  beforeEnvironmentResponse?: () => Promise<void>,
+  beforeEnvironmentResponse?: () => Promise<void | Response>,
 ) {
     const serverIdentityId = 'srv_usage_apps_page';
     const callCount = items.reduce((sum, item) => sum + item.callCount, 0);
@@ -231,7 +231,8 @@ async function mountUsagePageWithApps(
         if (request.path === '/v1/account/usage/prices')
           return Response.json(catalog);
         if (request.path === '/v1/deployments/environments') {
-          await beforeEnvironmentResponse?.();
+          const response = await beforeEnvironmentResponse?.();
+          if (response) return response;
           return Response.json({
             ok: true,
             nextCursor: null,
@@ -331,7 +332,7 @@ describe('Usage Sources: Agents or Your apps', () => {
     let names: readonly string[] | undefined;
     const Inventory = React.memo(function Inventory() {
       renders++;
-      names = useUsageAppEnvironments(authority, true)?.map(environment => environment.name);
+      names = useUsageAppEnvironments(authority, true).environments?.map(environment => environment.name);
       return null;
     });
     const layout = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider
@@ -365,6 +366,37 @@ describe('Usage Sources: Agents or Your apps', () => {
       allowFirst.resolve();
       await inventory.unmount();
     }
+  });
+
+  it.each(['desktop', 'phone'] as const)('shows an app list failure in Sources and recovers on Retry on %s', async (device) => {
+    const phone = device === 'phone';
+    viewport.width = phone ? 390 : 1440;
+    let fail = true;
+    const { screen, sources, mountedHome } = await mountUsagePageWithApps([], undefined, async () =>
+      fail ? Response.json({ error: 'unavailable' }, { status: 503 }) : undefined);
+    const reads = () => mountedHome.httpRequests.filter(request => request.path === '/v1/deployments/environments');
+    const retryId = phone ? 'usage-filters.scope.retry-apps' : 'usage-filters.sources.retry-apps';
+    if (phone) {
+      restorePopoverGlobals = withPopoverWebGlobals();
+      await screen.pressByTestIdAsync('usage-filters.scope');
+      await screen.pressByTestIdAsync('usage-filters.scope:open:sources');
+    } else {
+      await openSources(screen);
+    }
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId(retryId)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.namedFailed', { name: t('usage.board.page.sourcesApps') }));
+    });
+    expect(reads()).toHaveLength(1);
+    expect(sources()?.options.some(option => option.id === USAGE_SOURCES_SHOW_APPS)).toBe(false);
+
+    fail = false;
+    await screen.pressByTestIdAsync(retryId);
+    await waitForHomeGovernance(() => {
+      expect(sources()?.options.some(option => option.id === USAGE_SOURCES_SHOW_APPS)).toBe(true);
+      expect(screen.findByTestId(retryId)).toBeNull();
+    });
+    expect(reads()).toHaveLength(2);
   });
 
   it("switches the same Costs widgets to the apps' collector calls at the viewer's prices and back, never summing the two", async () => {

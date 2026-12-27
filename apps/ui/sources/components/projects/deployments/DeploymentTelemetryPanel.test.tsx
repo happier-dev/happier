@@ -1924,7 +1924,7 @@ describe('Environment Telemetry capability views', () => {
     ] });
   const call = { ...request, id: 'call-1', traceId: 'trace-1', endpointMethod: null, endpointRoute: null, httpStatusCode: null,
     serviceVersion: 'v1.43', genAi: { provider: 'openai', modelId: 'gpt-5-mini', requestedModel: 'gpt-5-mini', operation: 'chat',
-      tokens: { input: 900, output: 340, total: 1240, reasoning: null, cacheRead: null, cacheWrite: null },
+      tokens: { input: 900, output: 340, total: null, reasoning: null, cacheRead: null, cacheWrite: null },
       tokenCategories: null, reportedCost: { amount: 0.0021, currency: 'USD' } } };
   const capabilityAnswers = (sampled: Readonly<{ metrics: number | null; appLlmCost: number | null; exceptions: number | null }>, heapBytes?: number) =>
     (call_: Call) => {
@@ -1946,7 +1946,8 @@ describe('Environment Telemetry capability views', () => {
           coverage: { lostObservations: 0, reason: null, callCount: 3, tokenCategoryCallCount: 3, reportedCostCallCount: 2 } };
       if (call_.actionId.endsWith('/capture/traces/list') && (call_.input as { appLlmCalls?: unknown }).appLlmCalls)
         return { ok: true, source, items: [call, { ...call, id: 'call-unpriced',
-          genAi: { ...call.genAi, modelId: 'custom-unpriced-model', reportedCost: null } }] };
+          genAi: { ...call.genAi, modelId: 'custom-unpriced-model', tokens: { ...call.genAi.tokens, input: null, output: 0 }, reportedCost: null } },
+          { ...call, id: 'call-without-tokens', genAi: { ...call.genAi, tokens: { ...call.genAi.tokens, input: null, output: null } } }] };
       if (call_.actionId.endsWith('/capture/metrics/read')) {
         const input = call_.input as { view?: string; serviceName?: string; serviceVersion?: string };
         const http = httpRead(412);
@@ -2486,6 +2487,13 @@ describe('Environment Telemetry capability views', () => {
       expect(textIn('telemetry.capture.llmCall.call-1')).toContain('OpenAI');
       expect(textIn('telemetry.capture.llmCall.call-1')).toContain('$0.0021');
       expect(textIn('telemetry.capture.llmCall.call-unpriced')).toContain('Cost not reported');
+      expect(textIn('telemetry.capture.llmCall.call-1')).toContain('900 input tokens · 340 output tokens');
+      expect(textIn('telemetry.capture.llmCall.call-1')).not.toContain('1,240');
+      expect(textIn('telemetry.capture.llmCall.call-unpriced')).toContain('0 output tokens');
+      expect(textIn('telemetry.capture.llmCall.call-unpriced')).not.toContain('input tokens');
+      const unreported = textIn('telemetry.capture.llmCall.call-without-tokens');
+      expect(unreported).toContain('OpenAI');
+      expect(unreported).not.toMatch(/\btokens\b/);
       await screen.pressByTestIdAsync('telemetry.capture.llmCall.call-1');
       await settle();
       expect(calls.at(-1)).toEqual(expect.objectContaining({ input: expect.objectContaining({ source, traceId: 'trace-1' }) }));

@@ -5,6 +5,7 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SelectionList } from '@/components/ui/selectionList/SelectionList';
 import type { SelectionListFilter, SelectionListStep } from '@/components/ui/selectionList/_types';
@@ -51,6 +52,8 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     scopeFilters: readonly UsageWidgetPageFilter[];
     openScopeFilter?: React.Ref<(field: UsageWidgetPageFilter['field']) => void>;
     onSourcesOpenChange?: (open: boolean) => void;
+    retryAppEnvironments?: () => void;
+    retryingAppEnvironments?: boolean;
     /** Puts every scope back to the page's default; offered beside the chips while one narrows the page. */
     onClearScope?: (callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
     /** Present while a Session link narrows the account page: its chip's × shows every Session again. */
@@ -95,7 +98,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   const onScopeFilterOpenChange = React.useCallback((field: UsageWidgetPageFilter['field'], open: boolean) => {
     setOpenScopeFilter(current => open ? field : current === field ? null : current);
   }, []);
-  const { onSourcesOpenChange } = props;
+  const { onSourcesOpenChange, retryAppEnvironments, retryingAppEnvironments } = props;
   const desktopSourcesOpen = !condensed && openScopeFilter === 'sources';
   React.useEffect(() => {
     if (!desktopSourcesOpen || !onSourcesOpenChange) return;
@@ -117,6 +120,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
               ? selected.map(label).join(', ')
               : t('usage.board.page.filterCount', { count: selected.length }));
         const selectedIds = new Set(selected.length === 0 ? [USAGE_SCOPE_FILTER_ALL] : selected);
+        const retryApps = field === 'sources' ? retryAppEnvironments : undefined;
         const resultHint = filter.optionsPending ? t('common.loading') : undefined;
         const choices = options.map(({ agentId, partial, section: _section, ...option }) => ({
               ...option,
@@ -164,9 +168,9 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
           selectedIds,
           onChange: filter.select,
           // Sources with apps opens one chooser: Show (Agents or Your apps, exclusive), then that side's choices (D33).
-          ...(filter.shown ? { renderPopoverContent: ({ close, maxHeight }: Readonly<{ close: () => void; maxHeight: number }>) => (
+          ...(filter.shown || retryApps ? { renderPopoverContent: ({ close, maxHeight }: Readonly<{ close: () => void; maxHeight: number }>) => (
             <UsageScopeSections sections={usageFilterSections(filter, choices, selectedIds, filter.select, resultHint)} onRequestClose={close} maxHeight={maxHeight}
-              testID={`${props.testID}.${field}`} />
+              retryAppEnvironments={retryApps} retryingAppEnvironments={retryingAppEnvironments} testID={`${props.testID}.${field}`} />
           ) } : {}),
           ...(linkScopeRecovery ? {
             open: openScopeFilter === field,
@@ -175,7 +179,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
           testID: `${props.testID}.${field}`,
         };
       }),
-    [props.scopeFilters, props.testID, coverageIncomplete, agentColor, theme, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
+    [props.scopeFilters, props.testID, coverageIncomplete, agentColor, theme, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange, retryAppEnvironments, retryingAppEnvironments],
   );
   // The chip holds its place from the first paint of any view that reads accounting, and opens once there is a choice.
   // Arriving with the answer it added a toolbar line and moved Tokens/Cost under the pointer; leaving on a one-basis
@@ -235,7 +239,8 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
                   (id, context, invocation) => filters[index]?.onChange?.(id, context, invocation), filters[index]?.resultHint),
               }))}
                 onRequestClose={close} maxHeight={maxHeight}
-                onSourcesOpenChange={props.onSourcesOpenChange} testID={`${props.testID}.scope`} />
+                onSourcesOpenChange={onSourcesOpenChange} retryAppEnvironments={retryAppEnvironments}
+                retryingAppEnvironments={retryingAppEnvironments} testID={`${props.testID}.scope`} />
             ),
             ...(linkScopeRecovery ? {
               open: openScopeFilter !== null,
@@ -244,7 +249,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
             testID: `${props.testID}.scope`,
           }
         : null,
-    [condensed, filters, props.scopeFilters, props.onSourcesOpenChange, coverageIncomplete, props.testID, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
+    [condensed, filters, props.scopeFilters, onSourcesOpenChange, coverageIncomplete, props.testID, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange, retryAppEnvironments, retryingAppEnvironments],
   );
   // A phone draws the six periods as one chooser (more than four short options are a select, not a segmented row), so the
   // period, Filters and the basis share one row (USAGE-ACCEPT 1121 #14, lab uframe-Rp). A wide screen keeps the segments.
@@ -407,6 +412,8 @@ function UsageScopeSections(props: Readonly<{
   scopes?: readonly Readonly<{ id: string; title: string; value: string; sections: readonly UsageScopeSection[] }>[];
   onRequestClose: (callerContext?: ActionExecutorContext) => void;
   onSourcesOpenChange?: (open: boolean) => void;
+  retryAppEnvironments?: () => void;
+  retryingAppEnvironments?: boolean;
   maxHeight: number;
   testID: string;
 }>) {
@@ -476,6 +483,18 @@ function UsageScopeSections(props: Readonly<{
       rootStep={step}
       onActiveStepChange={props.scopes ? handleActiveStepChange : undefined}
       syncActiveStep={props.scopes ? activeScopeStep : undefined}
+      bodyHeader={props.retryAppEnvironments && (!props.scopes || sourcesOpen) ? <SurfaceStateCard
+        kind="error"
+        size="line"
+        lineDensity="menu"
+        title={t('pluginSurfaces.state.namedFailed', { name: t('usage.board.page.sourcesApps') })}
+        action={{
+          label: t('common.retry'),
+          onPress: props.retryAppEnvironments,
+          busy: props.retryingAppEnvironments,
+          testID: `${props.testID}.retry-apps`,
+        }}
+      /> : null}
       selection={{ kind: 'multiple', selectedIds }}
       onSelect={(id, _option, callerContext, invocation) => {
         const [section, option] = id.split(SECTION_KEY);

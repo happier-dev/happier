@@ -7,6 +7,11 @@ import {
 } from '@/sync/api/account/usageAppCallsAccounting';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+type AppEnvironmentsRead = Readonly<{ authority: ServerAccountScopeLifetime }> & (
+  | Readonly<{ kind: 'loaded'; environments: readonly UsageAppEnvironment[] }>
+  | Readonly<{ kind: 'failed' | 'retrying' }>
+);
+
 /**
  * The viewer's app Environments for the Sources chooser or an already selected app scope.
  * Keep the settled list for this page and Account so reopening the chooser can use it again.
@@ -14,15 +19,17 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 export function useUsageAppEnvironments(
   authority: ServerAccountScopeLifetime | null,
   enabled: boolean,
-): readonly UsageAppEnvironment[] | null {
-  const [read, setRead] = React.useState<Readonly<{
-    authority: ServerAccountScopeLifetime;
-    environments: readonly UsageAppEnvironment[];
-  }> | null>(null);
-  const environments = read?.authority === authority ? read.environments : null;
+) {
+  const [read, setRead] = React.useState<AppEnvironmentsRead | null>(null);
+  const current = read?.authority === authority ? read : null;
+  const retry = React.useCallback(() => {
+    setRead(previous => previous?.kind === 'failed' && previous.authority === authority
+      ? { authority: previous.authority, kind: 'retrying' }
+      : previous);
+  }, [authority]);
   const presentation = useLayoutPresentationSignal();
   useHostActivelyViewedEffect(viewed => {
-    if (!viewed || !enabled || environments !== null || !authority?.isCurrent()) return;
+    if (!viewed || !enabled || !authority?.isCurrent() || current?.kind === 'loaded' || current?.kind === 'failed') return;
     return followSignal(presentation, presented => {
       if (!presented || !authority.isCurrent()) return;
       const controller = new AbortController();
@@ -41,9 +48,10 @@ export function useUsageAppEnvironments(
             controller.signal,
           );
           if (!controller.signal.aborted && authority.isCurrent())
-            setRead({ authority, environments });
+            setRead({ authority, kind: 'loaded', environments });
         } catch {
-          /* Not offering Your apps is this read's only failure presentation. */
+          if (!controller.signal.aborted && authority.isCurrent())
+            setRead({ authority, kind: 'failed' });
         }
       })();
       return () => {
@@ -51,6 +59,10 @@ export function useUsageAppEnvironments(
         controller.abort();
       };
     });
-  }, [authority, enabled, environments, presentation]);
-  return environments;
+  }, [authority, enabled, current, presentation]);
+  return {
+    environments: current?.kind === 'loaded' ? current.environments : null,
+    retry: current?.kind === 'failed' || current?.kind === 'retrying' ? retry : undefined,
+    retrying: current?.kind === 'retrying',
+  };
 }
