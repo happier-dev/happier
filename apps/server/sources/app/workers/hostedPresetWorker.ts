@@ -21,6 +21,7 @@ import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCre
 import { machinePresetOccupiedSlotsWhere } from '@/app/machines/managed/machinePresetService';
 import { hasMachineWorkSinceInTx, readHomeStartWakeTargetsInTx, readHomeUsageLimitResetsInTx } from '@/app/machines/managed/managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
+import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { readErasingAccounts } from '@/app/account/erasure/accountErasureIntent';
 import { readAccountsPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
@@ -573,8 +574,14 @@ async function startHostedMachineAndCommit(row: Parameters<typeof runHostedLifec
 }
 
 async function markHostedStartWorkFailed(row: Pick<StoredManagedMachine, 'custodianAccountId' | 'intentRevision'>,
-    targets: readonly ManagedWakeTargetV1[]): Promise<void> {
+    targets: readonly ManagedWakeTargetV1[], refused: boolean): Promise<void> {
     for (const target of targets) {
+        if (target.origin.kind === 'webhook-delivery' && refused) {
+            await publishHostedTelegramWakeFailure({
+                deliveryId: target.origin.deliveryId, endpointId: target.origin.endpointId, machineId: target.enrolledMachineId,
+                status: { notice: 'wakeFailed' },
+            });
+        }
         if (target.origin.kind !== 'session-input') continue;
         const { session, pendingRequestId, requestedAt } = target.origin;
         const failed = await markPendingActivationFailed({ actorUserId: row.custodianAccountId, sessionId: session.sessionId,
@@ -600,7 +607,7 @@ async function startOwnerKeyHostedMachine(
         if (!input.signal.aborted && await withdrawHostedStart(row, error, ['start', 'stop'])) {
             const waiting = await inReadSnapshot(tx => readHomeStartWakeTargetsInTx(tx, { homeId: row.homeId, machineIds: [row.enrolledMachineId!] }));
             // After a lost answer the provider may still be running. Keep the work that led to this Start.
-            await markHostedStartWorkFailed(row, waiting.find(work => work.row.id === row.id)?.targets ?? acceptedTargets);
+            await markHostedStartWorkFailed(row, waiting.find(work => work.row.id === row.id)?.targets ?? acceptedTargets, true);
         }
         throw error;
     }
@@ -1951,19 +1958,24 @@ export function startHostedPresetWorker(options: Readonly<{
                     return;
                 }
                 // The sweep owns funded Starts, with their hold on the person's credits.
+                let refused = false;
                 try {
                     await sweepMachines([started.enrolledMachineId!]);
-                    const swept = await db.managedMachine.findUnique({ where: { id: started.id }, select: { observation: true } });
+                    const swept = await db.managedMachine.findUnique({ where: { id: started.id },
+                        select: { observation: true, admittedInput: true, intentRevision: true } });
                     if ((swept?.observation as { power?: unknown } | null)?.power === 'running' || controller.signal.aborted) return;
                     const error = new ManagedMachineError('provider_unavailable');
-                    await withdrawHostedStart(started, error);
+                    // The sweep may already have put this Start back itself.
+                    const withdrawn = readManagedAdmissionState(swept?.admittedInput).refusedStart?.intentRevision;
+                    refused = withdrawn === started.intentRevision + 1 && withdrawn === swept?.intentRevision
+                        || await withdrawHostedStart(started, error);
                     throw error;
                 } catch (error) {
                     onError(error);
                     if (controller.signal.aborted) return;
                     changedMachineIds.add(started.enrolledMachineId!);
                     dirty = true;
-                    await markHostedStartWorkFailed(started, targets);
+                    await markHostedStartWorkFailed(started, targets, refused);
                     await settleIfGone(error);
                 }
             };

@@ -118,6 +118,20 @@ describe('deriveActivitySummaryFromAgentState', () => {
     expect(deriveActivitySummaryFromAgentState(next, next).newUserActionRequiredOccurrences).toEqual([]);
   });
 
+  it('publishes a reused permission id on a later turn and suppresses replay of that occurrence', () => {
+    const first = { tool: 'Write', turnId: 'turn-a', createdAt: 100, arguments: {} };
+    const replacement = { ...first, turnId: 'turn-b' };
+    const pending = { requests: { permission: first } };
+    const settled = { completedRequests: { permission: { ...first, completedAt: 150, status: 'approved' as const } } };
+    const next = { requests: { permission: replacement } };
+
+    expect(deriveActivitySummaryFromAgentState(pending, pending).newUserActionRequiredOccurrences).toEqual([]);
+    expect(deriveActivitySummaryFromAgentState(next, settled).newUserActionRequiredOccurrences).toMatchObject([
+      { requestId: 'permission', sourceTurnId: 'turn-b', requestKind: 'permission', occurredAt: 100 },
+    ]);
+    expect(deriveActivitySummaryFromAgentState(next, next).newUserActionRequiredOccurrences).toEqual([]);
+  });
+
   it('projects only newly added main-turn request identities without private request content', () => {
     const previous = {
       requests: {

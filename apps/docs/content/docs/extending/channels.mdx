@@ -296,14 +296,18 @@ channel at it.
 | Email | `email-mailbox` | IMAP over TLS and SMTP submission through an “Email account” Connected Account |
 
 **Which messages wake a sleeping computer?** In unreleased 0.3 development source,
-only messages that arrive at your Home can, and only on a computer that Home runs:
+your Home can wake a stopped managed computer for an accepted channel message
+when the computer is set to wake for messages and its power controls are available.
 
-| App | Wakes it | Doesn't wake it |
+| App | Can wake the computer | Waits for the computer |
 | --- | --- | --- |
 | Slack | Channels and direct messages, through the Home's own app | Your own app (Socket Mode) |
 | Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | Your own bot |
 | Telegram | One private chat, with **Telegram sends them** | Groups, topics and every chat with **Happier checks regularly** |
-| Email | Mail received through Resend | A mailbox the computer reads itself |
+| Email | — | Resend mail queues at your Home. A mailbox the computer reads itself is checked once it runs. Use **Start** when the connection offers it. |
+
+Messages from Embed visitors leave the computer off by default. An Embed owner
+can allow visitors to start a stopped cloud computer the owner manages.
 
 **Slack without copying a token.** In unreleased 0.3 development source, a Home
 whose operator runs a Slack app offers two rows under **Connect an app**:

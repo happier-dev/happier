@@ -2,6 +2,7 @@ import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agen
 import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import type { AgentState } from '../types';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
+import { isSameAgentStateRequestOccurrence } from '@/agent/permissions/agentStateRequestStore';
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
@@ -86,10 +87,15 @@ export function deriveActivitySummaryFromAgentState(
     }
 
     const requestRecord = request as Record<string, unknown>;
-    const existedBefore = kind === 'user_action' && createdAt !== null
-      ? readRequestCreatedAt(previousRequests?.[requestId]) === createdAt
-        || readRequestCreatedAt(previousCompletedRequests?.[requestId]) === createdAt
-      : Boolean(previousRequests?.[requestId] || previousCompletedRequests?.[requestId]);
+    const previousRequest = previousRequests?.[requestId];
+    const previousCompleted = previousCompletedRequests?.[requestId];
+    const matchesPreviousPermission = (previous: typeof previousRequest | typeof previousCompleted) =>
+      previous && (!previous.turnId || isSameAgentStateRequestOccurrence(previous, request));
+    const existedBefore = kind === 'user_action'
+      ? createdAt === null
+        ? Boolean(previousRequest || previousCompleted)
+        : readRequestCreatedAt(previousRequest) === createdAt || readRequestCreatedAt(previousCompleted) === createdAt
+      : matchesPreviousPermission(previousRequest) || matchesPreviousPermission(previousCompleted);
     if (
       !existedBefore
       && typeof requestRecord.subagentRef === 'undefined'

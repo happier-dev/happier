@@ -32,6 +32,10 @@ import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/we
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
+import { projectManagedMachine, storeOpaquePresetLaunch } from "@/app/machines/managed/managedMachineProjection";
+import { startHostedPresetWorker } from "@/app/workers/hostedPresetWorker";
+import { emitHostedPresetWake } from "@/app/automations/automationScheduleWake";
+import { ManagedMachineNativeRefusal } from "@happier-dev/cli-common/machines/managed/controllerErrors";
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
 import { createCurrentConversationConnectionFixture } from "../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture";
 import { readConversationProviderConnectionForInvocation } from "../../../../../packages/plugins/channels/src/reconciliation";
@@ -1875,9 +1879,12 @@ describe("Channels first-party provider Automation Event composition", () => {
         { outcome: "cancelled before dispatch" },
         { outcome: "cloud 503 followed by a successful retry" },
         { outcome: "cloud 503 and lost Telegram acknowledgement followed by a successful retry" },
+        { outcome: "Home start succeeds" },
+        { outcome: "Home start refused twice for the same delivery" },
     ] as const)("carries a stopped Machine's Telegram update through encrypted custody: $outcome", async ({ outcome }) => {
         const providerTimesOut = outcome === "provider timeout";
         const cloudFails = outcome.startsWith("cloud 503");
+        const homeStarts = outcome.startsWith("Home start");
         const scenario = await loadScenario("telegram");
         const publisher = await seedComposedProviderFixture(scenario);
         await seedChannelsCoreReleaseFixture();
@@ -1935,11 +1942,18 @@ describe("Channels first-party provider Automation Event composition", () => {
         const cloudResource = { serverId: 41, owned: { volumeIds: [], primaryIpIds: [] } };
         const provisioner = { pluginId: HETZNER_PLUGIN_ID, localId: HETZNER_PROVISIONER_ID };
         const resource = { contributionRef: provisioner, schemaVersion: 1, value: cloudResource };
+        const launch = { provider: provisioner, schemaVersion: 1, name: "Telegram target", choices: {} };
         const managed = await db.managedMachine.create({ data: {
             custodianAccountId: ACCOUNT_ID, homeId: SERVER_IDENTITY_ID, enrolledMachineId: MACHINE_ID,
-            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            ...(homeStarts ? {
+                presetId: "telegram-home-preset", presetRevision: 1,
+                bootstrapCredentialRef: { kind: "shared_resource", resourceId: "provider-key", resourceRevision: 1 },
+            } : { controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId }),
             allocation: "bound", creationState: "active", admittedActionRequestId: randomUUID(), admittedInput: {},
-            launch: { provider: provisioner, schemaVersion: 1, name: "Telegram target", choices: {} },
+            launch: homeStarts ? storeOpaquePresetLaunch({
+                contentEncryptionMode: "plain", recipients: [],
+                content: { t: "plain", v: { v: 1, name: launch.name, launch } },
+            }) : launch,
             resource,
             desired: "stop", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: true, observation: stopped,
         } });
@@ -2048,6 +2062,39 @@ describe("Channels first-party provider Automation Event composition", () => {
         expect(await db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.webhookEndpointId } })).toBe(1);
         expect(await controllerWake()).toEqual(beforeReplay);
         expect(providerSends).toMatchObject([{ chat_id: "789", text: "Waking your machine…" }]);
+        if (homeStarts) {
+            const refused = outcome === "Home start refused twice for the same delivery";
+            let starts = 0;
+            const worker = startHostedPresetWorker({ onError: () => {}, wakeStoppedMachine: async () => {
+                starts++;
+                if (refused) throw new ManagedMachineNativeRefusal("credential_unavailable");
+            } });
+            try {
+                await worker.settled();
+                expect(starts).toBe(1);
+                if (!refused) {
+                    expect(await read()).toMatchObject({ machine: { power: "running" } });
+                    expect(providerSends).toHaveLength(1);
+                    return;
+                }
+                const readMachine = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }));
+                expect(await readMachine()).toMatchObject({ startRefusal: "credential_unavailable" });
+                expect(providerSends).toMatchObject([
+                    { chat_id: "789", text: "Waking your machine…" },
+                    { chat_id: "789", text: "Your machine could not be started. Open Happier to retry." },
+                ]);
+                emitHostedPresetWake({ kind: "machine", machineId: MACHINE_ID, acceptedWork: true });
+                await worker.settled();
+                expect(starts).toBe(2);
+                expect(providerSends).toHaveLength(2);
+                expect(await read()).toMatchObject({
+                    statusNotice: { outcome: "delivered", text: "Your machine could not be started. Open Happier to retry." },
+                });
+            } finally {
+                await worker.stop();
+            }
+            return;
+        }
         const wake = await readManagedWakeTargets({ actorAccountId: ACCOUNT_ID, request: {
             homeId: SERVER_IDENTITY_ID, controller,
         } });
