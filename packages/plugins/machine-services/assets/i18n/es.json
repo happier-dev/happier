@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "Estado esperado",
   "machineServices.healthSetup.loopback.sameMachine": "La comprobación se ejecuta en la máquina del servicio y detecta si este se ha detenido. Los problemas de enrutamiento o del cortafuegos quedan fuera de la comprobación.",
   "machineServices.healthSetup.loopback.hint": "Una dirección de bucle invertido como 127.0.0.1 solo funciona si la comprobación se ejecuta en la máquina del servicio.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Abre tu aplicación en Despliegues y añade la comprobación en Ajustes → Comprobaciones y alertas para que se ejecute en la misma máquina. También puedes introducir una dirección a la que pueda acceder este Hogar.",
   "machineServices.healthSetup.moreSettings": "Más ajustes",
   "machineServices.healthSetup.checkName": "Nombre de la comprobación",
   "machineServices.healthSetup.checkName.placeholder": "Nombre personalizado opcional",

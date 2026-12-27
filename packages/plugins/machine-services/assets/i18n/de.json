@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "Erwarteter Status",
   "machineServices.healthSetup.loopback.sameMachine": "Die Prüfung läuft auf dem Rechner des Dienstes und erkennt, wenn der Dienst nicht mehr läuft. Routing- und Firewallprobleme liegen außerhalb dieser Prüfung.",
   "machineServices.healthSetup.loopback.hint": "Eine Loopback-Adresse wie 127.0.0.1 funktioniert nur, wenn die Prüfung auf dem Rechner des Dienstes läuft.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Öffne deine App unter Deployments und füge die Prüfung unter Einstellungen → Prüfungen & Benachrichtigungen hinzu, damit sie auf derselben Maschine läuft. Du kannst auch eine Adresse eingeben, die dieses Zuhause erreichen kann.",
   "machineServices.healthSetup.moreSettings": "Weitere Einstellungen",
   "machineServices.healthSetup.checkName": "Prüfungsname",
   "machineServices.healthSetup.checkName.placeholder": "Optionaler eigener Name",

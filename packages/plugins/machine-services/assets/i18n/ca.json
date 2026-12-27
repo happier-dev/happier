@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "Estat esperat",
   "machineServices.healthSetup.loopback.sameMachine": "La comprovació es fa des de la màquina del servei. Detecta si el servei s’ha aturat. Els problemes d’encaminament o del tallafoc queden fora de la comprovació.",
   "machineServices.healthSetup.loopback.hint": "Una adreça de bucle local com 127.0.0.1 només funciona si la comprovació s’executa a la màquina del servei.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Obre l’aplicació a Desplegaments i afegeix la comprovació a Configuració → Comprovacions i alertes perquè s’executi a la mateixa màquina. També pots introduir una adreça accessible des d’aquesta Llar.",
   "machineServices.healthSetup.moreSettings": "Més opcions",
   "machineServices.healthSetup.checkName": "Nom de la comprovació",
   "machineServices.healthSetup.checkName.placeholder": "Nom personalitzat opcional",

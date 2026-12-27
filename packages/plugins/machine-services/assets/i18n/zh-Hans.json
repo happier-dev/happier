@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "预期状态",
   "machineServices.healthSetup.loopback.sameMachine": "检查在服务所在的机器上运行，可检测服务是否已停止。路由和防火墙问题不在此检查范围内。",
   "machineServices.healthSetup.loopback.hint": "只有在服务所在的机器上运行检查时，才能使用 127.0.0.1 等环回地址。",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "在「部署」中打开你的应用，在「设置」→「检查和警报」中添加检查，使其在同一台机器上运行。也可以输入此 Home 能访问的地址。",
   "machineServices.healthSetup.moreSettings": "更多设置",
   "machineServices.healthSetup.checkName": "检查名称",
   "machineServices.healthSetup.checkName.placeholder": "可选自定义名称",

@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "Stato atteso",
   "machineServices.healthSetup.loopback.sameMachine": "Il controllo viene eseguito sulla macchina del servizio e rileva se il servizio si è arrestato. I problemi di instradamento o del firewall non rientrano nel controllo.",
   "machineServices.healthSetup.loopback.hint": "Un indirizzo di loopback come 127.0.0.1 funziona solo quando il controllo viene eseguito sulla macchina del servizio.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Apri l’app in Deployment e aggiungi il controllo in Impostazioni → Controlli e avvisi per eseguirlo sulla stessa macchina. In alternativa, inserisci un indirizzo raggiungibile da questa Casa.",
   "machineServices.healthSetup.moreSettings": "Altre impostazioni",
   "machineServices.healthSetup.checkName": "Nome del controllo",
   "machineServices.healthSetup.checkName.placeholder": "Nome personalizzato facoltativo",

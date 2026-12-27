@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "Oczekiwany status",
   "machineServices.healthSetup.loopback.sameMachine": "Sprawdzenie jest wykonywane na maszynie usługi i wykrywa jej zatrzymanie. Problemy z routingiem i zaporą sieciową są poza zakresem sprawdzenia.",
   "machineServices.healthSetup.loopback.hint": "Adres pętli zwrotnej, taki jak 127.0.0.1, działa tylko wtedy, gdy sprawdzenie odbywa się na maszynie usługi.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Otwórz aplikację we Wdrożeniach i dodaj sprawdzenie w sekcji Ustawienia → Kontrole i alerty, aby działało na tej samej maszynie. Możesz też podać adres dostępny z tego Domu.",
   "machineServices.healthSetup.moreSettings": "Więcej ustawień",
   "machineServices.healthSetup.checkName": "Nazwa sprawdzenia",
   "machineServices.healthSetup.checkName.placeholder": "Opcjonalna własna nazwa",

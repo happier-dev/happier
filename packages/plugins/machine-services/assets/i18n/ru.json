@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "Ожидаемый статус",
   "machineServices.healthSetup.loopback.sameMachine": "Проверка выполняется на машине сервиса и обнаруживает его остановку. Проблемы с маршрутизацией и межсетевым экраном находятся вне области проверки.",
   "machineServices.healthSetup.loopback.hint": "Адрес обратной петли, например 127.0.0.1, работает только при выполнении проверки на машине сервиса.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Откройте приложение в разделе «Развёртывания» и добавьте проверку в разделе «Настройки» → «Проверки и оповещения», чтобы она выполнялась на той же машине. Или укажите адрес, доступный из этого Дома.",
   "machineServices.healthSetup.moreSettings": "Дополнительные настройки",
   "machineServices.healthSetup.checkName": "Название проверки",
   "machineServices.healthSetup.checkName.placeholder": "Необязательное название",

@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "Estado esperado",
   "machineServices.healthSetup.loopback.sameMachine": "A verificação é executada na máquina do serviço e deteta se o serviço parou. Problemas de encaminhamento ou de firewall ficam fora do âmbito da verificação.",
   "machineServices.healthSetup.loopback.hint": "Um endereço de loopback como 127.0.0.1 só funciona quando a verificação é executada na máquina do serviço.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Abra o aplicativo em Implantações e adicione a verificação em Configurações → Verificações e alertas para executá-la na mesma máquina. Ou informe um endereço que esta Casa possa acessar.",
   "machineServices.healthSetup.moreSettings": "Mais definições",
   "machineServices.healthSetup.checkName": "Nome da verificação",
   "machineServices.healthSetup.checkName.placeholder": "Nome personalizado opcional",

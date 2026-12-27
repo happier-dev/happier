@@ -62,6 +62,7 @@
   "machineServices.healthSetup.expectStatus": "預期狀態",
   "machineServices.healthSetup.loopback.sameMachine": "檢查會在服務所在的機器上執行，可偵測服務是否已停止。路由和防火牆問題不在此檢查範圍內。",
   "machineServices.healthSetup.loopback.hint": "只有在服務所在的機器上執行檢查時，才能使用 127.0.0.1 等回送位址。",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "在「部署」中開啟你的應用程式，在「設定」→「檢查與警示」中新增檢查，使其在同一台機器上執行。也可以輸入此 Home 能存取的位址。",
   "machineServices.healthSetup.moreSettings": "更多設定",
   "machineServices.healthSetup.checkName": "檢查名稱",
   "machineServices.healthSetup.checkName.placeholder": "可選自訂名稱",

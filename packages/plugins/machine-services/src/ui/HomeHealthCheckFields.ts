@@ -58,8 +58,8 @@ export function HomeHealthCheckFields(props: Readonly<{
     };
     const refusal = refusesLoopback(draft) ? h(Banner, { key: 'loopback', tone: 'warning', testID: 'health-setup-loopback-refused',
         title: t(`${K}.loopback.refused.title`, 'This address means the Machine running the check'),
-        description: t(`${K}.loopback.refused.description`,
-            'A check from another Machine would connect to itself, not to this service. Run the check on the service’s own Machine, or enter an address other Machines can reach.') })
+        description: t(`${K}.loopback.refused.homeDescription`,
+            'Open your app in Deployments and add the check under Settings → Checks & alerts so it runs on the same Machine. Or enter an address this Home can reach.') })
         : h(Text, { key: 'reach', value: props.hostHint, tone: 'secondary' });
     const parts = checkFieldParts({ draft, set, t, theme, kinds, editingCheck: props.savedCheck !== undefined, moreOpen, setMoreOpen,
         ...(confirms(draft) ? { confirmsFailure: true } : {}) });
