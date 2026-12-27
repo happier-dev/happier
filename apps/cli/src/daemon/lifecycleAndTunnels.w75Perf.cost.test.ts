@@ -106,7 +106,6 @@ describe('Daemon lifecycle & SSH tunnel supervisor W75 perf cost contract', () =
         }),
         routeMode: 'pathFallback' as const,
         security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-        sourceMaps: { enabled: false },
       });
     }
 

@@ -94,7 +94,6 @@ function serverInput(
     digest: DIGEST_WEB,
     routeMode: 'pathFallback' as const,
     security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-    sourceMaps: { enabled: false },
     verifyArtifact: () => ({ ok: true as const }),
     revokedDigests: new Set<string>(),
     preview: {
@@ -396,7 +395,6 @@ describe('hosted-web static asset server', () => {
           },
           sourceMaps: 'declaredDigestOnly',
         }),
-        sourceMaps: { enabled: true, allowedDigests: new Set([DIGEST_WEB]) },
       }),
       verifyArtifact: () => ({ ok: true as const }),
     });

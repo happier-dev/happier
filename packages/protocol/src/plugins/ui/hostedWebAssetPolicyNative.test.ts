@@ -26,7 +26,6 @@ function baseInput(
     routeMode: 'pathFallback' as const,
     requestPath: '/assets/index.js',
     security,
-    sourceMaps: { enabled: false },
     ...overrides,
   };
 }

@@ -713,7 +713,7 @@ fn expected_status_for_rejection(code: &str) -> Option<u16> {
     match code {
         "invalid_request_path" => Some(400),
         "mime_type_not_allowed" => Some(415),
-        "asset_not_declared" | "directory_listing_disabled" | "source_map_unavailable" => Some(404),
+        "asset_not_declared" | "directory_listing_disabled" => Some(404),
         _ => None,
     }
 }

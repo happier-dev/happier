@@ -246,7 +246,6 @@ export { resolveHostedPluginWebSandboxPolicy } from '${repoRoot}/apps/ui/sources
     digest: `sha256:${'b'.repeat(64)}`,
     routeMode: 'pathFallback',
     security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-    sourceMaps: { enabled: false },
     verifyArtifact: () => ({ ok: true }),
     preview: {
       pluginId: AUTHOR_PLUGIN.id,

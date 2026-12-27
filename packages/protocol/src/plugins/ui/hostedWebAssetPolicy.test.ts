@@ -25,7 +25,6 @@ function baseInput(
     routeMode: 'pathFallback' as const,
     requestPath: '/assets/index.js',
     security,
-    sourceMaps: { enabled: false },
     ...overrides,
   };
 }
@@ -60,7 +59,6 @@ describe('hosted web asset policy', () => {
       files: graph.files.map((file) => file.relativePath),
       digest: graph.digest,
       routeMode: 'pathFallback',
-      sourceMaps: { enabled: false },
       security: security,
     });
     expect(
@@ -195,21 +193,6 @@ describe('hosted web asset policy', () => {
   });
 
   it('serves declared source maps without a plugin policy gate and applies path fallback only to extensionless routes', () => {
-    expect(
-      resolveHostedWebAssetPolicy(
-        baseInput({
-          requestPath: '/assets/index.js.map',
-          sourceMaps: {
-            enabled: true,
-            allowedDigests: new Set(['sha256:web']),
-          },
-        }),
-      ),
-    ).toMatchObject({
-      ok: true,
-      relativePath: 'hosted-web/preview-web/assets/index.js.map',
-      contentType: 'application/json; charset=utf-8',
-    });
     expect(
       resolveHostedWebAssetPolicy(baseInput({ requestPath: '/settings/team' })),
     ).toMatchObject({

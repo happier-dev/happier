@@ -20,7 +20,6 @@ export type HostedWebStaticAssetLifecycleContribution = Readonly<{
     artifactManifest: unknown;
     routeMode?: 'hostOrigin' | 'pathFallback';
     security: PluginHostedWebSecurityPolicyV1;
-    sourceMaps?: StartHostedWebStaticAssetServerInput['sourceMaps'];
 }>;
 
 export type HostedWebStaticAssetLifecycleDiagnosticCode =
@@ -92,20 +91,6 @@ function sortStrings(values: Iterable<string>): readonly string[] {
     return Object.freeze([...values].sort((a, b) => a.localeCompare(b)));
 }
 
-function sourceMapFingerprint(
-    sourceMaps: StartHostedWebStaticAssetServerInput['sourceMaps'] | undefined,
-): unknown {
-    if (!sourceMaps) {
-        return null;
-    }
-    return {
-        enabled: sourceMaps.enabled,
-        allowedDigests: sourceMaps.allowedDigests
-            ? sortStrings(sourceMaps.allowedDigests)
-            : [],
-    };
-}
-
 function contributionFingerprint(input: Readonly<{
     contribution: HostedWebStaticAssetLifecycleContribution;
     assetRootId: string;
@@ -128,7 +113,6 @@ function contributionFingerprint(input: Readonly<{
         digest: input.digest,
         routeMode: input.routeMode,
         security: input.security,
-        sourceMaps: sourceMapFingerprint(input.contribution.sourceMaps),
     });
 }
 
@@ -246,7 +230,6 @@ export function createHostedWebStaticAssetLifecycle(
                     digest: runtime.digest,
                     routeMode,
                     security: contribution.security,
-                    sourceMaps: contribution.sourceMaps ?? { enabled: false },
                     preview: Object.freeze({
                         pluginId: contribution.pluginId,
                         contributionId: contribution.contributionId,

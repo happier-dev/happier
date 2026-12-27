@@ -29,7 +29,6 @@ function baseRequest(overrides: Partial<Parameters<typeof resolveHostedWebStatic
         digest: 'sha256:web',
         routeMode: 'pathFallback' as const,
         security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-        sourceMaps: { enabled: false },
         requestPath: '/assets/index.js',
         ...overrides,
     };
@@ -107,18 +106,8 @@ describe('hosted-web static asset resolver', () => {
             relativePath: 'hosted-web/preview-web/assets/index.js.map',
             contentType: 'application/json; charset=utf-8',
         });
-
         await expect(resolveHostedWebStaticAssetRequest(baseRequest({
             requestPath: '/assets/index.js.map',
-            sourceMaps: { enabled: true, allowedDigests: new Set(['sha256:web']) },
-        }))).resolves.toMatchObject({
-            ok: true,
-            relativePath: 'hosted-web/preview-web/assets/index.js.map',
-            contentType: 'application/json; charset=utf-8',
-        });
-        await expect(resolveHostedWebStaticAssetRequest(baseRequest({
-            requestPath: '/assets/index.js.map',
-            sourceMaps: { enabled: true, allowedDigests: new Set(['sha256:revoked']) },
         }))).resolves.toMatchObject({
             ok: true,
             relativePath: 'hosted-web/preview-web/assets/index.js.map',

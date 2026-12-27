@@ -3724,7 +3724,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             requestPath: params.requestPath,
             security: current.hostedWebPolicy.security,
             frameAncestors: [claim.embeddingOrigin],
-            sourceMaps: current.hostedWebPolicy.sourceMaps,
             delivery: "ephemeralCapability",
         });
         if (!policy.ok) {

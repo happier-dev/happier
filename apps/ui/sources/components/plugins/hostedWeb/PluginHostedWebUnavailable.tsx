@@ -15,7 +15,6 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'directory_listing_disabled'
     | 'invalid_request_path'
     | 'mime_type_not_allowed'
-    | 'source_map_unavailable'
     | 'artifact_file_not_declared'
     | 'artifact_bytes_rpc_unavailable'
     | 'artifact_bytes_response_invalid'
@@ -92,7 +91,6 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'directory_listing_disabled':
         case 'invalid_request_path':
         case 'mime_type_not_allowed':
-        case 'source_map_unavailable':
         case 'artifact_file_not_declared':
         case 'artifact_bytes_rpc_unavailable':
         case 'artifact_bytes_response_invalid':

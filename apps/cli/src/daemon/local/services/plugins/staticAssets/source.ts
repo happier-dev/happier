@@ -156,7 +156,6 @@ export async function resolveHostedWebStaticAssetLifecycleSource(input: Readonly
             artifactManifest: manifest,
             routeMode: 'pathFallback' as const,
             security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-            sourceMaps: Object.freeze({ enabled: false as const }),
         }));
     }
 

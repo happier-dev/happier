@@ -73,7 +73,6 @@ function contribution(overrides: Partial<Parameters<ReturnType<typeof createHost
         artifactManifest: manifest(),
         routeMode: 'pathFallback' as const,
         security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-        sourceMaps: { enabled: false },
         ...overrides,
     };
 }

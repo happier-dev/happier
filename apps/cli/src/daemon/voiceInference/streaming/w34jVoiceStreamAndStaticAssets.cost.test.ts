@@ -265,7 +265,6 @@ describe('W34-J Pass 5 CLI cost contracts (Voice STT Stream & Static Assets Serv
       digest: PluginUiArtifactDigestV1Schema.parse(`sha256:${'b'.repeat(64)}`),
       routeMode: 'pathFallback',
       security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-      sourceMaps: { enabled: false },
       verifyArtifact: ({ files }) => {
         verifiedOrder = files.map((file) => file.relativePath);
         return { ok: true as const };

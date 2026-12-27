@@ -234,7 +234,6 @@ function hostedWebPolicy(graph: ReturnType<typeof fixture>['graph']): HostedWebA
         routeMode: 'pathFallback',
         requestPath: '/',
         security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-        sourceMaps: Object.freeze({ enabled: false }),
     });
 }
 

@@ -16,8 +16,7 @@ export type HostedWebAssetPolicyFailureCode =
   | 'asset_not_declared'
   | 'directory_listing_disabled'
   | 'invalid_request_path'
-  | 'mime_type_not_allowed'
-  | 'source_map_unavailable';
+  | 'mime_type_not_allowed';
 
 export type HostedWebAssetPolicyInput = Readonly<{
   assetRootId: string;
@@ -32,10 +31,6 @@ export type HostedWebAssetPolicyInput = Readonly<{
    * manifest policy; no artifact may widen its own frame-ancestor boundary.
    */
   frameAncestors?: readonly string[];
-  sourceMaps?: Readonly<{
-    enabled: boolean;
-    allowedDigests?: ReadonlySet<string>;
-  }>;
   /**
    * Browser Artifact capabilities are short-lived bearer paths. Their
    * responses must never outlive that capability in an HTTP cache or reveal
@@ -60,7 +55,6 @@ export type GeneratedHostedWebAssetPolicyV1 = Readonly<{
   digest: string;
   routeMode: 'pathFallback';
   security: PluginHostedWebSecurityPolicyV1;
-  sourceMaps: Readonly<{ enabled: false }>;
 }>;
 
 /**
@@ -100,7 +94,6 @@ export function deriveGeneratedHostedWebAssetPolicyV1(
     digest: graph.data.digest,
     routeMode: 'pathFallback',
     security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-    sourceMaps: Object.freeze({ enabled: false }),
   });
 }
 

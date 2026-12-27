@@ -172,7 +172,6 @@ function hostedWebPolicyInput(
         routeMode: 'pathFallback' as const,
         requestPath: '/',
         security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-        sourceMaps: Object.freeze({ enabled: false }),
         ...overrides,
     });
 }

@@ -520,7 +520,7 @@ internal class HostedWebArtifactRegistry(
     private fun statusForPolicyFailure(code: String): Int? = when (code) {
       "invalid_request_path" -> 400
       "mime_type_not_allowed" -> 415
-      "asset_not_declared", "directory_listing_disabled", "source_map_unavailable" -> 404
+      "asset_not_declared", "directory_listing_disabled" -> 404
       else -> null
     }
 

@@ -176,7 +176,6 @@ describe("browser Artifact capability", () => {
             files: graph.files.map((file) => file.relativePath),
             digest: graph.digest,
             routeMode: "pathFallback",
-            sourceMaps: { enabled: false },
         }));
         if (!policy) throw new Error("Expected derived browser Artifact policy");
         const hostedWebScope = {

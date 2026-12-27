@@ -21,7 +21,6 @@ const HostedWebAssetPolicyFailureCodeSchema = z.enum([
   'directory_listing_disabled',
   'invalid_request_path',
   'mime_type_not_allowed',
-  'source_map_unavailable',
 ]);
 const HostedWebAssetNativeHeadersV1Schema = z.strictObject({
   'Cache-Control': z.string().check(z.minLength(1)),
@@ -169,7 +168,6 @@ function statusForFailureCode(code: HostedWebAssetPolicyFailureCode): 400 | 404 
       return 415;
     case 'asset_not_declared':
     case 'directory_listing_disabled':
-    case 'source_map_unavailable':
       return 404;
   }
 }

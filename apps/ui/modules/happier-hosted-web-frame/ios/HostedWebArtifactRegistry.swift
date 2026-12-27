@@ -648,7 +648,7 @@ final class HostedWebArtifactRegistry {
         return 400
       case "mime_type_not_allowed":
         return 415
-      case "asset_not_declared", "directory_listing_disabled", "source_map_unavailable":
+      case "asset_not_declared", "directory_listing_disabled":
         return 404
       default:
         return nil
