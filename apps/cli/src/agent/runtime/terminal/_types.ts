@@ -33,7 +33,7 @@ export type TerminalTurnTerminalState =
       turnId?: string | null;
       reason: TerminalTurnFailureReason;
       detail?: string;
-      source: 'hook' | 'process';
+      source: 'hook' | 'lifecycle_event' | 'process';
     }>
   | Readonly<{
       type: 'unknown_exit';
@@ -102,7 +102,7 @@ export type TerminalLifecycleObservation =
       turnId?: string | null;
       reason: TerminalTurnFailureReason;
       detail?: string;
-      source: 'hook' | 'process';
+      source: 'hook' | 'lifecycle_event' | 'process';
     }>
   | Readonly<{
       type: 'permission_blocked';
