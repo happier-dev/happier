@@ -27,6 +27,7 @@ import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protoco
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { readRequesterAccountEncryptionCurrentness, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { collectRetainedSessionInventoryVisibility, fetchSessionInventoryPage } from '@/daemon/sessions/sessionInventoryVisibility';
+import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { commitMemorySystemRecords } from '@/session/systemRecords/memory/commitMemorySystemRecords';
 import { readCliProjectPromptStackContext } from '@/agent/prompting/coding/sessionProjectPromptStack';
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
@@ -277,8 +278,14 @@ export async function prepareMemoryWorker(params: Readonly<{
       signal?.throwIfAborted();
       if (!raw) return;
       const mode = resolveSessionStoredContentEncryptionMode(raw);
-      const ctx = mode === 'plain' ? null : resolveSessionEncryptionContextFromCredentials(params.credentials, raw);
-      if (mode !== 'plain' && !ctx) throw new AccountEncryptionMaterialUnavailableError();
+      let ctx = mode === 'plain' ? null : resolveSessionEncryptionContextFromCredentials(params.credentials, raw);
+      if (mode === 'e2ee' && !ctx) {
+        const refreshed = await resolveSessionTransportContext({
+          reason: 'memory-change', credentials: params.credentials, idOrPrefix: raw.id, exact: true, session: raw, signal,
+        });
+        if (!refreshed.ok || refreshed.mode !== 'e2ee') throw new AccountEncryptionMaterialUnavailableError();
+        ctx = refreshed.ctx;
+      }
       await commitMemorySystemRecords({ credentials: params.credentials, sessionId: request.sessionId, mode,
         ...(ctx ? { ctx } : {}), shard: { sessionId: request.sessionId, payload: request.shardPayload },
         synopsis: request.synopsisPayload ? { sessionId: request.sessionId, payload: request.synopsisPayload } : null, signal });

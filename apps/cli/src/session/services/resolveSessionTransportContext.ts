@@ -24,6 +24,7 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 import type {
     SessionEncryptionContext,
+    SessionPresentationContent,
     SessionStoredContentEncryptionMode,
     SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -48,6 +49,7 @@ export type ResolveSessionTransportContextResult<
           sessionId: string;
           rawSession: RawSessionRecord;
           accountEncryptionCurrentness: Currentness;
+          presentation?: SessionPresentationContent;
           historyView?: Readonly<{ accountMode: 'plain' | 'e2ee'; ownerMetadata: Record<string, unknown> | null }>;
           ctx: null;
           mode: 'plain';
@@ -57,6 +59,7 @@ export type ResolveSessionTransportContextResult<
           sessionId: string;
           rawSession: RawSessionRecord;
           accountEncryptionCurrentness: Currentness;
+          presentation?: SessionPresentationContent;
           historyView?: Readonly<{ accountMode: 'plain' | 'e2ee'; ownerMetadata: Record<string, unknown> | null }>;
           ctx: SessionEncryptionContext;
           mode: 'e2ee';
@@ -157,8 +160,9 @@ type SessionTransportContextRequest = Readonly<{
      * push-updated Account observation (fresh only when none is held). Callers that seal or
      * write with the result omit it and keep a fresh witness. Signed Action requests always
      * keep their own fresh authenticated read.
+     * `owner-read` opens presentation and content together using the installed owner read custody.
      */
-    usage?: 'read' | 'transcript-read';
+    usage?: 'read' | 'transcript-read' | 'owner-read';
     /**
      * This exact Session's record, read fresh by the same caller operation moments ago (for example a
      * watch wake's summary read). It replaces the selector's own record read; signed requests ignore it.
@@ -171,7 +175,7 @@ export function resolveSessionTransportContext(
     params: SessionTransportContextRequest & Readonly<{ usage: 'transcript-read' }>,
 ): Promise<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>>;
 export function resolveSessionTransportContext(
-    params: SessionTransportContextRequest & Readonly<{ usage?: 'read' }>,
+    params: SessionTransportContextRequest & Readonly<{ usage?: 'read' | 'owner-read' }>,
 ): Promise<ResolveSessionTransportContextResult>;
 export async function resolveSessionTransportContext(
     params: SessionTransportContextRequest,
@@ -364,6 +368,16 @@ export async function resolveSessionTransportContext(
             : { ...material, sessionId: resolved.sessionId };
     }
     const accountMode = typeof accountEncryption === 'string' ? accountEncryption : accountEncryption.mode;
+    if (params.usage === 'owner-read') {
+        const { crypto, presentation } = await openSessionForRead({
+            credentials: params.credentials, rawSession, accountEncryptionMode: accountMode,
+            recipientEnvelopeReadiness: accountEncryptionCurrentness?.recipientEnvelopeReadiness,
+        });
+        phase('encryption_material');
+        return crypto
+            ? { ok: true, ...crypto, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness, presentation }
+            : { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
+    }
     const readHistoryView = params.usage === 'transcript-read';
     const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
     // A read may open a Session written before a recovery-key replacement with the Account's signed

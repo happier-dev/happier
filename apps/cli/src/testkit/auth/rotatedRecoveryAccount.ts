@@ -19,9 +19,22 @@ import { MachineContentRootUpgradeOperationV1Schema, type MachineContentRootUpgr
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
-  SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
+  SessionLookupByTagsResponseV2Schema, V2SessionMessageResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { PatchSessionDataKeyEnvelopesV1Schema, type PatchSessionDataKeyEnvelopesV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+  LegacyHostSessionSystemRecordUpsertRequestSchema,
+  LegacyHostSessionSystemRecordUpsertResponseSchema,
+} from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import {
+  SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1,
+  SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS,
+  SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE,
+  SessionSubagentCustodyMutationRequestV1Schema,
+  type SessionSubagentCustodyContentRecordV1,
+} from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { PendingActivationAuthorizationV1Schema, PendingActivationFailureRequestV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -134,10 +147,11 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     artifacts: new Map<string, Record<string, unknown>>(),
     settings: { content: null as unknown, version: 0 },
     sessions: new Map<string, Record<string, unknown>>(),
-    messages: new Map<string, readonly Readonly<{ seq: number; createdAt: number; messageRole: 'user' | 'agent'; content: unknown }>[]>(),
+    messages: new Map<string, readonly Readonly<{ seq: number; createdAt: number; messageRole: 'user' | 'agent' | 'event'; content: unknown }>[]>(),
     /** Waiting message rows by Session id. */
     pending: new Map<string, readonly Record<string, unknown>[]>(),
     createdSessions: [] as Record<string, unknown>[],
+    subagentRecords: new Map<string, SessionSubagentCustodyContentRecordV1>(),
     /** Session Item records by Session id, then local id; Board writes store theirs here. */
     sessionRecords: new Map<string, Map<string, Record<string, unknown>>>(),
     /** Owner key copies a writer resealed, as it sent them. */
@@ -346,6 +360,13 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   app.get('/v2/sessions/:sessionId/pending', async request => ({
     pending: state.pending.get((request.params as { sessionId: string }).sessionId) ?? [] }));
+  app.post('/v2/sessions/:sessionId/pending/activation/fail', async request => {
+    const { sessionId } = request.params as { sessionId: string };
+    const body = PendingActivationFailureRequestV1Schema.parse(request.body);
+    const activation = PendingActivationAuthorizationV1Schema.safeParse(state.sessions.get(sessionId)?.pendingActivationAuthorization);
+    return { ok: true, didFail: activation.success && activation.data.status === 'waiting'
+      && activation.data.requestId === body.requestId && activation.data.requestedAt === body.requestedAt };
+  });
   app.get('/v1/sessions/:sessionId/messages', async (request, reply) => {
     const rows = state.messages.get((request.params as { sessionId: string }).sessionId);
     if (!rows) return reply.code(404).send({});
@@ -359,6 +380,17 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     const limit = query.limit === undefined ? selected.length : Number(query.limit);
     return createReplayMessagesPage({ messages: selected.slice(0, limit), hasMore: selected.length > limit,
       direction: forward ? 'forward' : 'backward' });
+  });
+  app.post('/v2/sessions/:sessionId/messages', async (request, reply) => {
+    const { sessionId } = request.params as { sessionId: string };
+    if (!state.sessions.has(sessionId)) return reply.code(404).send({});
+    const body = request.body as { localId: string; messageRole: 'event'; content: unknown };
+    const rows = state.messages.get(sessionId) ?? [];
+    const seq = (rows.at(-1)?.seq ?? 0) + 1;
+    const message = { id: body.localId, seq, localId: body.localId, createdAt: seq,
+      messageRole: body.messageRole, content: SessionStoredMessageContentSchema.parse(body.content) };
+    state.messages.set(sessionId, [...rows, message]);
+    return V2SessionMessageResponseSchema.parse({ didWrite: true, message });
   });
   app.post('/v1/sessions', async (request, reply) => {
     state.createdSessions.push(request.body as Record<string, unknown>);
@@ -446,6 +478,38 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     const { sessionId } = request.params as { sessionId: string };
     const { localId } = request.query as { localId: string };
     return { record: state.sessionRecords.get(sessionId)?.get(localId) ?? null };
+  });
+  app.put('/v2/sessions/:sessionId/system-records', async request => {
+    const { sessionId } = request.params as { sessionId: string };
+    const body = LegacyHostSessionSystemRecordUpsertRequestSchema.parse(request.body);
+    const time = new Date(9_000).toISOString();
+    const response = LegacyHostSessionSystemRecordUpsertResponseSchema.parse({
+      record: { ...body, id: body.localId, sessionId, createdAt: time, updatedAt: time },
+    });
+    const records = state.sessionRecords.get(sessionId) ?? new Map<string, Record<string, unknown>>();
+    records.set(body.localId, response.record);
+    state.sessionRecords.set(sessionId, records);
+    return response;
+  });
+  app.get('/v2/sessions/:sessionId/subagents/custody/capability', async () => ({
+    capability: SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1,
+    summaryPageSize: SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE,
+    receiptRetentionMs: SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS,
+  }));
+  app.get('/v2/sessions/:sessionId/subagents/custody', async request => {
+    const { sessionId } = request.params as { sessionId: string };
+    const { contentFor } = request.query as { contentFor?: string };
+    const retained = state.subagentRecords.get(sessionId);
+    if (!retained) return { records: [] };
+    const { content: _content, ...summary } = retained;
+    return { records: contentFor === undefined ? [summary] : contentFor === summary.subagentId ? [retained] : [] };
+  });
+  app.post('/v2/sessions/:sessionId/subagents/custody/mutations', async request => {
+    const { sessionId } = request.params as { sessionId: string };
+    const body = SessionSubagentCustodyMutationRequestV1Schema.parse(request.body);
+    const record = { subagentId: body.subagentId, groupId: body.groupId, status: body.status, revision: (body.expectedRevision ?? -1) + 1, updatedAt: 1 };
+    state.subagentRecords.set(sessionId, { ...record, content: body.content });
+    return { record, replayed: false };
   });
   app.put('/v2/sessions/:sessionId/board', async request => {
     const { sessionId } = request.params as { sessionId: string };

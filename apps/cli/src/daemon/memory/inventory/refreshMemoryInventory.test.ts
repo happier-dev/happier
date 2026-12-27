@@ -207,7 +207,7 @@ describe('refreshMemoryInventoryOnce', () => {
       archived: [{ sessions: [revision(3, 'here')], nextCursor: null, hasNext: false }],
     });
     const pass = await refreshMemoryInventoryOnce({ ...BASE, includeArchivedSessions: true, backfillPolicy,
-      fetchSessionsPage, isSessionEligible: async session => locality.isOnMachine(session, 'e2ee') });
+      fetchSessionsPage, isSessionEligible: async session => await locality.isOnMachine(session, 'e2ee') === true });
     expect([...pass.observedSeqBySessionId]).toEqual([['moving', 3]]);
   });
 

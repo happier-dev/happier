@@ -19,6 +19,7 @@ import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
   openSessionStoredContent,
+  openSessionReadEncryptionContext,
   sealSessionStoredContent,
   SessionStoredContentError,
   type SessionStoredContentCryptoContext,
@@ -183,6 +184,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
 
   const readCryptoContext = async (
     credentials: StoredCredentials,
+    usage: 'read' | 'write',
     signal?: AbortSignal,
   ): Promise<SessionStoredContentCryptoContext> => {
     let rawSession: Awaited<ReturnType<typeof fetchSessionById>>;
@@ -205,7 +207,9 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
     }
     const mode = resolveSessionStoredContentEncryptionMode(rawSession);
     if (mode === 'plain') return { mode, ctx: null };
-    const ctx = resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
+    const ctx = usage === 'read'
+      ? await awaitWithAbort(openSessionReadEncryptionContext(credentials, rawSession), signal)
+      : resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
     if (!ctx) throw new SessionSubagentCustodyHttpError('encryption_material_unavailable');
     return { mode, ctx };
   };
@@ -279,7 +283,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
           remember(retained);
           return project(retained, params.identity.parentSessionId);
         }
-        const nativeChild = await readNativeChild(retained, () => readCryptoContext(credentials, options.signal));
+        const nativeChild = await readNativeChild(retained, () => readCryptoContext(credentials, 'read', options.signal));
         remember(retained, nativeChild);
         return project(retained, params.identity.parentSessionId, nativeChild ?? undefined);
       } catch (error) {
@@ -310,7 +314,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
           if (retained.revision < record.revision) {
             throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
           }
-          const nativeChild = await readNativeChild(retained, async () => crypto ??= await readCryptoContext(credentials, options.signal));
+          const nativeChild = await readNativeChild(retained, async () => crypto ??= await readCryptoContext(credentials, 'read', options.signal));
           remember(retained, nativeChild);
           summaries.push(project(retained, params.identity.parentSessionId, nativeChild ?? undefined));
         }
@@ -323,7 +327,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
       const credentials = await readCurrentCredentials(input.signal);
       await ensureCapability(credentials, input.signal);
       try {
-        const crypto = await readCryptoContext(credentials, input.signal);
+        const crypto = await readCryptoContext(credentials, 'write', input.signal);
         if (input.signal?.aborted) throw aborted();
         const normalizedGroupId = boundedGroupId(input.groupId);
         const refresh = async (): Promise<KnownRecord | undefined> => {

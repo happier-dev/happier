@@ -8,7 +8,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { commitSessionStoredMessage } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { sealSessionMessageContent, resolveSessionStoredContentEncryptionMode, resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
+import { sealSessionMessageContent, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
 import { logger } from '@/ui/logger';
@@ -131,12 +131,20 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
       },
       deliverWorkState: async (mutation) => {
         const rawSession = custody.rawSession;
+        const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+        const transport = mode === 'e2ee'
+          ? await (params.resolveSessionTransportContext ?? resolveSessionTransportContext)({
+            reason: 'session-control', credentials: params.credentials, idOrPrefix: sessionId, exact: true, session: rawSession,
+          })
+          : null;
+        if (transport && (!transport.ok || transport.mode !== 'e2ee')) throw new AccountEncryptionMaterialUnavailableError();
         let previous: Record<string, unknown> | undefined;
         const committed = await updateSessionMetadataWithRetry({
           token: params.credentials.token,
           credentials: params.credentials,
           sessionId,
-          rawSession,
+          rawSession: transport?.rawSession ?? rawSession,
+          accountEncryptionCurrentness: transport?.accountEncryptionCurrentness,
           updater: (metadata) => {
             // A CAS retry can observe a concurrent writer's effective Goal.
             // Only the final successful updater describes this transition.
@@ -156,15 +164,9 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           // Existing transcript custody owns retry; commit-to-append crash loss
           // is accepted, as at the Session client's metadata publication owner.
           const payload = { role: 'agent', content: { type: 'event', id: eventId, data: { type: 'goal-changed' } } };
-          const mode = resolveSessionStoredContentEncryptionMode(rawSession);
-          let content: SessionStoredMessageContent;
-          if (mode === 'plain') {
-            content = sealSessionMessageContent({ mode, ctx: null, payload });
-          } else {
-            const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, rawSession);
-            if (!ctx) throw new AccountEncryptionMaterialUnavailableError();
-            content = sealSessionMessageContent({ mode, ctx, payload });
-          }
+          const content = transport
+            ? sealSessionMessageContent({ mode: transport.mode, ctx: transport.ctx, payload })
+            : sealSessionMessageContent({ mode: 'plain', ctx: null, payload });
           // The successful metadata write already admitted this Session material.
           // A second HTTP lookup must not lose the original before journal admission.
           void enqueueTranscriptMessage(custody, { sessionId, localId: eventId, messageRole: 'event', content }).catch(error => {

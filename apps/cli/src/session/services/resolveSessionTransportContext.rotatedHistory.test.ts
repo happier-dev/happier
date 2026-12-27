@@ -94,6 +94,78 @@ async function pairedTerminal(dir: string, firstKeyByte?: number) {
 }
 
 describe('a re-paired terminal reading Sessions written before two recovery-key replacements', () => {
+  it('restores a kept native child for the owner with a refreshed sign-in', async () => {
+    await withTempDir('retained-subagent-', async dir => {
+      const f = await pairedTerminal(dir);
+      f.storeRetainedMessage('retained', { content: { type: 'text', text: 'Original request' } });
+      const { createServerPluginSubagentDurableCustody } = await import('@/session/subagents/serverPluginSubagentDurableCustody');
+      const identity = { pluginId: 'acme.plugin', contributionId: 'assistant', parentSessionId: 'retained',
+        sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'generation-1', installSource: 'npm' as const } };
+      const makeCustody = (credentials: typeof f.credentials) =>
+        createServerPluginSubagentDurableCustody({ credentials, identity, readCredentials: async () => credentials });
+      const subagentId = `plugin-subagent-v1:sha256:${'a'.repeat(64)}`;
+      const nativeChild = { vendorSessionId: 'retained-child', sidechainId: 'child-log' };
+      await makeCustody({ token, encryption: { type: 'legacy', secret: f.account.original } }).mutate({
+        scope: 'host', subagentId, operationId: 'record-child', status: 'running', nativeChild,
+      });
+      const row = f.home.state.sessions.get('retained')!;
+      const { createSessionRuntimeManagedSubtreeRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+      const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'different-requester' })).toString('base64url')}.sig`;
+      const { ownerMetadata: _ownerMetadata, viewer: _viewer, ...shared } = row;
+      f.home.state.sessions.set('retained', { ...shared, ownerAccountId: accountId,
+        share: { accessLevel: 'view', canApprovePermissions: false },
+        effectiveAccess: createSessionRuntimeManagedSubtreeRecordFixture({ id: 'retained' }).effectiveAccess });
+      const { get: getForGuest } = makeCustody({ ...f.credentials, token: requesterToken });
+      const owner = makeCustody(f.credentials);
+      const { get: getForOwner } = owner;
+      if (!getForGuest || !getForOwner) throw new Error('Expected custody lookups for the requester and owner');
+      expect(await f.counted(() => getForGuest({ scope: 'host', subagentId })))
+        .toMatchObject({ result: { thrown: 'encryption_material_unavailable' }, historyReads: 0 });
+      expect(f.home.state.bearers.has(requesterToken)).toBe(true);
+      f.home.state.sessions.set('retained', row);
+      expect.soft(await f.counted(() => getForOwner({ scope: 'host', subagentId })))
+        .toMatchObject({ result: { nativeChild }, historyReads: 1 });
+      expect(await f.counted(() => owner.list({ scope: 'host', reconstruct: new Map() })))
+        .toMatchObject({ result: [{ nativeChild }], historyReads: 1 });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+      expect(f.home.state.unexpected).toEqual([]);
+    });
+  });
+
+  it('reads an older own Follow source without changing its stored key', async () => {
+    await withTempDir('retained-follow-', async dir => {
+      const f = await pairedTerminal(dir);
+      f.storeRetainedMessage('retained', { content: { type: 'text', text: 'Retained source context' } });
+      const { createSessionFollowSourceHydrator } = await import('@/agent/runtime/session/follow/sessionFollowSourceHydrator');
+      const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+      const read = (credentials: typeof f.credentials) => createSessionFollowSourceHydrator({
+        credentials, session: { sessionId: 'destination', runSessionFollowSourceRequest: <T>(request: { request: () => T }) =>
+          runWithServerHttpBaseUrl(f.home.origin, request.request) },
+      })({
+        signal: new AbortController().signal,
+        observation: { relation: 'follower', sourceSessionId: 'retained', destinationSessionId: 'destination', policy: { preset: 'quiet' },
+          delivered: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null },
+          observed: { transcriptSeq: 1, readyEventSeq: 0, agentStateVersion: 0, turn: null } },
+      });
+      const row = f.home.state.sessions.get('retained')!;
+      const { createSessionRuntimeManagedSubtreeRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+      const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'different-requester' })).toString('base64url')}.sig`;
+      const { ownerMetadata: _ownerMetadata, viewer: _viewer, ...shared } = row;
+      f.home.state.sessions.set('retained', { ...shared, ownerAccountId: accountId,
+        share: { accessLevel: 'view', canApprovePermissions: false },
+        effectiveAccess: createSessionRuntimeManagedSubtreeRecordFixture({ id: 'retained' }).effectiveAccess });
+      const before = f.home.state.historyReads;
+      expect((await read({ ...f.credentials, token: requesterToken }))?.recentMessages ?? []).toEqual([]);
+      expect(f.home.state.historyReads).toBe(before);
+      expect(f.home.state.bearers.has(requesterToken)).toBe(true);
+      f.home.state.sessions.set('retained', row);
+      expect.soft((await read(f.credentials))?.recentMessages).toMatchObject([{ text: 'Retained source context' }]);
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+      expect(f.home.state.sessions.get('retained')).toEqual(row);
+      expect(f.home.state.unexpected).toEqual([]);
+    });
+  });
+
   it('uses the installed sign-in for an owner read and keeps writes and other requesters on current custody', async () => {
     await withTempDir('stored-session-reader-', async dir => {
       const f = await pairedTerminal(dir);
@@ -104,7 +176,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       expect(await f.counted(() => read(f.credentials, { ...rawSession, dataEncryptionKey: f.current.dataEncryptionKey! })))
         .toMatchObject({ result: { keyCustody: 'current' }, historyReads: 0 });
       expect(await f.counted(() => openSessionForRead({ credentials: { token, encryption: null }, accountEncryptionMode: 'plain',
-        rawSession: createSessionRecordFixture({ encryptionMode: 'plain' }) })))
+        rawSession: createSessionRecordFixture({ id: 'plain', encryptionMode: 'plain' }) })))
         .toMatchObject({ result: { crypto: { mode: 'plain' } }, historyReads: 0 });
       const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'different-requester' })).toString('base64url')}.sig`;
       for (const credentials of [{ ...f.credentials, token: requesterToken }, decodeStoredCredentials(encodeStoredCredentials(f.credentials))!]) {
@@ -300,7 +372,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const { hydrateSavedSecretCatalog } = await import('@/settings/secrets/savedSecretCatalogRead');
       const otherHome = await f.counted(() => hydrateSavedSecretCatalog({ token, operationContext: readContext('http://127.0.0.1:1') }));
       expect(otherHome).toMatchObject({ result: { resources: [{ resourceId }] }, historyReads: 0 });
-      expect(otherHome.result.resources[0]).not.toHaveProperty('resourceDataKey');
+      expect(otherHome).not.toHaveProperty(['result', 'resources', '0', 'resourceDataKey']);
       expect(await repairSavedSecretResourceEnvelopesForOperation({ credentials, expectedScopeKey, resourceId, expectedRevision: 4,
         assertCurrent: async () => {}, operationContext: readContext(serverBaseUrl) })).toEqual({});
       expect(delivered).toEqual([recipientId]);
@@ -625,9 +697,61 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine-1' }) })).resolves.toEqual({ status: 'activated' });
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-1', directory: '/work' }), expect.anything());
 
+      const { prepareUnattendedOwnSessionStart } = await import('@/daemon/sessions/ownSessionWakeEvidence');
+      const { buildInactiveSessionResumeSpawnOptions } = await import('@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions');
+      const unattended = createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('unattended'),
+        ...row('unattended'), ...f.sharedRow('unattended', f.appStarted, shared),
+        ownerMetadata: sealRetired({ ...ownerView, sessionId: 'unattended' }), encryptionMode: 'e2ee' });
+      f.home.state.sessions.set('unattended', unattended);
+      await expect(prepareUnattendedOwnSessionStart({ credentials: f.credentials, sessionId: unattended.id, rawSession: unattended,
+        accountEncryptionMode: 'e2ee', buildOptions: source => buildInactiveSessionResumeSpawnOptions({
+          sessionId: unattended.id, rawSession: unattended, metadata: source.metadata,
+        }) })).resolves.toMatchObject({ admitted: true, options: { directory: '/work' } });
+      const storedUnattended = f.home.state.sessions.get('unattended')!;
+      expect(storedUnattended.ownerMetadata).toBeDefined();
+      expect(hasRetiredSessionOwnerMetadata({ credentials: f.credentials, accountEncryptionMode: 'e2ee', rawSession: storedUnattended })).toBe(false);
+
       // A Home that can't answer the history doesn't stop a write that only needs the Session key.
       f.home.state.historyStatus = 503;
       expect(await send(row('later'))).toMatchObject({ result: { ok: true, ctx: { encryptionKey: f.current.dataKey } }, historyReads: 1 });
+    });
+  });
+
+  it('starts a Session with a waiting message after refreshing its older layout-zero key', async () => {
+    await withTempDir('rotated-pending-key-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { activatePendingInactiveSession } = await import('@/daemon/sessions/activatePendingInactiveSession');
+      const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+      const { resolveAccountProofKeys } = await import('@/auth/accountProofKeys');
+      const { openSessionEncryptionContextFromCredentials } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+      const sessionId = 'waiting-layout-zero';
+      const machineId = 'machine-1';
+      const requestId = 'message-1';
+      const admittedTarget = { homeId, accountId, sessionId, machineId,
+        installationId: (await readOrCreateInstallationIdentity()).installationId };
+      const metadata = { machineId, path: '/work', host: 'computer', flavor: 'codex', codexSessionId: 'vendor-1' };
+      const message = withPendingSessionWakeProofV1({ role: 'user', content: { type: 'text', text: 'Continue.' }, meta: {} }, buildPendingSessionWakeBindingV1({
+        target: admittedTarget, localId: requestId, launch: projectSessionWakeLaunchFromMetadata(metadata),
+        sessionKey: f.machineStarted.dataKey!,
+      }), resolveAccountProofKeys(f.credentials));
+      f.home.state.pending.set(sessionId, [{ localId: requestId, messageRole: 'user', status: 'queued',
+        content: { t: 'encrypted', c: encodeBase64(encrypt(f.machineStarted.dataKey!, 'dataKey', message)) } }]);
+      f.home.state.sessions.set(sessionId, { ...createSessionNotificationContextFixture(sessionId),
+        ...f.sharedRow(sessionId, f.machineStarted, metadata), metadataLayoutVersion: 0, encryptionMode: 'e2ee', pendingCount: 1, pendingVersion: 1,
+        pendingActivationAuthorization: { requestId, requestedAt: 1, status: 'waiting', admittedTarget } });
+
+      const readRow = () => fetchSessionById({ reason: 'manual-recovery', token, sessionId });
+      expect(await openSessionEncryptionContextFromCredentials(f.credentials, (await readRow())!)).toBeNull();
+      const spawnSessionForInternalResume = vi.fn(async () => {
+        expect(await openSessionEncryptionContextFromCredentials(f.credentials, (await readRow())!))
+          .toMatchObject({ encryptionKey: f.machineStarted.dataKey });
+        return { type: 'success' as const, sessionId };
+      });
+      await expect(activatePendingInactiveSession({ credentials: f.credentials, machineId, sessionId,
+        requestId, pendingVersion: 1, spawnSessionForInternalResume,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }) })).resolves.toEqual({ status: 'activated' });
+      expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ machineId, directory: '/work' }), expect.anything());
     });
   });
 });

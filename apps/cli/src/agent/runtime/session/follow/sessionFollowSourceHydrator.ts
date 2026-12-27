@@ -35,7 +35,7 @@ import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeRe
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import { readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import {
-  projectCliSessionAwarenessFromMaterialV1,
+  projectCliSessionAwarenessFromPresentationV1,
   projectCliSessionAwarenessUnavailableMaterialV1,
   projectCliSessionAwarenessV1,
 } from '@/cli/output/session/sessionAwareness';
@@ -46,7 +46,6 @@ import {
   openSessionStoredContent,
   encryptSessionPayload,
   decryptSessionPayload,
-  resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
   resolveSessionTransportContextFromMaterial,
   readSessionPresentationContent,
@@ -451,7 +450,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       } else {
         transport = await input.session.runSessionFollowSourceRequest({
           credentials: input.credentials,
-          request: async () => await resolveTransport({ reason: 'follow-source-hydration',
+          request: async () => await resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read',
             credentials: input.credentials,
             idOrPrefix: observation.sourceSessionId,
             ...(signal ? { signal } : {}),
@@ -489,28 +488,19 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             ? { mode: 'e2ee' as const, dataEncryptionKey: preparedMaterial.dataKey }
             : null
         : null;
-      const awareness = input.deps?.projectSourceAwareness
-        ? input.deps.projectSourceAwareness({ rawSession, accountEncryption: transport.accountEncryptionCurrentness })
-        : runnerPresentationMaterial
-          ? projectCliSessionAwarenessFromMaterialV1({
-              row: rawSession,
-              material: runnerPresentationMaterial,
-              nowMs: Date.now(),
-            })
-          : useRunnerProjection
-            ? projectCliSessionAwarenessUnavailableMaterialV1({ row: rawSession, nowMs: Date.now() })
-            : projectCliSessionAwarenessV1({
-                credentials: input.credentials,
-                accountEncryption: transport.accountEncryptionCurrentness,
-                row: rawSession,
-                nowMs: Date.now(),
-              });
-      const requestCoverage = resolveAgentStateRequestCoverageOptions({ metadata: runnerPresentationMaterial
-        ? readSessionPresentationContentFromMaterial({ rawSession, material: runnerPresentationMaterial }).metadata
-        : useRunnerProjection ? null : readSessionPresentationContent({ credentials: input.credentials,
+      const presentation = runnerPresentationMaterial
+        ? readSessionPresentationContentFromMaterial({ rawSession, material: runnerPresentationMaterial })
+        : useRunnerProjection ? null : transport.presentation ?? readSessionPresentationContent({
+          credentials: input.credentials, rawSession,
           accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
           recipientEnvelopeReadiness: transport.accountEncryptionCurrentness.recipientEnvelopeReadiness,
-          rawSession }).metadata });
+        });
+      const awareness = input.deps?.projectSourceAwareness
+        ? input.deps.projectSourceAwareness({ rawSession, accountEncryption: transport.accountEncryptionCurrentness })
+        : presentation
+          ? projectCliSessionAwarenessFromPresentationV1({ row: rawSession, nowMs: Date.now() }, presentation)
+          : projectCliSessionAwarenessUnavailableMaterialV1({ row: rawSession, nowMs: Date.now() });
+      const requestCoverage = resolveAgentStateRequestCoverageOptions({ metadata: presentation?.metadata ?? null });
 
       if (awareness.sessionId !== observation.sourceSessionId) {
         return null;
@@ -545,7 +535,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
               ? (await fetchRunnerPage(observation.delivered.transcriptSeq, recheckSignal))?.source
               : await input.session.runSessionFollowSourceRequest({ credentials: input.credentials,
                   request: async () => {
-                    const result = await resolveTransport({ reason: 'follow-source-hydration', credentials: input.credentials,
+                    const result = await resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read', credentials: input.credentials,
                       idOrPrefix: observation.sourceSessionId, signal: recheckSignal });
                     return result.ok ? result.rawSession : null;
                   } });
@@ -614,12 +604,8 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       } else if (mode === 'plain') {
         ctx = null;
       } else {
-        const ordinary = resolveSessionEncryptionContextFromCredentials(
-          input.credentials,
-          transport.rawSession as unknown as Parameters<typeof resolveSessionEncryptionContextFromCredentials>[1],
-        );
-        if (!ordinary) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
-        ctx = ordinary;
+        if (!transport.ctx) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
+        ctx = transport.ctx;
       }
 
       const selectsVoiceOriginals = selectionChannel === 'voice' && readMode === 'incremental' && !('kind' in observation);
@@ -699,7 +685,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
                 && (await readCurrentOriginalRequests(current.source)) !== null;
             }
             const current = await input.session.runSessionFollowSourceRequest({ credentials: input.credentials,
-              request: () => resolveTransport({ reason: 'follow-source-hydration', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
+              request: () => resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
                 signal: requestSignal }) });
             return !requestSignal.aborted && current.ok && current.sessionId === observation.sourceSessionId
               && (await readCurrentOriginalRequests(current.rawSession)) !== null;
@@ -746,7 +732,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         workerAdmission = { recheckWorkerUpdateAdmission: async (requestSignal: AbortSignal) => {
           try {
             const current = await input.session.runSessionFollowSourceRequest({ credentials: input.credentials,
-              request: () => resolveTransport({ reason: 'follow-source-hydration', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
+              request: () => resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
                 signal: requestSignal }) });
             if (requestSignal.aborted || !current.ok || current.sessionId !== observation.sourceSessionId) return false;
             const active = await readLiveRequests(current.rawSession, observation.observed.agentStateVersion);

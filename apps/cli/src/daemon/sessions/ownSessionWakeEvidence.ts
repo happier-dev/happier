@@ -5,11 +5,12 @@ import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
 import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { refreshOwnSessionDataKey } from '@/api/session/refreshOwnSessionDataKey';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
-import { openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
+import { hasRetiredSessionOwnerMetadata, openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { admitUnattendedOwnSessionStart, type OwnSessionLocalConversation } from '../sessionEncryption/ownMachineAccountKeys';
@@ -66,12 +67,17 @@ export async function confirmOwnSessionWakeLaunch(input: OwnSessionWakeSource & 
   options: SpawnSessionOptions;
   history?: ResourceDataKeyHistory;
 }>): Promise<boolean> {
-  const { attach, nativeResume, options, opened, credentials, sessionId, rawSession, history } = input;
+  const { attach, nativeResume, options, opened, credentials, rawSession, accountEncryptionMode, history } = input;
   if (nativeResume && !canonicalAbsolutePathsEqual(attach.existingSessionWorkspacePath ?? options.directory, nativeResume.cwd)) return false;
-  // Recovery history can prove the wake. Persist through current custody,
-  // with the existing refresh owner retaining the original key authorship.
-  return opened.keyCustody !== 'predecessor'
-    || await refreshOwnSessionDataKey({ credentials, sessionId, session: rawSession, ...(history ? { history } : {}) }) !== null;
+  if (opened.keyCustody !== 'predecessor'
+    && !hasRetiredSessionOwnerMetadata({ credentials, rawSession, accountEncryptionMode })) return true;
+  if (!history) return false;
+
+  // The new Session process opens both envelopes with current custody.
+  const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token });
+  const refreshed = await openEncryptedSessionForWrite({ credentials, rawSession, accountEncryptionCurrentness, history });
+  return refreshed.ctx !== null
+    && !hasRetiredSessionOwnerMetadata({ credentials, rawSession: refreshed.rawSession, accountEncryptionMode });
 }
 
 /**

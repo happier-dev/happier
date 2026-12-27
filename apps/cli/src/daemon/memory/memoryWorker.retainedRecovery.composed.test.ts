@@ -20,6 +20,8 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { readMemorySessionLocality } from './inventory/refreshMemoryInventory';
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
+import type { MemoryIndexerHost } from './memoryIndexerBoundary';
+import { connectInProcessMemoryIndexer } from './testkit/inProcessMemoryIndexer';
 import { startMemoryWorker } from './testkit/startMemoryWorker';
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
@@ -72,7 +74,13 @@ async function pairedMemoryDaemon(dir: string) {
   };
 
   await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'hints', hints: { enabled: false } });
-  const worker = await startMemoryWorker({ credentials, machineId, deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [] } });
+  let indexerHost!: MemoryIndexerHost;
+  const worker = await startMemoryWorker({ credentials, machineId, deps: {
+    connectIndexer: host => {
+      indexerHost = host;
+      return connectInProcessMemoryIndexer({ credentials, machineId, host, fetchDecryptedTranscriptPageAfterSeq: async () => [] });
+    },
+  } });
   onTestFinished(async () => { await worker.stop(); });
   const tier1DbPath = worker.getTier1DbPath()!;
   /** Memory this Machine already indexed for the Session before the pass under test. */
@@ -94,10 +102,73 @@ async function pairedMemoryDaemon(dir: string) {
     const result = await run();
     return { result, historyReads: home.state.historyReads - before };
   };
-  return { home, credentials, original, store, worker, indexed, searchable, counted };
+  return { home, credentials, original, store, worker, indexed, searchable, counted,
+    commitHint: (...args: Parameters<MemoryIndexerHost['commitHint']>) => indexerHost.commitHint(...args) };
 }
 
 describe('memory on a Machine paired again after two recovery-key replacements', () => {
+  it('publishes a hint for an older Session under its current write custody', async () => {
+    await withTempDir('rotated-memory-hint-', async dir => {
+      const d = await pairedMemoryDaemon(dir);
+      await d.store('retained', d.original);
+      const shard = { v: 1 as const, seqFrom: 1, seqTo: 2, createdAtFromMs: 1, createdAtToMs: 2,
+        summary: 'Retained transcript summary', keywords: [], entities: [], decisions: [] };
+      await d.commitHint({ sessionId: 'retained', shardPayload: shard, synopsisPayload: null });
+      expect(d.home.state.sessionKeyRefreshes.map(row => row.sessionId)).toEqual(['retained']);
+      const { resolveSessionEncryptionContextFromCredentials, openSessionStoredContent } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const ctx = resolveSessionEncryptionContextFromCredentials(d.credentials, d.home.state.sessions.get('retained')!);
+      const record = [...d.home.state.sessionRecords.get('retained')!.values()][0];
+      expect(openSessionStoredContent({ mode: 'e2ee', ctx: ctx!, content: record.content })).toEqual(shard);
+      expect(d.home.state.unexpected).toEqual([]);
+    });
+  });
+
+  it('commits the changed Goal and its notice for an older own Session', async () => {
+    await withTempDir('rotated-goal-notice-', async dir => {
+      const d = await pairedMemoryDaemon(dir);
+      await d.store('retained', d.original);
+      const { createDaemonSessionMutationCustody } = await import('@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody');
+      const { splitDurableRegisteredSessionStateMetadata } = await import('@/agent/runtime/registry/pluginMetadataDurability');
+      const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+      const { resolveSessionEncryptionContextFromCredentials, openSessionStoredContent, tryDecryptSessionOwnerMetadataView } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const custody = createDaemonSessionMutationCustody({ credentials: d.credentials });
+      try {
+        const sessionWorkStateV1 = { v: 1, backendId: 'codex', updatedAt: 1, primaryItemId: 'goal',
+          items: [{ id: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Finish the review', updatedAt: 1 }] };
+        const { mutations } = splitDurableRegisteredSessionStateMetadata({
+          sessionId: 'retained', current: {}, candidate: { sessionWorkStateV1 }, source: 'daemon',
+        });
+        const mutation = mutations.find((item): item is import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateFieldMutation =>
+          item.fieldId === 'runtime.workState' && item.source === 'daemon' && item.deliveryClass === 'durable_required');
+        if (!mutation) throw new Error('Expected the Goal mutation');
+        const rawSession = (await fetchSessionById({ reason: 'session-control', token, sessionId: 'retained' }))!;
+        const cancellation = new AbortController();
+        const delivery = custody.stageWorkState({ mutation, rawSession, signal: cancellation.signal });
+        void delivery.catch(() => {});
+        try {
+          await vi.waitFor(() => {
+            expect(d.home.state.sessionKeyRefreshes.map(row => row.sessionId)).toEqual(['retained']);
+            expect(d.home.state.messages.get('retained')).toHaveLength(1);
+          }, { timeout: 3500 });
+          await delivery;
+        } finally {
+          cancellation.abort();
+          await delivery.catch(() => {});
+        }
+        const stored = d.home.state.sessions.get('retained')!;
+        expect(tryDecryptSessionOwnerMetadataView({ credentials: d.credentials, accountEncryptionMode: 'e2ee', rawSession: stored }))
+          .toMatchObject({ sessionWorkStateV1 });
+        const ctx = resolveSessionEncryptionContextFromCredentials(d.credentials, stored)!;
+        expect(openSessionStoredContent({ mode: 'e2ee', ctx, content: d.home.state.messages.get('retained')![0].content }))
+          .toMatchObject({ role: 'agent', content: { type: 'event', data: { type: 'goal-changed' } } });
+        expect(d.home.state.sessionKeyRefreshes.map(row => row.sessionId)).toEqual(['retained']);
+        expect(d.home.state.unexpected).toEqual([]);
+      } finally {
+        await custody.close();
+      }
+    });
+  });
+
   it('excludes an unreadable V1 recipient without borrowing the owner’s recovery history', async () => {
     await withTempDir('rotated-memory-', async dir => {
       const d = await pairedMemoryDaemon(dir);
