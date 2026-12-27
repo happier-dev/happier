@@ -12,6 +12,8 @@ import { readProcessCensus, type ProcessStartIdentity } from '@/processes/census
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 import { getHappierTempDirOwnerPath } from '@happier-dev/cli-common/tempDirs';
+import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { readSessionMarker } from '../sessionRegistry';
@@ -212,7 +214,7 @@ describe('fresh Linux launch custody', () => {
       onTrackedSessionRegistered: () => registered([...tracked.values()][0]!),
       persistAcceptedSpawnMarker: async (session, options) => await persistAcceptedSpawnMarker({ trackedSession: session, deviceLocalSecretStorage, ...options }),
     });
-    let herdrSocketPath = '';
+    let herdrContext: Awaited<ReturnType<typeof prepareHerdrTerminalContext>>;
     const exercise = async () => {
       const shared = {
         args: ['codex'], directory, options: { directory }, trackedSpawnOptions: { directory },
@@ -235,8 +237,8 @@ describe('fresh Linux launch custody', () => {
           sessionControlArgs: [], withholdsHostEnvironment: false,
         }) : spawnAdapterHostedSessionAndWaitForWebhook({
           ...shared, happyHomeDir: configuration.happyHomeDir,
-          terminalRequest: { requested: 'herdr', herdr: { sessionName: 'fixture', socketPath: herdrSocketPath } },
-          effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+          terminalRequest: { requested: 'herdr', herdr: herdrContext },
+          effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'claude' },
           sessionControlArgs: [], onUntrackedHostedChild: () => {},
         });
       if (kind === 'no-manager' && ceiling) {
@@ -378,12 +380,18 @@ describe('fresh Linux launch custody', () => {
     };
     if (host !== 'herdr') await exercise();
     else {
-      vi.stubEnv('HERDR_BIN_PATH', process.execPath);
+      const profileBin = join(scratch, 'profile-bin');
+      await writeExecutableShim({ dir: profileBin, fileName: 'herdr',
+        contents: `#!${process.execPath}\nconsole.log('herdr 0.9.3');\n` });
+      vi.stubEnv('HERDR_BIN_PATH', join(scratch, 'missing-herdr'));
       await withHerdrApi(async api => {
         // This callback already records the submitted native launch and owns
         // its child. Bypass the wrapper used to observe direct runner spawns.
         const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
-        herdrSocketPath = api.socketPath;
+        herdrContext = await prepareHerdrTerminalContext({
+          happyHomeDir: configuration.happyHomeDir, sessionName: 'fixture', socketPath: api.socketPath,
+          processEnv: { ...process.env, HERDR_BIN_PATH: undefined, PATH: profileBin },
+        });
         let runnerPid: number | undefined;
         api.beforeResponse.set('layout.apply', async () => {
           const root = api.requests.at(-1)?.params.root;

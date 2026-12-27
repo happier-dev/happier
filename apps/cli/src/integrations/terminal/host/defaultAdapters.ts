@@ -44,6 +44,7 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
   forExistingAttachments?: boolean;
   herdrSessionName?: string;
   herdrSocketPath?: string;
+  herdrBinary?: string;
   platform?: NodeJS.Platform;
   arch?: string;
   environment?: NodeJS.ProcessEnv;
@@ -133,7 +134,7 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
   if (platform !== 'win32' && (params.preference === 'herdr' || params.forExistingAttachments)) {
     const herdrBinary = params.forExistingAttachments
       ? null
-      : await dependencies.resolveHerdrRuntimeBinary({ actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS });
+      : params.herdrBinary ?? await dependencies.resolveHerdrRuntimeBinary({ actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS });
     if (herdrBinary || params.forExistingAttachments) {
       adapters.push(dependencies.createHerdrTerminalHostAdapter({
         binary: herdrBinary

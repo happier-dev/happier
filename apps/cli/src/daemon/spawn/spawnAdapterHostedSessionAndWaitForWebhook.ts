@@ -75,8 +75,11 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
   const inventory = await createDefaultTerminalHostAdapterInventory({
     happyHomeDir: params.happyHomeDir,
     preference: hostKind,
-    ...(hostKind === 'herdr' ? { herdrSessionName: params.terminalRequest.herdr.sessionName,
-      herdrSocketPath: params.terminalRequest.herdr.socketPath } : {}),
+    ...(hostKind === 'herdr' ? {
+      herdrSessionName: params.terminalRequest.herdr.sessionName,
+      herdrSocketPath: params.terminalRequest.herdr.socketPath,
+      herdrBinary: params.terminalRequest.herdr.binary,
+    } : {}),
   });
   const adapter = inventory.adapters[hostKind];
   if (!adapter) {
