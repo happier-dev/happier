@@ -150,6 +150,28 @@ describe('git worktree operations', () => {
         );
     });
 
+    it.each([
+        { present: 'both branches', branches: ['feature/my--branch', 'feature/my-branch'] },
+        { present: 'only the exact branch', branches: ['feature/my--branch'] },
+    ])('opens the exact existing branch with $present', async ({ branches }) => {
+        const repo = mkdtempSync(join(tmpdir(), 'happier-exact-existing-branch-'));
+        const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        try {
+            git(repo, ['init', '-b', 'main']);
+            git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'base']);
+            for (const branch of branches) git(repo, ['branch', branch]);
+            const response = await runWithRealGitScmRuntime(() => gitWorktreeCreate({
+                context: { cwd: repo, projectKey: 'project', detection: { isRepo: true, rootPath: repo, mode: '.git' } },
+                request: { cwd: repo, displayName: 'feature/my--branch', branchMode: 'existing' },
+            }));
+            expect(response).toMatchObject({ success: true, branchName: 'feature/my--branch' });
+            if (!response.success || !response.worktreePath) throw new Error('expected a worktree');
+            expect(git(response.worktreePath, ['symbolic-ref', '--short', 'HEAD'])).toBe('feature/my--branch');
+        } finally {
+            rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
     it('rejoins the already materialized worktree for an existing branch on retry', async () => {
         const existingWorktreePath = mkdtempSync(join(tmpdir(), 'happier-existing-worktree-'));
         runScmCommandMock

@@ -11,7 +11,7 @@ import type {
   ScmPullRequestReference,
   ScmWorkingSnapshot,
 } from '@happier-dev/plugin-sdk/scm';
-import { normalizeWorktreeDisplayName, SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
 import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 
@@ -25,8 +25,10 @@ import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/typ
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import { resolveDefaultPullRequestStatusProjectionRegistry } from './pullRequestStatusProjection.js';
 import { realizeGitWorkspaceCheckout, resolveGitRepoRoot, resolveGitWorktreesRoot } from '../workspaceIntegration.js';
-import { assertGitWorkspaceCheckoutMutationPathsAuthorized } from './materializeGitWorkspaceCheckout.js';
-import { buildWorktreeTargetPath } from './worktreeName.js';
+import {
+    assertGitWorkspaceCheckoutMutationPathsAuthorized,
+    resolveGitExistingBranchWorktreePath,
+} from './materializeGitWorkspaceCheckout.js';
 import type {
     ScmWorkspaceIntegrationWorkspaceCheckoutRealizationInput,
     ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult,
@@ -266,15 +268,18 @@ export function createGitPullRequestCheckoutOperations(
             });
             if ('error' in resolved) return resolved.error;
             const { snapshot, provider, metadata, branch } = resolved;
-            const branchName = normalizeWorktreeDisplayName(branch);
             const repoRoot = resolveGitRepoRoot(context);
             const targetPath = request.mode === 'local'
                 ? context.cwd
-                : buildWorktreeTargetPath(await resolveGitWorktreesRoot(repoRoot), branchName);
+                : await resolveGitExistingBranchWorktreePath({
+                    worktreesRoot: await resolveGitWorktreesRoot(repoRoot),
+                    branchName: branch,
+                    assertFilesystemPathAuthorized: context.assertFilesystemPathAuthorized,
+                });
             await assertGitWorkspaceCheckoutMutationPathsAuthorized({
                 repoRoot,
                 targetPath,
-                branchName,
+                branchName: branch,
                 branchMode: 'existing',
                 assertFilesystemPathAuthorized: context.assertFilesystemPathAuthorized,
             });

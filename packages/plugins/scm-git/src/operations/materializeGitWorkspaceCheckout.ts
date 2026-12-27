@@ -9,6 +9,7 @@ import type {
 import {
     parseScmRemoteUrl,
     hasForbiddenGitRefName,
+    normalizeScmBranchSourceRef,
     normalizeWorktreeDisplayName,
     SCM_OPERATION_ERROR_CODES,
     type ScmOperationErrorCode,
@@ -76,7 +77,8 @@ function resolveNormalizedBaseRef(baseRef: string | null): string | null {
     return normalized.commit;
 }
 
-function resolveWorktreeBranchName(displayName: string): string {
+/** A new branch gets a cleaned-up name. An existing one keeps its own: a similar name is another branch. */
+function resolveWorktreeBranchName(displayName: string, branchMode: 'new' | 'existing'): string {
     if (displayName.trim() && hasForbiddenGitRefName(displayName)) {
         throw new Error('Invalid Git worktree name');
     }
@@ -85,8 +87,31 @@ function resolveWorktreeBranchName(displayName: string): string {
     if (!branchName) {
         throw new Error('Workspace checkout display name is required');
     }
+    if (branchMode === 'new' || displayName === branchName) return branchName;
 
-    return branchName;
+    const existing = normalizeScmBranchSourceRef(displayName);
+    if (!existing.ok) throw new Error(existing.error);
+    return existing.sourceRef;
+}
+
+/**
+ * The default folder for an existing branch. Different branches can share a cleaned-up folder name,
+ * so a folder that already holds another branch's worktree is passed over, never taken over.
+ */
+export async function resolveGitExistingBranchWorktreePath(input: Readonly<{
+    worktreesRoot: string;
+    branchName: string;
+    assertFilesystemPathAuthorized?: (targetPath: string) => void;
+}>): Promise<string> {
+    const folderName = normalizeWorktreeDisplayName(input.branchName) || 'worktree';
+    for (let attempt = 1; attempt <= GIT_WORKTREE_NAME_ATTEMPT_LIMIT; attempt += 1) {
+        const targetPath = buildWorktreeTargetPath(input.worktreesRoot, gitWorktreeNameForAttempt(folderName, attempt));
+        input.assertFilesystemPathAuthorized?.(targetPath);
+        if (!await pathExists(targetPath)) return targetPath;
+        const identity = await inspectGitCheckoutIdentity({ cwd: targetPath });
+        if (!identity || !isGitLinkedWorktreeIdentity(identity) || identity.branchName === input.branchName) return targetPath;
+    }
+    throw new Error('Failed to create workspace checkout');
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -753,7 +778,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     reused: boolean;
     worktreeInclude?: WorktreeIncludeCopySummary;
 }>> {
-    const branchName = resolveWorktreeBranchName(input.displayName);
+    const branchName = resolveWorktreeBranchName(input.displayName, input.branchMode);
     const observation = await inspectAndAuthorizeGitWorkspaceCheckoutMutationPaths({ ...input, branchName });
 
     const reusableIdentity = observation.inspectedReusable
@@ -868,19 +893,23 @@ async function isBranchHeldByUnusableFolder(input: Readonly<{
 export async function prepareGitReviewWorkspace(
     input: GitPreparedReviewWorkspaceInput,
 ): Promise<GitPreparedReviewWorkspaceResult> {
-    const sourceBranch = resolveWorktreeBranchName(input.sourceTip.branch);
+    const sourceBranch = resolveWorktreeBranchName(input.sourceTip.branch, 'existing');
     const branchName = await isBranchHeldByUnusableFolder({
         repoRoot: input.repoRoot,
         branchName: sourceBranch,
         assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
-    }) ? resolveWorktreeBranchName(reviewBranchNameFor(sourceBranch)) : sourceBranch;
+    }) ? resolveWorktreeBranchName(reviewBranchNameFor(sourceBranch), 'existing') : sourceBranch;
     const observedHeadSha = input.sourceTip.sourceHeadSha.toLowerCase();
 
     // Review preparation fetches and creates the branch before materialization.
     // Check the same mutation targets before those earlier Git side effects.
     await assertGitWorkspaceCheckoutMutationPathsAuthorized({
         repoRoot: input.repoRoot,
-        targetPath: buildWorktreeTargetPath(input.repoRoot, branchName),
+        targetPath: await resolveGitExistingBranchWorktreePath({
+            worktreesRoot: input.repoRoot,
+            branchName,
+            assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
+        }),
         branchName,
         branchMode: 'existing',
         assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
@@ -1005,11 +1034,23 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
     reused: boolean;
     worktreeInclude?: WorktreeIncludeCopySummary;
 }>> {
-    const branchName = resolveWorktreeBranchName(input.displayName);
+    const branchName = resolveWorktreeBranchName(input.displayName, input.branchMode);
+    if (input.branchMode === 'existing') {
+        return await materializeGitWorkspaceCheckoutAtPath({
+            repoRoot: input.repoRoot,
+            targetPath: await resolveGitExistingBranchWorktreePath({
+                worktreesRoot: input.worktreesRoot ?? input.repoRoot,
+                branchName,
+                assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
+            }),
+            displayName: branchName,
+            baseRef: null,
+            branchMode: 'existing',
+            assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
+        });
+    }
 
-    const normalizedBaseRef = input.branchMode === 'existing'
-        ? null
-        : resolveNormalizedBaseRef(input.baseRef);
+    const normalizedBaseRef = resolveNormalizedBaseRef(input.baseRef);
 
     for (let attempt = 1; attempt <= GIT_WORKTREE_NAME_ATTEMPT_LIMIT; attempt += 1) {
         const candidateBranchName = gitWorktreeNameForAttempt(branchName, attempt);
@@ -1031,8 +1072,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
             };
         } catch (error) {
             if (
-                input.branchMode === 'new'
-                && attempt < GIT_WORKTREE_NAME_ATTEMPT_LIMIT
+                attempt < GIT_WORKTREE_NAME_ATTEMPT_LIMIT
                 && isGitWorktreeAlreadyExistsFailure(error)
             ) {
                 // An identical caller may have won creation after our initial

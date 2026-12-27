@@ -103,7 +103,7 @@ export async function gitWorktreeCreate(input: {
         };
     }
 
-    const displayName = normalizeWorktreeDisplayName(explicitDisplayName) || 'worktree';
+    const displayName = normalizeWorktreeDisplayName(explicitDisplayName) ? explicitDisplayName : 'worktree';
     const branchMode = normalizeBranchMode(input.request.branchMode);
     const explicitBaseRef = normalizeBaseRef(input.request.baseRef);
     if (input.request.baseRef != null && String(input.request.baseRef).trim() && explicitBaseRef == null) {

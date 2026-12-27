@@ -205,6 +205,35 @@ describe('git pull request checkout operations', () => {
         expect(runner.mock.calls.flatMap(([call]) => call.args.join(' '))).not.toContain('stash');
     });
 
+    it.each([
+        { present: 'a similar branch open in its own worktree', similar: true },
+        { present: 'no similar branch', similar: false },
+    ])('prepares and reopens the exact pull request branch with $present', async ({ similar }) => {
+        const remote = mkdtempSync(join(tmpdir(), 'happier-pr-exact-remote-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-pr-exact-clone-'));
+        const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        const branch = 'feature/my--branch';
+        git(remote, ['init', '-b', 'main']);
+        git(remote, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'base']);
+        git(remote, ['update-ref', 'refs/pull/7/head', 'HEAD']);
+        git(workspace, ['clone', remote, '.']);
+        const similarPath = join(workspace, '.dev', 'worktree', 'feature', 'my-branch');
+        if (similar) git(workspace, ['worktree', 'add', '-b', 'feature/my-branch', similarPath]);
+        const actualContext = { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } };
+        const operations = createGitPullRequestCheckoutOperations({
+            registry: createRegistry({ branch }), readSnapshot: async () => createSnapshot(),
+        });
+        const prepare = () => runWithRealGitScmRuntime(() => operations.prepareWorktree({ context: actualContext,
+            request: { sourcePath: workspace, prReference: { number: 7 }, mode: 'worktree' } }));
+
+        const first = await prepare();
+        expect(first).toMatchObject({ success: true, branch });
+        if (!first.success || !first.targetPath) throw new Error('expected a prepared worktree');
+        expect(git(first.targetPath, ['symbolic-ref', '--short', 'HEAD'])).toBe(branch);
+        expect(await prepare()).toMatchObject({ success: true, branch, targetPath: first.targetPath });
+        if (similar) expect(git(similarPath, ['symbolic-ref', '--short', 'HEAD'])).toBe('feature/my-branch');
+    });
+
     it('fetches the provider PR ref before delegating worktree realization through the existing checkout seam', async () => {
         const runner = vi.fn<GitScmCommandRunner>()
             // Where new worktrees go: beside each other in the main checkout.
