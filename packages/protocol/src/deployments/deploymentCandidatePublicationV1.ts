@@ -49,8 +49,8 @@ export type DeploymentRestartNativeAdmissionV1 = z.infer<typeof DeploymentRestar
 const restoreAdmission = () => ({ kind: z.literal('restore'), actionId: z.literal('deployments.backups.restore'),
   inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)) });
 export const DeploymentRestoreNativeAdmissionV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
-  z.extend(z.omit(DeploymentBackupRestorePrepareInputV1Schema, { serverId: true }), restoreAdmission()),
-  z.extend(z.omit(DeploymentBackupRestoreConfirmInputV1Schema, { serverId: true, snapshotReview: true, earlierCopies: true }), restoreAdmission()),
+  z.extend(z.omit(DeploymentBackupRestorePrepareInputV1Schema, { serverId: true, dataCheck: true }), restoreAdmission()),
+  z.extend(z.omit(DeploymentBackupRestoreConfirmInputV1Schema, { serverId: true, dataCheck: true, snapshotReview: true, earlierCopies: true }), restoreAdmission()),
   z.extend(z.omit(DeploymentBackupRestoreRecoverInputV1Schema, { serverId: true }), restoreAdmission()),
 ]));
 export type DeploymentRestoreNativeAdmissionV1 = z.infer<typeof DeploymentRestoreNativeAdmissionV1Schema>;
@@ -190,7 +190,10 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
   if (actionId === 'deployments.backups.restore') {
     const value = DeploymentBackupRestoreInputV1Schema.parse(input);
     const { serverId: _serverId, ...admitted } = value;
-    const reviewed = admitted.mode === 'confirm' ? (({ snapshotReview: _review, earlierCopies: _copies, ...routing }) => routing)(admitted) : admitted;
+    // The Home routes a restore; what it checks, reviews and replaces stays private to the person and the Machine.
+    const reviewed = admitted.mode === 'confirm'
+      ? (({ dataCheck: _check, snapshotReview: _review, earlierCopies: _copies, ...routing }) => routing)(admitted)
+      : admitted.mode === 'prepare' ? (({ dataCheck: _check, ...routing }) => routing)(admitted) : admitted;
     // The carried backup result is private Run content; the input digest still binds it.
     const routing = 'source' in reviewed && reviewed.source.kind === 'repository' && reviewed.source.backup
       ? { ...reviewed, source: (({ backup: _backup, ...source }) => source)(reviewed.source) } : reviewed;

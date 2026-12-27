@@ -55,6 +55,18 @@ describe('deployment backup restore Action', () => {
     expect(projectDeploymentNativeAdmissionV1(actionId, { ...input, snapshot: false })).not.toEqual(native);
     expect(DeploymentNativeAdmissionV1Schema.safeParse({ ...native, snapshotReview }).success).toBe(false);
   });
+  it.each([{ mode: 'prepare' }, { mode: 'confirm', prepareOperationId: 'prepared' }] as const)(
+    'keeps the restored-data statement out of the $mode admission and binds it by digest', step => {
+      const spec = listActionSpecsForSurface('agent').find(candidate => String(candidate.id) === actionId)!;
+      const withCheck = (value: string) => spec.inputSchema.parse({ ...common, ...step,
+        dataCheck: { statement: { sql: 'SELECT $1::text', parameters: [{ type: 'text', value }] } } });
+      const native = projectDeploymentNativeAdmissionV1(actionId, withCheck('private-check-value'));
+      expect(native).toMatchObject({ kind: 'restore', mode: step.mode, environmentId: 'production' });
+      expect(native).not.toHaveProperty('dataCheck');
+      expect(JSON.stringify(native)).not.toContain('private-check-value');
+      expect(projectDeploymentNativeAdmissionV1(actionId, withCheck('another-value'))).not.toEqual(native);
+      expect(DeploymentNativeAdmissionV1Schema.safeParse({ ...native, dataCheck: {} }).success).toBe(false);
+    });
   it('resolves the native admission union before any public restore input is parsed', () => {
     const { serverId: _serverId, ...target } = common;
     const native = { ...target, kind: 'restore', actionId, mode: 'prepare', inputDigest: 'a'.repeat(43) };
