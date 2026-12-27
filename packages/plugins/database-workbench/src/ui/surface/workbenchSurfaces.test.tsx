@@ -758,6 +758,32 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([false, true])('reports incomplete personal database discovery (saved connection: %s)', async hasSaved => {
+    const saved = { ...descriptor, label: 'Saved billing database',
+      target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'billing' } };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'catalogue-incomplete', mountNonce: String(hasSaved) },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(renderPage),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: async request => request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)
+          ? projectNativeJsonValueForTransport({ targets: hasSaved ? [saved] : [],
+            completeness: { complete: false, reason: 'transport_unproven' } })
+          : { teams: [], queries: [] },
+      },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('Some database connections could not be read.')).toBeTruthy();
+      expect(await fixture.queryByText('No saved connections')).toBeUndefined();
+      if (hasSaved) expect(await fixture.getByText(saved.label)).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([false, true])('uses target write access for editable relations (canWrite: %s)', async canWrite => {
     const target = canWrite ? descriptor.target
       : { ...scope, source: { kind: 'sqlite_file' as const, path: 'data/preview.sqlite', readOnly: true as const } };

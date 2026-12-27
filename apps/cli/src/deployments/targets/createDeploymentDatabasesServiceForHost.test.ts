@@ -546,7 +546,8 @@ describe('managed database attachment at the deployment owner', () => {
             await Promise.race([receiptStarted.promise, listing]);
             const providerStartsWhileReceiptPending = providerStarts;
             releaseReceipt.resolve();
-            expect(await listing).toMatchObject({ code: 'deployment_target_role_unavailable' });
+            expect(await listing).toMatchObject({ targets: [{ target: { kind: 'deployment_service', database: 'deployed' } }],
+                completeness: { complete: false, reason: 'transport_unproven' } });
             expect(providerStartsWhileReceiptPending).toBe(1);
         } finally { await owners.dispose(); }
     });

@@ -22,6 +22,8 @@ import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/
 import { createDeploymentTargetRoleAdmissionFixture } from './deploymentTargetRoleAdmission.testkit';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/deployment-supabase/src/manifest';
 import { supabaseDatabaseRuntime } from '../../../../../packages/plugins/deployment-supabase/src/data/database';
+import { PLUGIN_MANIFEST as UNAVAILABLE_PROVIDER_MANIFEST } from '../../../../../packages/plugins/deployment-neon/src/manifest';
+import { neonDatabaseRuntime } from '../../../../../packages/plugins/deployment-neon/src/data/database';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from '../../../../../packages/plugins/database-workbench/src/accountCollections.testkit';
 import { databaseConnections } from '../../../../../packages/plugins/database-workbench/src/databaseConnections';
@@ -29,7 +31,8 @@ import { createMemoryDaemonStorageFixture } from '../../../../../packages/plugin
 import { plugin as workbench } from '../../../../../packages/plugins/database-workbench/src/manifest';
 
 describe('Workbench database catalogue', () => {
-    it('keeps saved and reachable linked databases when another Environment controller is unavailable', async () => {
+    it.each(['offline controller', 'failed sibling Link', 'all Links failed'] as const)(
+        'reports incomplete discovery and keeps available databases with %s', async (scenario) => {
         const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
         const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
         const pluginId = manifest.id;
@@ -48,6 +51,26 @@ describe('Workbench database catalogue', () => {
         selected.content!.credentialPrincipal = { kind: 'account', accountId: 'custody-account',
             purpose: { consumer: { pluginId, localId: 'projects-link' }, purpose: 'deploy-manage' },
             target: { kind: 'account', account } };
+        const unavailableManifest = normalizePluginManifestV2(UNAVAILABLE_PROVIDER_MANIFEST);
+        const unavailableDefinition = unavailableManifest.contributes.deploymentTargets[0]!;
+        const unavailableSource = { pluginId: unavailableManifest.id, localId: unavailableDefinition.id };
+        const unavailableAccount = { service: { pluginId: unavailableManifest.id, localId: 'neon' }, accountId: 'unavailable-branch-account' };
+        const unavailableBranch = {
+            targetLink: createDeploymentTargetLinkHeaderV1({ ...selected.targetLink, id: 'unavailable-branch-link',
+                source: { kind: 'plugin', contribution: unavailableSource }, targetKind: unavailableDefinition.targetKind }),
+            content: { ...selected.content!, providerEnvironment: { kind: 'native' as const, selection: { branchId: 'removed-branch' } },
+                credentialPrincipal: { kind: 'account' as const, accountId: 'custody-account',
+                    purpose: { consumer: unavailableSource, purpose: 'deploy-manage' },
+                    target: { kind: 'account' as const, account: unavailableAccount } } },
+        };
+        const mixed = scenario === 'failed sibling Link';
+        const allFailed = scenario === 'all Links failed';
+        if (mixed || allFailed) {
+            stored.state.environment.targetLinks = [...stored.state.environment.targetLinks.filter(row =>
+                !allFailed || row.targetLink.id !== selected.targetLink.id), unavailableBranch];
+        }
+        const dataLinks = [...(allFailed ? [] : [selected.targetLink]), ...(mixed || allFailed ? [unavailableBranch.targetLink] : [])];
+        const selection = dataLinks.length === 1 ? { kind: 'managed_link', targetLinkId: dataLinks[0]!.id } : undefined;
         const revision = 'csr_abcdefghijklmnopqrstuv';
         const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'connected',
             authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: revision,
@@ -57,9 +80,9 @@ describe('Workbench database catalogue', () => {
         const purposeOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'custody-account',
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
             selectTarget: unexpected, resolveTarget: createPurposeTargetResolver({ available: true,
-                resolveService: async () => ({ service: account.service,
-                    authentication: manifest.contributes.connectedAccountDescriptors[0]!.authentication }),
-                listAccounts: async () => [profile] }),
+                resolveService: async (service) => ({ service,
+                    authentication: (service.pluginId === pluginId ? manifest : unavailableManifest).contributes.connectedAccountDescriptors[0]!.authentication }),
+                listAccounts: async (service) => service.pluginId === pluginId ? [profile] : [{ ...profile, ref: unavailableAccount }] }),
             resolveCredentialRevision: async () => revision,
             materializeAccount: async ({ credentialRevisionBasis }) => {
                 credentialRevisionBasis?.captureCredentialRevision(revision);
@@ -70,6 +93,9 @@ describe('Workbench database catalogue', () => {
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} },
             http: createStablePluginHttpHost({ purposeHost: createConnectedAccountPluginHttpPurposeHost(purposeOwner,
                 { registerRawForRedaction() {} }), adapter: { async request(request) {
+                if (request.url === 'https://console.neon.tech/api/v2/projects/provider-project/branches/removed-branch/databases') {
+                    return { status: 404, headers: {}, body: new Uint8Array(), finalUrl: request.url };
+                }
                 expect(request.url).toBe('https://api.supabase.com/v1/projects/branch-main/database/query/read-only');
                 expect(request.headers?.authorization).toBe('Bearer selected-provider-credential');
                 const payload = JSON.parse(new TextDecoder().decode(request.body));
@@ -96,12 +122,10 @@ describe('Workbench database catalogue', () => {
                     return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
                 }
                 expect(machineId).toBe(stored.host.machineId);
-                expect(input).toEqual({ action: parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1),
-                    input: { scope: { kind: 'environment', environment,
-                        selection: { kind: 'managed_link', targetLinkId: selected.targetLink.id } } } });
+                const scope = { kind: 'environment', environment, ...(selection ? { selection } : {}) };
+                expect(input).toEqual({ action: parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1), input: { scope } });
                 return { ok: true, result: await testkit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
-                    StrictJsonValueSchema.parse({ scope: { kind: 'environment', environment,
-                        selection: { kind: 'managed_link', targetLinkId: selected.targetLink.id } } })) };
+                    StrictJsonValueSchema.parse({ scope })) };
             } }, isOccurrenceCurrent: () => true,
         };
         // Home HTTP supplies the admitted Environment and data-link headers.
@@ -112,9 +136,10 @@ describe('Workbench database catalogue', () => {
             expect(request.headers.authorization).toBe(`Bearer ${token}`);
             expect(request.query).toEqual({ serverId: 'home', dataTargetLinks: 'true' });
             return { ok: true, coverage: 'complete', nextCursor: null,
-                items: [stored.state.environment.environment, failedEnvironment],
+                items: [stored.state.environment.environment, ...(!mixed && !allFailed ? [failedEnvironment] : [])],
                 projectSources: [{ id: environment.projectSourceId, name: projectName }],
-                dataTargetLinks: [{ ...selected.targetLink, environmentId: environment.environmentId }, failedLink] };
+                dataTargetLinks: [...dataLinks.map(link => ({ ...link, environmentId: environment.environmentId })),
+                    ...(!mixed && !allFailed ? [failedLink] : [])] };
         });
         const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'https://home.test' });
         const inventoryHost = await createDeploymentTargetRoleAdmissionHost({}, {
@@ -126,12 +151,19 @@ describe('Workbench database catalogue', () => {
         if (!inventoryHost) throw new Error('Expected captured requester custody');
         const createServices = createDeploymentDatabasesInvocationServicesForHost({
             contributes: { deploymentTargets: [{ pluginId, identity: { pluginId, localId: definition.id }, definition,
-            provenance: 'first_party', source: { kind: 'bundled' }, manifestPath: '/fixture/supabase/plugin.json', pluginVersion: manifest.version }],
+            provenance: 'first_party', source: { kind: 'bundled' }, manifestPath: '/fixture/supabase/plugin.json', pluginVersion: manifest.version },
+                { pluginId: unavailableManifest.id, identity: unavailableSource, definition: unavailableDefinition,
+                    provenance: 'first_party', source: { kind: 'bundled' }, manifestPath: '/fixture/unavailable/plugin.json',
+                    pluginVersion: unavailableManifest.version }],
             activationTargets: [{ pluginId, manifest, provenance: 'first_party', source: { kind: 'bundled' },
                 manifestPath: '/fixture/supabase/plugin.json', daemonEntryPath: null,
-                sourceSpec: { kind: 'path', locator: '/fixture/supabase', trustPolicy: 'local_trusted', installPolicy: 'link' } }] },
+                sourceSpec: { kind: 'path', locator: '/fixture/supabase', trustPolicy: 'local_trusted', installPolicy: 'link' } },
+                { pluginId: unavailableManifest.id, manifest: unavailableManifest, provenance: 'first_party', source: { kind: 'bundled' },
+                    manifestPath: '/fixture/unavailable/plugin.json', daemonEntryPath: null,
+                    sourceSpec: { kind: 'path', locator: '/fixture/unavailable', trustPolicy: 'local_trusted', installPolicy: 'link' } }] },
             targetRegistrations: [{ pluginId, occurrenceId: 'provider', registration: {
-                family: 'deploymentTargets', localId: definition.id, value: supabaseDatabaseRuntime } }],
+                family: 'deploymentTargets', localId: definition.id, value: supabaseDatabaseRuntime } }, { pluginId: unavailableManifest.id, occurrenceId: 'provider', registration: {
+                family: 'deploymentTargets', localId: unavailableDefinition.id, value: neonDatabaseRuntime } }],
             readHost: async () => ({ ...stored.host, listEnvironmentInventory: inventoryHost.listEnvironmentInventory,
                 readConnectedAccountPurposes: () => ({ owner: purposeOwner }) }),
             readCurrentOccurrenceId: () => 'provider', createServices: owners.createServices,
@@ -152,10 +184,15 @@ describe('Workbench database catalogue', () => {
         const testkit: Awaited<ReturnType<typeof createPluginTestkit>> = await createPluginTestkit({ manifest: workbench.manifest, module: workbench,
             services: { deploymentDatabases, storage } });
         try {
-            const listed = await testkit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
+            const incomplete = { complete: false, reason: 'transport_unproven' } as const;
+            const listed = testkit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
                 { scope: { kind: 'environment', environment } });
-            expect(listed).toMatchObject({ targets: [{ target: { kind: 'managed_deployment', database: 'selected-database',
-                branchId: 'branch:branch-main' } }], completeness: { complete: true } });
+            // The Environment's own page keeps the provider's cause when nothing beside it could be read.
+            if (allFailed) await expect.soft(listed).rejects.toMatchObject({ code: expect.any(String) });
+            else await expect.soft(listed).resolves.toMatchObject({
+                targets: [{ target: { kind: 'managed_deployment', database: 'selected-database', branchId: 'branch:branch-main' } }],
+                completeness: mixed ? incomplete : { complete: true },
+            });
             const target = { kind: 'managed_deployment', environment, targetLinkId: selected.targetLink.id,
                 contribution: { pluginId, contributionId: definition.id }, platformProjectId: 'provider-project',
                 branchId: 'branch:branch-main', database: 'selected-database' };
@@ -164,7 +201,11 @@ describe('Workbench database catalogue', () => {
                     authority: 'present_user', agentCaller: false });
             expect(catalogue).toMatchObject({ targets: expect.arrayContaining([
                 expect.objectContaining({ label: 'Saved control' }),
-            ]) });
+            ]), completeness: incomplete });
+            if (allFailed) {
+                expect(catalogue).toMatchObject({ targets: [{ label: 'Saved control' }] });
+                return;
+            }
             expect(catalogue).toMatchObject({ targets: expect.arrayContaining([
                 expect.objectContaining({ target, origin: expect.objectContaining({ projectName }) }),
             ]), completeness: { complete: false } });

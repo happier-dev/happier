@@ -224,6 +224,7 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
   }, [client, teamId]);
   const { data: page, error: readError } = useResource(resource);
   const nextCursor = page?.nextCursor;
+  const discoveryUnavailable = page?.completeness.complete === false && page.completeness.reason === 'transport_unproven';
   const [openError, setOpenError] = React.useState<unknown>();
   const [connecting, setConnecting] = React.useState(false);
   const canConnect = accountScope !== undefined && teamId === undefined;
@@ -260,8 +261,11 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       action={canConnect ? <Button testID="database.catalogue.connect" variant="plain"
         icon={<Icon name="add" tone="secondary" />} title={connectTitle} onPress={() => setConnecting(true)} /> : undefined}>
       {error ? <CatalogueReadFailure error={error} refresh={retry} /> : null}
+      {!error && discoveryUnavailable ? <ErrorState kind="unavailable" layout="line"
+        title={t('plugins.database.catalogue.discoveryUnavailable', 'Some database connections could not be read.')}
+        onRetry={retry} retryLabel={t('plugins.database.retry', 'Try again')} /> : null}
       {!error && !page ? <LoadingState layout="line" rows={1} /> : null}
-      {page?.targets.length === 0 ? <EmptyState layout="line"
+      {!discoveryUnavailable && page?.targets.length === 0 ? <EmptyState layout="line"
         title={t('plugins.database.catalogue.empty', 'No saved connections')}
         description={teamId ? undefined : filter
           ? t('plugins.database.catalogue.emptyDetailTeams', 'Connect one, or choose a Team above to see what it shares with you.')
