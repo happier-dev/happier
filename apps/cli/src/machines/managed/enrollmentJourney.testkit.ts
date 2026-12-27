@@ -123,6 +123,7 @@ export async function acquireEnrollmentJourneyGuest<T extends Home>(controller: 
             input: JsonValue | undefined, context: Parameters<NativeRoleExecution>[2],
             next: () => Promise<void>): Promise<JsonValue | void>;
     }>;
+    onAcquisitionRefusal?(failure: Extract<ActionExecuteResult, { ok: false }>, retry: () => Promise<ActionExecuteResult>): Promise<void>;
     onSettled?(operation: ActionOperationSnapshotV1): void;
     /** Runs with the enrolled restricted guest and answers what the person's press for full access names. */
     giveFullAccess?(restricted: T): Promise<ManagedMachineActionInputV1<'machines.managed.bootstrap.retry'>>;
@@ -458,6 +459,7 @@ lines.close(); process.stdin.destroy();\n`);
             ? await press(actionId, actionInput, actionRequestId)
             : await author.execute(actionId, actionInput, { surface: 'cli', authority: 'present_user',
                 serverId: controller.serverId, actionRequestId, presentUserConfirmation: { actionId }, signal: lifetime.signal });
+        if (!result.ok) await ports.onAcquisitionRefusal?.(result, () => press(actionId, actionInput));
         expect(result.ok, result.ok ? undefined : result.errorCode).toBe(true);
         const approval = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
         if (approval?.success) {

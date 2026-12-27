@@ -24,7 +24,7 @@ import type { ActionExecuteResult, ActionExecutorContext, JsonValue, ExternalAct
 import { ManagedPendingActivationFailureRequestV1Schema, PendingActivationFailureResponseV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { executeManagedProvisionerDiscovery, qualifyManagedOpaquePresetProvisionerV1,
-    readManagedOpaquePresetProvisionerV1, resolveRetainedMachineProvisioner, type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
+    readMachineProvisionerHostAvailability, readManagedOpaquePresetProvisionerV1, resolveRetainedMachineProvisioner, type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema, ManagedControllerContextOutputV1Schema, ManagedErrorV1Schema, ManagedGetOutputV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1, type ManagedAcceptedV1, type ManagedAcquireInputV1, type ManagedAdmissionOutputV1, type ManagedControllerCurrentnessV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readItemShares } from '@/api/client/readShareRecord';
 import { readManagedMachineFull } from './readManagedMachine';
@@ -71,7 +71,7 @@ import { logger } from '@/ui/logger';
 import { readManagedGuestHomeWarning } from './homeQualification';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
-import { executeManagedMachineAcquire, readManagedGuestDiagnostics, createManagedNativeBootstrapIO, ensureManagedGuestSessionHolder, prepareManagedWorkspaceAttachment, probeManagedNativeGuestPlatform,
+import { readManagedGuestDiagnostics, createManagedNativeBootstrapIO, ensureManagedGuestSessionHolder, prepareManagedWorkspaceAttachment, probeManagedNativeGuestPlatform,
     type ManagedGuestPlatform, type SessionHolderArtifact, type VerifiedManagedGuestSessionHolder } from '@happier-dev/cli-common/machines/managed';
 import { openManagedNativeChannel } from '@happier-dev/cli-common/machines/managed/nativeChannel';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -1971,8 +1971,6 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 }
                 const hasCreationContinuation = Boolean(agentStart || options.runCreationContinuation);
                 const runCreationContinuation = options.runCreationContinuation ?? (agentStart ? options.runAgentStart : undefined);
-                let admittedExecutionOptions = options;
-                let openedRequiresEnrollmentRead = false;
                 const delegated = options.context?.externalActionExecutionAuthorization?.binding.managedAcquireDelegation === true;
                 const needsPresetPolicy = isManagedPresetAcquireInputV1(acquisition)
                     && (options.acquisitionMode === 'resource-bound' || options.sessionPresetPlacement || delegated
@@ -1981,58 +1979,72 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const guestCli = options.acquisitionMode === 'resource-bound' ? undefined
                     : await readManagedGuestCliIdentity({ homeUrl: input.serverUrl, signal: options.signal,
                         fetchImpl: input.guestCliFetch ?? fetchWithConfiguredHomeTransport });
-                const admission = await executeManagedMachineAcquire({ host: 'native', guestCli, remotePayloadAvailable: true,
-                    localPayloadAvailable: Boolean(readManagedGuestCliLocalPayloadRoot()),
-                    admit: async () => {
-                        const admit = async (presetPolicy?: Omit<ReturnType<typeof resolveMachineRetentionPolicyV1>, 'category'>,
-                            preparation?: ManagedPresetPreparation) => {
-                            if (options.acquisitionMode === 'resource-bound') {
-                                options.context?.operationOwnerUpdate?.update({ progress: {
-                                    phase: 'machines.managed.acquire', label: 'Creating sandbox',
-                                } });
+                const requestAdmission = async (presetPolicy?: Omit<ReturnType<typeof resolveMachineRetentionPolicyV1>, 'category'>) => {
+                    if (options.acquisitionMode === 'resource-bound') {
+                        options.context?.operationOwnerUpdate?.update({ progress: {
+                            phase: 'machines.managed.acquire', label: 'Creating sandbox',
+                        } });
+                    }
+                    const admitted = await client.post('/v1/machines/managed/controller/admit', ManagedAdmissionInputV1Schema.parse({
+                        input: computeInput, requestId: options.requestId, continuationPresent: hasCreationContinuation,
+                        ...(options.acquisitionMode === 'resource-bound' ? { acquisitionMode: 'resource-bound',
+                            ...(options.reuseIdle ? { reuseIdle: true } : {}) } : {}),
+                        ...(presetPolicy ? { presetPolicy } : {}),
+                        ...(options.workflowRequesterToken ? { requestEnvelopeDigest: createHash('sha256').update(options.requestId).digest('base64url') }
+                            : presetPolicy || options.runCreationContinuation ? { originalActionEnvelope: options.context?.originalActionEnvelope } : {}),
+                    }), ManagedAdmissionOutputV1Schema);
+                    client.assertConnection(admitted.machine);
+                    return admitted;
+                };
+                const availability = readMachineProvisionerHostAvailability({ host: 'native', provisioner: {}, guestCli,
+                    localPayloadAvailable: Boolean(readManagedGuestCliLocalPayloadRoot()), remotePayloadAvailable: true });
+                if (!availability.available) {
+                    const refusal = new ManagedMachineControllerError(availability.code ?? 'provider_unavailable');
+                    // A direct Acquire relayed by Home has already retained the creation under this request.
+                    // Home cannot read a protected reply, so the controller reports the definite outcome.
+                    if (refusal.code === 'guest_payload_missing' && root?.actionId === action && root.requestId === options.requestId
+                        && acquisition.selection.kind === 'one-off') {
+                        try {
+                            const { machine } = await requestAdmission();
+                            if (machine.allocation === 'unsubmitted') {
+                                await client.row('report', { ...client.correlation(machine),
+                                    result: { kind: 'rejected', code: refusal.code } }, null);
                             }
-                            const admitted = await client.post('/v1/machines/managed/controller/admit', ManagedAdmissionInputV1Schema.parse({
-                                input: computeInput, requestId: options.requestId, continuationPresent: hasCreationContinuation,
-                                ...(options.acquisitionMode === 'resource-bound' ? { acquisitionMode: 'resource-bound',
-                                    ...(options.reuseIdle ? { reuseIdle: true } : {}) } : {}),
-                                ...(presetPolicy ? { presetPolicy } : {}),
-                                ...(options.workflowRequesterToken ? { requestEnvelopeDigest: createHash('sha256').update(options.requestId).digest('base64url') }
-                                    : presetPolicy || options.runCreationContinuation ? { originalActionEnvelope: options.context?.originalActionEnvelope } : {}),
-                            }), ManagedAdmissionOutputV1Schema);
-                            client.assertConnection(admitted.machine);
-                            return await openManagedPresetAdmissionWithHydrator({ input, acquisition, admission: admitted,
-                                hydrator, signal: options.signal, ...(preparation ? { preparation } : {}),
-                                requireAccountAuthorship: options.context?.authority === 'account_automation' });
-                        };
-                        const machine = needsPresetPolicy && isManagedPresetAcquireInputV1(acquisition)
-                            ? await withManagedPresetPolicy(input, acquisition, hydrator, delegated,
-                                admit, options)
-                            : await admit();
-                        if (hasAttendedEnrollmentRequirement(machine.enrollmentIdentity)) {
-                            throw new ManagedMachineControllerError('enrollment_attendance_required');
+                        } catch {
+                            logger.warn('[managed] Could not report installer refusal', { requestId: options.requestId });
                         }
-                        openedRequiresEnrollmentRead = machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser';
-                        const opaqueMachine = hydrator.structural(machine);
-                        const { admitOpenedManagedPresetShare: _admitOpenedPreset, ...context } = options.context ?? {};
-                        const executionOptions = options.context?.admitOpenedManagedPresetShare ? { ...options, context } : options;
-                        admittedExecutionOptions = !options.workflowRequesterToken && isManagedOpaquePresetMachineV1(opaqueMachine)
-                            ? withManagedOpaquePresetReview(executionOptions, { machine, opaqueMachine,
-                                parent: { actionId: action, input: acquisition },
-                                requestId: options.context?.actionRequestId ?? options.requestId })
-                            : executionOptions;
-                        return machine;
-                    },
-                    onAccepted: machine => {
-                        const accepted: ManagedAcceptedV1 = { managedId: machine.id, operation: { operationId } };
-                        options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: machine.id } });
-                        options.context?.operationAcceptance?.accept(accepted);
-                    },
-                    run: machine => reconcileOnce({ input, options: admittedExecutionOptions, client, machine, action, hydrator }),
-                });
-                const accepted: ManagedAcceptedV1 = { managedId: admission.machine.id, operation: { operationId } };
+                    }
+                    throw refusal;
+                }
+                const admit = async (presetPolicy?: Omit<ReturnType<typeof resolveMachineRetentionPolicyV1>, 'category'>,
+                    preparation?: ManagedPresetPreparation) => {
+                    const admission = await requestAdmission(presetPolicy);
+                    return await openManagedPresetAdmissionWithHydrator({ input, acquisition, admission,
+                        hydrator, signal: options.signal, ...(preparation ? { preparation } : {}),
+                        requireAccountAuthorship: options.context?.authority === 'account_automation' });
+                };
+                const machine = needsPresetPolicy && isManagedPresetAcquireInputV1(acquisition)
+                    ? await withManagedPresetPolicy(input, acquisition, hydrator, delegated, admit, options)
+                    : await admit();
+                if (hasAttendedEnrollmentRequirement(machine.enrollmentIdentity)) {
+                    throw new ManagedMachineControllerError('enrollment_attendance_required');
+                }
+                const openedRequiresEnrollmentRead = machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser';
+                const opaqueMachine = hydrator.structural(machine);
+                const { admitOpenedManagedPresetShare: _admitOpenedPreset, ...context } = options.context ?? {};
+                const executionOptions = options.context?.admitOpenedManagedPresetShare ? { ...options, context } : options;
+                const admittedExecutionOptions = !options.workflowRequesterToken && isManagedOpaquePresetMachineV1(opaqueMachine)
+                    ? withManagedOpaquePresetReview(executionOptions, { machine, opaqueMachine,
+                        parent: { actionId: action, input: acquisition },
+                        requestId: options.context?.actionRequestId ?? options.requestId })
+                    : executionOptions;
+                const accepted: ManagedAcceptedV1 = { managedId: machine.id, operation: { operationId } };
+                options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: machine.id } });
+                options.context?.operationAcceptance?.accept(accepted);
+                await reconcileOnce({ input, options: admittedExecutionOptions, client, machine, action, hydrator });
                 if (options.acquisitionMode === 'resource-bound') return accepted;
-                let enrolled = admission.machine.machineSetup || hasCreationContinuation || openedRequiresEnrollmentRead
-                    ? await client.row('current', client.correlation(admission.machine)) : admission.machine;
+                let enrolled = machine.machineSetup || hasCreationContinuation || openedRequiresEnrollmentRead
+                    ? await client.row('current', client.correlation(machine)) : machine;
                 client.assertConnection(enrolled);
                 if (enrolled.machineSetup && !['succeeded', 'skipped'].includes(enrolled.machineSetup.state)) {
                     if (!enrolled.enrolledMachineId || !options.runEnvironmentSetup) throw new ManagedMachineControllerError('admission_unavailable');
@@ -2059,7 +2071,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     }
                     if (runCreationContinuation) {
                         // Environment Setup can change enrollment while awaiting its effects.
-                        enrolled = await client.row('current', client.correlation(admission.machine));
+                        enrolled = await client.row('current', client.correlation(machine));
                         client.assertConnection(enrolled);
                     }
                 }
