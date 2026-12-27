@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol';
+import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage.web';
+import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import type { AttachmentDraft } from './attachmentDraftModel';
 import { appendPictureStepNotes } from './pictureStepNotes';
 
@@ -43,6 +45,39 @@ const marked = (
 });
 
 describe('picture numbered comments on send', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('lists only the exported steps with their original numbers and retains the editable marks', async () => {
+    const image = { width: 120, height: 60, scale: 1 };
+    const source = { uri: 'blob:picture', ...image };
+    const document: ImageMarksDocumentV1 = {
+      v: 1,
+      image,
+      marks: [
+        { id: 'outside', kind: 'step', at: { x: 20, y: 30 }, color: 'red', size: 's', note: 'Outside' },
+        { id: 'inside', kind: 'step', at: { x: 80, y: 30 }, color: 'red', size: 's', note: 'Inside' },
+      ],
+    };
+    const cropped = { ...document, crop: { x: 60, y: 0, width: 60, height: 60 } };
+    const boundary = installImageAnnotationCanvasBoundary({
+      ...source, pixels: new Uint8ClampedArray(source.width * source.height * 4),
+    });
+
+    expect(await flattenAnnotatedImage(source, document)).toMatchObject({ ok: true, width: 120, height: 60 });
+    expect(appendPictureStepNotes('', [picture('uncut', document)])).toBe(
+      'Numbered marks on [Image #1]:\n1. Outside\n2. Inside',
+    );
+    expect(boundary.draws).toHaveLength(2);
+    expect(boundary.textDraws).toEqual(['1', '2']);
+    expect(await flattenAnnotatedImage(source, cropped)).toMatchObject({ ok: true, width: 60, height: 60 });
+    expect(appendPictureStepNotes('', [picture('cropped', cropped)])).toBe(
+      'Numbered marks on [Image #1]:\n2. Inside',
+    );
+    expect(boundary.draws.slice(2)).toEqual([boundary.draws[1]]);
+    expect(boundary.textDraws.slice(2)).toEqual(['2']);
+    expect(cropped.marks.map(mark => mark.id)).toEqual(['outside', 'inside']);
+  });
+
   it('sends every picture with numbered steps (bare ones too) as its numbered list after the person text, and nothing else', () => {
     const drafts = [
       picture('plain'),

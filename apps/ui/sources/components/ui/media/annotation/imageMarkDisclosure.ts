@@ -1,6 +1,6 @@
-import type { ImageMarksDocumentV1, ImageMarkV1, ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { formatStepNotes, type ImageMarksDocumentV1, type ImageMarkV1, type ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
-import { boundsOfPoints, getMarkGeometry } from './markGeometry';
+import { boundsOfPoints, getMarkGeometry, stepMarkRadius } from './markGeometry';
 import { measureMarkText } from './markTextFont';
 
 /** The raster includes every pixel touched by the crop or cover. */
@@ -12,6 +12,25 @@ export function clipImageRect(rect: ImageRectV1, image: Readonly<{ width: number
         width: Math.max(0, Math.min(image.width, Math.ceil(rect.x + rect.width)) - x),
         height: Math.max(0, Math.min(image.height, Math.ceil(rect.y + rect.height)) - y),
     };
+}
+
+/** A stamp survives when its circle overlaps the crop, including stamps clipped at the edge. */
+export function isStepVisibleInCrop(
+    mark: Extract<ImageMarkV1, { kind: 'step' }>, crop: ImageRectV1 | undefined, scale: number,
+): boolean {
+    if (!crop) return true;
+    if (!crop.width || !crop.height) return false;
+    const dx = Math.max(crop.x - mark.at.x, mark.at.x - (crop.x + crop.width), 0);
+    const dy = Math.max(crop.y - mark.at.y, mark.at.y - (crop.y + crop.height), 0);
+    return Math.hypot(dx, dy) < stepMarkRadius(mark.size, scale);
+}
+
+export function formatFlattenedStepNotes(
+    document: ImageMarksDocumentV1,
+    { image = document.image, label }: Readonly<{ image?: ImageMarksDocumentV1['image']; label?: string }> = {},
+): string | null {
+    const crop = document.crop ? clipImageRect(document.crop, image) : undefined;
+    return formatStepNotes(document, { label, includeStep: mark => isStepVisibleInCrop(mark, crop, image.scale) });
 }
 
 type WordedMark = Extract<ImageMarkV1, { kind: 'text' | 'step' | 'element' }>;

@@ -3,7 +3,7 @@ import { releaseCanvasBackingStore } from '../releaseCanvasBackingStore';
 import type { ImageAnnotationSource } from './types';
 import type { FlattenImageOptions, FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
-import { clipImageRect } from './imageMarkDisclosure';
+import { clipImageRect, isStepVisibleInCrop } from './imageMarkDisclosure';
 import { markTextFont } from './markTextFont';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
 
@@ -105,6 +105,7 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
     const numbers = stepNumbers(document);
     for (const mark of document.marks) {
       if (mark.kind === 'blur') continue;
+      if (mark.kind === 'step' && !isStepVisibleInCrop(mark, document.crop ? crop : undefined, source.scale)) continue;
       const geometry = getMarkGeometry(mark, source.scale, numbers[mark.id], (text, fontSize) => {
         context.font = markTextFont(fontSize);
         return context.measureText(text).width;

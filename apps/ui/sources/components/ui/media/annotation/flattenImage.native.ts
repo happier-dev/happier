@@ -5,7 +5,7 @@ import { drawMarkGeometry } from './drawMarkSkia.native';
 import { annotationImageDataSource, decodeAnnotationImage } from './decodeAnnotationImage.native';
 import type { FlattenImageOptions, FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
-import { clipImageRect } from './imageMarkDisclosure';
+import { clipImageRect, isStepVisibleInCrop } from './imageMarkDisclosure';
 import { loadMarkTypeface, measureMarkText } from './markTextFont.native';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
 import type { ImageAnnotationSource } from './types';
@@ -108,7 +108,9 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
     canvas.translate(-crop.x, -crop.y);
     const numbers = stepNumbers(document);
     for (const mark of document.marks) {
-      if (mark.kind !== 'blur') drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, numbers[mark.id], measureMarkText, source.height));
+      if (mark.kind === 'blur') continue;
+      if (mark.kind === 'step' && !isStepVisibleInCrop(mark, document.crop ? crop : undefined, source.scale)) continue;
+      drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, numbers[mark.id], measureMarkText, source.height));
     }
     if (options?.opaqueRedaction) {
       drawPaint = Skia.Paint();

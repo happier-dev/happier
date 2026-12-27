@@ -1,5 +1,6 @@
-import { formatStepNotes, type ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
+import { formatFlattenedStepNotes } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/types';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import { appendToSessionDraft } from './appendToSessionDraft';
@@ -12,7 +13,7 @@ export async function copyAnnotatedPicture(input: Readonly<{
 }>): Promise<Readonly<{ ok: true; status: 'appended'; imageNumber?: number }> | Readonly<{ ok: false; reason: string }>> {
   const flattened = await flattenAnnotatedImage(input.source, input.document);
   if (!flattened.ok) return flattened;
-  const note = [input.caption, formatStepNotes(input.document)].filter(Boolean).join('\n');
+  const note = [input.caption, formatFlattenedStepNotes(input.document, { image: input.source })].filter(Boolean).join('\n');
   const appended = await appendToSessionDraft({ sessionTarget: input.sessionTarget, items: [{ kind: 'image', source: {
     kind: 'memory', bytes: flattened.png, name: `${input.name.replace(/\.[^.]+$/, '')}.png`, mimeType: 'image/png',
   }, ...(note ? { note } : {}) }] });

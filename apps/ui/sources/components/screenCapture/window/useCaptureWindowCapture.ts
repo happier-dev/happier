@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { formatStepNotes, isEmptyEdit, type ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { isEmptyEdit, type ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { formatFlattenedStepNotes } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import { NativeCaptureError, cancelNativeCapture, commitNativeCapture, readCaptureSourcePng, retryNativeCapture, subscribeNativeCapture,
     loadNativeRecordingDocument, readNativeCaptureErrorCode, writePreparedCapturePng, type NativeCaptureResult, type NativePreparedPng,
     type NativeCaptureErrorCode, type NativeCaptureSnapshot, type NativeCaptureSessionTarget,
@@ -274,7 +275,8 @@ export function useCaptureWindowCapture(): CaptureWindowCapture {
             // The numbered comments become the prepared still's words here, once, beside its pixels: every
             // delivery ingress (this window, an agent's screenCapture Action, New Session) sends them from native.
             const prepared = await writePreparedCapturePng(captureRef, flattened.png,
-                { hasMarks: !isEmptyEdit(document), includeWindowText: disclosure.includeWindowText }, formatStepNotes(document));
+                { hasMarks: !isEmptyEdit(document), includeWindowText: disclosure.includeWindowText },
+                formatFlattenedStepNotes(document, { image: source }));
             return view.aborted ? { ok: false, errorCode: 'operation_unavailable' }
                 : { ok: true, prepared, png: flattened.png };
         } catch (error) {

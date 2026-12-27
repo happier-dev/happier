@@ -1,7 +1,8 @@
-import { formatStepNotes, isEmptyEdit } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { isEmptyEdit } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
+import { formatFlattenedStepNotes } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import { withVideoFrameSource, type MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { projectRecordingDocument, readRecordingFrameDocument, toRecordingTimeMs, type RecordingDocument, type RecordingSelectedFrame } from '@/components/screenCapture/recording/recordingDocument';
@@ -21,11 +22,10 @@ export type PreparedRecordingDelivery = Readonly<{
     summary: Readonly<{ frameCount: number; durationMs: number; byteSize: number; includeVideo: boolean }>;
 }>;
 
-function frameNote(frame: RecordingSelectedFrame, pinned: boolean): string {
+function frameNote(frame: RecordingSelectedFrame, pinned: boolean, steps: string | null): string {
     const milliseconds = String(Math.floor(frame.clipTimeMs % 1000)).padStart(3, '0');
     const timestamp = `${formatPlaybackTime(frame.clipTimeMs / 1000)}.${milliseconds}`;
     // A marked frame's numbered comments follow its line, numbered as on the frame; they replace the kind list.
-    const steps = frame.document ? formatStepNotes(frame.document) : null;
     const additions = [
         ...(pinned ? ['pin'] : []),
         ...frame.notes.map(note => `note: ${JSON.stringify(note.text)}`),
@@ -45,14 +45,16 @@ async function drawFrames(source: RecordingDeliverySource, selected: readonly Re
             signal?.throwIfAborted();
             const decoded = await player.readFrame({ timeSeconds: frame.sourceTimeMs / 1000, signal });
             let bytes: Uint8Array;
+            let steps: string | null = null;
             if (frame.document && !isEmptyEdit(frame.document)) {
-                const flattened = await flattenAnnotatedImage({ uri: decoded.uri, width: decoded.width, height: decoded.height,
-                    scale: frame.document.image.scale }, frame.document);
+                const image = { uri: decoded.uri, width: decoded.width, height: decoded.height, scale: frame.document.image.scale };
+                const flattened = await flattenAnnotatedImage(image, frame.document);
                 if (!flattened.ok) return { ok: false as const, errorCode: flattened.reason, error: flattened.reason };
                 bytes = flattened.png;
+                steps = formatFlattenedStepNotes(frame.document, { image });
             } else bytes = decodeBase64(decoded.uri.slice('data:image/png;base64,'.length));
             signal?.throwIfAborted();
-            frames.push({ timeMs: frame.clipTimeMs, bytes, note: frameNote(frame, pins.has(frame.sourceTimeMs)), width: decoded.width, height: decoded.height });
+            frames.push({ timeMs: frame.clipTimeMs, bytes, note: frameNote(frame, pins.has(frame.sourceTimeMs), steps), width: decoded.width, height: decoded.height });
         }
         return frames;
     };
