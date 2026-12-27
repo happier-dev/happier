@@ -117,6 +117,27 @@ describe('handleDiscoverPets', () => {
     expectNoRawPathValues(result.diagnostics, [activeServerDir]);
   });
 
+  it('lists the readable pets beside one whose picture does not match its file name', async () => {
+    const root = tempRoot();
+    const happyHomeDir = join(root, 'happier-home');
+    await writeManagedLocalPet(happyHomeDir);
+    const mislabelled = join(happyHomeDir, 'pets', 'imports', 'milo');
+    await mkdir(mislabelled, { recursive: true });
+    await writeFile(join(mislabelled, 'pet.json'), JSON.stringify({
+      id: 'milo', displayName: 'Milo', description: 'Happier companion pet', spritesheetPath: 'spritesheet.webp',
+    }));
+    await writeFile(join(mislabelled, 'spritesheet.webp'), createPngPetAtlasBytes());
+
+    const mod = await loadRpcModule();
+    const result = DaemonPetDiscoverResponseV1Schema.parse(await mod.handleDiscoverPets({
+      includeUserCodexHome: false, includeConnectedServiceCodexHomes: false, includeManagedLocal: true,
+    }, { activeServerDir: join(root, 'active-server'), env: { HOME: root }, happyHomeDir }));
+
+    if (!result.ok) throw new Error('expected discovery to succeed');
+    expect(result.pets.map(pet => pet.petId)).toEqual(['blink']);
+    expect(result.diagnostics?.map(item => item.code)).toEqual(['invalid_package']);
+  });
+
   it('discovers daemon-managed local pet imports', async () => {
     const root = tempRoot();
     const happyHomeDir = join(root, 'happier-home');

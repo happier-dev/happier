@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { isCanonicalPetSpritesheetMediaTypePairV1 } from '@happier-dev/protocol/pets/assetFormats';
 import { PET_ATLAS_V2, PET_PACKAGE_FORMAT_CODEX_ATLAS_V1, PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
 import type { PetPackageValidationIssueV1, PetPackageValidationResultV1 } from '@happier-dev/protocol';
 
@@ -127,6 +128,12 @@ export async function validatePetPackage(input: Readonly<{
   if (isAborted(input.signal)) return abortedResult();
   if (!atlas.ok) {
     return { ok: false, issues: atlas.issues };
+  }
+  if (!isCanonicalPetSpritesheetMediaTypePairV1({
+    spritesheetPath: manifest.manifest.spritesheetPath,
+    mediaType: atlas.mediaType,
+  })) {
+    return { ok: false, issues: [issue('spritesheet_invalid_media_type', 'Spritesheet format does not match its file name.', spritesheetPath)] };
   }
 
   const digest = sha256Digest([manifestBytes, spritesheetBytes]);
