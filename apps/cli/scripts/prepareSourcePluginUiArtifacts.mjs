@@ -109,7 +109,7 @@ export async function sourceCliPluginUiInputsReach(repoRoot, changed) {
  * from the CLI's own bundled declarations through the shared source compiler.
  * Return per-plugin failures so optional hosts can keep healthy graphs available. */
 export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames, pluginFailures, inputCacheDir,
-  cacheOnly = false, changedOnly = false }) {
+  changedOnly = false }) {
   const startedAt = changedOnly ? new Date() : null;
   const packages = await sourceCliUiPackages({ repoRoot, workspaceNames, pluginFailures, changedOnly });
   const { selected, retainedArtifactOutputDirs } = changedOnly
@@ -122,17 +122,12 @@ export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNam
   await import('../../../packages/cli-common/registerSourceRuntime.mjs');
   const { prepareSourcePluginUiArtifacts } = await import('../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
   const result = await prepareSourcePluginUiArtifacts({ repoRoot, plugins, artifactOutputDirs, retainedArtifactOutputDirs, inputCacheDir,
-    cacheOnly, outputDir: resolve(repoRoot, '.project/tmp/source-cli-plugin-ui') });
-  if (startedAt && result) {
+    outputDir: resolve(repoRoot, '.project/tmp/source-cli-plugin-ui') });
+  if (startedAt) {
     await Promise.all(result.reusedInputRecords.map(async path => {
       const dates = await lstat(path);
       await utimes(path, dates.atime, startedAt);
     }));
   }
   return result;
-}
-
-/** Publish retained graphs, or report that at least one graph needs compilation. */
-export async function tryReuseSourceCliPluginUiArtifacts(options) {
-  return await prepareSourceCliPluginUiArtifacts({ ...options, cacheOnly: true }) !== false;
 }

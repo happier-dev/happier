@@ -522,8 +522,7 @@ export function withBaseLock(baseDir, signal, run, { wait = true } = {}) {
     errorLabel: 'source revision base lock' });
 }
 
-/** Acquire inside the admitted compiler process so cache writers never hold
- * the lock while waiting for build admission. */
+/** Serialize lookup and publication in the host's shared Plugin UI store. */
 export function withSourcePluginUiInputCache(treesRoot, prepare) {
   const inputCacheDir = join(treesRoot, 'plugin-ui-inputs');
   return withBaseLock(inputCacheDir, undefined, () => prepare(inputCacheDir));

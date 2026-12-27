@@ -28,9 +28,12 @@ export async function readSourcePluginUiCompilerIdentity({ compilerRepo = fileUR
   const compilerInputs = await readSourcePluginUiBuildInputRecord({ repoDir: compilerRepo, files: compilerFiles,
     installedImports, packages: compilerPackages, packageInputs: compilerPackageInputs });
   // The executable compiler consults the generated set per import. Key the
-  // compiler code here and attest each bundle's decisions below.
+  // compiler code here and attest each bundle's decisions below. The web
+  // launcher selects plugins and destinations, which cannot change the bytes
+  // for a given artifact selection and compiler invocation.
   const compilerCodeFiles = compilerFiles.filter(path =>
-    path !== 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts');
+    path !== 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts'
+    && path !== 'apps/stack/scripts/build/build_source_web_ui.mjs');
   const compilerIdentity = await readSourcePluginUiInputIdentity({ sourceDir: compilerRepo, files: compilerCodeFiles });
   // Read the installed manifest, not require's module cache: long-lived
   // preparation processes outlive a dependency refresh.
@@ -75,7 +78,7 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
  * package dist or compiler projections. Callers publish a consumer-owned inventory
  * beside retained input roots, never the shared source-tree projection. A caller
  * supplying an input cache serializes its preparation against other writers. */
-export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath, cacheOnly = false }) {
+export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
   const artifactRoots = {};
   const pluginManifests = {};
   /** @type {Map<string, Awaited<ReturnType<typeof collectBundledPluginUiArtifactSources>>>} */
@@ -211,7 +214,6 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
           protocolExternals: retainedProtocolExternals, reusedRoot: artifactRoots[directory] });
         continue;
       }
-      if (cacheOnly) return false;
       const manifestPath = join(outputDir, `${directory}.json`);
       await writeJsonAtomic(manifestPath, compilerManifest);
       const protocolExternals = new Map();

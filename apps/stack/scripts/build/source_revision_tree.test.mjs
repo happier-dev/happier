@@ -179,9 +179,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   const env = { ...process.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
     TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../cli/tsconfig.runtime.json', import.meta.url)),
     HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
+  const phases = [];
   const prepare = (component, descriptor = revision, stack = 'qa') => prepareSourceTreeRuntimeComponents({
     repoDir, env, stackBaseDir: fixture.path(`stacks/${stack}`), descriptorPath: descriptor.descriptorPath,
-    components: [{ component }], logger: { error() {} },
+    components: [{ component }], logger: { error(message) { phases.push(message); } },
   });
   const { server } = await prepare('server');
   const manifestAt = tree => join(tree, 'packages/plugins/voice-one/dist/happier-plugin-ui/ui-artifacts.json');
@@ -190,6 +191,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   const { daemon } = await prepare('daemon');
   assert.equal((await lstat(manifestAt(dirname(dirname(daemon.cliDir)))).catch(error => error.code))?.isFile?.(), true,
     'daemon preparation publishes the declared voice graph manifest');
+  assert.equal(phases.filter(message => message.includes('phase=base-plugin-ui ')).length, 1,
+    'one shared base publication resolves Plugin UI inputs once');
+  assert.equal(phases.some(message => /phase=tree-retention /.test(message)), false,
+    'a Home that starts leaves the clean-up to the end of its replacement');
   const unrelated = ['apps/cli/src/session/create.ts', 'apps/cli/src/session/describe.ts'];
   await mkdir(join(repoDir, 'apps/cli/src/session'), { recursive: true });
   for (const path of unrelated) await writeFile(join(repoDir, path), 'export const marker = "other commit";');
