@@ -275,7 +275,7 @@ function installSettingsBoundary(accountId: string, settings: Record<string, unk
     } });
 }
 
-async function renderSettingsView(element: React.ReactElement) {
+async function renderSettingsView(element: React.ReactElement, loadedSessions?: readonly Session[]) {
     const [preferences, projection] = await Promise.all([
         import('@/sync/domains/machines/administration/selectionPreferences'),
         import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
@@ -285,7 +285,12 @@ async function renderSettingsView(element: React.ReactElement) {
     await account.restore({ accountId: 'account-1', serverIdentityId: 'srv_external_settings',
         machines: effectBoundary.machines, settings });
     installSettingsBoundary('account-1', settings);
-    await publishSessionFixtures(effectBoundary.sessions);
+    if (loadedSessions) {
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applySessions(loadedSessions.map(session => ({ ...session, serverId: account.serverId })));
+    } else {
+        await publishSessionFixtures(effectBoundary.sessions);
+    }
     let selectedServerId = account.serverId;
     if (administrationTargetState.peerHome) {
         peerServerId = await account.addHome({ name: 'Other Home', serverUrl: 'https://external-settings-other.test',
@@ -416,7 +421,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             active: true,
             activeAt: Date.now(),
         })];
-        effectBoundary.sessions = Array.from({ length: 1_000 }, (_, index) => createExternalSession({
+        const loadedSessions = Array.from({ length: 1_000 }, (_, index) => createExternalSession({
             id: `follow-${index}`,
             policy: 'attached_only',
             status: 'disabled',
@@ -437,6 +442,8 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
         const screen = await renderSettingsView(
             <ExternalSessionsSettingsView integrations={integrations} />,
+            // Measure the settings window over already-loaded Sessions. The other journeys exercise Home loading.
+            loadedSessions,
         );
 
         const [{ ItemList }, { VirtualizedList }, { Item }] = await Promise.all([
@@ -445,8 +452,10 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(screen.tree.root.findAllByType(ItemList)).toHaveLength(0);
         expect(screen.tree.root.findAllByType(VirtualizedList)).toHaveLength(1);
         expect(virtualizedBoundary.props?.data.length).toBeGreaterThan(100);
-        const supplementalRows = virtualizedBoundary.props?.data.filter(
-            (row: { kind?: string }) => row.kind === 'supplemental',
+        const data = virtualizedBoundary.props?.data;
+        expect(data.filter((row: { kind?: string }) => row.kind === 'integration_chunk').length).toBeGreaterThan(200);
+        const supplementalRows = data.filter(
+            (row: { kind?: string; key?: string }) => row.kind === 'supplemental' && row.key?.startsWith('supplemental:active-follows:'),
         );
         expect(supplementalRows.length).toBeGreaterThan(80);
         expect(supplementalRows.every((row: Record<string, unknown>) => (
