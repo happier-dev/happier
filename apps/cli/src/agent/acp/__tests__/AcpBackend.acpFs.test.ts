@@ -256,7 +256,7 @@ describe('AcpBackend ACP FS capability experiment', () => {
     });
   });
 
-  it('does not treat missing files under a symlinked cwd as path traversal (reports ENOENT instead)', async () => {
+  it('reports a missing file under a symlinked cwd as an ACP resource not found', async () => {
     envScope.patch({ HAPPIER_ACP_FS: '1' });
 
     await withTempDir('happier-acp-fs-root-', async (root) => {
@@ -268,7 +268,10 @@ describe('AcpBackend ACP FS capability experiment', () => {
       const clientFs = createAcpClientFsMethods({ cwd: workspaceLink });
       const missing = join(workspaceLink, 'missing.txt');
 
-      await expect(clientFs.readTextFile!({ sessionId: 's', path: missing })).rejects.toThrow(/ENOENT/i);
+      await expect(clientFs.readTextFile!({ sessionId: 's', path: missing })).rejects.toMatchObject({
+        code: -32002,
+        data: { uri: missing },
+      });
     });
   });
 

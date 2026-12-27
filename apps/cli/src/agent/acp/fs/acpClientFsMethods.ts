@@ -65,9 +65,9 @@ export function buildInitializeRequest(params: {
 
 /**
  * ACP has no permission-denied code; implementation-specific codes must sit outside the
- * JSON-RPC/ACP reserved ranges, so a denied write uses this one with a readable message.
+ * JSON-RPC/ACP reserved ranges. Keep filesystem denials readable to the Agent.
  */
-const ACP_FS_WRITE_DENIED_ERROR_CODE = 403;
+const ACP_FS_DENIED_ERROR_CODE = 403;
 
 function machineAllowsOsUserReads(): boolean {
   try {
@@ -78,7 +78,7 @@ function machineAllowsOsUserReads(): boolean {
   }
 }
 
-function toAcpFsError(error: unknown, path: string): unknown {
+function toAcpFsError(error: unknown, path: string): RequestError {
   if (error instanceof RequestError) return error;
   const errno = (error as NodeJS.ErrnoException | undefined)?.code;
   if (errno === 'ENOENT') return RequestError.resourceNotFound(path);
@@ -128,11 +128,15 @@ export function createAcpClientFsMethods(params: {
       defaultDirectory: rootResolved,
       accessPolicy: { kind: 'restrictedRoots', roots: [rootResolved] },
     });
-    const traversalDenied = () => new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
+    const denyPath = (cause: 'path traversal' | 'cannot resolve path') => new RequestError(
+      ACP_FS_DENIED_ERROR_CODE,
+      `Permission denied for ${opts.kind}TextFile (${cause})`,
+      { path: targetPath },
+    );
     const allowOutsideProject = opts.kind === 'read' && opts.allowOutsideProject;
     const resolved = authorization.valid || !allowOutsideProject ? authorization
       : resolveFilesystemTargetPath({ targetPath, defaultDirectory: rootResolved });
-    if (!resolved.valid) throw traversalDenied();
+    if (!resolved.valid) throw denyPath('path traversal');
     const targetResolved = resolved.resolvedPath;
 
     const rootReal = await rootRealPromise;
@@ -145,12 +149,12 @@ export function createAcpClientFsMethods(params: {
         const candidateReal = await source.realpath(candidate).catch((error) => {
           const errno = (error as NodeJS.ErrnoException | undefined)?.code;
           if (errno === 'ENOENT') return null;
-          throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
+          throw denyPath('cannot resolve path');
         });
         if (candidateReal) return candidateReal;
         const parent = dirname(candidate);
         if (parent === candidate) {
-          throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
+          throw denyPath('cannot resolve path');
         }
         candidate = parent;
       }
@@ -160,30 +164,30 @@ export function createAcpClientFsMethods(params: {
       const targetReal = await source.realpath(targetResolved).catch((error) => {
         const errno = (error as NodeJS.ErrnoException | undefined)?.code;
         if (errno === 'ENOENT') return null;
-        throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
+        throw denyPath('cannot resolve path');
       });
       const targetOrAncestorReal = targetReal
         ?? await resolveExistingAncestorRealPath(dirname(targetResolved));
       if (!isWithinAnyRoot(roots, targetOrAncestorReal)) {
         if (allowOutsideProject) return { path: targetResolved, outsideProject: true };
-        throw traversalDenied();
+        throw denyPath('path traversal');
       }
-      if (!authorization.valid) throw traversalDenied();
+      if (!authorization.valid) throw denyPath('path traversal');
       return { path: targetResolved };
     }
 
     const targetReal = await source.realpath(targetResolved).catch((error) => {
       const errno = (error as NodeJS.ErrnoException | undefined)?.code;
       if (errno === 'ENOENT') return null;
-      throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
+      throw denyPath('cannot resolve path');
     });
     if (targetReal && !isWithinAnyRoot(roots, targetReal)) {
-      throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
+      throw denyPath('path traversal');
     }
 
     const existingAncestorReal = await resolveExistingAncestorRealPath(dirname(targetResolved));
     if (!isWithinAnyRoot(roots, existingAncestorReal)) {
-      throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
+      throw denyPath('path traversal');
     }
     return { path: targetResolved };
   };
@@ -200,7 +204,7 @@ export function createAcpClientFsMethods(params: {
     };
     assertReadAuthority();
     const bytes = await source.readFile(targetPath).catch((error: unknown) => {
-      throw target ? toAcpFsError(error, targetPath) : error;
+      throw toAcpFsError(error, targetPath);
     });
     assertReadAuthority();
     const full = bytes.toString('utf8');
@@ -240,12 +244,12 @@ export function createAcpClientFsMethods(params: {
       || (!owner?.requireExplicitApproval && (decision === 'approved_for_session' || decision === 'approved_execpolicy_amendment'))
     );
     const denied = (reasonCode = 'permission_denied'): RequestError => new RequestError(
-      ACP_FS_WRITE_DENIED_ERROR_CODE,
+      ACP_FS_DENIED_ERROR_CODE,
       `Permission denied for writeTextFile: ${reasonCode}`,
       { path: targetPath, toolCallId, reasonCode },
     );
     const rethrowAsAcpFsError = (error: unknown): never => {
-      throw target ? toAcpFsError(error, targetPath) : error;
+      throw toAcpFsError(error, targetPath);
     };
 
     if ((target || owner?.requireExplicitApproval) && !params.permissionHandler) throw denied();

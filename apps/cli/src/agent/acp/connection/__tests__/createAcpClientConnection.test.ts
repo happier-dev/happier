@@ -1,3 +1,6 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { agent, methods, PROTOCOL_VERSION, RequestError, type ClientContext } from '@agentclientprotocol/sdk/unstable';
 import { describe, expect, it } from 'vitest';
 
@@ -5,6 +8,8 @@ import { createAcpClientConnection } from '../createAcpClientConnection';
 import { AcpAgentPeer } from '../AcpAgentPeer';
 import { defineAcpExtensionNotification, defineAcpExtensionRequest } from '../types';
 import { createAcpClientHandlers } from '../../createAcpClientHandlers';
+import { createAcpNdJsonStream } from '../../createAcpNdJsonStream';
+import { createAcpClientFsMethods } from '../../fs/acpClientFsMethods';
 import { createLegacyHandlerContextFixture } from '../../__tests__/legacyToolRuntimeFixture';
 import { createAcpTransportHandlerFromDefinition } from '../../runtime/definition/transport';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -15,6 +20,7 @@ import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/regis
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import type { AgentState } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 const stringValueParams = {
   parse(value: unknown): { value: string } {
@@ -28,6 +34,65 @@ const stringValueParams = {
 };
 
 describe('createAcpClientConnection', () => {
+  it('reports local filesystem errors on the ACP wire', async () => {
+    await withTempDir('happier-acp-wire-fs-', async (root) => {
+      const cwd = join(root, 'project');
+      const existing = join(cwd, 'existing.txt');
+      const missing = join(cwd, 'new.txt');
+      const directory = join(cwd, 'directory');
+      const outside = join(root, 'outside.txt');
+      await mkdir(directory, { recursive: true });
+      await writeFile(existing, 'Existing content');
+      await writeFile(outside, 'Outside the project');
+
+      const requests = new TransformStream<Uint8Array>();
+      const replies = new TransformStream<Uint8Array>();
+      const connection = createAcpClientConnection({
+        name: 'local-fs-client',
+        transport: createAcpNdJsonStream(replies.writable, requests.readable),
+        handlers: {
+          ...createAcpClientFsMethods({ cwd }),
+          requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+          sessionUpdate() {},
+        },
+      });
+      const writer = requests.writable.getWriter();
+      const reader = replies.readable.getReader();
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      let id = 0;
+      const request = async (method: string, params: { path: string; content?: string }): Promise<unknown> => {
+        await writer.write(encoder.encode(`${JSON.stringify({
+          jsonrpc: '2.0', id: ++id, method, params: { sessionId: 'native-session', ...params },
+        })}\n`));
+        const reply = await reader.read();
+        expect(reply.done).toBe(false);
+        return JSON.parse(decoder.decode(reply.value));
+      };
+
+      try {
+        await expect(request('fs/read_text_file', { path: existing })).resolves.toEqual({
+          jsonrpc: '2.0', id: 1, result: { content: 'Existing content' },
+        });
+        await expect.soft(request('fs/read_text_file', { path: missing })).resolves.toMatchObject({
+          id: 2, error: { code: -32002, data: { uri: missing } },
+        });
+        await expect.soft(request('fs/read_text_file', { path: outside })).resolves.toMatchObject({
+          id: 3, error: { code: 403, message: expect.stringContaining('Permission denied for readTextFile'), data: { path: outside } },
+        });
+        await expect.soft(request('fs/write_text_file', { path: outside, content: 'Denied write' })).resolves.toMatchObject({
+          id: 4, error: { code: 403, message: expect.stringContaining('Permission denied for writeTextFile'), data: { path: outside } },
+        });
+        await expect.soft(request('fs/write_text_file', { path: directory, content: 'Cannot replace a directory' })).resolves.toMatchObject({
+          id: 5, error: { code: -32603, message: expect.stringMatching(/EISDIR|EPERM|EACCES/), data: { path: directory, errno: expect.any(String) } },
+        });
+      } finally {
+        connection.close();
+        await connection.closed;
+      }
+    });
+  });
+
   it.each(['allow_once', 'reject_always'] as const)('cancels native permission options when no approval owner is available (%s)', async (kind) => {
     const handlerContext = createLegacyHandlerContextFixture();
     const handlers = createAcpClientHandlers({
