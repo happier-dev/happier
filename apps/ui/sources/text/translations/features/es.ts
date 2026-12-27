@@ -16393,6 +16393,7 @@ const es: ReviewWalkthroughTranslations = {
         reviewAllChanges: 'Revisar todos los cambios',
         newCommitsNone: ({ from }) => `No hay commits nuevos desde ${from}`,
         newCommitsNoScopedChanges: 'Los nuevos commits no modifican ningún archivo dentro del alcance de esta revisión.',
+        noChangesToReview: 'No hay cambios que revisar.',
         newCommitsBaselineUnavailable: 'El commit revisado es desconocido, solo se puede hacer una revisión completa',
         newCommitsRewritten: ({ from }) => `La rama se reescribió desde ${from}, solo se puede hacer una revisión completa`,
         runningSince: ({ time }) => `En curso desde ${time}`,

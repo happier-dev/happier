@@ -65,7 +65,8 @@ function createTestActionExecutor(overrides: Partial<ActionExecutorDeps>) {
       const id = 'a'.repeat(64);
       return { success: true, comparison: { id, source: capture.source,
         repository: { rootPath: capture.cwd }, endpoints: { before: 'base-oid', after: 'head-oid' },
-        inventory: { state: 'complete', files: [], reasons: [] } },
+        inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+          evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
         metadata: { source: capture.source, sourceKey: id } };
     },
     agentsBackendsList: unexpected,

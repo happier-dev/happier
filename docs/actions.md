@@ -13303,6 +13303,13 @@ the authored detached `cwd` reaches the Run's top-level working location, not
 only its review intent payload. This keeps a checkout review from starting in
 the daemon's default directory.
 
+A Workflow step that reviews a named Session without a `cwd` captures the changes
+in that Session's directory, on its Machine, and the reviewers run there. The
+Run's own directory is kept when it lies inside the Session's, for example a
+worktree. A new Review whose captured comparison has no changed file returns
+`no_changes_in_scope` with `effectAttempted: false`: no Review is saved and no
+reviewer starts.
+
 In 0.3 development, the UI and CLI send `review.start` to the selected
 Machine's requester daemon. An attached start uses the selected Session's
 Machine, and a detached start uses the captured Machine selection. The Home uses

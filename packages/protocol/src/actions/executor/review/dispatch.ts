@@ -33,6 +33,7 @@ import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../co
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
+import { isWorkspacePathWithinRootV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
@@ -450,8 +451,21 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         let initialComparison: ScmComparison | undefined;
         let comparisonCwd = reviewInput.cwd ?? (sessionId && sessionId !== ctx.defaultSessionId ? undefined : ctx.agentStartContext?.baseline.directory);
         comparisonCwd ??= ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.project?.directory : undefined;
+        const sourceStatusRead = !reviewInput.reviewRound && sourceSessionId && deps.sessionStatusGet
+          ? readReviewSessionStatusV1(ctx, sourceSessionId, executeHostChild, true) : undefined;
+        // A Workflow's Review of a named Session happens where that Session works. The Run keeps its own folder when it
+        // lies in the Session's, for example a worktree.
+        let placeSessionId = sessionId;
+        if (detached && workflowComposition && sourceSessionId && sourceStatusRead && reviewInput.cwd === undefined) {
+          const { path, machineId } = (await sourceStatusRead).session;
+          if (path && !(comparisonCwd && isWorkspacePathWithinRootV1(comparisonCwd, path)
+            && (!machineId || machineId === resolveDetachedRunTargetMachineId(ctx)))) {
+            placeSessionId = sourceSessionId;
+            comparisonCwd = path;
+          }
+        }
         const readComparisonSnapshot = async () => {
-          const response = await executeHostChild('scm.status.snapshot', { ...(sessionId ? { sessionId } : {}),
+          const response = await executeHostChild('scm.status.snapshot', { ...(placeSessionId ? { sessionId: placeSessionId } : {}),
             ...(comparisonCwd ? { cwd: comparisonCwd } : {}), detail: 'facts' }, ctx);
           if (!response.ok) throw createActionExecuteFailureError(response);
           const status = ScmStatusSnapshotResponseSchema.safeParse(response.result);
@@ -463,14 +477,13 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         };
         const [resolvedSource, sourceSessionStatus] = await Promise.all([
           importInput || reviewInput.reviewRound ? undefined : resolveReviewComparisonSourceV1(reviewInput, readComparisonSnapshot),
-          !reviewInput.reviewRound && sourceSessionId && deps.sessionStatusGet
-            ? readReviewSessionStatusV1(ctx, sourceSessionId, executeHostChild, true) : undefined,
+          sourceStatusRead,
         ]);
         let selectedSource = resolvedSource;
         const needsComparison = !reviewInput.reviewRound && Boolean(selectedSource || reviewInput.comparisonId);
         const comparisonTarget = needsComparison || needsWorkflowProject
-          ? await resolveReviewComparisonTargetV1(deps, ctx, sessionId, actionId, executeHostChild,
-            sessionId === sourceSessionId ? sourceSessionStatus : undefined) : undefined;
+          ? await resolveReviewComparisonTargetV1(deps, ctx, placeSessionId, actionId, executeHostChild,
+            placeSessionId === sourceSessionId ? sourceSessionStatus : undefined) : undefined;
         if ((needsComparison || needsWorkflowProject) && !comparisonCwd) await readComparisonSnapshot();
         if (needsComparison && (!comparisonCwd || !comparisonTarget)) {
           return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
@@ -518,6 +531,11 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
         ]);
         initialComparison = capturedComparison;
+        // Reviewers of an empty comparison would report a passed Review of nothing.
+        if (initialComparison?.inventory.state === 'complete' && initialComparison.inventory.files.length === 0) {
+          return { ok: false, errorCode: 'no_changes_in_scope', error: 'There are no changes to review.', effectAttempted: false,
+            details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+        }
         if (initialComparison) {
           selectedSource = initialComparison.source;
           reviewInput = { ...reviewInput, source: initialComparison.source, comparisonId: initialComparison.id };

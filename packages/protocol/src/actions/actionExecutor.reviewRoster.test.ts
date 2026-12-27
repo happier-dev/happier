@@ -89,7 +89,8 @@ describe('Review roster leaves', () => {
         return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: {
           id: 'c'.repeat(64), source: capture.source ?? { kind: 'workingTree' },
           repository: { rootPath: capture.cwd }, endpoints: {},
-          inventory: { state: 'complete', files: [], reasons: [] },
+          inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+            evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] },
         }, metadata: { source: capture.source ?? { kind: 'workingTree' }, sourceKey: 'c'.repeat(64) } });
       },
     } satisfies ActionExecutorDeps);
@@ -241,7 +242,8 @@ describe('Review roster leaves', () => {
         events.push('capture');
         return ScmComparisonCaptureOutputSchema.parse({ success: true,
           comparison: { id: comparisonId, source: { kind: 'workingTree', area: 'both' }, repository: { rootPath: '/repo' },
-            endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+            endpoints: {}, inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+            evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { sourceKey: comparisonId, source: { kind: 'workingTree', area: 'both' } },
         });
       },

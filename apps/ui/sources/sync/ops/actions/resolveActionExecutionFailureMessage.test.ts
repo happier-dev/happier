@@ -603,6 +603,7 @@ describe('Action failure presentation', () => {
                 remediation: { kind: 'retry' as const }, expected: `Sign in to the provider. ${t('errors.tryAgain')}` },
             { consumer: 'Account erasure', errorCode: 'action_forbidden', expected: t('errors.permissionDenied') },
             { consumer: 'Browser form approval', errorCode: 'reviewed_form_changed', expected: t('errors.reviewedFormChanged') },
+            { consumer: 'Review of nothing', errorCode: 'no_changes_in_scope', expected: t('reviewWalkthrough.detail.noChangesToReview') },
             { consumer: 'Browser under a person', errorCode: 'human_interrupted', expected: t('errors.personHadControl') },
             { consumer: 'provider CLI', errorCode: 'managed_cli_unavailable', expected: t('errors.machineManagedCliUnavailable') },
             { consumer: 'file save', errorCode: 'file_save_failed', expected: t('files.fileWriteFailed') },

@@ -152,7 +152,7 @@ export type HappierReviewFindingBodyProps = Readonly<{
   rowId: string;
   finding: ReviewFinding;
   currentBodyMarkdown?: string;
-  /** `suggestedFix` titles a fix given only in words; Where titles the patched code (it falls back to `where`). */
+  /** `suggestedFix` titles the proposed fix, in words or as code (it falls back to `where`). */
   labels: Readonly<{ where: string; suggestedFix?: string; verification: string; conversation: string }>;
   notice?: ReactNode;
   reviewers?: ReactNode;
@@ -184,7 +184,7 @@ export function HappierReviewFindingBody(props: HappierReviewFindingBodyProps) {
   };
   const location = formatHappierReviewFindingLocation(finding);
   const heading = (label: string) => <Text role="pageRowTitle" strong accessibilityRole="header" style={{ color: theme.colors.text }}>{label}</Text>;
-  // The place itself is on the finding's facts line; Where draws it again only as the patched code's file.
+  // The place itself is on the finding's facts line; the suggested fix names it again only as the patched code's file.
   const where = finding.patch || finding.suggestion;
   return (
     <View testID={`review-finding-body:${rowId}`} style={styles.body}>
@@ -195,7 +195,7 @@ export function HappierReviewFindingBody(props: HappierReviewFindingBodyProps) {
       </View>
       {where ? props.renderWhere ? props.renderWhere(finding) : (
         <View testID={`review-finding-where:${rowId}`} style={styles.section}>
-          {heading(finding.patch ? props.labels.where : props.labels.suggestedFix ?? props.labels.where)}
+          {heading(props.labels.suggestedFix ?? props.labels.where)}
           {finding.patch ? <DiffViewer unifiedDiff={finding.patch} filePath={finding.filePath} label={location ?? props.labels.where} /> : null}
           {finding.suggestion && !finding.patch ? markdown(finding.suggestion, 'suggestion') : null}
         </View>

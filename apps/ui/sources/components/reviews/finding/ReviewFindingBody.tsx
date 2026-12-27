@@ -191,8 +191,8 @@ function ReviewFindingWhere(
         emphasis="semiBold"
         style={styles.label}
       >
-        {/* A fix in words alone is titled as what it is; Where titles the patched code (U8 R5 C2). */}
-        {diff ? t('runPage.review.where') : t('reviewWalkthrough.detail.suggestedFix')}
+        {/* The code is the finding's proposed patch, not the reviewed change. */}
+        {t('reviewWalkthrough.detail.suggestedFix')}
       </Text>
       {diff ? (
         <ReviewFindingCode unifiedDiff={diff.unifiedDiff} copyText={finding.patch} located={diff.located} path={finding.filePath ?? null} />

@@ -917,7 +917,8 @@ describe('shared Account workflow run owner', () => {
         const source = pullRequestSource ?? { kind: 'workingTree', area: 'pending' } as const;
         return { success: true, comparison: { id: 'c'.repeat(64), source,
           repository: { rootPath: '/repo' }, endpoints: pullRequestSource ? { before: 'base-oid', after: 'head-oid' } : {},
-          inventory: { state: 'complete', files: [], reasons: [] } },
+          inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+            evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { sourceKey: 'c'.repeat(64), source } } satisfies ScmComparisonCaptureOutput;
       },
       executionRunStart: async () => {

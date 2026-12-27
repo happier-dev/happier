@@ -16494,6 +16494,7 @@ const ca: ReviewWalkthroughTranslations = {
         reviewAllChanges: 'Revisar tots els canvis',
         newCommitsNone: ({ from }) => `No hi ha commits nous des de ${from}`,
         newCommitsNoScopedChanges: 'Els commits nous no canvien cap fitxer de l’àmbit d’aquesta revisió.',
+        noChangesToReview: 'No hi ha canvis per revisar.',
         newCommitsBaselineUnavailable: 'El commit revisat és desconegut, només es pot fer una revisió completa',
         newCommitsRewritten: ({ from }) => `La branca s’ha reescrit des de ${from}, només es pot fer una revisió completa`,
         runningSince: ({ time }) => `En curs des de ${time}`,

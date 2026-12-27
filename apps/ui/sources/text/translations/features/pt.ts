@@ -16488,6 +16488,7 @@ const pt: ReviewWalkthroughTranslations = {
         reviewAllChanges: 'Rever todas as alterações',
         newCommitsNone: ({ from }) => `Não há commits novos desde ${from}`,
         newCommitsNoScopedChanges: 'Os novos commits não alteram nenhum ficheiro no âmbito desta revisão.',
+        noChangesToReview: 'Não há alterações para rever.',
         newCommitsBaselineUnavailable: 'O commit revisto é desconhecido, por isso só é possível uma revisão completa',
         newCommitsRewritten: ({ from }) => `O branch foi reescrito desde ${from}, por isso só é possível uma revisão completa`,
         runningSince: ({ time }) => `Em execução desde ${time}`,

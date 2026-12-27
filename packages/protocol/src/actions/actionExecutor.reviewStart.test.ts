@@ -25,6 +25,8 @@ import { SessionAccessGrantSetActionInputV1Schema } from '../sessions/access/ses
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 
 const comparisonId = 'c'.repeat(64);
+const changedFile = { path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+  evidence: { state: 'available' as const, unifiedDiff: '' }, occurrences: [] };
 
 function createActionExecutor(deps: ActionExecutorDeps) {
   const records = createInMemoryReviewRecordPortV1();
@@ -590,7 +592,7 @@ describe('createActionExecutor (review.start)', () => {
         active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-1' } }),
       scmActionExecute: async () => ({ success: true, comparison: { id: comparisonId, source,
         repository: { rootPath: '/repo' }, endpoints: { before: baseOid, after: headOid },
-        pullRequest: { baseOid, title }, inventory: { state: 'complete', files: [], reasons: [] },
+        pullRequest: { baseOid, title }, inventory: { state: 'complete', files: [changedFile], reasons: [] },
         freshness: 'current' }, metadata: { source, sourceKey: comparisonId } }),
       workflowAction: async invocation => {
         if (invocation.actionId !== 'workflow.run.start') throw new Error('Unexpected Workflow operation');
@@ -715,7 +717,7 @@ describe('createActionExecutor (review.start)', () => {
         captures.push((input as { sessionId?: string }).sessionId);
         return { success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' },
           endpoints: { before: '1'.repeat(40), after: '2'.repeat(40) },
-          inventory: { state: 'complete', files: [], reasons: [] }, freshness: 'current' }, metadata: { source, sourceKey: comparisonId } };
+          inventory: { state: 'complete', files: [changedFile], reasons: [] }, freshness: 'current' }, metadata: { source, sourceKey: comparisonId } };
       },
       workflowAction: async invocation => {
         starts.push(invocation.context.defaultSessionId);
@@ -732,6 +734,67 @@ describe('createActionExecutor (review.start)', () => {
     });
     expect(captures).toEqual(reviews === 'repository' ? [] : ['s1']);
     expect(starts, JSON.stringify(result)).toEqual([expected]);
+  });
+  it.each([
+    { from: 'another folder', runFolder: '/home/user', sessionMachine: 'machine-1', expected: { cwd: '/repo', machineId: 'machine-1' } },
+    { from: 'another computer', runFolder: '/repo', sessionMachine: 'machine-2', expected: { cwd: '/repo', machineId: 'machine-2' } },
+    { from: 'a worktree of the Session', runFolder: '/repo/.worktrees/a', sessionMachine: 'machine-1', expected: { cwd: '/repo/.worktrees/a', machineId: 'machine-1' } },
+    { from: 'a chosen folder', runFolder: '/home/user', cwd: '/chosen', sessionMachine: 'machine-1', expected: { cwd: '/chosen', machineId: 'machine-1' } },
+  ])('reviews a named Session where that Session works when the Workflow starts from $from', async ({ runFolder, cwd, sessionMachine, expected }) => {
+    const source = { kind: 'workingTree', area: 'both' } as const;
+    const captures: unknown[] = [];
+    const places: unknown[] = [];
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => createInMemoryReviewRecordPortV1(),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: '/repo', machineId: sessionMachine } }),
+      scmActionExecute: async ({ input }) => {
+        captures.push((input as { cwd?: string }).cwd);
+        return { success: true, comparison: { id: comparisonId, source, repository: { rootPath: expected.cwd },
+          endpoints: { before: '1'.repeat(40), after: '2'.repeat(40) },
+          inventory: { state: 'complete', files: [changedFile], reasons: [] }, freshness: 'current' }, metadata: { source, sourceKey: comparisonId } };
+      },
+      workflowAction: async invocation => {
+        places.push(invocation.context.workflowStartProject);
+        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { sessionId: 's1', instructions: 'Review.', ...(cwd ? { cwd } : {}),
+      reviewers: [{ kind: 'engine', engineId: 'codex' }], steps: [{ kind: 'review', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review.' }] }, {
+      surface: 'ui', executionRunTargetMachineId: 'machine-1',
+      agentStartContext: { ...workflowStartContext, baseline: { ...workflowStartContext.baseline, directory: runFolder } },
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: runFolder } },
+      actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+    });
+    expect(captures, JSON.stringify(result)).toEqual([expected.cwd]);
+    if (!cwd) expect(places).toEqual([expect.objectContaining({ machineId: expected.machineId, directory: expected.cwd })]);
+  });
+  it.each(['steps', 'one reviewer'])('starts no reviewer and keeps no Review when nothing changed (%s)', async shape => {
+    const source = { kind: 'workingTree', area: 'both' } as const;
+    const records = createInMemoryReviewRecordPortV1();
+    const created = vi.spyOn(records, 'start');
+    const started = vi.fn(async () => ({ runId: 'run-1' }));
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: started,
+      workflowAction: started,
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-1' } }),
+      scmActionExecute: async () => ({ success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' },
+        endpoints: { before: '1'.repeat(40), after: '1'.repeat(40) },
+        inventory: { state: 'complete', files: [], reasons: [] }, freshness: 'current' }, metadata: { source, sourceKey: comparisonId } }),
+    } as unknown as ActionExecutorDeps);
+    const reviewers = [{ kind: 'engine', engineId: 'codex' }];
+    await expect(executor.execute('review.start', { sessionId: 's1', cwd: '/repo', instructions: 'Review.', source, reviewers,
+      ...(shape === 'steps' ? { steps: [{ kind: 'review', reviewers, instructions: 'Review.' }] } : {}) }, {
+      surface: 'ui', defaultSessionId: 's1', agentStartContext: workflowStartContext,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'no_changes_in_scope', effectAttempted: false });
+    expect(created).not.toHaveBeenCalled();
+    expect(started).not.toHaveBeenCalled();
   });
   it.each([false, true])('keeps the committed Workflow and exposes a typed link refusal (refused=%s)', async linkFails => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
@@ -909,7 +972,7 @@ describe('createActionExecutor (review.start)', () => {
       scmActionExecute: async ({ context }) => context.defaultSessionId !== 's1' && !context.externalActionTarget
         ? { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' }
         : { success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' }, endpoints: {},
-          inventory: { state: 'complete', files: [], reasons: [] } }, metadata: { source, sourceKey: comparisonId } },
+          inventory: { state: 'complete', files: [changedFile], reasons: [] } }, metadata: { source, sourceKey: comparisonId } },
       executionRunStart: async () => ({ runId: 'typed-review-run', callId: 'call', sidechainId: 'call' }),
     } as ActionExecutorDeps);
     expect(await executor.execute('review.start', { sessionId: 's1', cwd: '/repo', instructions: 'Review.',

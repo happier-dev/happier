@@ -297,6 +297,7 @@ export type ReviewWalkthroughTranslations = {
         reviewAllChanges: string;
         newCommitsNone: (params: Readonly<{ from: string }>) => string;
         newCommitsNoScopedChanges: string;
+        noChangesToReview: string;
         newCommitsBaselineUnavailable: string;
         newCommitsRewritten: (params: Readonly<{ from: string }>) => string;
         runningSince: (params: Readonly<{ time: string }>) => string;
@@ -651,6 +652,7 @@ export const en: ReviewWalkthroughTranslations = {
         reviewAllChanges: 'Review all changes',
         newCommitsNone: ({ from }) => `No new commits since ${from}`,
         newCommitsNoScopedChanges: 'The new commits don’t change any files in this review’s scope.',
+        noChangesToReview: 'There are no changes to review.',
         newCommitsBaselineUnavailable: 'The reviewed commit isn’t known, so only a full review can run',
         newCommitsRewritten: ({ from }) => `The branch was rewritten since ${from}, so only a full review can run`,
         runningSince: ({ time }) => `Running since ${time}`,

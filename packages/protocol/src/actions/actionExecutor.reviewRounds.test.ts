@@ -21,6 +21,9 @@ import { resolveActionCurrentSessionScopeFailure } from './executor/sessionListA
 import { AutomationActionRunEvidenceV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
 
+const changedFile = { path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+  evidence: { state: 'available' as const, unifiedDiff: '' }, occurrences: [] };
+
 describe('committed Review source admission', () => {
   it('replays the accepted comparison placement without reopening the requester’s Session', async () => {
     const records = createInMemoryReviewRecordPortV1();
@@ -42,7 +45,7 @@ describe('committed Review source admission', () => {
         expect(input).toMatchObject(capture);
         expect(context.externalActionTarget).toEqual(target);
         return { success: true, comparison: { id: nextId, source, repository: { rootPath: capture.cwd },
-          endpoints: { before: 'HEAD', after: 'worktree' }, inventory: { state: 'complete', files: [], reasons: [] } },
+          endpoints: { before: 'HEAD', after: 'worktree' }, inventory: { state: 'complete', files: [changedFile], reasons: [] } },
           metadata: { source, sourceKey: nextId } };
       },
     });
@@ -112,7 +115,7 @@ describe('committed Review source admission', () => {
         return { success: true, comparison: { id: comparisonId, source,
           repository: { rootPath: '/review-repo' }, endpoints: { before: 'base', after: 'captured-head' },
           pullRequest: { baseOid: 'base', url: pullRequestUrl },
-          inventory: { state: 'complete', files: [], reasons: [] } }, metadata: { source, sourceKey: 'selected-pr' } };
+          inventory: { state: 'complete', files: [changedFile], reasons: [] } }, metadata: { source, sourceKey: 'selected-pr' } };
       },
       executionRunStart: async () => ({ runId: 'reviewer-run', callId: 'reviewer-call', sidechainId: 'reviewer-call' }),
     });
@@ -159,7 +162,7 @@ describe('committed Review source admission', () => {
         if (actionId !== 'scm.diffSummary.capture') throw new Error(`Unexpected SCM boundary: ${actionId}`);
         expect(ScmComparisonCaptureInputSchema.parse(input)).toMatchObject({ cwd: '/review-repo', source });
         return { success: true, comparison: { id: capturedId, source, repository: { rootPath: '/review-repo' },
-          endpoints: { before: 'base-oid', after: 'head-oid' }, inventory: { state: 'complete', files: [], reasons: [] } },
+          endpoints: { before: 'base-oid', after: 'head-oid' }, inventory: { state: 'complete', files: [changedFile], reasons: [] } },
           metadata: { source, sourceKey: capturedId } };
       },
       executionRunStart: async (_session, input) => {
@@ -194,7 +197,7 @@ describe('Review round preparation', () => {
         captures++;
         const source = { kind: 'branch' as const, head: 'topic', base: 'main' };
         return { success: true, comparison: { id: 'c'.repeat(64), source, repository: { rootPath: '/review-repo' },
-          endpoints: { before: 'base', after: 'head' }, inventory: { state: 'complete', files: [], reasons: [] } },
+          endpoints: { before: 'base', after: 'head' }, inventory: { state: 'complete', files: [changedFile], reasons: [] } },
           metadata: { source, sourceKey: 'repository-neighbor' } };
       },
       workflowAction: async invocation => {
@@ -281,7 +284,7 @@ describe('Review round preparation', () => {
         expect(actionId).toBe('scm.diffSummary.capture');
         return { success: true, comparison: { id: 'a'.repeat(64), source,
           repository: { rootPath: '/review-repo' }, endpoints: { before: 'base', after: 'head' },
-          inventory: { state: 'complete', files: [], reasons: [] } }, metadata: { source, sourceKey: 'selected-pr' } };
+          inventory: { state: 'complete', files: [changedFile], reasons: [] } }, metadata: { source, sourceKey: 'selected-pr' } };
       },
       executionRunStart: async () => ({ runId: 'reviewer-run', callId: 'reviewer-call', sidechainId: 'reviewer-call' }),
       workflowAction: async () => ({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }),
@@ -400,7 +403,7 @@ describe('Review round preparation', () => {
   it('consumes the initially admitted comparison without resolving its Machine again', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const comparison = { id: 'f'.repeat(64), source: { kind: 'workingTree' as const, area: 'pending' as const },
-      repository: { rootPath: '/host/repository' }, endpoints: {}, inventory: { state: 'complete' as const, files: [], reasons: [] } };
+      repository: { rootPath: '/host/repository' }, endpoints: {}, inventory: { state: 'complete' as const, files: [changedFile], reasons: [] } };
     const { reviewRound: reviewRound } = await records.start({ reviewId: 'admitted-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], comparisonId: comparison.id, startedAt: 1 });
     const executor = createActionExecutor({ reviewRecords: () => records,
@@ -420,7 +423,7 @@ describe('Review round preparation', () => {
     const starts = vi.spyOn(records, 'start');
     const captured = { id: 'e'.repeat(64), source: { kind: 'branch' as const, head: 'topic', base: 'main' },
       repository: { rootPath: '/retained/repository' }, endpoints: { before: 'original-base', after: 'original-head' },
-      inventory: { state: 'complete' as const, files: [], reasons: [] } };
+      inventory: { state: 'complete' as const, files: [changedFile], reasons: [] } };
     const executor = createActionExecutor({ reviewRecords: () => records,
       resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
       reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
@@ -456,7 +459,7 @@ describe('Review round preparation', () => {
     const captured = {
       id: 'e'.repeat(64), source, repository: { rootPath: '/retained/repository' },
       endpoints: { before: source.baseOid, after: source.headOid },
-      inventory: { state: 'complete' as const, files: [], reasons: [] },
+      inventory: { state: 'complete' as const, files: [changedFile], reasons: [] },
     };
     const capture = vi.fn(async () => ({
       success: true, comparison: captured, metadata: { source, sourceKey: captured.id },
@@ -490,7 +493,7 @@ describe('Review round preparation', () => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');
     const captured = { id: 'd'.repeat(64), source: { kind: 'workingTree' as const, area: 'both' as const },
-      repository: { rootPath: '/host/repository' }, endpoints: {}, inventory: { state: 'complete' as const, files: [], reasons: [] } };
+      repository: { rootPath: '/host/repository' }, endpoints: {}, inventory: { state: 'complete' as const, files: [changedFile], reasons: [] } };
     const executor = createActionExecutor({ reviewRecords: () => records,
       sessionStatusGet: async () => ({ session: { id: 'selected-session', createdAt: 1, updatedAt: 1,
         active: true, activeAt: 1, encryption: null, path: '/agent/project', machineId: 'selected-machine' } }),
@@ -560,7 +563,7 @@ describe('Review round preparation', () => {
     const starts = vi.spyOn(records, 'start');
     const captured = { id: 'c'.repeat(64), source: { kind: 'workingTree' as const, area: 'both' as const },
       repository: { rootPath: '/original/worktree' }, endpoints: { before: 'HEAD', after: 'worktree' },
-      inventory: { state: 'complete' as const, files: [], reasons: [] } };
+      inventory: { state: 'complete' as const, files: [changedFile], reasons: [] } };
     const executor = createActionExecutor({ reviewRecords: () => records,
       resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
       reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
@@ -615,7 +618,7 @@ describe('Review round preparation', () => {
       captureComparison: async input => {
         expect(input).toEqual({ cwd: '/workspace', source });
         return { id: 'b'.repeat(64), source, repository: { rootPath: '/workspace' },
-          endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } };
+          endpoints: {}, inventory: { state: 'complete', files: [changedFile], reasons: [] } };
       },
     });
     expect(prepared).toMatchObject({ reviewRound: { reviewId: 'ordinary-review', roundOrdinal: 2 }, comparisonId: 'b'.repeat(64) });
@@ -646,7 +649,7 @@ describe('Review round preparation', () => {
           captureComparison: async capture => {
             expect(capture.comparisonId).toBe('a'.repeat(64));
             return { id: 'a'.repeat(64), source: capture.source,
-              repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } };
+              repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete', files: [changedFile], reasons: [] } };
           },
         });
         preparedComparisonId = prepared.comparisonId;
@@ -823,7 +826,7 @@ describe('Review round preparation', () => {
     }), { reviewRecords: records, startedAt: 3, comparisonTarget: { kind: 'machine', machineId: 'original-machine' },
       // The host SCM boundary reads a pinned capture, or captures the current tree without a pin.
       captureComparison: async capture => ({ id: capture.comparisonId ?? currentComparisonId, source: capture.source,
-        repository: { rootPath: '/workspace' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } }),
+        repository: { rootPath: '/workspace' }, endpoints: {}, inventory: { state: 'complete', files: [changedFile], reasons: [] } }),
     });
     expect(current).toMatchObject({ reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 3 }, comparisonId: currentComparisonId });
     expect((await records.read(reviewRound.reviewId))?.title).toBe('Review');
