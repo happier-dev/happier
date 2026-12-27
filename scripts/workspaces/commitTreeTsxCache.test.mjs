@@ -41,6 +41,9 @@ test('Action routing uses current catalog bindings without retaining tsx transfo
     export const getDefaultActionToolExposureMode = (spec, surface) =>
       spec.id === 'fixture' && surface === 'mcp' ? 'direct' : 'meta';
   `);
+  writeFileSync(join(root, 'src/actions/actionReadOnlyProfile.ts'), `
+    export const isBuiltInReadOnlyProfileActionDefinitionV1 = spec => spec.id === 'fixture';
+  `);
   writeFileSync(join(root, 'src/actions/actionSpecs.ts'), `
     import { rows } from './family.js';
     const lazyActionSpecArray = create => create();
@@ -56,6 +59,7 @@ test('Action routing uses current catalog bindings without retaining tsx transfo
   const routing = output('actionSpecFamilies');
   const asyncRouting = output('actionSpecFamiliesAsync');
   const rpc = output('actionRpcRegistrations');
+  const readOnly = output('actionReadOnlyProfileIds');
   writeDependency('fixture.call');
   writeBinding('fixture_tool');
   const before = render();
@@ -63,6 +67,8 @@ test('Action routing uses current catalog bindings without retaining tsx transfo
   assert.doesNotMatch(before.get(routing), /\["   ",\s*"unbound"\]/u);
   assert.match(before.get(rpc), /"mcpToolName":"fixture_tool","rpcMethod":"fixture\.call"/u);
   assert.match(before.get(asyncRouting), /\["fixture",\s*"unbound"\]/u);
+  assert.match(before.get(readOnly), /"fixture"/u);
+  assert.doesNotMatch(before.get(readOnly), /"unbound"/u);
   writeDependency('fixture.updated');
   writeBinding('renamed_tool');
   const after = render();

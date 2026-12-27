@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { formatAccountApiTokenCredentialV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { AccountApiTokenChildCreateRequestV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
@@ -54,9 +55,11 @@ async function bodyOf(request: IncomingMessage): Promise<unknown> {
 
 describe('API-token Home operations', () => {
   const transcriptGrant: ApiTokenGrantV1 = { ...GRANT, actions: { families: [], ids: ['session.transcript.get'] } };
+  const readOnlyGrant: ApiTokenGrantV1 = { ...GRANT, actions: null, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } };
 
   it.each([
     { scenario: 'shares only the named Session', grant: transcriptGrant, expectedSessions: ['session-1'] },
+    { scenario: 'shares only the named Session with the Read only preset', grant: readOnlyGrant, expectedSessions: ['session-1'] },
     { scenario: 'shares no keys without transcript access', grant: GRANT, expectedSessions: [] },
     { scenario: 'shares no keys after the grant becomes unavailable', grant: {
       ...transcriptGrant, approvalProfileUnavailable: 'deleted',
@@ -76,7 +79,7 @@ describe('API-token Home operations', () => {
     const labelRecipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
     const self = { accountId, accountEncryptionMode: 'e2ee', credentialId: PARENT_ID, parentTokenId: null,
       expiresAt: EXPIRES_AT, grant: { ...transcriptGrant,
-        actions: { families: [], ids: ['session.transcript.get', 'session.message.send'] },
+        actions: null,
         targets: { sessions: ['session-1', 'session-other'], machines: [] } },
       embedConfig: null };
     const childLabelRecipient = { publicKey: encodeBase64(labelRecipient.publicKey, 'base64'),
@@ -158,6 +161,11 @@ describe('API-token Home operations', () => {
           await expect(openEmbedSessionDataKey(key.encryptedDataKey, { recipient, accountId, serverIdentityId,
             tokenId: created.apiToken.tokenId, sessionId: key.sessionId })).resolves.toEqual(sessionDataKey);
         }
+      }
+      if (grant === readOnlyGrant && created) {
+        const { evaluateApiTokenGrantV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        expect(evaluateApiTokenGrantV1({ grant: created.apiToken.grant, actionId: 'session.message.send',
+          surface: 'api', target: { kind: 'session', sessionId } })).toEqual({ ok: false, reason: 'action_not_granted' });
       }
     } finally { await client.close(); }
   });

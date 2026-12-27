@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
+import { isActionAllowedByProfileDefaultV1, isBuiltInReadOnlyProfileActionDefinitionV1 } from './actionReadOnlyProfile.js';
+import { isBuiltInReadOnlyProfileActionId } from './actionReadOnlyProfileIds.generated.js';
 import { listActionSpecs } from './actionSpecs.js';
 import {
   getBuiltInApprovalProfileV1, READ_ONLY_APPROVAL_PROFILE_ID, resolveApprovalProfileActionDefaultV1,
@@ -104,6 +105,12 @@ function allows(profile: ApprovalProfileV1, actionId: string): boolean {
 }
 
 describe('Read only and what an Action hands back', () => {
+  it('projects exactly the normalized built-in reads that the preset allows', () => {
+    for (const spec of listActionSpecs()) {
+      expect(isBuiltInReadOnlyProfileActionId(spec.id), spec.id).toBe(isBuiltInReadOnlyProfileActionDefinitionV1(spec));
+    }
+  });
+
   it('requires every built-in read to declare what it hands back, except the shrinking list', () => {
     const undeclared = listActionSpecs()
       .filter(spec => spec.safety === 'safe' && (spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none')

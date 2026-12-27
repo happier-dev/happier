@@ -1,8 +1,10 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from './actionIds.js';
 import type { ActionDefinitionSummaryV1 } from './actionDefinitionV1.js';
+import { isBuiltInReadOnlyProfileActionId } from './actionReadOnlyProfileIds.generated.js';
 import type { ApprovalProfileV1 } from './approvalProfiles.js';
 import { readLoadedActionSpecLookup } from './lazyActionSpecValue.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './presentUserApprovalAuthority.js';
+import type { ActionSpec } from './specs/definition.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 
 export type ReadOnlyActionDefinitionV1 = Pick<ActionDefinitionSummaryV1, 'id'>
@@ -12,6 +14,12 @@ export function isReadOnlyProfileActionDefinitionV1(definition: ReadOnlyActionDe
   return definition.safety === 'safe'
     && (definition.sideEffectClass === 'none' || definition.sideEffectClass === 'read')
     && (definition.returnsContent === 'none' || (builtIn && definition.returnsContent === undefined));
+}
+
+export function isBuiltInReadOnlyProfileActionDefinitionV1(
+  spec: Pick<ActionSpec, 'id' | 'safety' | 'sideEffectClass' | 'returnsContent' | 'requiredAuthority'>,
+): boolean {
+  return isReadOnlyProfileActionDefinitionV1(spec, true) && !requiresPresentUserExecutionAuthorityForActionInputV1(spec);
 }
 
 export type ApprovalProfileActionDefaultV1 = Readonly<Pick<ApprovalProfileV1, 'actions' | 'unlistedDefault'> & {
@@ -29,7 +37,8 @@ export function isActionAllowedByProfileDefaultV1(profile: ApprovalProfileAction
   if (contributedDefinition?.id === id && parseQualifiedPluginActionId(id) !== null) {
     return isReadOnlyProfileActionDefinitionV1(contributedDefinition, false);
   }
-  const spec = readLoadedActionSpecLookup()?.(id);
-  return spec !== undefined && isReadOnlyProfileActionDefinitionV1(spec, true)
-    && !requiresPresentUserExecutionAuthorityForActionInputV1(spec);
+  const findSpec = readLoadedActionSpecLookup();
+  if (!findSpec) return isBuiltInReadOnlyProfileActionId(id);
+  const spec = findSpec(id);
+  return spec !== undefined && isBuiltInReadOnlyProfileActionDefinitionV1(spec);
 }
