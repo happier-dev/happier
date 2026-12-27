@@ -79,7 +79,7 @@ export function createProviderConnectionService(deps: ProviderConnectionServiceD
         const described = await context.describe({
           ...input,
           lifetime: createProviderOperationLifetime({ signal }),
-          admitSavedSecrets: true,
+          admitSavedSecrets: input.authoringPreview === undefined || input.connectionId !== undefined,
           loadDescribeProjection,
         });
         if (described.status === 'error' || !input.authoringPreview) return described;

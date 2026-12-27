@@ -18,7 +18,6 @@ import {
   readOwnRecordValue,
   createProviderErrorV1,
   sealSavedSecretResourceStoredContentV1,
-  type ProviderDiscoveryCandidateV1,
   type ProviderSettingsV1,
 } from '@happier-dev/protocol';
 import { readRetainedProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -41,6 +40,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
 import { createProviderLocalInstallationReader } from '@/providers/discovery/installations';
+import { projectProviderDiscoveryCandidates } from '@/providers/discovery/project';
+import { normalizeLocalServiceScan } from '@/daemon/local/services/inventory/scanner';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -373,7 +374,7 @@ function harness(options: Readonly<{
       'probe-observation:v1:fixture-current-facts',
     ),
   }));
-  const discoveryCandidates = vi.fn(async (): Promise<readonly ProviderDiscoveryCandidateV1[]> => [{
+  const discoveryCandidates = vi.fn<NonNullable<ProviderConnectionServiceDeps['discoveryCandidates']>>(async () => [{
     v: 1 as const,
     machineId: 'machine-a',
     contributionKey,
@@ -2154,6 +2155,46 @@ describe('provider connection service', () => {
     expect(result.status === 'success' ? result.discoveryCandidates : []).toHaveLength(257);
   });
 
+  it('connects an IPv6 listener using the declared paths for Ollama endpoints', async () => {
+    const { OLLAMA_PROVIDER_CONTRIBUTION } = await import('@happier-dev/plugins-ollama');
+    const machineId = 'machine-a';
+    const pluginId = 'happier.provider.ollama';
+    const ollamaKey = `${pluginId}/ollama`;
+    const h = harness({ dnsEvidence: new Map([
+      ['http://127.0.0.1:11434/', ['127.0.0.1']],
+      ['http://127.0.0.1:11434/v1', ['127.0.0.1']],
+      ['http://[::1]:11434/', ['::1']],
+      ['http://[::1]:11434/v1', ['::1']],
+    ]) });
+    h.providersByContributionKey.set(ollamaKey, {
+      provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
+      identity: { pluginId, localId: 'ollama' }, definition: ProviderContributionV1Schema.parse(OLLAMA_PROVIDER_CONTRIBUTION),
+    });
+    const snapshot = normalizeLocalServiceScan({
+      machineId, now: 100, previous: null, workspaces: [],
+      listeners: [{ address: '::', port: 11434, protocol: 'tcp' }],
+      processes: new Map(),
+    });
+    h.discoveryCandidates.mockImplementation(({ registry, connections }) =>
+      projectProviderDiscoveryCandidates({ snapshot, registry, connections }));
+
+    const rpc = createProviderConnectionRpcAdapter(h.service);
+    const described = await rpc.describeConnections({ machineId });
+    const candidate = described.status === 'success' ? described.discoveryCandidates[0] : undefined;
+    if (!candidate?.candidateId) throw new Error('Expected a detected listener');
+    const result = await rpc.mutateConnection({
+      action: 'enableDetected', machineId, candidateId: candidate.candidateId,
+      displayName: null, savedSecretId: null,
+    });
+    expect(result).toMatchObject({ status: 'success', connection: { authorized: true } });
+    const settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
+    expect(settings.connections[0]?.endpointOverridesByMachineId?.[machineId]).toEqual([
+      { endpointTemplateId: 'ollama-native', baseUrl: 'http://[::1]:11434/' },
+      { endpointTemplateId: 'ollama-openai-chat', baseUrl: 'http://[::1]:11434/v1' },
+      { endpointTemplateId: 'ollama-openai-responses', baseUrl: 'http://[::1]:11434/v1' },
+    ]);
+  });
+
   it('atomically creates, machine-overrides, and grants a revalidated detected listener', async () => {
     const h = harness({ dnsEvidence: new Map([['http://127.0.0.1:22434/v1', ['127.0.0.1']]]) });
     h.providersByContributionKey.set(contributionKey, localContribution());
@@ -2191,6 +2232,49 @@ describe('provider connection service', () => {
     expect(settings.machineGrants).toHaveLength(1);
     expect(settings.accountGrants).toHaveLength(0);
     expect(h.updateProviderSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('reviews and saves a named listener beside the managed default', async () => {
+    const h = harness({ dnsEvidence: new Map([['http://127.0.0.1:22434/v1', ['127.0.0.1']]]) });
+    const local = localContribution();
+    h.providersByContributionKey.set(contributionKey, { ...local,
+      definition: ProviderContributionV1Schema.parse({ ...local.definition,
+        managedRuntime: { kind: 'managed', endpointTemplateIds: ['chat'] } }),
+    });
+    const managed = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_managed', source: { kind: 'contribution', contributionKey },
+      role: 'default', displayName: 'Managed', displayNameMode: 'automatic',
+      deployment: { kind: 'managedLocal' }, revision: 1, createdAt: 1, updatedAt: 1,
+    });
+    h.setRaw({ ...h.getRaw(), providerSettingsV1: { ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [managed] } });
+    const machineId = 'machine-a';
+    const snapshot = normalizeLocalServiceScan({
+      machineId, now: 100, previous: null, workspaces: [],
+      listeners: [{ pid: 42, address: '127.0.0.1', port: 22434, protocol: 'tcp' }],
+      processes: new Map([[42, { pid: 42, command: '/usr/bin/local-server' }]]),
+    });
+    h.discoveryCandidates.mockImplementation(({ registry, connections }) =>
+      projectProviderDiscoveryCandidates({ snapshot, registry, connections }));
+    const rpc = createProviderConnectionRpcAdapter(h.service);
+    const described = await rpc.describeConnections({ machineId });
+    expect(described).toMatchObject({ status: 'success',
+      discoveryCandidates: [{ connection: { status: 'requires_named_connection' } }] });
+    const candidate = described.status === 'success' ? described.discoveryCandidates[0] : undefined;
+    if (!candidate?.candidateId) throw new Error('Expected a detected listener');
+    const draft = { connectionId: ProviderConnectionIdSchema.parse('pc_named'), contributionKey,
+      displayName: 'Local listener', selectedCandidateId: candidate.candidateId };
+    const reviewed = await rpc.describeConnections({ machineId, authoringPreview: draft });
+    if (reviewed.status !== 'success' || reviewed.authoringPreview?.status !== 'resolved') {
+      throw new Error('Expected reviewed listener');
+    }
+    const { candidateId, fingerprint, revision } = reviewed.authoringPreview;
+    await expect(rpc.mutateConnection({ action: 'createContribution', machineId,
+      connectionId: draft.connectionId, contributionKey, displayName: draft.displayName,
+      savedSecretId: null, enable: true, authoringReview: { candidateId, fingerprint, revision },
+    })).resolves.toMatchObject({ status: 'success', created: true,
+      connection: { connectionId: draft.connectionId, role: 'named', deployment: { kind: 'external' } } });
+    const settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
+    expect(settings.connections).toEqual([managed, expect.objectContaining({ id: draft.connectionId, role: 'named' })]);
   });
 
   it('makes the id of a detected connection when none is given, and names it in the answer', async () => {

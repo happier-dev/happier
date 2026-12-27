@@ -329,7 +329,15 @@ describe('runtime Provider connection composition', () => {
     const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
     const healthyConnection = ProviderConnectionV1Schema.parse({ ...connection, id: 'pc_healthy', displayName: 'Healthy' });
     const ungranted = { ...empty, connections: [connection, healthyConnection] };
-    const registry = { providersByContributionKey: new Map() };
+    const { OLLAMA_PROVIDER_CONTRIBUTION } = await import('@happier-dev/plugins-ollama');
+    const { normalizeLocalServiceScan } = await import('@/daemon/local/services/inventory/scanner');
+    const { projectProviderDiscoveryCandidates } = await import('@/providers/discovery/project');
+    const pluginId = 'happier.provider.ollama';
+    const contributionKey = `${pluginId}/ollama`;
+    const registry = { providersByContributionKey: new Map([[contributionKey, {
+      provenance: 'first_party' as const, source: { kind: 'bundled' as const }, pluginId,
+      identity: { pluginId, localId: 'ollama' }, definition: ProviderContributionV1Schema.parse(OLLAMA_PROVIDER_CONTRIBUTION),
+    }]]) };
     const accountGrants = ungranted.connections.map(row => {
       const resolved = resolveProviderConnectionForMachine({ connectionId: row.id, machineId: 'machine-a',
       providerSettings: { ...ungranted, defaultsByAgentTargetKey: {} }, registry,
@@ -349,9 +357,16 @@ describe('runtime Provider connection composition', () => {
       savedSecretResources: [], savedSecretCatalogState: 'temporarily_unavailable' });
     mockProviderCatalogReadHttp(catalog);
     const get = vi.mocked(axios.get).getMockImplementation()!;
+    const materialReads: unknown[] = [];
+    let materialsOnline = false;
     vi.mocked(axios.get).mockImplementation(async (url, options) => {
-      if (new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: {
-        resources: (materialState === 'missing' ? ['healthy'] : ['missing', 'healthy']).map(resourceId => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+      if (new URL(String(url)).pathname !== '/v1/account/saved-secrets/resources/materials') return get(url, options);
+      const requestedIds: readonly string[] = options?.params?.resourceIds ?? [];
+      materialReads.push(requestedIds);
+      if (!materialsOnline) throw new Error('Home materials unavailable');
+      return { status: 200, data: {
+        resources: (materialState === 'missing' ? ['healthy'] : ['missing', 'healthy'])
+          .filter(resourceId => requestedIds.includes(resourceId)).map(resourceId => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
           entry: { ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship: 'owner',
             name: 'Provider key', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
@@ -359,7 +374,6 @@ describe('runtime Provider connection composition', () => {
             content: { v: 1, name: 'Provider key', kind: 'apiKey', value: 'dummy-provider-value' } }),
         })),
       } };
-      return get(url, options);
     });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
     const { createProviderProbeHttpClient } = await import('@/providers/probe/client');
@@ -371,9 +385,26 @@ describe('runtime Provider connection composition', () => {
         resolveAddresses: async () => ['1.1.1.1'], transport: async () => ({ status: 200,
           headers: { 'content-type': 'application/json' }, body: Buffer.from('{"data":[{"id":"dummy-model"}]}') }),
       }) });
-    const services = createRuntimeProviderConnectionServices({ machineId: 'machine-a', credentials,
-      happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: id => id === 'providers' },
-      runtimeSummary: runtime.summary, resolveRegistry: async () => registry, resolveAddresses: async () => ['1.1.1.1'] });
+    const machineId = 'machine-a';
+    const snapshot = normalizeLocalServiceScan({
+      machineId, now: 100, previous: null, workspaces: [],
+      listeners: [{ address: '127.0.0.1', port: 11434, protocol: 'tcp' }],
+      processes: new Map(),
+    });
+    const services = createRuntimeProviderConnectionServices({ machineId, credentials,
+      happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: () => true },
+      runtimeSummary: runtime.summary, resolveRegistry: async () => registry,
+      resolveAddresses: async hostname => [hostname === '127.0.0.1' ? '127.0.0.1' : '1.1.1.1'],
+      discoveryCandidates: ({ registry, connections }) => projectProviderDiscoveryCandidates({ snapshot, registry, connections }),
+    });
+    await expect(services.describeConnections({ machineId, authoringPreview: {
+      connectionId: ProviderConnectionIdSchema.parse('pc_ollama_draft'), contributionKey, displayName: null,
+    } })).resolves.toMatchObject({ status: 'success',
+      discoveryCandidates: [{ contributionKey }], authoringPreview: { status: 'resolved', candidateId: expect.any(String) },
+    });
+    expect(materialReads).toEqual([]);
+    readRuntimeState.mockClear();
+    materialsOnline = true;
     const expected = materialState === 'ready'
       ? { connectionId: connection.id, authorized: true, authorizationError: null }
       : { connectionId: connection.id, authorized: false, runtime: { health: 'needs_attention' },
@@ -383,9 +414,12 @@ describe('runtime Provider connection composition', () => {
         { connectionId: healthyConnection.id, authorized: true, authorizationError: null }],
     });
     expect(readRuntimeState).toHaveBeenCalledTimes(1);
-    await expect(services.describeConnections({ machineId: 'machine-a', connectionId: connection.id })).resolves.toMatchObject({
+    expect(materialReads).toEqual([['missing', 'healthy']]);
+    materialReads.length = 0;
+    await expect(services.describeConnections({ machineId, connectionId: connection.id })).resolves.toMatchObject({
       status: 'success', connections: [expected],
     });
+    expect(new Set(materialReads.flat())).toEqual(new Set(['missing']));
   });
 
   it('describes the admitted saved Provider without requester Account custody', async () => {

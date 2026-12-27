@@ -289,6 +289,9 @@ describe('projectProviderDiscoveryCandidates', () => {
     expect((await projectProviderDiscoveryCandidates({
       snapshot: snapshot({ host: '0.0.0.0', addressKind: 'wildcard', port: 22434 }), registry,
     }))[0]?.normalizedEndpointUrl).toBe('http://127.0.0.1:22434/');
+    expect(await projectProviderDiscoveryCandidates({
+      snapshot: snapshot({ host: '::', addressKind: 'wildcard', port: 22434 }), registry,
+    })).toMatchObject([{ normalizedEndpointUrl: 'http://[::1]:22434/' }]);
   });
 
   it('deduplicates dual-stack wildcard listeners into one stable pre-connection identity', async () => {
@@ -298,9 +301,11 @@ describe('projectProviderDiscoveryCandidates', () => {
       id: 'second-volatile-inventory-id',
       address: { kind: 'wildcard' as const, host: '::', family: 'ipv6' as const },
     };
-    expect(await projectProviderDiscoveryCandidates({
-      snapshot: { ...snapshot(), entries: [first, second] }, registry,
-    })).toHaveLength(1);
+    for (const entries of [[first, second], [second, first]]) {
+      expect(await projectProviderDiscoveryCandidates({
+        snapshot: { ...snapshot(), entries }, registry,
+      })).toMatchObject([{ normalizedEndpointUrl: 'http://127.0.0.1:22434/' }]);
+    }
   });
 
   it('binds the opaque candidate identity to the machine, contribution, endpoint template, and URL', async () => {
@@ -368,7 +373,7 @@ describe('projectProviderDiscoveryCandidates', () => {
     expect(candidates[0]?.connection).toEqual({ status: 'requires_named_connection' });
   });
 
-  it('does not let a managed default occupy the external discovery default slot', async () => {
+  it('requires a name when the contribution already has a managed default', async () => {
     const candidates = await projectProviderDiscoveryCandidates({
       snapshot: snapshot({ port: 22434 }),
       registry,
@@ -379,6 +384,6 @@ describe('projectProviderDiscoveryCandidates', () => {
       }],
     });
 
-    expect(candidates[0]?.connection).toEqual({ status: 'enable_default' });
+    expect(candidates[0]?.connection).toEqual({ status: 'requires_named_connection' });
   });
 });

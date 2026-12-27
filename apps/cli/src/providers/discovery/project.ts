@@ -8,6 +8,7 @@ import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/provid
 import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc/providers';
 
+import { resolveLocalServiceDialHost } from '@/daemon/local/services/inventory/dialHost';
 import type { NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
@@ -82,14 +83,11 @@ function matchesArgv(
 function buildCandidateUrl(input: Readonly<{
   declaredUrl: string;
   observedHost: string;
-  observedAddressKind: 'loopback' | 'wildcard' | 'lan' | 'unknown';
   observedPort: number;
 }>): string | null {
   try {
     const url = new URL(input.declaredUrl);
-    if (input.observedAddressKind !== 'wildcard') {
-      url.hostname = input.observedHost.includes(':') ? `[${input.observedHost.replace(/^\[|\]$/gu, '')}]` : input.observedHost;
-    }
+    url.hostname = input.observedHost.includes(':') ? `[${input.observedHost}]` : input.observedHost;
     url.port = String(input.observedPort);
     return normalizeProviderEndpointUrlSyntax(url.toString(), { allowQuery: false }).normalizedUrl;
   } catch {
@@ -104,11 +102,10 @@ function connectionState(input: Readonly<{
   connections: readonly ProviderDiscoveryConnectionView[];
 }>): ProviderDiscoveryCandidateV1['connection'] {
   const sameContribution = input.connections.filter((connection) =>
-    connection.deployment.kind === 'external'
-    && connection.contributionKey !== null
+    connection.contributionKey !== null
     && areProviderContributionKeysEqualV1(connection.contributionKey, input.contributionKey));
-  const exact = sameContribution.find((connection) => connection.endpoints.some((endpoint) =>
-    endpoint.endpointTemplateId === input.endpointTemplateId
+  const exact = sameContribution.find((connection) => connection.deployment.kind === 'external'
+    && connection.endpoints.some((endpoint) => endpoint.endpointTemplateId === input.endpointTemplateId
       && endpoint.baseUrl === input.normalizedEndpointUrl));
   if (exact) return { status: 'matched', connectionId: ProviderConnectionIdSchema.parse(exact.connectionId) };
   return sameContribution.some((connection) => connection.role === 'default')
@@ -153,7 +150,9 @@ export async function projectProviderDiscoveryCandidates(input: Readonly<{
     const observedEntries: Array<Readonly<{
       entry: NormalizedLocalServiceInventorySnapshot['entries'][number];
       evidence: ProviderDiscoveryCandidateV1['evidence'];
+      host: string;
     }>> = [];
+    const ipv4WildcardHostsByPort = new Map<number, string>();
     for (const entry of input.snapshot.entries) {
       if (entry.state !== 'listening') continue;
       const process = entry.provenance?.process;
@@ -169,7 +168,9 @@ export async function projectProviderDiscoveryCandidates(input: Readonly<{
         evidence = { kind: 'default_port_hint' };
       }
       if (!evidence) continue;
-      observedEntries.push({ entry, evidence });
+      const host = resolveLocalServiceDialHost(entry.address);
+      if (entry.address.kind === 'wildcard' && host === '127.0.0.1') ipv4WildcardHostsByPort.set(entry.port, host);
+      observedEntries.push({ entry, evidence, host });
     }
     const localJsonPortSource = discovery.listener.localJsonPortSource;
     const configuredPort = localJsonPortSource
@@ -181,12 +182,11 @@ export async function projectProviderDiscoveryCandidates(input: Readonly<{
       : null;
     const matchingConfiguredListener = configuredPort !== null
       && observedEntries.some(({ entry, evidence }) => evidence.kind === 'attributed_listener' && entry.port === configuredPort);
-    for (const { entry, evidence } of observedEntries) {
+    for (const { entry, evidence, host } of observedEntries) {
       if (matchingConfiguredListener && entry.port !== configuredPort) continue;
       const normalizedEndpointUrl = buildCandidateUrl({
         declaredUrl,
-        observedHost: entry.address.host,
-        observedAddressKind: entry.address.kind,
+        observedHost: entry.address.kind === 'wildcard' ? ipv4WildcardHostsByPort.get(entry.port) ?? host : host,
         observedPort: entry.port,
       });
       if (!normalizedEndpointUrl) continue;
