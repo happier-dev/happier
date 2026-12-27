@@ -450,7 +450,9 @@ export function createPredecessorCompatibleRuntimeAuthRecoveryStore(
             effectClaimToken: null,
           }
         : null;
-      const hasCompetingCurrentOwner = predecessorKey !== null
+      const predecessorIsPresent = predecessorKey !== null
+        && allCurrentByPhysicalKey.has(predecessorKey);
+      const hasCompetingCurrentOwner = predecessorIsPresent
         && [...allCurrentByPhysicalKey.keys()].some((physicalKey) => {
           if (physicalKey === currentKey) return false;
           const physicalKeyParts = parseCurrentRuntimeAuthRecoveryKey(physicalKey);
@@ -461,8 +463,6 @@ export function createPredecessorCompatibleRuntimeAuthRecoveryStore(
         throw new RuntimeAuthRecoveryOwnerOccupiedError();
       }
       const currentIsPresent = allCurrentByPhysicalKey.has(currentKey);
-      const predecessorIsPresent = predecessorKey !== null
-        && allCurrentByPhysicalKey.has(predecessorKey);
       if (
         (currentIsPresent && predecessorIsPresent)
         || (currentIsPresent && currentEntry.intent === null)
