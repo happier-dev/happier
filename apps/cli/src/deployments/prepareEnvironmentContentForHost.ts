@@ -274,7 +274,10 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     candidate = { ...candidate, content: { ...candidate.content, previewTemplate: desiredPreviewTemplate } };
                     preparedContent = { input: request.input, environment: loaded.environment };
                 }
-                if (desiredPreviewTemplate?.enabled && desiredPreviewTemplate.forkPreviews === 'approveEachCommit') {
+                const changesForkPlacement = (request.input.patch?.protection ?? loaded.environment.protection) !== loaded.environment.protection
+                    || (request.input.patch?.buildMachineId ?? loaded.environment.buildMachineId) !== loaded.environment.buildMachineId;
+                if ((previewTemplate !== undefined || changesForkPlacement)
+                    && desiredPreviewTemplate?.enabled && desiredPreviewTemplate.forkPreviews === 'approveEachCommit') {
                     const forkEligibility = readAdmittedPreviewForkEligibilityForHost(request.context, loaded.environment)
                         ?? await prepareProposedPreviewForkEligibilityForHost(request.input, loaded,
                             desiredPreviewTemplate.runtimeTargetLinkId,

@@ -76,10 +76,16 @@ describe('opened Environment content preparation', () => {
 
     it.each([
         ['plain', 'release settings'],
+        ['plain', 'release settings with a carried fork policy'],
         ['e2ee', 'release settings'],
         ['e2ee', 'a saved watcher pin'],
     ] as const)('saves %s Environment content for %s', async (mode, change) => {
         const detail = createDeploymentEnvironmentDetailV1();
+        if (change === 'release settings with a carried fork policy') {
+            detail.environment.buildMachineId = 'machine-a';
+            detail.content.previewTemplate = { ...authoredPreviewTemplate, forkPreviews: 'approveEachCommit',
+                runtimeTargetLinkId: detail.targetLinks[0]!.targetLink.id };
+        }
         const originalDefinitionInput = { from: 'compose' as const,
             document: 'services: {app: {image: "example/app:1"}}', profiles: [], services: ['app'] };
         detail.content.definition = { ...await normalizeStoredComposeDefinitionInput(originalDefinitionInput), contentRevision: 4 };
@@ -127,7 +133,10 @@ describe('opened Environment content preparation', () => {
         const host = { credentials, accountArtifacts: artifacts, serverHttpBaseUrl: 'https://home.test',
             resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) };
         const deps = createCliDeploymentActionDeps({ ...host, admitAccount: () => null,
-            prepareEnvironment: createPrepareEnvironmentContentForHost(host),
+            prepareEnvironment: createPrepareEnvironmentContentForHost({ ...host, listEnvironments: async () => ({
+                ok: true, coverage: 'complete', nextCursor: null,
+                items: [{ ...detail.environment, id: 'environment-production', protection: 'production' }],
+            }) }),
             dispatchReceipt: async () => { throw new Error('Release settings cannot dispatch native work'); } });
         const patch = { ownServer: { rollout: 'startFirst' as const, autoRestorePreviousRelease: false }, retainPreviousDeployments: 7 };
         const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
@@ -149,6 +158,25 @@ describe('opened Environment content preparation', () => {
                 prepareRecipients: false, includeSharedAudience: false,
             }));
             expect(parseInlineBody(pinUpdate)).toMatchObject({ telemetryCollector: collector, savedHealthWatcherPins: [existing, watcher] });
+            return;
+        }
+        if (change === 'release settings with a carried fork policy') {
+            for (const [settings, expected] of [
+                [{ ownServer: patch.ownServer }, { ownServer: { ...detail.content.ownServer, ...patch.ownServer } }],
+                [{ retainPreviousDeployments: 7 }, { retainPreviousDeployments: 7 }],
+            ] as const) {
+                expect(await deps.deploymentAction!('deployments.environments.update', { ...input, patch: settings }, {}))
+                    .toMatchObject({ ok: true });
+                const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
+                    prepareRecipients: false, includeSharedAudience: false,
+                }));
+                expect(parseInlineBody(opened)).toMatchObject({ ...expected, previewTemplate: detail.content.previewTemplate });
+            }
+            expect(await deps.deploymentAction!('deployments.environments.update',
+                { ...input, patch: { buildMachineId: 'another-build-machine' } }, {})).toMatchObject({
+                ok: false, errorCode: 'deployment_access_denied',
+                details: { forkEligibility: { kind: 'ineligible', reason: 'production_workload' } },
+            });
             return;
         }
         expect(await deps.deploymentAction!('deployments.environments.update', input, {})).toMatchObject({ ok: true });
