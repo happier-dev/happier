@@ -321,7 +321,7 @@ export async function resolveEffectiveCodingPromptPlan(
   const memoryRecallGuidanceEnabled = args.memoryEnabled !== false && (
     typeof args.memoryRecallGuidanceEnabled === 'boolean'
       ? args.memoryRecallGuidanceEnabled
-      : await resolveCliMemoryRecallGuidanceEnabled());
+      : await resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['agent'] }));
 
   const sessionTitleToolAvailable = args.sessionTitleToolAvailable ?? isSessionAgentChangeTitleToolAvailable({
     accountSettings: settings, codingPromptBehavior,

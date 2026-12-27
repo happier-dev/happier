@@ -1,7 +1,7 @@
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 
-import { BUILT_IN_ROLES_V1, deriveBoxPublicKeyFromSeed, renderSessionRoleBlockV1,
+import { accountSettingsParse, BUILT_IN_ROLES_V1, deriveBoxPublicKeyFromSeed, MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS, renderSessionRoleBlockV1,
   resolveRoleSelectionV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 
@@ -17,6 +17,10 @@ import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleAr
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { writeMemorySettingsToDisk } from '@/settings/memorySettings';
 
 import {
   resolveAgentCompositionPromptText,
@@ -508,6 +512,30 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(blocks[0]?.text).toBe(docs.get('doc-a'));
     expect(blocks[1]?.text).toBe(docs.get('doc-b'));
     expect(blocks[2]?.text).toContain('Keep the summary short.');
+  });
+
+  it.each([
+    { agentId: 'pi', toolDelivery: 'native_extension' },
+    { agentId: 'claude', toolDelivery: 'native_mcp' },
+  ] as const)('uses the Agent memory Action policy in $agentId Session instructions', async ({ agentId, toolDelivery }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'coding-memory-policy-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {
+      try {
+        await writeMemorySettingsToDisk({ enabled: true });
+        for (const disabledSurface of ['agent', 'mcp'] as const) {
+          const rawSettings = { actionsSettingsV1: { v: 1, actions: Object.fromEntries(
+            MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS.map(actionId => [actionId, { disabledSurfaces: [disabledSurface] }]),
+          ) } };
+          const settings = accountSettingsParse(rawSettings);
+          setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken('coding-memory-policy'),
+            source: 'network', settingsVersion: disabledSurface === 'agent' ? 1 : 2, settings, rawSettings,
+            settingsSecretsReadKeys: [], loadedAtMs: 1 });
+          const text = await resolveEffectiveCodingPromptText({ agentId, toolDelivery, settings, profileId: null });
+          expect(text.includes('If the user asks you to remember or find something from past conversations')).toBe(disabledSurface === 'mcp');
+        }
+      } finally {
+        resetActiveAccountSettingsSnapshotForTests();
+      }
+    });
   });
 
   it('appends memory recall guidance when explicitly enabled', async () => {

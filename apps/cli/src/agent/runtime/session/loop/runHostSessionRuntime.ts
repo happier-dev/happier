@@ -3505,7 +3505,7 @@ async function runHostedSessionRuntime(
   const prepareStartupRole = () => traceCapabilityPreparation('role_preparation',
     () => sessionRoleContext.resolvePromptContext(startupRegistrationLifetime.signal));
   const [memoryRecall, nativeReturn, role] = await Promise.allSettled([
-    traceCapabilityPreparation('memory_recall_guidance', resolveCliMemoryRecallGuidanceEnabled),
+    traceCapabilityPreparation('memory_recall_guidance', () => resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['agent'] })),
     nativeReturnRecordStore ? traceCapabilityPreparation('native_return_identity',
       () => hasMatchingAgentNativeReturnIdentity({
         store: nativeReturnRecordStore,
