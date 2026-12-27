@@ -31,6 +31,7 @@ import { WorkflowRunFoldHeader } from '@/components/workflows/presentation/Workf
 import {
   describeReviewAndConvergeRound,
   describeWorkflowTriggerRunFold,
+  readWorkflowFinalLoopOutcome,
   REVIEW_AND_CONVERGE_CATALOG_REF,
   type WorkflowTriggerRunFoldPresentation,
 } from '@/components/workflows/presentation/workflowTriggerRunFoldPresentation';
@@ -197,10 +198,11 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
   const placeholder = <WorkflowRunFoldHeader runId={runId} disclosure={null} onOpen={null}
     presentation={{ verb: t('common.loading'), details: [], meta: null, icon: null,
       workflowName: null, trigger: null, runState: null }} />;
-  const probeSecondOpinion =
-    catalogRef === 'builtin:keep-going' &&
-    inputs?.secondOpinion === true &&
-    summary?.state === 'succeeded';
+  const result = detail && isTerminalWorkflowRunState(detail.run.state) ? detail.result : undefined;
+  const outcome = catalogRef === 'builtin:keep-going' && inputs?.secondOpinion === true && summary?.state === 'succeeded'
+    ? readWorkflowFinalLoopOutcome(result)
+    : null;
+  const probeSecondOpinion = outcome?.kind === 'stop_condition' && outcome.arm === 0;
   const renderHeader = (secondOpinionDisagreed: boolean | null) => {
     const presentation = describeWorkflowTriggerRunFold({
       catalogRef,
@@ -213,10 +215,7 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
             workflowCustodyState: summary.workflowCustodyState,
           }
         : null,
-      result:
-        detail && isTerminalWorkflowRunState(detail.run.state)
-          ? detail.result
-          : undefined,
+      result,
       inputs: inputs ?? null,
       secondOpinionDisagreed,
       trigger:

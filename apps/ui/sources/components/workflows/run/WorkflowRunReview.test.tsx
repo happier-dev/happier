@@ -492,11 +492,14 @@ it.each([true, false])('changes shape once as the cold round map read settles (s
 });
 
 it.each([
-  { opinion: 'unreadable', selected: null, says: 'workflows.runState.succeeded' },
-  { opinion: 'agreed', selected: 'otherwise', says: 'workflows.triggerRunFold.goalReached' },
-  { opinion: 'disagreed', selected: 'then', says: 'workflows.triggerRunFold.secondOpinionDisagreed' },
-] as const)('says how a kept goal ended only once its second opinion is read ($opinion)', async ({ opinion, selected, says }) => {
-  const runId = `kept-goal-${opinion}`;
+  { ending: 'goal with unreadable opinion', result: { kind: 'stop_condition', arm: 0 }, selected: null, says: t('workflows.runState.succeeded') },
+  { ending: 'goal with agreement', result: { kind: 'stop_condition', arm: 0 }, selected: 'otherwise', says: t('workflows.triggerRunFold.goalReached') },
+  { ending: 'goal with disagreement', result: { kind: 'stop_condition', arm: 0 }, selected: 'then', says: t('workflows.triggerRunFold.secondOpinionDisagreed') },
+  { ending: 'budget', result: { kind: 'stop_condition', arm: 1 }, selected: undefined, says: t('workflows.triggerRunFold.outOfBudget') },
+  { ending: 'no progress', result: { kind: 'stop_condition', arm: 2 }, selected: undefined, says: t('workflows.triggerRunFold.noProgress', { count: 3 }) },
+  { ending: 'round limit', result: { kind: 'exhausted', rounds: 2 }, selected: undefined, says: t('workflows.triggerRunFold.stoppedAfterRounds', { count: 2 }) },
+] as const)('shows the Keep going ending and reads second-opinion history only for a finished goal ($ending)', async ({ ending, result, selected, says }) => {
+  const runId = `kept-goal-${ending.replaceAll(' ', '-')}`;
   const definition = getBuiltinWorkflowCatalogV1().find((entry) => entry.id === 'builtin:keep-going')!.definition;
   // The rows a finished Run lists: each names its parent and place; the branch an "if" took stays in its content.
   const row = (id: string, parent: string | null, memberOrdinal: string, sequence: string) => createWorkflowInvocationIndexFixture({
@@ -511,7 +514,7 @@ it.each([
       const request = input as { operation?: string; progressEnvelopes?: boolean };
       if (request.operation !== 'invocations.list') return { status: 404, body: { error: 'not_found' } };
       if (request.progressEnvelopes !== true) return { respondAfter: history.promise, body: { parentRevision: 1, invocations } };
-      if (selected === null) return { status: 403, body: { error: 'run_access_denied' } };
+      if (selected == null) return { status: 403, body: { error: 'run_access_denied' } };
       return { body: { parentRevision: 1, invocations: [decision],
         progressEnvelopesByInvocationId: { [decision.id]: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
           mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId, recordId: decision.id,
@@ -528,7 +531,7 @@ it.each([
     run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'alice', state: 'succeeded', origin: { kind: 'direct' },
       workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:00:00.000Z' }),
     definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
-    result: { kind: 'stop_condition', arm: 0 }, finalOutputInvocationId: `${runId}-turns`,
+    result, finalOutputInvocationId: `${runId}-turns`,
     acceptedContext: {
       startedBy: 'user', source: { kind: 'catalog', ref: 'builtin:keep-going', version: 1 }, inputs: { secondOpinion: true },
       machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
@@ -541,11 +544,17 @@ it.each([
     <WorkflowRunFold turnId="goal-turn" run={{ runId, turnCount: 2 }} serverId={serverId}>{null}</WorkflowRunFold>, source);
   const outcomes = ['workflows.runState.succeeded', 'workflows.triggerRunFold.goalReached',
     'workflows.triggerRunFold.secondOpinionDisagreed'] as const;
-  const said = () => outcomes.filter((key) => screen.getTextContent().includes(t(key)));
+  const said = () => outcomes.map((key) => t(key)).filter((label) => screen.getTextContent().includes(label));
+  const historyReads = () => homes.requestsFor('/v3/automations/runs/workflow-storage')
+    .filter(({ input }) => (input as { operation?: string }).operation === 'invocations.list');
   try {
-    await waitForHomeGovernance(() => expect(homes.requestsFor('/v3/automations/runs/workflow-storage')
-      .some(({ input }) => (input as { operation?: string }).operation === 'invocations.list')).toBe(true));
-    expect(said()).toEqual(['workflows.runState.succeeded']);
+    if (selected === undefined) {
+      expect(screen.getTextContent()).toContain(says);
+      expect(historyReads()).toHaveLength(0);
+      return;
+    }
+    await waitForHomeGovernance(() => expect(historyReads().length).toBeGreaterThan(0));
+    expect(said()).toEqual([t('workflows.runState.succeeded')]);
     await act(async () => history.resolve());
     await waitForHomeGovernance(() => expect(homes.requestsFor('/v3/automations/runs/workflow-storage')
       .some(({ input }) => (input as { progressEnvelopes?: boolean }).progressEnvelopes === true)).toBe(true));
