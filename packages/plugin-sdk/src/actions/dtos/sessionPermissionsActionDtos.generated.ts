@@ -134,6 +134,7 @@ export type SessionPermissionsActionResultById = {
             nativeChoices?: ActionDtoShape_2a695c9d97668034;
             nativeChoiceAvailability?: ActionDtoShape_4d0eb837d916b29c;
             permissionOwnerLabel?: string | undefined;
+            startingInputId?: string | undefined;
         } | {
             kind: 'user_action';
             requestId: string;
@@ -153,6 +154,7 @@ export type SessionPermissionsActionResultById = {
                     url: string;
                 };
             };
+            startingInputId?: string | undefined;
         })[];
         truncated: boolean;
         nextCursor: null | string;

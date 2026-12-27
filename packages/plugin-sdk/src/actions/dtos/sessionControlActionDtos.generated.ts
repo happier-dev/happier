@@ -447,7 +447,7 @@ export type SessionControlActionResultById = {
     readonly "session.history.get": ActionDtoShape_018437f8f05070dd;
     readonly "session.wait.idle": {
         ok: false;
-        code: 'encryption_material_unavailable' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'session_not_found' | 'timeout' | 'unsupported';
+        code: 'cancelled' | 'encryption_material_unavailable' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'session_not_found' | 'timeout' | 'unsupported';
         candidates?: readonly string[] | undefined;
     } | {
         ok: true;
