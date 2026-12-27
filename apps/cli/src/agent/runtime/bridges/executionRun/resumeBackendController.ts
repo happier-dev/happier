@@ -168,14 +168,11 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume already in progress', resumeFailureKind: 'indeterminate' };
   }
 
-  args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
-
   const providerSessionId =
     args.run.resumeHandle?.kind === 'provider_session.v1' && areExecutionRunBackendTargetsEqual(convertBackendTargetRefV2ToV1(args.run.resumeHandle.backendTarget), args.run.backendTarget)
       ? args.run.resumeHandle.providerSessionId
       : null;
   if (!providerSessionId) {
-    args.budgetRegistry?.releaseExecutionRun(args.runId);
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Missing resume handle', resumeFailureKind: 'permanent' };
   }
 
@@ -217,6 +214,22 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return { ok: false, errorCode, error: message, ...(details ? { details } : {}),
       resumeFailureKind: missing || errorCode === 'execution_run_protocol_unsupported' ? 'permanent' : 'indeterminate' };
   };
+  let profile: ReturnType<typeof resolveExecutionRunIntentProfile>;
+  try {
+    profile = args.profileCatalog
+        ? resolveExecutionRunIntentProfileFromCatalog(
+            args.profileCatalog,
+            args.run.intent,
+            args.run.profileId,
+            args.run.profileSourceCustody,
+          )
+        : resolveExecutionRunIntentProfile(args.run.intent);
+  } catch (error: unknown) {
+    return resumeFailure(error, projectResumeFailure(error));
+  }
+  const pageOutput = resolveExecutionRunPageOutput(profile, args.run);
+  args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
+
   let backend: ExecutionRunHostRuntime;
   try {
     backend = args.createRuntime({
@@ -258,22 +271,12 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     buffer: '',
     sidechainStreamBuffer: '',
     sidechainStreamKey: '',
-    streamWriter: (() => {
-      const profile = args.profileCatalog
-        ? resolveExecutionRunIntentProfileFromCatalog(
-            args.profileCatalog,
-            args.run.intent,
-            args.run.profileId,
-            args.run.profileSourceCustody,
-          )
-        : resolveExecutionRunIntentProfile(args.run.intent);
-      return args.streamedTranscriptSession && resolveExecutionRunPageOutput(profile, args.run).streamsAnswer
-        ? createStreamedTranscriptWriter({
-            provider: args.parentProvider,
-            session: args.streamedTranscriptSession,
-          })
-        : null;
-    })(),
+    streamWriter: args.streamedTranscriptSession && pageOutput.streamsAnswer
+      ? createStreamedTranscriptWriter({
+          provider: args.parentProvider,
+          session: args.streamedTranscriptSession,
+        })
+      : null,
     cancelled: false,
     turnCount: typeof args.run.turnCount === 'number' && Number.isFinite(args.run.turnCount) && args.run.turnCount >= 0
       ? Math.floor(args.run.turnCount)
@@ -343,15 +346,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     }
     resumeCtrl.backendSupportsResume = true;
 
-    const profile = args.profileCatalog
-      ? resolveExecutionRunIntentProfileFromCatalog(
-          args.profileCatalog,
-          args.run.intent,
-          args.run.profileId,
-          args.run.profileSourceCustody,
-        )
-      : resolveExecutionRunIntentProfile(args.run.intent);
-    const { writesSteps } = resolveExecutionRunPageOutput(profile, args.run);
+    const { writesSteps } = pageOutput;
     const sendAcp: ExecutionRunTranscriptPublisher = writesSteps
       ? args.sendAcp
       : async () => {};
