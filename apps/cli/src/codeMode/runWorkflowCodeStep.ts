@@ -488,7 +488,6 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     let remainingMs = timeoutMs;
     let runningSince = performance.now();
-    let approvalWaitDepth = 0;
     let timeoutTimer: ReturnType<typeof setTimeout>;
     const startTimeout = () => {
       timeoutTimer = setTimeout(() => {
@@ -500,11 +499,9 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     stopObservingApprovalWait = params.connection.observeApprovalWait?.(waiting => {
       if (settled || completionScheduled || terminationReason !== null) return;
       if (waiting) {
-        if (approvalWaitDepth++ === 0) {
-          remainingMs = Math.max(0, remainingMs - (performance.now() - runningSince));
-          clearTimeout(timeoutTimer);
-        }
-      } else if (approvalWaitDepth > 0 && --approvalWaitDepth === 0) {
+        remainingMs = Math.max(0, remainingMs - (performance.now() - runningSince));
+        clearTimeout(timeoutTimer);
+      } else {
         runningSince = performance.now();
         startTimeout();
       }

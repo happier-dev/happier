@@ -100,6 +100,23 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
   let openedMcpBrokerPromise: Promise<WorkflowCodeMcpBrokerHandle> | null = null;
   let closed = false;
   let approvalWaitObserver: ((waiting: boolean) => void) | undefined;
+  let approvalWaitDepth = 0;
+  let approvalStateProjection: Promise<void> | undefined;
+  const onApprovalStateChange = params.onApprovalStateChange;
+
+  const changeApprovalWait = (waiting: boolean, signal: AbortSignal) => {
+    const changed = waiting ? approvalWaitDepth++ === 0 : --approvalWaitDepth === 0;
+    if (changed) {
+      approvalWaitObserver?.(waiting);
+      if (onApprovalStateChange && (waiting || !signal.aborted)) {
+        // Write transitions in order. A failed projection cannot replace the tool result.
+        const state = waiting ? 'waiting_for_approval' : 'running';
+        approvalStateProjection = (approvalStateProjection ?? Promise.resolve())
+          .then(() => onApprovalStateChange(state)).catch(() => undefined);
+      }
+    }
+    return approvalStateProjection;
+  };
 
   const requestMcpApproval: WorkflowCodeMcpApprovalRequester = async ({ source, toolName, args, signal, execute }) => {
     signal.throwIfAborted();
@@ -111,13 +128,6 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       ? `${params.context.actionRequestId}:mcp:${++callSequence}` : undefined;
     let stateProjection: Promise<void> | undefined;
     let waiting = false;
-    const projectApprovalState = (state: 'waiting_for_approval' | 'running') => {
-      if (!params.onApprovalStateChange) return;
-      // Queue running after persisted waiting. A failed projection cannot replace
-      // the admitted tool's result; attach its rejection handler immediately.
-      stateProjection = (stateProjection ?? Promise.resolve())
-        .then(() => params.onApprovalStateChange!(state)).catch(() => undefined);
-    };
     const callContext: ActionExecutorContext = { ...params.context,
       ...(callActionRequestId ? { actionRequestId: callActionRequestId } : {}), signal,
       operationOwnerUpdate: {
@@ -125,12 +135,10 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           params.context.operationOwnerUpdate?.update(update);
           if (update.progress?.phase === 'waiting_for_approval' && !waiting) {
             waiting = true;
-            approvalWaitObserver?.(true);
-            projectApprovalState('waiting_for_approval');
+            stateProjection = changeApprovalWait(true, signal);
           } else if (update.progress && Object.keys(update.progress).length === 0 && waiting) {
             waiting = false;
-            approvalWaitObserver?.(false);
-            if (!signal.aborted) projectApprovalState('running');
+            stateProjection = changeApprovalWait(false, signal);
           }
         },
       },
@@ -152,7 +160,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       return { ok: false, errorCode: 'approval_failed', error: error instanceof Error ? error.message : String(error),
         failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) };
     } finally {
-      if (waiting) approvalWaitObserver?.(false);
+      if (waiting) stateProjection = changeApprovalWait(false, signal);
       await stateProjection;
     }
   };
@@ -223,9 +231,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
             error: 'Action requires approval, but approval observation is unavailable.',
           };
         }
-        approvalWaitObserver?.(true);
+        const waitingProjection = changeApprovalWait(true, signal);
         try {
-          await params.onApprovalStateChange?.('waiting_for_approval').catch(() => undefined);
+          await waitingProjection;
           const observed = await params.observeApproval({
             artifactId: approval.data.artifactId,
             actionRequestId: callActionRequestId ?? approval.data.artifactId,
@@ -235,10 +243,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           signal.throwIfAborted();
           return toScriptToolResult(observed);
         } finally {
-          approvalWaitObserver?.(false);
-          if (!signal.aborted) {
-            await params.onApprovalStateChange?.('running').catch(() => undefined);
-          }
+          await changeApprovalWait(false, signal);
         }
       }
       return toScriptToolResult(outcome);

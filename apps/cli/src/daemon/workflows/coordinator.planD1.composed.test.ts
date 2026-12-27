@@ -14,6 +14,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
+import { createDeferred } from '@/testkit/async/deferred';
 import { buildCheckFirstSugar } from '../../../../ui/sources/components/workflows/editor/checkFirstSugar';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
@@ -673,11 +674,17 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
   });
 
-  it('D1-R2 & D1-R8: admits the Code step once, runs its calls through the requester-scoped Action broker and awaits nested approvals', async () => {
+  it('D1-R2 & D1-R8: admits the Code step once, runs its calls through the requester-scoped Action broker and waits for the last nested approval', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const prepareCalls: Array<{ actionId: string; input: unknown; context: Record<string, unknown> }> = [];
     const observedApprovals: Array<{ artifactId: string; actionRequestId: string; actionId?: string; lifecycleWhileWaiting?: string }> = [];
     const waitForNewWorkAdmission = vi.fn(async () => undefined);
+    const approveFirst = createDeferred();
+    const approveSecond = createDeferred();
+    const bothWaiting = createDeferred();
+    const firstCallReturned = createDeferred();
+    const codeBudgetMs = 10_000;
+    let secondApprovalSignal: AbortSignal | undefined;
     const coordinator = createTestWorkflowCoordinator({
       store,
       waitForNewWorkAdmission,
@@ -695,10 +702,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
           workflowAuthorization: ctx.authorization,
         } as never),
         observeRun: async () => { throw new Error('unused'); },
-        observeApproval: async ({ artifactId, actionRequestId, actionId }) => {
+        observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
           const current = store.list().find((row) => row.blockId === 'check');
           observedApprovals.push({ artifactId, actionRequestId, actionId, lifecycleWhileWaiting: current?.lifecycle });
-          return { ok: true, result: { updated: true, title: 'Approved title' } };
+          if (observedApprovals.length === 2) bothWaiting.resolve();
+          const first = artifactId === 'first-title';
+          if (!first) secondApprovalSignal = signal;
+          await (first ? approveFirst.promise : approveSecond.promise);
+          return { ok: true, result: { updated: true, title: first ? 'First title' : 'Second title' } };
         },
         executor: {
           prepare: async (actionId: string, input: unknown, ctx: Record<string, unknown>) => {
@@ -707,6 +718,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
               return { kind: 'ready' as const, invocation: { run: async () => { throw new Error('The admission is never run as a command'); } } };
             }
             if (actionId === 'action.spec.search') {
+              firstCallReturned.resolve();
               return {
                 kind: 'ready' as const,
                 invocation: {
@@ -724,7 +736,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
                   ok: true as const,
                   result: {
                     kind: 'approval_request_created',
-                    artifactId: 'approval-art-1',
+                    artifactId: (input as { sessionId: string }).sessionId,
                     actionId: 'session.title.set',
                   },
                 },
@@ -736,7 +748,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       },
     });
 
-    const allowed = await coordinator.run({
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const running = coordinator.run({
       runId: 'd1-r2-r8-allowed-run',
       inputs: {},
       definition: {
@@ -748,11 +761,13 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
             kind: 'code',
             id: 'check',
             code: [
+              'const first = happier.session.title.set({ sessionId: "first-title", title: "First title" });',
+              'const second = happier.session.title.set({ sessionId: "second-title", title: "Second title" });',
+              'const titled = await first;',
               'const found = await happier.action.spec.search({ query: "session.title.set" });',
-              'const titled = await happier.session.title.set({ sessionId: "s-1", title: "Approved title" });',
-              'return { outcome: "continue", firstId: found.actionSpecs[0].id, titled };',
+              'return { outcome: "continue", firstId: found.actionSpecs[0].id, titled, second: await second };',
             ].join('\n'),
-            timeoutMs: 10_000,
+            timeoutMs: codeBudgetMs,
             input: [],
           },
         ],
@@ -762,23 +777,40 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
     });
 
+    try {
+      expect(await Promise.race([bothWaiting.promise.then(() => 'waiting'), running])).toBe('waiting');
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('waiting_for_approval');
+      approveFirst.resolve();
+      expect(await Promise.race([firstCallReturned.promise.then(() => 'returned'), running])).toBe('returned');
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('waiting_for_approval');
+      await vi.advanceTimersByTimeAsync(codeBudgetMs + 1);
+      expect(secondApprovalSignal?.aborted).toBe(false);
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('waiting_for_approval');
+    } finally {
+      vi.useRealTimers();
+      approveFirst.resolve();
+      approveSecond.resolve();
+      await running;
+    }
+
+    const allowed = await running;
     expect(allowed.state, allowed.reason).toBe('succeeded');
     if (allowed.state === 'succeeded') {
       expect(allowed.finalOutput).toEqual({
         outcome: 'continue',
         firstId: 'session.title.set',
-        titled: { updated: true, title: 'Approved title' },
+        titled: { updated: true, title: 'First title' },
+        second: { updated: true, title: 'Second title' },
       });
     }
     expect(waitForNewWorkAdmission).toHaveBeenCalledTimes(1);
-    expect(prepareCalls.map((c) => c.actionId)).toEqual(['machines.command.run', 'action.spec.search', 'session.title.set']);
-    expect(observedApprovals).toHaveLength(1);
-    expect(observedApprovals[0]).toMatchObject({
-      artifactId: 'approval-art-1',
+    expect(prepareCalls.map((c) => c.actionId)).toEqual(['machines.command.run', 'session.title.set', 'session.title.set', 'action.spec.search']);
+    expect(observedApprovals).toEqual(['first-title', 'second-title'].map((artifactId, index) => ({
+      artifactId,
       actionId: 'session.title.set',
       lifecycleWhileWaiting: 'waiting_for_approval',
-    });
-    expect(observedApprovals[0]!.actionRequestId).toBe(prepareCalls[2]!.context.actionRequestId);
+      actionRequestId: prepareCalls[index + 1]!.context.actionRequestId,
+    })));
 
     // Denied nested approval propagates typed refusal instead of resolving approval_required.
     const deniedStore = createInMemoryWorkflowCoordinatorStore();

@@ -8,7 +8,7 @@ export type ScriptToolResult =
 
 export type ScriptToolConnection = Readonly<{
   execute: (operation: ScriptToolOperation, input: Record<string, unknown>, signal: AbortSignal) => Promise<ScriptToolResult>;
-  /** Balanced start/end edges for approval waits, including concurrent calls. */
+  /** First approval wait opening and last approval wait closing for this step. */
   observeApprovalWait?: (listener: (waiting: boolean) => void) => () => void;
   close: () => void | Promise<void>;
 }>;
