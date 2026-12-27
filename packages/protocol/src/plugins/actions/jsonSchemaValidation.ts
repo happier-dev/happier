@@ -12,6 +12,7 @@ import type { ErrorObject } from 'ajv';
 import { z } from '../../zodRuntimePolicy.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 
+import { resolveLocalJsonSchemaReference } from './inputSchemaTraversal.js';
 import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
 import { jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 
@@ -189,13 +190,9 @@ function createPluginJsonSchemaZodAdapter<Schema extends z.ZodMiniType>(schema: 
       return isValidPluginJsonSchemaValue(validator, value);
     };
     const reference = (pointer: string): PluginJsonSchemaV2 => {
-      let node: unknown = normalized;
-      for (const segment of pointer.slice(2).split('/').filter(() => pointer !== '#')) {
-        if (!node || typeof node !== 'object') throw new Error('Invalid stored schema reference');
-        node = Reflect.get(node, segment.replace(/~1/g, '/').replace(/~0/g, '~'));
-      }
-      if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error('Invalid stored schema reference');
-      return node as PluginJsonSchemaV2;
+      const node = resolveLocalJsonSchemaReference(normalized, pointer);
+      if (!node) throw new Error('Invalid stored schema reference');
+      return node;
     };
     // Projection changes only unknown-field handling. Every projected value
     // is re-admitted by the original portable compiler, including refinements.

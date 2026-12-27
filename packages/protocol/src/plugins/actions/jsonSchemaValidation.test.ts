@@ -430,6 +430,25 @@ describe('plugin JSON Schema validation policy', () => {
     }
   });
 
+  it.each([
+    ['device config', '#/definitions/device%20config'],
+    ['a/b', '#/definitions/a~1b'],
+    ['a~b', '#/definitions/a%7E0b'],
+    ['50%', '#/definitions/50%25'],
+  ])('reads a stored row through the definition %s it was written with', (name, $ref) => {
+    const schema = protocolComposableKernel.createPluginJsonSchemaZodValueAdapter({
+      type: 'object', properties: { id: { type: 'string' }, value: { $ref } }, required: ['id', 'value'],
+      additionalProperties: false,
+      definitions: { [name]: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'], additionalProperties: false } },
+    });
+    const row = { id: 'one', value: { label: 'kept' } };
+    expect(schema.safeParse(row).success).toBe(true);
+    const stored = createStoredReadSchema(schema);
+    expect(stored.parse(row)).toEqual(row);
+    expect(stored.parse({ ...row, value: { ...row.value, retired: true } })).toEqual(row);
+    expect(stored.safeParse({ ...row, value: { label: 1 } }).success).toBe(false);
+  });
+
   it('compiles self-contained stored union arms without the whole root document', () => {
     // Channels' channel-state contract is a 545 KB document read through
     // hundreds of union arms; each trial must not re-process the full root.
