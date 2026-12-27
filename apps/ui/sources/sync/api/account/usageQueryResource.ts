@@ -700,7 +700,9 @@ function readOpenedQuotaHistoryScope(context: UsageQueryAccountContext) {
     return scope?.sources.length && readQuotaFeatureDecision(context, scope.state.settings)?.state === 'enabled' ? scope : null;
 }
 
-async function readQualifiedQuotaHistoryScope(context: UsageQueryAccountContext, profileRead: Promise<Profile | null>, signal?: AbortSignal) {
+async function readQualifiedQuotaHistoryScope(context: UsageQueryAccountContext, profileRead: Promise<Profile | null>, signal?: AbortSignal):
+    Promise<Readonly<{ result: OpenedQuotaRead }> | Readonly<{ sources: readonly Readonly<{
+        source: NonNullable<ReturnType<typeof readOpenedQuotaScope>>['sources'][number]['source']; key: string | null }>[] }> | null> {
     const profile = await profileRead;
     if (!profile) return null;
     const quota = readUsageQuotaAccountProjection(profile.connectedAccountsV4);
@@ -712,7 +714,7 @@ async function readQualifiedQuotaHistoryScope(context: UsageQueryAccountContext,
     const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId, signal });
     requireCurrent(context, signal);
     const decision = readQuotaFeatureDecision(context, settings, snapshot);
-    if (decision.state !== 'enabled') return { result: { status: decision.state === 'unknown' ? 'unknown' : 'unsupported' } as const };
+    if (decision?.state !== 'enabled') return { result: { status: !decision || decision.state === 'unknown' ? 'unknown' : 'unsupported' } };
     return { sources: quota.accounts.map(account => ({ source: { bindingKind: 'account' as const, ref: account.ref }, key: null })) };
 }
 

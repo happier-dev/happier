@@ -318,7 +318,7 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     const named = tabId ? owners.filter(owner => matchesFileActionAddress(owner, tabId)) : owners;
     // One file can be mounted twice. Two different files under one older pane id are ambiguous.
     if (tabId && new Set(named.map(owner => owner.tabId)).size > 1) return { status: 'unavailable' };
-    const owner = named.findLast(owner => owner.editing !== false);
+    const owner = named.filter(owner => owner.editing !== false).at(-1);
     if (!owner) return { status: 'unavailable' };
     return actionId === 'file.editor.save' ? owner.save()
       : owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
