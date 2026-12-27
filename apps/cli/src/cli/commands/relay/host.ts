@@ -643,7 +643,7 @@ export async function runRelayHostSubcommand(
       configMod,
       { isInteractiveTerminal, promptInput },
       { buildServerUrlReachabilityHintLines },
-      { getActiveServerProfile, upsertServerProfileByUrl },
+      { getActiveServerProfile, selectServerProfileByUrl },
       { completeServerSelectionMutation },
       { FirstPartyAcquisitionError, prepareFirstPartyComponentPayloadFromGitHubRelease, readUnfinishedPersonalHomeUpdatePayload },
       { defaultNameFromUrl, defaultWebappUrlFromServerUrl },
@@ -889,7 +889,7 @@ export async function runRelayHostSubcommand(
       defaultNameFromUrl,
       defaultWebappUrlFromServerUrl,
     });
-    const activeProfileAfterInstall = await upsertServerProfileByUrl({
+    const activeProfileAfterInstall = await selectServerProfileByUrl({
       ...installedProfile,
       use: !preserveActiveServer,
     });

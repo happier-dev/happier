@@ -3,10 +3,16 @@ import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { reloadConfiguration } from '../../configuration';
+import { readStoredCredentials, writeStoredCredentialsForServerId } from '../../persistence';
 import { createEnvKeyScope } from '../../testkit/env/envScope';
 import { createTempDir, removeTempDir } from '../../testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout, captureStdout } from '../../testkit/logger/captureOutput';
-import { getActiveServerProfile } from '../../server/serverProfiles';
+import {
+    addServerProfile,
+    adoptServerProfileHomeConnectionDescriptor,
+    getActiveServerProfile,
+    listServerProfiles,
+} from '../../server/serverProfiles';
 import { commandRegistry } from '../commandRegistry';
 
 type ReachableCandidate = Readonly<{
@@ -108,6 +114,7 @@ async function runInstall(extraArgs: readonly string[] = []): Promise<string[]> 
             rawArgv: ['node', 'hprev', ...args],
             terminalRuntime: null,
         });
+        expect(process.exitCode ?? 0).toBe(0);
         return [...output.logs];
     } finally {
         output.restore();
@@ -138,6 +145,7 @@ describe('happier relay host install reachable relay URL selection', () => {
     });
 
     afterEach(async () => {
+        vi.unstubAllGlobals();
         envScope.restore();
         reloadConfiguration();
         await removeTempDir(home);
@@ -157,6 +165,99 @@ describe('happier relay host install reachable relay URL selection', () => {
         // The download and install are steps, so a long install never looks like a hang.
         expect(logs.join('\n')).toContain('- [✓] Downloading relay');
         expect(logs.join('\n')).toContain('- [✓] Home installed');
+    });
+
+    const savedHomeIdentity = 'srv_original_home';
+    const fixtureSignIn = 'test-fixture-sign-in';
+
+    async function installAndSaveHomeSignIn() {
+        mockedCandidates = [TAILSCALE_SERVE_CANDIDATE];
+        await runInstall();
+
+        const installed = await getActiveServerProfile();
+        expect(installed).toMatchObject({
+            serverUrl: TAILSCALE_SERVE_CANDIDATE.url,
+            localServerUrl: mockedRelayUrl,
+        });
+        await adoptServerProfileHomeConnectionDescriptor({
+            expectedProfileId: installed.id,
+            descriptor: {
+                v: 1,
+                homeServerIdentityId: savedHomeIdentity,
+                canonicalServerUrl: installed.serverUrl,
+                revision: 1,
+                endpoints: [{ kind: 'https', url: installed.serverUrl }],
+            },
+            observation: 'exact',
+        });
+        await writeStoredCredentialsForServerId(installed.id, { token: fixtureSignIn, encryption: null });
+        expect((await readStoredCredentials())?.token === fixtureSignIn).toBe(true);
+        return installed;
+    }
+
+    function answerHomeIdentity(homeIdentity: string | null) {
+        let receivedAuthorization = false;
+        vi.stubGlobal('fetch', (async (input, init) => {
+            if (String(input) !== `${mockedRelayUrl}/v1/features`) {
+                return new Response(null, { status: 404 });
+            }
+            receivedAuthorization ||= new Headers(init?.headers).has('authorization');
+            if (homeIdentity === null) throw new TypeError('Fixture Home is unreachable');
+            return Response.json({
+                features: {},
+                capabilities: { serverIdentity: { serverIdentityId: homeIdentity } },
+            });
+        }) satisfies typeof fetch);
+        return () => receivedAuthorization;
+    }
+
+    it.each([
+        { scenario: 'the same Home answers', homeIdentity: savedHomeIdentity },
+        { scenario: 'the saved Home cannot be reached', homeIdentity: null },
+    ])('keeps the saved entry and sign-in on reinstall when $scenario', async ({ homeIdentity }) => {
+        const original = await installAndSaveHomeSignIn();
+        const savedIds = (await listServerProfiles()).map(profile => profile.id).sort();
+        answerHomeIdentity(homeIdentity);
+
+        await runInstall();
+
+        expect((await getActiveServerProfile()).id).toBe(original.id);
+        expect((await listServerProfiles()).map(profile => profile.id).sort()).toEqual(savedIds);
+        expect((await readStoredCredentials())?.token === fixtureSignIn).toBe(true);
+    });
+
+    it('selects a separate signed-out entry when a different Home answers at the same address', async () => {
+        const original = await installAndSaveHomeSignIn();
+        const receivedAuthorization = answerHomeIdentity('srv_replacement_home');
+
+        await runInstall();
+
+        const replacement = await getActiveServerProfile();
+        expect(replacement.id).not.toBe(original.id);
+        expect(replacement.serverUrl).toBe(original.serverUrl);
+        expect(replacement.localServerUrl).toBe(original.localServerUrl);
+        expect(receivedAuthorization()).toBe(false);
+        expect(await readStoredCredentials()).toBeNull();
+        expect((await readStoredCredentials({ serverId: original.id }))?.token === fixtureSignIn).toBe(true);
+    });
+
+    it('reuses the installed Home entry while preserving a different active Home', async () => {
+        const original = await installAndSaveHomeSignIn();
+        const chosen = await addServerProfile({
+            name: 'Chosen Home',
+            serverUrl: 'https://chosen.example.test',
+            webappUrl: 'https://chosen.example.test',
+            use: true,
+        });
+        reloadConfiguration();
+        const savedIds = (await listServerProfiles()).map(profile => profile.id).sort();
+        answerHomeIdentity(savedHomeIdentity);
+
+        await runInstall(['--preserve-active-server']);
+
+        expect((await getActiveServerProfile()).id).toBe(chosen.id);
+        expect((await listServerProfiles()).map(profile => profile.id).sort()).toEqual(savedIds);
+        expect((await readStoredCredentials({ serverId: original.id }))?.token === fixtureSignIn).toBe(true);
     });
 
     it('says the relay is this-computer-only when nothing else can reach it', { timeout: 120_000 }, async () => {
