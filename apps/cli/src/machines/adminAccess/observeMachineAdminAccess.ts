@@ -141,16 +141,16 @@ async function observeDaemonService(dependencies: MachineAdminAccessNativeDepend
   } catch { return { mode, startsAtBoot: null }; }
 }
 
-async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDependencies, daemonUsername: string | null,
+async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDependencies, execute: ExecuteNative, daemonUsername: string | null,
   passwordlessSudoToRoot: MachineAdminAccessObservationV1['passwordlessSudoToRoot']): Promise<Readonly<{
   state: MachineAdminAccessObservationV1['managedDropIn'];
   reasonCode?: MachineAdminAccessObservationV1['reasonCode'];
 }>> {
   const fileSystem = dependencies.fileSystem ?? { lstat, readFile };
+  if (!daemonUsername) return { state: 'unknown', reasonCode: 'observationFailed' };
+  const path = resolveManagedSudoersPath(daemonUsername);
   let present = false;
   try {
-    if (!daemonUsername) return { state: 'unknown', reasonCode: 'observationFailed' };
-    const path = resolveManagedSudoersPath(daemonUsername);
     const stat = await fileSystem.lstat(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== 0 || stat.gid !== 0 || (stat.mode & 0o7777) !== 0o440) {
       return { state: 'invalid', reasonCode: 'dropInInvalid' };
@@ -163,10 +163,20 @@ async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDepend
   } catch (error) {
     const code = errorCode(error);
     if (code === 'ENOENT') return { state: 'absent' };
-    // A daemon without root can't read its own root-only file. The file is there and its power works;
-    // the bytes are compared by the elevated owner before it changes or removes them.
-    if (present && passwordlessSudoToRoot === 'allowed' && (code === 'EACCES' || code === 'EPERM')) return { state: 'valid' };
-    return { state: 'unknown', reasonCode: code === 'EACCES' || code === 'EPERM' ? 'needs_admin_to_check' : 'observationFailed' };
+    if (code !== 'EACCES' && code !== 'EPERM') return { state: 'unknown', reasonCode: 'observationFailed' };
+    if (passwordlessSudoToRoot === 'allowed') {
+      // A root-only parent can hide even the metadata. Read it with existing unattended sudo,
+      // without following symlinks. The removal still verifies the exact bytes before it writes.
+      if (present) return { state: 'valid' };
+      try {
+        const { stdout } = await execute('sudo', ['-n', '-u', 'root', '--', '/usr/bin/stat', '-c', '%f:%u:%g', '--', path]);
+        const rootOwnedRegularFile = `${(0o100000 | 0o440).toString(16)}:0:0`;
+        if (stdout.trim() === rootOwnedRegularFile) return { state: 'valid' };
+      } catch {
+        // A restricted sudo rule or a missing file gives us no evidence of a managed grant.
+      }
+    }
+    return { state: 'unknown', reasonCode: 'needs_admin_to_check' };
   }
 }
 
@@ -202,7 +212,7 @@ export async function observeMachineAdminAccess(dependencies: MachineAdminAccess
   ]);
   const [tailscaledOperator, dropIn, accountGroups, daemonAccount, daemonService] = await Promise.all([
     readOperator(daemonUsername),
-    platform === 'linux' ? observeManagedDropIn(dependencies, daemonUsername, passwordlessSudoToRoot) : unsupportedDropIn,
+    platform === 'linux' ? observeManagedDropIn(dependencies, execute, daemonUsername, passwordlessSudoToRoot) : unsupportedDropIn,
     platform === 'linux' && daemonUsername ? readId(execute, '-Gn', daemonUsername) : null,
     observeDaemonAccount(dependencies, daemonUsername, daemonUid),
     observeDaemonService(dependencies, daemonUid, execute),

@@ -252,9 +252,28 @@ describe('Machine administrator access native observation', () => {
       rootEquivalentGroups: ['docker'], passwordlessSudoToRoot: 'allowed', managedDropIn: 'unknown',
       tailscaledOperator: { authorization: 'unknown' }, reasonCode: 'needs_admin_to_check',
     });
-    expect(boundary.commands.filter(command => command.file === 'sudo')).toEqual([
-      { file: 'sudo', args: ['-n', '-u', 'root', 'true'] },
-    ]);
+    expect(boundary.commands).toContainEqual({ file: 'sudo', args: ['-n', '-u', 'root', 'true'] });
+  });
+
+  it.each([
+    [(0o100440).toString(16) + ':0:0', 'valid'],
+    [(0o120777).toString(16) + ':0:0', 'unknown'],
+  ])('observes protected sudoers metadata %s with existing unattended sudo', async (metadata, expected) => {
+    const boundary = nativeBoundary();
+    const execute = boundary.dependencies.execFile!;
+    const dependencies: MachineAdminAccessNativeDependencies = {
+      ...boundary.dependencies,
+      execFile: async (file, args) => {
+        if (file === 'sudo' && args.includes('/usr/bin/stat')) {
+          expect(args).toEqual(['-n', '-u', 'root', '--', '/usr/bin/stat', '-c', '%f:%u:%g', '--', '/etc/sudoers.d/90-happier-daemon']);
+          return { stdout: `${metadata}\n` };
+        }
+        return execute(file, args);
+      },
+    };
+    expect(await observeMachineAdminAccess(dependencies)).toMatchObject({
+      passwordlessSudoToRoot: 'allowed', managedDropIn: expected,
+    });
   });
 
   it('coalesces concurrent demand, publishes no equal fact, and publishes a changed root capability once', async () => {
@@ -272,7 +291,8 @@ describe('Machine administrator access native observation', () => {
     const [left, right] = await Promise.all([first, second]);
     expect(left.observation).toBe(right.observation);
     expect(publications).toHaveLength(1);
-    expect(boundary.commands.filter(command => command.file === 'sudo')).toHaveLength(1);
+    expect(boundary.commands.filter(command => command.file === 'sudo').map(command => command.args[3] === '--' ? command.args[4] : command.args[3]))
+      .toEqual(['true', '/usr/bin/stat']);
     const repeated = await observer.inspect();
     expect(repeated.observation).toBe(left.observation);
     expect(publications).toHaveLength(1);
