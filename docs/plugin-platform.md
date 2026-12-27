@@ -8440,7 +8440,13 @@ dependencies. This describes unreleased 0.3 source.
 Daemon-owned Collection candidate preparation reads and stages the installed
 Account’s data. Home admits that Machine route for the custodian. Account
 release selection can also prepare an exact Account-hosted migration artifact
-from the signed-in client when no matching trusted daemon is available.
+from the signed-in client when no matching trusted daemon is available. The
+App validates the daemon's exact source and target bindings for every source
+Collection, including exact contract matches that need no preparation.
+Both hosts skip preparation for a Collection with the same exact contract in
+both releases. For a changed contract, Home supplies live source rows. The
+host only requires the migration chain when it has rows left to prepare.
+Home preserves tombstones and owns the final promotion.
 
 The CLI Account Data claim owner retains a typed
 `plugin_collection_contract_conflict` for the exact admitted manifest digest,

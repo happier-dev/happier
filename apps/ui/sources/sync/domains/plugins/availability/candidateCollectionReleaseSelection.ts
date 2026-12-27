@@ -289,6 +289,7 @@ async function prepareDirectUiCandidate(input: Readonly<{
                 await retirePreparations(preparations);
                 return Object.freeze({ kind: 'unavailable', code: 'target_contract_mismatch' });
             }
+            if (sameRef(sourceContract, targetContract)) continue;
             const binding: PluginCollectionCandidatePreparationBindingV1 = Object.freeze({
                 source: Object.freeze({
                     pluginId: sourceContract.pluginId,

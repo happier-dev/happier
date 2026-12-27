@@ -2289,6 +2289,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         artifactDigest,
                     }),
                 });
+                if (collectionContractMatchesRef(targetContract, sourceContract)) {
+                    bindings.push(binding);
+                    continue;
+                }
                 const stage = accountStorageHost.createCollectionMigrationCandidate({
                     binding,
                     sourceContract,

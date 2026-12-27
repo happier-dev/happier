@@ -2160,19 +2160,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             };
 
             const prepareCandidate = async (): Promise<void> => {
-                const declarations = resolvePluginCollectionMigrationChainV1({
-                    sourceSchemaVersion: source.contract.schemaVersion,
-                    targetSchemaVersion: target.contract.schemaVersion,
-                    readableSchemaVersions: target.contract.readableSchemaVersions,
-                    migrations: target.contract.migrations,
-                });
-                if (declarations === null || targetMigrations.length !== target.contract.migrations.length) {
-                    throw dataError(
-                        COLLECTION_INVALID_VALUE_CODE,
-                        'Collection candidate migration callbacks do not match the exact source-to-target chain',
-                    );
-                }
-                const chain = targetMigrations.slice(targetMigrations.length - declarations.length);
+                let chain: typeof targetMigrations | undefined;
                 let cursor: string | undefined;
                 for (;;) {
                     await assertBoundCurrent(lifecycle);
@@ -2210,6 +2198,21 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         cursor = parsed.data.nextCursor;
                         if (cursor === undefined) return;
                         continue;
+                    }
+                    if (chain === undefined) {
+                        const declarations = resolvePluginCollectionMigrationChainV1({
+                            sourceSchemaVersion: source.contract.schemaVersion,
+                            targetSchemaVersion: target.contract.schemaVersion,
+                            readableSchemaVersions: target.contract.readableSchemaVersions,
+                            migrations: target.contract.migrations,
+                        });
+                        if (declarations === null || targetMigrations.length !== target.contract.migrations.length) {
+                            throw dataError(
+                                COLLECTION_INVALID_VALUE_CODE,
+                                'Collection candidate migration callbacks do not match the exact source-to-target chain',
+                            );
+                        }
+                        chain = targetMigrations.slice(targetMigrations.length - declarations.length);
                     }
                     // One authenticated page is one read admission. The final
                     // stage has its own fresh mode/key admission after callbacks.

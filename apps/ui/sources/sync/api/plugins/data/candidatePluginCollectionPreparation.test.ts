@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
+import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 
 import {
     FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
     measurePluginCollectionCandidatePreparationStageRequestEncodedBytesV1,
     normalizePluginAccountCollectionContractV1,
+    normalizePluginAccountCollectionContractsV1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1,
+    PluginCollectionCandidatePreparationSourcePageRequestV1Schema,
+    type NormalizedPluginAccountCollectionContractV1,
     type PluginCollectionCandidatePreparationBindingV1,
     PluginCollectionCandidatePreparationStageRequestV1Schema} from '@happier-dev/protocol/plugins/data/collectionsV1';
 import {
@@ -117,7 +124,7 @@ const secondSourceRow = Object.freeze({
 });
 
 type PreparationHarnessOptions = Readonly<{
-    sourcePage?: () => Promise<Response>;
+    sourcePage?: (binding: PluginCollectionCandidatePreparationBindingV1) => Promise<Response>;
     onMigrate?: () => void;
     expectedSourceRevision?: number;
     stageResponse?: (init?: RequestInit) => Promise<Response> | Response;
@@ -176,7 +183,7 @@ async function loadPreparationHarness(options: PreparationHarnessOptions = {}) {
         }
         if (path === '/v1/plugins/data/candidate-preparation/source-page') {
             return options.sourcePage
-                ? await options.sourcePage()
+                ? await options.sourcePage(JSON.parse(String(init?.body)).binding)
                 : jsonResponse({ rows: [sourceRow] });
         }
         if (path === '/v1/plugins/data/candidate-preparation/stage') {
@@ -239,6 +246,23 @@ async function loadPreparationHarness(options: PreparationHarnessOptions = {}) {
         })]),
     });
 
+    const createOperation = (
+        source: NormalizedPluginAccountCollectionContractV1,
+        target: NormalizedPluginAccountCollectionContractV1,
+    ) => preparation.createActivePluginCollectionCandidatePreparation({
+        candidate: {
+            accountLifetime: account.lifetime,
+            binding: {
+                source: { ...binding.source, collectionId: source.collectionId, schemaVersion: source.schemaVersion, contractDigest: source.contractDigest },
+                target: { ...binding.target, collectionId: target.collectionId, schemaVersion: target.schemaVersion, contractDigest: target.contractDigest },
+                candidate: binding.candidate,
+            },
+            sourceContract: source,
+            targetContract: target,
+            collectionMigrations,
+            isCurrent: () => candidateCurrent,
+        },
+    });
     return Object.freeze({
         account,
         request,
@@ -246,26 +270,146 @@ async function loadPreparationHarness(options: PreparationHarnessOptions = {}) {
         getCachedServerFeaturesSnapshot,
         collectionMigrations,
         setCandidateCurrent: (value: boolean) => { candidateCurrent = value; },
-        operation: preparation.createActivePluginCollectionCandidatePreparation({
-            candidate: Object.freeze({
-                accountLifetime: account.lifetime,
-                binding,
-                sourceContract,
-                targetContract,
-                collectionMigrations,
-                isCurrent: () => candidateCurrent,
-            }),
-        }),
+        createOperation,
+        createPreparation: preparation.createActivePluginCollectionCandidatePreparation,
+        operation: createOperation(sourceContract, targetContract),
     });
 }
 
 afterEach(() => {
+    vi.doUnmock('@/sync/domains/server/serverRuntime');
+    vi.doUnmock('@/sync/api/capabilities/serverFeaturesClient');
+    vi.doUnmock('@/sync/api/session/apiSocket');
+    vi.doUnmock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
     vi.resetModules();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
 });
 
 describe('active Plugin Collection candidate preparation', () => {
+    it.each(['empty', 'live'] as const)('prepares a populated Collection alongside a changed %s Collection without a chain', async (contents) => {
+        const companionId = 'archived-tasks';
+        const source = normalizePluginAccountCollectionContractV1({
+            pluginId,
+            contribution: {
+                id: companionId, schemaVersion: 1, schema: sourceContract.schema, rowIdField: 'id',
+                serverReadable: [...sourceContract.serverReadable], indexes: [], uiQueries: [], relations: [], migrations: [],
+            },
+        });
+        const target = normalizePluginAccountCollectionContractV1({
+            pluginId,
+            contribution: {
+                id: companionId, schemaVersion: 2, schema: targetContract.schema, rowIdField: 'id',
+                serverReadable: [...targetContract.serverReadable], indexes: [], uiQueries: [], relations: [], migrations: [],
+            },
+        });
+        const harness = await loadPreparationHarness({
+            sourcePage: async (requestBinding) => jsonResponse({
+                rows: requestBinding.source.collectionId === companionId && contents === 'empty' ? [] : [sourceRow],
+            }),
+        });
+
+        await expect(harness.operation.prepare()).resolves.toEqual({ kind: 'prepared' });
+        await expect(harness.createOperation(source, target).prepare()).resolves.toEqual(contents === 'empty'
+            ? { kind: 'prepared' }
+            : { kind: 'rejected', code: 'collection_candidate_preparation_contract_mismatch' });
+        const pages = harness.request.mock.calls.filter(([path]) => path.endsWith('/source-page'));
+        expect(pages.map(([, init]) => JSON.parse(String(init?.body)).binding.source.collectionId)).toEqual([
+            sourceContract.collectionId, companionId,
+        ]);
+        const stages = harness.request.mock.calls.filter(([path]) => path.endsWith('/stage'));
+        expect(stages.map(([, init]) => JSON.parse(String(init?.body)).binding.target.collectionId)).toEqual([
+            targetContract.collectionId,
+        ]);
+    });
+
+    it('selects a release with a migrated row and skips populated exact-match Collections', async () => {
+        const { createPluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/reader');
+        const { createCandidateCollectionReleaseSelector } = await import('@/sync/domains/plugins/availability/candidateCollectionReleaseSelection');
+        const contribution = (contract: NormalizedPluginAccountCollectionContractV1, id = contract.collectionId) => ({
+            id, schemaVersion: contract.schemaVersion, schema: contract.schema, rowIdField: contract.rowIdField,
+            serverReadable: contract.serverReadable, readableSchemaVersions: contract.readableSchemaVersions,
+            indexes: [], migrations: contract.migrations,
+        });
+        const notes = contribution(sourceContract, 'notes');
+        const release = (version: string, contract: NormalizedPluginAccountCollectionContractV1) => {
+            const ref = { pluginId, version };
+            const manifest = PluginPortableReleaseManifestV1Schema.parse({
+                schemaVersion: 2, id: pluginId, version, displayName: 'Example tasks',
+                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+                contributes: { accountCollections: [contribution(contract), notes] },
+            });
+            const contracts = normalizePluginAccountCollectionContractsV1({
+                pluginId,
+                contributions: manifest.contributes.accountCollections,
+            });
+            return { ref, normalizedManifest: manifest, contracts, refs: contracts.map(
+                ({ pluginId, collectionId, schemaVersion, contractDigest }) => ({ pluginId, collectionId, schemaVersion, contractDigest }),
+            ) };
+        };
+        const source = release('1.0.0', sourceContract);
+        const target = release(binding.candidate.releaseVersion, targetContract);
+        const harness = await loadPreparationHarness({
+            sourcePage: async (requestBinding) => jsonResponse({ rows: [requestBinding.source.collectionId === notes.id
+                ? { ...sourceRow, rowId: 'retained-note', projection: { ...sourceRow.projection, id: 'retained-note' } }
+                : sourceRow] }),
+        });
+        const intent = { pluginId, enabled: true, offlineUiHosting: 'disabled' as const };
+        const currentIntent = { ...intent, desiredVersion: source.ref.version, writableCollections: source.refs, revision: 'intent-1' };
+        const nextIntent = { ...intent, desiredVersion: target.ref.version, writableCollections: target.refs, revision: 'intent-2' };
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 4, hostingCapability: { enabled: false }, intent: currentIntent, packageAssets: [], uiArtifacts: [],
+            release: {
+                ref: source.ref, normalizedManifest: source.normalizedManifest, collectionContracts: source.refs, uiSlots: [],
+                archiveDigestSha256: binding.candidate.artifactDigest,
+                packageAssetArchive: { archiveDigestSha256: binding.candidate.artifactDigest, resources: [] },
+            },
+        });
+        const reader = createPluginAccountAvailabilityReader({
+            scope: harness.account.lifetime.scope,
+            snapshot: { availabilityCursor: 4, intentReads: [{ pluginId, response }], materializations: [], snapshots: [] },
+        });
+        const setIntent = vi.fn().mockResolvedValueOnce({ kind: 'preparationRequired' })
+            .mockResolvedValueOnce({ kind: 'updated', intent: nextIntent });
+        const selector = createCandidateCollectionReleaseSelector({
+            artifactLoader: { load: async () => ({ kind: 'available', candidate: {
+                release: { ref: target.ref, normalizedManifest: target.normalizedManifest },
+                collectionContracts: target.contracts, collectionMigrations: harness.collectionMigrations,
+                isCurrent: () => true, dispose: () => {},
+            } }) },
+            createPreparation: harness.createPreparation,
+            setIntent,
+        });
+        const artifact = {
+            contributionId: 'tasks', artifactId: 'tasks-ui', platform: 'web' as const,
+            digest: binding.candidate.artifactDigest, hostUiApiRange: '^1.0.0',
+        };
+        await expect(selector.select({
+            reader, accountLifetime: harness.account.lifetime,
+            target: {
+                release: target.ref, collectionContracts: target.refs, intent: { ...intent, expectedRevision: currentIntent.revision },
+                preparation: {
+                    kind: 'direct-ui', candidateTarget: { artifact },
+                    artifact: { artifactGraph: {}, cacheIdentity: {
+                        pluginId, contributionId: artifact.contributionId, artifactId: artifact.artifactId,
+                        platform: artifact.platform, artifactDigest: artifact.digest,
+                    } },
+                },
+            },
+        })).resolves.toEqual({ kind: 'selected', intent: nextIntent });
+        expect(setIntent).toHaveBeenLastCalledWith(expect.objectContaining({ writableCollections: target.refs }));
+
+        const requestBodies = (path: string) => harness.request.mock.calls.filter(([url]) => url === path)
+            .map(([, init]) => JSON.parse(String(init?.body)));
+        expect(requestBodies(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1)
+            .map(body => PluginCollectionCandidatePreparationSourcePageRequestV1Schema.parse(body).binding.source.collectionId))
+            .toEqual(['tasks']);
+        expect(requestBodies(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1)).toMatchObject([{
+            binding: { target: { collectionId: 'tasks' } },
+            items: [{ source: { rowId: sourceRow.rowId, revision: sourceRow.revision }, target: { projection: sourceRow.projection } }],
+        }]);
+    });
+
     it('stages revision-dependent migration output from the validated physical source row', async () => {
         const harness = await loadPreparationHarness({ expectedSourceRevision: sourceRow.revision });
 
