@@ -213,6 +213,7 @@ export function createReviewCommentsHttpActionExecutor(
         if (actionId === 'reviews.comments.list' && typeof reviewId === 'string' && reviewId === params.openedReviewId && params.accountId) {
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, randomBytes,
                 resolveContext: () => readResourceContext(reviewId, options?.signal),
+                ...(options?.signal ? { signal: options.signal } : {}),
                 request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport),
             });
         }
@@ -220,6 +221,7 @@ export function createReviewCommentsHttpActionExecutor(
             const context = await readResourceContext(logicalInput.reviewId, options?.signal);
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, context,
                 actor: { kind: 'user', userId: context.accountId }, randomBytes,
+                ...(options?.signal ? { signal: options.signal } : {}),
                 request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport),
             });
         }
@@ -259,6 +261,7 @@ export function createReviewCommentsHttpActionExecutor(
                 context,
                 actor: { kind: 'user', userId: storage.accountId },
                 randomBytes,
+                ...(options?.signal ? { signal: options.signal } : {}),
                 request: transport => requestReviewCommentTransport(actionRequest, transport, options?.signal, params.readTransport),
             });
         }

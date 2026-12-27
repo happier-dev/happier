@@ -5,7 +5,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { deriveReviewCommentMutationCommitmentV1, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { ReviewCommentActionInputSchemasV1, stringifyReviewCommentPrincipalCanonicalJsonV1, type ReviewCommentActionIdV1, type ReviewCommentCreateResponseV1, } from './actions.js';
+import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, stringifyReviewCommentPrincipalCanonicalJsonV1, type ReviewCommentActionIdV1, type ReviewCommentCreateResponseV1, } from './actions.js';
 import { buildReviewCommentMutationEventEnvelopeV1, openReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1, sealReviewCommentSensitiveEnvelopeV1, StoredReviewCommentV1Schema, type ReviewCommentMutationActionIdV1, type ReviewCommentResourceCryptoV1, } from './content.js';
 import { applyReviewCommentPreparedSensitiveMutationV1, projectReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentCommitMutationResponseV1Schema, ReviewCommentStoredSourceV1Schema, type ReviewCommentStoredSourceV1, } from './mutation.js';
 import { canonicalReviewCommentListFilters, createReviewCommentListPredicate } from './queries.js';
@@ -109,6 +109,7 @@ function decodeCursor(cursor: string | undefined, filters: string): string | und
 export async function executeReviewCommentTransportV1(params: Readonly<{
     input: Record<string, unknown>;
     request: (request: ReviewCommentTransportRequestV1) => Promise<unknown>;
+    signal?: AbortSignal;
     randomBytes: (length: number) => Uint8Array;
 }> & (Readonly<{
     actionId: Exclude<ReviewCommentActionIdV1, 'reviews.comments.claimPublicationDispatch'>;
@@ -154,13 +155,15 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
             return resolved;
         };
         const { allPages, filePath: _file, folderPath: _folder, severity: _severity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
-        const readPage = async (serverCursor?: string) =>
-            parseClassic(z.strictObject({ items: z.array(sourceSchema), cursor: z.nullable(z.string().check(z.minLength(1))) }), await params.request({ method: 'get', path: '/v1/reviews/comments', query: {
-                    ...publicFilters, limit: parsed.limit, stored: true,
+        const readPage = async (serverCursor?: string) => {
+            params.signal?.throwIfAborted();
+            return parseClassic(z.strictObject({ items: z.array(sourceSchema), cursor: z.nullable(z.string().check(z.minLength(1))) }), await params.request({ method: 'get', path: '/v1/reviews/comments', query: {
+                    ...publicFilters, limit: allPages ? REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 : parsed.limit, stored: true,
                     ...(parsed.commentIds !== undefined ? { commentIds: JSON.stringify(parsed.commentIds) } : {}),
                     ...(publicFilters.workspace ? { workspace: JSON.stringify(publicFilters.workspace) } : {}),
                     ...(serverCursor ? { cursor: serverCursor } : {}),
                 } }));
+        };
         // A scoped first page has only public filters. Its signed read may start before its codec is ready.
         // Continuations still validate the private-filter binding before sending a request.
         let first = 'resolveContext' in params && parsed.reviewId !== undefined && parsed.cursor === undefined

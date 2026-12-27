@@ -196,6 +196,34 @@ describe('canonical Review Comment client transport', () => {
     expect(peak).toBe(previous.length * 2);
   });
 
+  it('reads 51 comments in one request when draining a list', async () => {
+    const ids = Array.from({ length: 51 }, (_, index) => `comment-${index}`);
+    const stored = ids.map(id => {
+      const split = splitReviewCommentV1({ v: 1, id, accountId: context.accountId, workspace,
+        anchor: create.anchor, snapshot: create.snapshot, body: id, bodyVersion: 1, edits: [],
+        author: actor, state: 'open', flags: {}, dispositions: {}, threadId: id, transitions: [],
+        createdAt: 1, updatedAt: 1, serverRevision: 1 });
+      return { v: 1, structural: split.structural,
+        sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' }) };
+    });
+    let requests = 0;
+    const result = await executeReviewCommentTransportV1({
+      actionId: 'reviews.comments.list', input: { workspace, allPages: true }, actor,
+      context: { accountId: context.accountId, mode: 'plain', material: null },
+      randomBytes: length => new Uint8Array(length),
+      request: async ({ query }) => {
+        requests++;
+        const start = Number(query?.cursor ?? 0);
+        const end = start + Number(query?.limit);
+        return { items: stored.slice(start, end), cursor: end < stored.length ? String(end) : null };
+      },
+    });
+    const page = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result);
+    expect(page.items.map(comment => comment.id)).toEqual(ids);
+    expect(page.cursor).toBeNull();
+    expect(requests).toBe(1);
+  });
+
   it('resolves each Review context once across all candidate pages of a list request', async () => {
     const comment: ReviewCommentV1 = { v: 1, id: 'comment', accountId: context.accountId, workspace,
       anchor: create.anchor, snapshot: create.snapshot, body: 'Finding', bodyVersion: 1,

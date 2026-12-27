@@ -25,6 +25,51 @@ const changedFile = { path: 'a.ts', changeKind: 'modified', binary: false, gener
   evidence: { state: 'available' as const, unifiedDiff: '' }, occurrences: [] };
 
 describe('committed Review source admission', () => {
+  it.each(['start', 'rerun'] as const)('uses the retained index for explicit paths on %s', async mode => {
+    const records = createInMemoryReviewRecordPortV1();
+    const source = { kind: 'workingTree', area: 'both' } as const;
+    const cwd = '/review-repo';
+    const target = { kind: 'machine', machineId: 'review-machine' } as const;
+    const id = 'a'.repeat(64);
+    const previous = 'b'.repeat(64);
+    const laterFile = { ...changedFile, path: 'later.ts' };
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      resolveApiTokenGrantSessionMachineId: async () => target.machineId,
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-call' }),
+      scmActionExecute: async ({ input }) => {
+        const request = ScmComparisonCaptureInputSchema.parse(input);
+        const projection = request.projection?.kind === 'index' ? request.projection : undefined;
+        if (projection?.path) expect(request.comparisonId).toBe(id);
+        const files = projection?.path === 'later.ts' ? [laterFile] : projection?.path ? []
+          : projection ? [changedFile] : [changedFile, laterFile];
+        return { success: true, comparison: { id, source, repository: { rootPath: cwd }, endpoints: {},
+          inventory: { state: 'complete', files, reasons: [] } }, metadata: { source, sourceKey: id },
+          ...(projection ? { page: projection.path ? { totalFiles: files.length, nextCursor: null }
+            : { totalFiles: 2, nextCursor: 1 } } : {}) };
+      },
+    });
+    const starts = vi.spyOn(records, 'start');
+    const reviewInput = { cwd, source, sessionId: 'review-session', instructions: 'Review the selected change.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }] };
+    const rerun = async (selectedPath: string) => {
+      const { reviewRound } = await records.start({ reviewId: selectedPath, title: 'Review', sourceKind: 'workflow',
+        subjectKind: 'comparison', initialState: 'completed', startedAt: 1, reviewerIds: ['step-1-reviewer-1'],
+        comparisonCapture: { target, input: { cwd, source, sessionId: reviewInput.sessionId, comparisonId: previous } } });
+      return executor.execute('review.prepare_round', {
+        reviewRound, reviewInput: { ...reviewInput, selectedPaths: [selectedPath] }, previousRoundContext: { runId: 'earlier-run' },
+      }, { surface: 'ui' });
+    };
+    const run = (path: string) => mode === 'rerun' ? rerun(path) : executor.execute('review.start', {
+      ...reviewInput, selectedPaths: [path],
+    }, { surface: 'ui' });
+    expect(await run('./later.ts')).toMatchObject(mode === 'start' ? { ok: true } :
+      { ok: true, result: { comparisonId: id, scmReviewScope: { selectedPaths: ['later.ts'] } } });
+    expect(await run('absent.ts')).toMatchObject({ ok: false, errorCode: 'invalid_path' });
+    expect(starts.mock.calls.filter(([input]) => input.comparisonId === id)).toHaveLength(1);
+  });
+
   it('replays the accepted comparison placement without reopening the requester’s Session', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const source = { kind: 'workingTree', area: 'both' } as const;

@@ -441,6 +441,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                     input: parsedInput,
                     randomBytes: params.randomBytes ?? ((length: number) => nodeRandomBytes(length)),
                     request: requestTransport,
+                    ...(options?.signal ? { signal: options.signal } : {}),
                     resolveContext: async (boundReviewId: string | undefined) => {
                         const existing = contexts.get(boundReviewId);
                         if (existing) return existing;
@@ -464,6 +465,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                     actionId: parsedActionId, input: parsedInput,
                     context,
                     actor: originalPrincipal?.actor ?? { kind: 'user', userId: context.accountId },
+                    ...(options?.signal ? { signal: options.signal } : {}),
                     randomBytes: params.randomBytes ?? ((length) => nodeRandomBytes(length)),
                     request: async request => requestTransport(request,
                         !context.resource && request.path === '/v1/reviews/comments/mutations/commit' ? await readAccount() : undefined),

@@ -133,13 +133,20 @@ export function readReviewSelectedPathsV1(record: Readonly<Record<string, unknow
   return [...selected];
 }
 
+export function readCapturedReviewSelectedPathsV1(
+  comparison: ScmComparison,
+  record: Readonly<Record<string, unknown>>,
+): readonly string[] | null {
+  const pathStyle = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(comparison.repository.rootPath) ? 'win32' : 'posix';
+  return readReviewSelectedPathsV1(record, pathStyle);
+}
+
 export function resolveCapturedReviewScmScopeV1(
   comparison: ScmComparison,
   record: Readonly<Record<string, unknown>>,
   pathSelection: 'explicit' | 'stored_filter' = 'explicit',
 ): ReviewScmScopeV1 {
-  const pathStyle = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(comparison.repository.rootPath) ? 'win32' : 'posix';
-  const requestedPaths = readReviewSelectedPathsV1(record, pathStyle);
+  const requestedPaths = readCapturedReviewSelectedPathsV1(comparison, record);
   if (!requestedPaths) return unsupportedReviewScmScopeV1({ code: 'invalid_path', message: 'Selected review paths must be repository-relative paths.' });
   const filesByPath = new Map(comparison.inventory.files.map(file => [file.path, file]));
   const inComparison = requestedPaths.filter(path => filesByPath.has(path));

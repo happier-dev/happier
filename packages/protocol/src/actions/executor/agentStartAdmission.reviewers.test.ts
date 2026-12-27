@@ -6,6 +6,12 @@ const engineId = 'agent:native.agent/agent';
 const baseline = { machineId: 'machine', directory: '/repo' };
 
 describe('Review roster Agent admission', () => {
+  it.each(['customAcp', 'acp:invalid/reviewer'])('refuses invalid engine option %s before starting a reviewer', invalidEngineId => {
+    expect(resolveActionAgentStartRequestsV1({ actionId: 'review.start',
+      input: { reviewers: [{ kind: 'engine', engineId: invalidEngineId }] }, context: {}, baseline,
+    })).toMatchObject({ ok: false, errorCode: 'target_unavailable', knownRequests: [] });
+  });
+
   it('retains deferred reviewer targets for concrete Workflow admission', () => {
     expect(resolveActionAgentStartRequestsV1({ actionId: 'review.start',
       input: { reviewers: [{ kind: 'engine', engineId: { kind: 'unresolved' } }, { kind: 'engine', engineId }] }, context: {}, baseline,

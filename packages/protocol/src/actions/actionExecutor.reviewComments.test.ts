@@ -3,14 +3,15 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ActionIdSchema } from './actionIds.js';
+import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { bindContextualActionToolInput } from './actionToolContext.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ApprovalRequestSchema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
-import { ReviewCommentV1Schema, type ReviewCommentStateV1 } from '../reviews/comments/v1.js';
+import { ReviewCommentV1Schema, type ReviewCommentStateV1, type ReviewCommentV1 } from '../reviews/comments/v1.js';
 import { deriveReviewCommentStructuralMutationV1 } from '../reviews/comments/mutation.js';
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openStoredReviewCommentV1 } from '../reviews/comments/content.js';
-import { executeReviewCommentTransportV1 } from '../reviews/comments/transport.js';
+import { executeReviewCommentTransportV1, type ReviewCommentTransportContextV1 } from '../reviews/comments/transport.js';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1 } from '../reviews/comments/mutation.js';
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, ReviewCommentClaimPublicationDispatchResponseV1Schema } from '../reviews/comments/actions.js';
 import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
@@ -49,6 +50,25 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
     sessionRecentMessagesGet: vi.fn(async () => ({})),
     resetGlobalVoiceAgent: vi.fn(),
     ...overrides,
+  };
+}
+
+function storedPlainComment(comment: ReviewCommentV1) {
+  const split = splitReviewCommentV1(comment);
+  return { v: 1, structural: split.structural,
+    sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' }) };
+}
+
+function plainReviewListContext(reviewId?: string): ReviewCommentTransportContextV1 {
+  return { accountId: 'account', mode: 'plain', material: null,
+    ...(reviewId === undefined ? {} : { resource: { reviewId, mode: 'plain',
+      open: async envelope => {
+        if (envelope.t !== 'plain') throw new Error('Expected plain Artifact content');
+        return envelope.v;
+      },
+      seal: async value => ({ t: 'plain', v: value }),
+      commitment: (_purpose, value) => value,
+    } }),
   };
 }
 
@@ -200,17 +220,23 @@ describe('createActionExecutor (review comments)', () => {
           return outcome === 'fallback' ? { comment: comments.find(comment => comment.id === id) }
             : id === 'comment-one' ? refusal : { ok: false, errorCode: 'review_comment_permission_denied', error: 'second' };
         }
-        const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
-        expect(request.includeHistory).toBe(true);
-        if (request.commentIds) {
-          targeted.push(request.commentIds);
-          // Transport pages may return a different order than the requested findings.
-          return { items: request.cursor ? [comments[0]] : outcome === 'missing' || outcome === 'fallback' ? [] : [comments[1]],
-            cursor: request.cursor || outcome === 'missing' || outcome === 'fallback' ? null : 'prior-page' };
-        }
-        scopes.push(`${request.runId}:${request.cursor ?? 'first'}`);
-        if (request.runId === 'run-one' && !request.cursor) { await pending; return { items: [], cursor: 'next' }; }
-        return { items: [], cursor: null };
+        return executeReviewCommentTransportV1({
+          actionId: 'reviews.comments.list', input: ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input), actor: { kind: 'user', userId: 'account' },
+          context: plainReviewListContext(), randomBytes: length => new Uint8Array(length),
+          request: async ({ query }) => {
+            expect(query?.includeHistory).toBe(true);
+            if (typeof query?.commentIds === 'string') {
+              targeted.push(JSON.parse(query.commentIds));
+              // Transport pages may return a different order than the requested findings.
+              const hasRows = outcome === 'accepted' || outcome === 'other-session';
+              const items = query.cursor ? [comments[0]!] : hasRows ? [comments[1]!] : [];
+              return { items: items.map(storedPlainComment), cursor: !query.cursor && hasRows ? 'prior-page' : null };
+            }
+            scopes.push(`${query?.runId}:${query?.cursor ?? 'first'}`);
+            if (query?.runId === 'run-one' && !query.cursor) { await pending; return { items: [], cursor: 'next' }; }
+            return { items: [], cursor: null };
+          },
+        });
       },
       sessionSendMessage: async ({ message }) => { sent.push(message); return { status: 'accepted', localId: 'apply' }; },
     }));
@@ -281,15 +307,20 @@ describe('createActionExecutor (review comments)', () => {
     const sent: string[] = [];
     const executor = createActionExecutor(createDeps({
       resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
-      reviewCommentAction: async ({ input }) => {
-        pages++;
-        const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
-        const items = inventory.map(item => item.id === selected.id ? selected : item)
-          .filter(item => request.commentIds === undefined || request.commentIds.includes(item.id));
-        const offset = request.cursor ? Number(request.cursor) : 0;
-        const limit = request.limit ?? REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1;
-        return { items: items.slice(offset, offset + limit), cursor: offset + limit < items.length ? String(offset + limit) : null };
-      },
+      reviewCommentAction: ({ input }) => executeReviewCommentTransportV1({
+        actionId: 'reviews.comments.list', input: ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input), actor: { kind: 'user', userId: 'account' },
+        context: plainReviewListContext('review'),
+        randomBytes: length => new Uint8Array(length),
+        request: async ({ query }) => {
+          pages++;
+          const commentIds = typeof query?.commentIds === 'string' ? JSON.parse(query.commentIds) : undefined;
+          const items = inventory.map(item => item.id === selected.id ? selected : item)
+            .filter(item => commentIds === undefined || commentIds.includes(item.id));
+          const offset = Number(query?.cursor ?? 0);
+          const end = offset + Number(query?.limit);
+          return { items: items.slice(offset, end).map(storedPlainComment), cursor: end < items.length ? String(end) : null };
+        },
+      }),
       sessionSendMessage: async ({ message }) => { sent.push(message); return { status: 'accepted', localId: 'selected-apply' }; },
     }));
     const input = { reviewId: 'review', commentIds: ['selected'],
@@ -391,17 +422,21 @@ describe('createActionExecutor (review comments)', () => {
     const sent: string[] = [];
     const executor = createActionExecutor(createDeps({
       resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
-      reviewCommentAction: async ({ actionId, input }) => {
-        expect(actionId).toBe('reviews.comments.list');
-        const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
-        requests.push(request);
-        return request.cursor ? { items: [comment], cursor: null }
-          : { items: [{ ...comment, id: 'rejected', threadId: 'rejected', findingIdentity: 'b'.repeat(64),
-            body: 'Rejected finding', reviewTriageStatus: 'reject' },
-          { ...comment, id: 'reply', parentCommentId: comment.id, body: 'Accepted discussion reply' },
-          { ...comment, id: 'general-comment', threadId: 'general-comment', findingIdentity: undefined,
-            body: 'Accepted general comment' }], cursor: 'second-page' };
-      },
+      reviewCommentAction: ({ input }) => executeReviewCommentTransportV1({
+        actionId: 'reviews.comments.list', input: ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input), actor: { kind: 'user', userId: 'account' },
+        context: plainReviewListContext('review'), randomBytes: length => new Uint8Array(length),
+        request: async ({ query }) => {
+          requests.push(query);
+          const items: ReviewCommentV1[] = query?.cursor ? [comment] : [
+            { ...comment, id: 'rejected', threadId: 'rejected', findingIdentity: 'b'.repeat(64),
+              body: 'Rejected finding', reviewTriageStatus: 'reject' },
+            { ...comment, id: 'reply', parentCommentId: comment.id, body: 'Accepted discussion reply' },
+            { ...comment, id: 'general-comment', threadId: 'general-comment', findingIdentity: undefined,
+              body: 'Accepted general comment' },
+          ];
+          return { items: items.map(storedPlainComment), cursor: query?.cursor ? null : 'second-page' };
+        },
+      }),
       sessionSendMessage: async ({ message }) => { sent.push(message); return { status: 'accepted', localId: 'apply-review' }; },
     }));
     const applied = await executor.execute('review.apply', { sessionId: 'origin', reviewId: 'review' },
@@ -879,24 +914,43 @@ describe('createActionExecutor (review comments)', () => {
       ...(actionId === 'reviews.comments.edit' ? { body: 'Approved edit', edits: [{ editedBy: { kind: 'user', userId: 'account' } }] }
         : { state: 'dismissed', transitions: [{ transitionedBy: { kind: 'user', userId: 'account' } }] }) });
   });
-  it('drains explicitly requested pages under the same host-stamped principal without forwarding the Action-only flag', async () => {
-    const signal = new AbortController().signal;
-    const requests: unknown[] = [];
-    const executor = createActionExecutor(createDeps({ reviewCommentAction: async (request) => {
-      requests.push(request);
-      return { items: [], cursor: requests.length === 1 ? 'second-page' : null };
+  it.each(['complete', 'cancel', 'denied'] as const)('drains a list under the stamped principal when pages %s', async mode => {
+    const controller = new AbortController();
+    const requests: Record<string, unknown>[] = [];
+    const refusal = { ok: false as const, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' };
+    const executor = createActionExecutor(createDeps({ reviewCommentAction: async ({ actionId, input, serverId, signal, reviewCommentPrincipal }) => {
+      expect(actionId).toBe('reviews.comments.list');
+      expect(serverId).toBe('server');
+      expect(signal).toBe(controller.signal);
+      expect(reviewCommentPrincipal).toEqual({ actor: { kind: 'workflow', runId: 'run' } });
+      return executeReviewCommentTransportV1({
+        actionId: 'reviews.comments.list', input: ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input), signal, actor: reviewCommentPrincipal!.actor,
+        context: { accountId: 'account', mode: 'plain', material: null },
+        randomBytes: length => new Uint8Array(length),
+        request: async ({ query }) => {
+          requests.push(query ?? {});
+          if (query?.cursor) {
+            if (mode === 'denied') throw createActionExecuteFailureError(refusal);
+            return { items: [], cursor: null };
+          }
+          if (mode === 'cancel') controller.abort();
+          return { items: [], cursor: 'second-page' };
+        },
+      });
     } }));
-    await expect(executor.execute('reviews.comments.list', { sessionId: 'origin', allPages: true }, {
-      surface: 'rpc', serverId: 'server', signal, actionCaller: {
+    const result = await executor.execute('reviews.comments.list', { sessionId: 'origin', allPages: true }, {
+      surface: 'rpc', serverId: 'server', signal: controller.signal, actionCaller: {
         kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
       },
-    })).resolves.toEqual({ ok: true, result: { items: [], cursor: null } });
-    expect(requests).toEqual([undefined, 'second-page'].map((cursor) => ({
-      actionId: 'reviews.comments.list', serverId: 'server', signal,
-      reviewCommentPrincipal: { actor: { kind: 'workflow', runId: 'run' } },
-      // A drain reads the largest page the list contract allows: fewer round trips, same rows.
-      input: { sessionId: 'origin', states: [], includeHistory: false, limit: 200, ...(cursor ? { cursor } : {}) },
-    })));
+    });
+    if (mode === 'complete') expect(result).toEqual({ ok: true, result: { items: [], cursor: null } });
+    else if (mode === 'denied') expect(result).toMatchObject(refusal);
+    else expect(result).toMatchObject({ ok: false });
+    expect(requests.map(query => query.cursor)).toEqual(mode === 'cancel' ? [undefined] : [undefined, 'second-page']);
+    for (const query of requests) {
+      expect(query.limit).toBe(REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1);
+      expect(query).not.toHaveProperty('allPages');
+    }
   });
 
   it.each([
@@ -925,16 +979,6 @@ describe('createActionExecutor (review comments)', () => {
         .toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
     }
     expect(requests).toEqual([]);
-  });
-
-  it('does not publish a partial all-pages result when a later page fails', async () => {
-    let page = 0;
-    const executor = createActionExecutor(createDeps({ reviewCommentAction: async () => ++page === 1
-      ? { items: [], cursor: 'next' }
-      : { ok: false, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' },
-    }));
-    await expect(executor.execute('reviews.comments.list', { sessionId: 'origin', allPages: true }, { surface: 'ui' }))
-      .resolves.toEqual({ ok: false, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' });
   });
 
   it('retains ordinary single-page reads and their continuation cursor', async () => {

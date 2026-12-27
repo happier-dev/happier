@@ -48,6 +48,11 @@ describe('fixed Review findings', () => {
       toState: 'resolved' as const, transitionedAt: 2, transitionedBy: by, ...(evidence ? { evidence } : {}) });
     const opened = { transitionId: 't1', toState: 'open' as const, transitionedAt: 1, transitionedBy: by };
     expect(readReviewFindingFixCommitV1({ state: 'resolved', transitions: [opened, resolved([{ kind: 'commit', sha }])] })).toBe(sha);
+    const note = { transitionId: 't3', fromState: 'resolved' as const, toState: 'resolved' as const, transitionedAt: 3, transitionedBy: by };
+    expect(readReviewFindingFixCommitV1({ state: 'resolved', transitions: [opened, resolved([{ kind: 'commit', sha }]), note] })).toBe(sha);
+    const reopened = { ...opened, transitionId: 't4', fromState: 'resolved' as const, transitionedAt: 4 };
+    expect(readReviewFindingFixCommitV1({ state: 'resolved', transitions: [opened, resolved([{ kind: 'commit', sha }]), note, reopened,
+      { ...resolved([{ kind: 'commit', sha: later }]), transitionId: 't5', transitionedAt: 5 }] })).toBe(later);
     expect(readReviewFindingFixCommitV1({ state: 'resolved', transitions: [opened, resolved(undefined)],
       evidence: [{ kind: 'commit', sha: later }] })).toBe(later);
     // Not fixed (yet, or any more): no commit to name, whatever evidence it carries.

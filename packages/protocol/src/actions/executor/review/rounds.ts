@@ -19,6 +19,7 @@ import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import { resolveReviewCostConsentDefaultV1 } from '../../../reviews/reviewEngines.js';
 import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
+import { readCapturedReviewSelectedPathsV1 } from '../../../reviews/scope.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
@@ -151,8 +152,23 @@ async function readReviewPullRequestHead(inv: Pick<RoundActionInvocation, 'execu
 }
 
 export async function captureReviewComparisonV1(inv: Pick<RoundActionInvocation, 'ctx' | 'executeHostChild'>,
-  request: ScmComparisonCaptureInput, context = inv.ctx): Promise<ScmComparison> {
-  return projectPreparedReviewComparisonV1(await readReviewComparisonPage(inv, { ...request, projection: { kind: 'index' } }, context));
+  request: ScmComparisonCaptureInput, context = inv.ctx,
+  reviewInput?: Readonly<Record<string, unknown>>): Promise<ScmComparison> {
+  const captured = await readReviewComparisonPage(inv, { ...request, projection: { kind: 'index' } }, context);
+  const comparison = projectPreparedReviewComparisonV1(captured);
+  if (!reviewInput || !captured.page?.nextCursor) return comparison;
+  const paths = readCapturedReviewSelectedPathsV1(comparison, reviewInput);
+  if (!paths?.length) return comparison;
+  const files = new Map(comparison.inventory.files.map(file => [file.path, file]));
+  for (const path of paths) {
+    if (files.has(path)) continue;
+    const retained = await readReviewComparisonPage(inv, { cwd: request.cwd, sessionId: request.sessionId,
+      comparisonId: comparison.id, projection: { kind: 'index', path } }, context);
+    if (retained.comparison.id !== comparison.id) throw new RpcError('invalid_action_output', 'invalid_action_output');
+    const file = retained.comparison.inventory.files.find(entry => entry.path === path);
+    if (file) files.set(path, file);
+  }
+  return { ...comparison, inventory: { ...comparison.inventory, files: [...files.values()] } };
 }
 
 async function captureReviewRange(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureInput,
@@ -246,7 +262,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       // Names are copy: a Session that can't be read any more never stops a round.
       readReviewerIdentities: reviewInput => readReviewReviewerIdentitiesV1(reviewInput, inv.ctx, inv.executeHostChild)
         .catch(() => reviewReviewerIdentitiesForStartV1(reviewInput)),
-      captureComparison: request => captureReviewComparisonV1(inv, request, captureContext),
+      captureComparison: request => captureReviewComparisonV1(inv, request, captureContext, replayInput.reviewInput),
       captureRange: request => captureReviewRange(inv, request, captureContext),
       readPullRequestHead: request => readReviewPullRequestHead(inv, request, captureContext),
       readHistory: request => readRoundHistory(inv, replay ? { ...request, cwd: replay.input.cwd } : request, historyContext),

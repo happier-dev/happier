@@ -1,6 +1,6 @@
 import { isActionFamilyId } from '../actionFamilies.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
-import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1, type ReviewCommentListResponseV1 } from '../../../reviews/comments/actions.js';
+import { ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { createReviewCommentListPredicate } from '../../../reviews/comments/queries.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
 import { normalizeId } from '../inputReading.js';
@@ -60,23 +60,14 @@ type ReviewCommentReadPort = NonNullable<ActionExecutorDeps['reviewCommentAction
 type ReviewCommentListScope = Pick<ReviewCommentListActionRequestV1, 'reviewId' | 'runId' | 'commentIds' | 'includeHistory'>
   & { sessionId?: SessionTargetV1 };
 
-async function listReviewCommentPages(
+async function readAllReviewComments(
   read: ReviewCommentReadPort,
   scope: ReviewCommentListScope,
 ): Promise<Readonly<{ ok: true; comments: ReviewCommentV1[] }> | Extract<ActionExecuteResult, { ok: false }>> {
-  const comments: ReviewCommentV1[] = [];
-  let cursor: string | undefined;
-  do {
-    const result = await read({ actionId: 'reviews.comments.list',
-      input: ReviewCommentListActionRequestV1Schema.parse({ ...scope,
-        limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ...(cursor ? { cursor } : {}) }) });
-    const failure = readActionFailureEnvelope(result);
-    if (failure) return failure;
-    const page = ReviewCommentListResponseV1Schema.parse(result);
-    comments.push(...page.items);
-    cursor = page.cursor ?? undefined;
-  } while (cursor !== undefined);
-  return { ok: true, comments };
+  const result = await read({ actionId: 'reviews.comments.list',
+    input: ReviewCommentListActionRequestV1Schema.parse({ ...scope, allPages: true }) });
+  const failure = readActionFailureEnvelope(result);
+  return failure ?? { ok: true, comments: ReviewCommentListResponseV1Schema.parse(result).items };
 }
 
 // Answer a turn another person asked for only from this Session's Reviews.
@@ -113,7 +104,7 @@ async function readOtherPersonReviewCommentRefusal(
     return readOtherPersonRecordRefusal(typeof input.sessionId === 'string' ? input.sessionId : undefined, ctx, deps);
   }
   const ids = [...new Set(commentIds)];
-  const listed = await listReviewCommentPages(read, { commentIds: ids, includeHistory: false });
+  const listed = await readAllReviewComments(read, { commentIds: ids, includeHistory: false });
   if (!listed.ok) return listed;
   const byId = new Map(listed.comments.map(comment => [comment.id, comment]));
   const checkedReviews = new Set<string>();
@@ -291,7 +282,7 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const comments: ReviewCommentV1[] = [];
           const scopes = 'reviewId' in apply ? [{ reviewId: apply.reviewId }]
             : [...new Set(apply.reviews.map(review => review.runId))].map(runId => ({ sessionId: apply.sessionId, runId }));
-          const listComments = (scope: Omit<ReviewCommentListScope, 'includeHistory'>) => listReviewCommentPages(readComments, {
+          const listComments = (scope: Omit<ReviewCommentListScope, 'includeHistory'>) => readAllReviewComments(readComments, {
             ...scope, includeHistory: true,
             ...('reviewId' in apply && apply.commentIds !== undefined ? { commentIds: apply.commentIds } : {}),
           });
@@ -367,46 +358,20 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         }
         if (reviewCommentActionId === null) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         if (reviewCommentActionId === 'reviews.comments.list') {
-          const { allPages, ...asked } = ReviewCommentListActionRequestV1Schema.parse(reviewCommentInput);
+          const asked = ReviewCommentListActionRequestV1Schema.parse(reviewCommentInput);
           // Which engine held a reviewer's place stands in the sealed rounds: the Home finds the comments, this reader the engine.
           const rounds = asked.reviewId && asked.engineId ? (await deps.reviewRecords?.(ctx).read(asked.reviewId))?.rounds : undefined;
-          const { engineId: _engineId, projectId: _projectId, workspace: _workspace, ...found } = asked;
-          const request = rounds ? found : asked;
-          const matches = createReviewCommentListPredicate(asked, rounds);
-          const readPage = (result: unknown) => {
-            const page = ReviewCommentListResponseV1Schema.parse(result);
-            return rounds ? { ...page, items: page.items.filter(matches) } : page;
-          };
-          reviewCommentInput = request;
-          if (allPages) {
-            const items: ReviewCommentListResponseV1['items'] = [];
-            let cursor = request.cursor;
-            do {
-              ctx.signal?.throwIfAborted();
-              const result = await deps.reviewCommentAction({
-                actionId: 'reviews.comments.list',
-                // Draining every page: a page size only sets how many round trips that costs.
-                input: { ...request, limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ...(cursor ? { cursor } : {}) },
-                ...requestContext,
-              });
-              const failure = readActionFailureEnvelope(result);
-              if (failure) return failure;
-              const page = readPage(result);
-              items.push(...page.items);
-              cursor = page.cursor ?? undefined;
-            } while (cursor !== undefined);
-            return { ok: true, result: { items, cursor: null } };
-          }
           if (rounds) {
-            const result = await deps.reviewCommentAction({ actionId: 'reviews.comments.list', input: request, ...requestContext });
-            return readActionFailureEnvelope(result) ?? { ok: true, result: readPage(result) };
+            const { engineId: _engineId, projectId: _projectId, workspace: _workspace, ...request } = asked;
+            const result = await readComments({ actionId: 'reviews.comments.list', input: request });
+            const failure = readActionFailureEnvelope(result);
+            if (failure) return failure;
+            const page = ReviewCommentListResponseV1Schema.parse(result);
+            return { ok: true, result: { ...page, items: page.items.filter(createReviewCommentListPredicate(asked, rounds)) } };
           }
+          reviewCommentInput = asked;
         }
-        const result = await deps.reviewCommentAction({
-          actionId: reviewCommentActionId,
-          input: reviewCommentInput,
-          ...requestContext,
-        });
+        const result = await readComments({ actionId: reviewCommentActionId, input: reviewCommentInput });
         const failure = readActionFailureEnvelope(result);
         return failure ?? { ok: true, result };
       }
@@ -563,11 +528,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         // workspace but none depends on the captured comparison.
         const [capturedComparison, transcriptAdmission, project, reviewerIdentities] = await Promise.all([
           needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource
-            || selectedSource.kind === 'pullRequest' || selectedSource.kind === 'revisionRange')
+            || selectedSource.kind === 'pullRequest' || selectedSource.kind === 'revisionRange'
+            || reviewInput.selectedPaths !== undefined || reviewInput.selectedFiles !== undefined)
             ? captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
               ...(selectedSource ? { source: selectedSource } : {}),
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
-              ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) }) : undefined,
+              ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) }, ctx, reviewInput) : undefined,
           readAdmittedTranscript(),
           reviewInput.reviewRound ? undefined
             : resolveReviewProjectSourceV1(deps, ctx, sourceSessionId, serverId ?? undefined, comparisonCwd, executeHostChild, sourceSessionStatus),
@@ -683,7 +649,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
             reviewStart,
           }, { reviewRecords: records, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt, signal: ctx.signal,
-            captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) });
+            captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request, ctx, reviewInput) });
           const people = (reviewInput.steps ?? [{ reviewers: reviewInput.reviewers }]).flatMap(step =>
             step.reviewers.flatMap(reviewer => reviewer.kind === 'person'
               ? [{ principal: reviewer.principal, required: reviewer.required }] : []));
@@ -904,7 +870,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...await readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild, id => selectedReviewEngineItems.get(id)?.label),
           },
         }, { reviewRecords: reviewRecords!, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt: Date.now(), signal: ctx.signal,
-          captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) });
+          captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request, ctx, reviewInput) });
         const reviewRound = reviewInput.reviewRound ?? preparedRound!.reviewRound;
         const reviewGroupId = reviewRound.reviewId;
         const linkHandle = !creatingWorkflowRunId && admittedEngineSelections.length === 1
