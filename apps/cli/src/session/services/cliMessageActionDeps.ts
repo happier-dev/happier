@@ -455,7 +455,7 @@ export function createCliMessageActionDeps(
         try {
           const { findPersistedSessionUserMessageAdmission } = await import("@/api/session/client/transcript/sessionUserMessageAdmissionRejoin");
           persisted = await findPersistedSessionUserMessageAdmission({
-            token: params.credentials.token,
+            token: credentials.token,
             sessionId: transport.sessionId,
             localId: pluginLocalId,
             ...(signal ? { signal } : {}),
