@@ -3,7 +3,7 @@ import { timeApprovalPhase } from '@/daemon/externalActions/webLatencyTrace';
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { DiscussionAgentPublisherRequestV1Schema as PublisherRequestV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionDetailsResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherInputV1, type DiscussionAgentPublisherPublicationInputV1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAgentPublisherRequestV1Schema as PublisherRequestV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionDetailsResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPostRequestV1, type DiscussionAgentPublisherInputV1, type DiscussionAgentPublisherPublicationInputV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { DiscussionMessageContentV1Schema, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -42,7 +42,7 @@ export function readDiscussionAgentPublisherSourceSession(
   return source.success ? source.data : null;
 }
 
-/** The host derives original-return authority; authored markers never survive an active invocation. */
+/** Bind the active source and carry only a return marker that matches that exact turn. */
 export function prepareActiveDiscussionAgentPublication(params: Readonly<{
   session: RunnerMcpSessionWithContext<Pick<ApiSessionClient, 'sessionId'>>;
   serverIdentityId: string | null | undefined;
@@ -62,24 +62,27 @@ function prepareDiscussionAgentPublication(params: Readonly<{
   sourceSession: SessionInputSourceSessionV1;
   discussionAddressing?: DiscussionAddressingV1;
 }>): DiscussionAgentPublisherInputV1 | null {
-  const sourceSession = params.sourceSession;
+  const { sourceSession } = params;
   const { v: _version, sessionId: _sessionId, sourceSession: _authoredSource, attachmentSources: _sources, ...input } = params.request;
   if ('operation' in input) return { ...input, sourceSession };
-  const { replyReturn: _authoredReturn, ...publication } = input;
-  const addressing = params.discussionAddressing;
-  if (sourceSession.sourceInputId && addressing?.participantSessionId === params.sessionId
-    && addressing.discussionId === publication.discussionId
-    && publication.request.replyTarget?.kind === 'message'
-    && publication.request.replyTarget.messageId === addressing.messageId) {
-    if (!params.serverIdentityId) return null;
-    return { ...publication, sourceSession,
-      request: { ...publication.request, localId: deriveSessionMessageReplyReturnLocalIdV1({
-        sessionId: params.sessionId, localId: sourceSession.sourceInputId, acceptedTurnId: sourceSession.sourceTurnId,
-      }) },
-      replyReturn: { serverId: params.serverIdentityId, requestLocalId: sourceSession.sourceInputId, acceptedTurnId: sourceSession.sourceTurnId },
-    };
-  }
-  return { ...publication, sourceSession };
+  const { replyReturn, ...publication } = input;
+  if (!replyReturn) return { ...publication, sourceSession };
+  if (!params.serverIdentityId || replyReturn.serverId !== params.serverIdentityId || replyReturn.workflow
+    || replyReturn.requestLocalId !== sourceSession.sourceInputId || replyReturn.acceptedTurnId !== sourceSession.sourceTurnId
+    || !addressesTurnDiscussion(publication, params.discussionAddressing, params.sessionId)
+    || publication.request.localId !== deriveSessionMessageReplyReturnLocalIdV1({
+      sessionId: params.sessionId, localId: replyReturn.requestLocalId, acceptedTurnId: sourceSession.sourceTurnId,
+    })) return null;
+  return { ...publication, sourceSession, replyReturn };
+}
+
+function addressesTurnDiscussion(
+  publication: Omit<DiscussionAgentPostRequestV1, 'v' | 'sessionId'>,
+  addressing: DiscussionAddressingV1 | undefined,
+  sessionId: string,
+): boolean {
+  return addressing?.participantSessionId === sessionId && addressing.discussionId === publication.discussionId
+    && publication.request.replyTarget?.kind === 'message' && publication.request.replyTarget.messageId === addressing.messageId;
 }
 
 const approvedActionReplaySchema = z.strictObject({ artifactId: z.string().check(z.trim(), z.minLength(1)) });
@@ -315,10 +318,11 @@ export function createDiscussionAgentPublisher(params: Readonly<{
               ...(approved.replyReturn.acceptedTurnId ? { acceptedTurnId: approved.replyReturn.acceptedTurnId } : {}),
             }) } };
         } else {
-          const prepared = approved.sourceSession ? prepareDiscussionAgentPublication({ sessionId: params.session.sessionId, serverIdentityId,
-            request: { ...reviewedRequest, ...reviewedOrigin }, sourceSession: approved.sourceSession,
-            discussionAddressing: approved.sourceSession.discussionAddressing }) : null;
-          publication = prepared && !('operation' in prepared) && draftReview ? { ...prepared, draftReview } : prepared;
+          const { v: _version, sessionId: _sessionId, ...input } = reviewedRequest;
+          if (!('operation' in input)) {
+            const { replyReturn: _return, ...ordinary } = input;
+            publication = { ...ordinary, ...reviewedOrigin, ...(draftReview ? { draftReview } : {}) };
+          } else publication = { ...input, ...reviewedOrigin };
         }
       } catch (error) { return readFailed(error); }
       // Once publication begins, loss of its acknowledgement is not proof of
@@ -352,13 +356,17 @@ export function createDiscussionAgentPublisher(params: Readonly<{
     // Workflow replies are accepted by their invocation owner first. Refuse an
     // active explicit answer to that same parent until the durable result path
     // can publish it under C2's one original-input obligation.
-    if (!('operation' in publication) && publication.replyReturn) {
+    const sourceInputId = publication.sourceSession?.sourceInputId;
+    if (!('operation' in publication) && sourceInputId
+      && addressesTurnDiscussion(publication, params.session.getActiveTurnAdmissionWitness?.()?.discussionAddressing, params.session.sessionId)) {
       stage = 'discussion_reply_custody';
-      const credentials = await params.readOwnerAccountCredentials();
-      if (!credentials) return denied();
-      const original = await readSessionMessageReply({ credentials, sessionId: params.session.sessionId,
-        localId: publication.replyReturn.requestLocalId, ...(signal ? { signal } : {}) });
-      if (original.status === 'available' && original.progress.workflow) return denied();
+      try {
+        const credentials = await params.readOwnerAccountCredentials();
+        if (!credentials) return denied();
+        const original = await runWithServerHttpBaseUrl(params.serverUrl, () => readSessionMessageReply({ credentials, sessionId: params.session.sessionId,
+          localId: sourceInputId, ...(signal ? { signal } : {}) }));
+        if (original.status === 'available' && original.progress.workflow) return denied();
+      } catch (error) { return readFailed(error); }
     }
     return await publish(publication, signal);
   };

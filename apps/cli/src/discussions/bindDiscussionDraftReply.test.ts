@@ -59,7 +59,7 @@ it.each(['draft', 'informational'] as const)('normalizes the verified daemon Ses
       data: { session: { ...createSessionNotificationContextFixture(participantSessionId), encryptionMode: 'plain', metadata: '{}' } } };
     if (new URL(url).pathname === '/v1/features') return { status: 200, data: features.features };
     if (new URL(url).pathname.endsWith('/messages/by-local-id/input/reply')) return { status: 200, data: {
-      v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn',
+      v: 1, status: 'available', progress: { v: 1, mode: informational ? 'wait' : 'return', disposition: informational ? 'observing' : 'return_pending', acceptedTurnId: 'turn',
         discussion: source.discussionAddressing },
     } };
     throw new Error(`Unexpected daemon read: ${url}`);
@@ -125,7 +125,7 @@ it.each(['draft', 'informational'] as const)('normalizes the verified daemon Ses
 
 it.each(['discussion.post', 'discussion.reply'] as const)('binds an addressed %s across the saved profile and canonical Home before approval captures it', async actionId => {
   http.get.mockResolvedValue({ status: 200, data: { v: 1, status: 'available', progress: {
-    v: 1, mode: 'return', disposition: 'observing', acceptedTurnId: 'turn', discussion: source.discussionAddressing,
+    v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', discussion: source.discussionAddressing,
   } } });
   const result = await bindDiscussionDraftReply({ actionId, input: { ...input,
     ...(actionId === 'discussion.reply' ? { replyTarget: { kind: 'message', messageId: 'question' } } : {}) },
@@ -152,7 +152,7 @@ it.each(['when_mentioned', 'every_message', 'watches_and_speaks_up'] as const)('
   http.request.mockResolvedValue({ status: 200, data: { discussionId: 'discussion', ownerAccountId: 'owner', access: 'owner', grants: [],
     participants: [{ participant: { kind: 'session', sessionId: participantSessionId }, answerPolicy, createdAt: 1 }] } });
   http.get.mockResolvedValue({ status: 200, data: { v: 1, status: 'available', progress: {
-    v: 1, mode: 'return', disposition: 'observing', acceptedTurnId: 'turn', discussion: source.discussionAddressing,
+    v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', discussion: source.discussionAddressing,
   } } });
   const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: participantSessionId, localId: 'input', acceptedTurnId: 'turn' });
   expect(await bindDiscussionDraftReply({ actionId: 'discussion.reply', input: { ...input,
@@ -170,11 +170,11 @@ it.each(['when_addressed', 'reads_only', 'watches_and_speaks_up'] as const)('pre
     .toEqual({ actionId: 'discussion.post', input, context });
 });
 
-it('does not promote a prior informational input when its participant policy changes to when-mentioned', async () => {
+it.each(['wait', 'return'] as const)('keeps an observing %s input an ordinary reply after policy changes', async mode => {
   http.request.mockResolvedValue({ status: 200, data: { discussionId: 'discussion', ownerAccountId: 'owner', access: 'owner', grants: [],
     participants: [{ participant: { kind: 'session', sessionId: participantSessionId }, answerPolicy: 'when_mentioned', createdAt: 1 }] } });
   const reply = { ...input, replyTarget: { kind: 'message', messageId: 'question' } };
-  const progress = { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn', discussion: source.discussionAddressing };
+  const progress = { v: 1, mode, disposition: 'observing', acceptedTurnId: 'turn', discussion: source.discussionAddressing };
   http.get.mockResolvedValue({ status: 200, data: { v: 1, status: 'available', progress } });
   expect(await bindDiscussionDraftReply({ actionId: 'discussion.reply', input: reply, context, serverId: 'home',
     discussionAction: readRoster, credentials: { token: 'token' }, serverHttpBaseUrl: 'https://draft-reply.test' }))
@@ -189,7 +189,7 @@ it.each([
   http.request.mockResolvedValue({ status: 200, data: { discussionId: 'discussion', ownerAccountId: 'owner', access: 'owner', grants: [],
     participants: [{ participant: { kind: 'session', sessionId: participantSessionId }, answerPolicy: 'when_addressed', createdAt: 1 }] } });
   http.get.mockResolvedValue({ status: 200, data: { v: 1, status: 'available', progress: {
-    v: 1, mode: 'return', disposition: 'observing', acceptedTurnId: 'turn', discussion: source.discussionAddressing, ...override,
+    v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', discussion: source.discussionAddressing, ...override,
   } } });
   expect(await bindDiscussionDraftReply({ actionId: 'discussion.reply', input: { ...input,
     replyTarget: { kind: 'message', messageId: 'question' } }, context, serverId: 'home', discussionAction: readRoster,
@@ -237,6 +237,8 @@ it.each([
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path.endsWith('/messages/by-local-id/input/reply')) return { status: 200, data: { v: 1, status: 'available',
+      progress: { v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', discussion: source.discussionAddressing } } };
     if (path === '/v1/artifacts') return { status: 200, data: [] };
     if (path.startsWith('/v1/artifacts/')) {
       const artifact = artifacts.get(decodeURIComponent(path.split('/').at(-1)!));

@@ -958,7 +958,7 @@ describe('createHappierMcpServer real host admission', () => {
     app.get('/v1/discussions/discussion/participants', async () => ({ discussionId: 'discussion', ownerAccountId: 'owner', access: 'owner', grants: [],
       participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'when_addressed', createdAt: 1 }] }));
     app.get(`/v2/sessions/${sessionId}/messages/by-local-id/original-input/reply`, async () => SessionMessageReplyReadResultV1Schema.parse({
-      v: 1, status: 'available', progress: { v: 1, mode: 'return', disposition: 'observing', acceptedTurnId: witness.turnId, discussion: addressing },
+      v: 1, status: 'available', progress: { v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: witness.turnId, discussion: addressing },
     }));
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));

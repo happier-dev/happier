@@ -167,10 +167,14 @@ describe('trusted Discussion reply publisher', () => {
     expect(JSON.stringify(logger.mock.calls)).not.toContain('Final answer');
   });
 
-  it.each([false, true])('keeps active explicit replies behind accepted Workflow output (workflow=%s)', async workflow => {
+  it.each(['observing', 'return_pending', 'workflow'] as const)('publishes the admitted active reply (%s)', async disposition => {
+    const workflow = disposition === 'workflow';
+    const pending = disposition === 'return_pending';
+    const localId = pending ? deriveSessionMessageReplyReturnLocalIdV1({ sessionId: 'receiver', localId: 'input', acceptedTurnId: 'turn' }) : 'authored-id';
+    const replyReturn = pending ? { serverId: 'home', requestLocalId: 'input', acceptedTurnId: 'turn' } : undefined;
     const addressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: 'receiver' };
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { v: 1, status: 'available', progress: {
-      v: 1, mode: workflow ? 'wait' : 'return', discussion: addressing, acceptedTurnId: 'turn', disposition: 'observing',
+      v: 1, mode: workflow ? 'wait' : 'return', discussion: addressing, acceptedTurnId: 'turn', disposition: workflow ? 'observing' : disposition,
       ...(workflow ? { workflow: { purpose: 'invocation', runId: 'run', invocationRecordId: 'invocation' } } : {}),
     } } });
     const witness = { turnId: 'turn', inputId: 'input', discussionAddressing: addressing,
@@ -190,10 +194,16 @@ describe('trusted Discussion reply publisher', () => {
         } },
     });
     expect(await rpc.invokeLocal(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, { witness, request: { v: 1, sessionId: 'receiver', discussionId: 'discussion',
-      request: { localId: 'authored-id', content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'answer' }] } },
+      ...(replyReturn ? { replyReturn } : {}),
+      request: { localId, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'answer' }] } },
         mentionedAccountIds: [], mentionedSessionIds: [], replyTarget: { kind: 'message', messageId: 'question' } },
     } })).toMatchObject({ ok: false, error: 'discussion_post_denied' });
     expect(posts).toHaveLength(workflow ? 0 : 1);
+    if (!workflow) {
+      expect(posts[0]).toMatchObject({ request: { localId, replyTarget: { kind: 'message', messageId: 'question' } } });
+      if (pending) expect(posts[0]).toMatchObject({ replyReturn });
+      else expect(posts[0]).not.toHaveProperty('replyReturn');
+    }
     expect(logger).toHaveBeenCalledWith('[RPC] Request completed', expect.objectContaining({
       outcomeCode: 'discussion_post_denied',
       admissionPredicate: workflow ? 'discussion_reply_custody' : 'discussion_publication',
