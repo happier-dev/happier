@@ -32,13 +32,14 @@ export function claimNotificationNavigationIntent(): NotificationNavigationInten
 }
 
 /** Admits the notification's original Home and Account again before navigation. */
-export async function navigateWithNotificationAccount({ target, navigate, refreshAuth, isDisposed, intent: requestedIntent }: Readonly<{
+export async function navigateWithNotificationAccount({ target, navigate, refreshAuth, isDisposed, intent: requestedIntent, unavailableMessage }: Readonly<{
     target: NotificationAccountNavigationTarget;
     navigate: (href?: Parameters<SessionNavigationRouter['navigate']>[0],
         options?: Parameters<SessionNavigationRouter['navigate']>[1]) => void;
     refreshAuth: (() => Promise<void>) | null;
     isDisposed: () => boolean;
     intent?: NotificationNavigationIntent;
+    unavailableMessage?: string;
 }>): Promise<void> {
     if (isDisposed()) return;
     const intent = requestedIntent ?? claimNotificationNavigationIntent();
@@ -100,7 +101,7 @@ export async function navigateWithNotificationAccount({ target, navigate, refres
         if (isInactive()) return;
         console.warn('[notifications] Session navigation Account unavailable');
         if (!isInactive() && AppState.currentState === 'active') {
-            Modal.alert(t('common.error'), t('notifications.permissionActionReviewUnavailable'));
+            Modal.alert(t('common.error'), unavailableMessage ?? t('session.accountSignedOut.detail'));
         }
     }
 }

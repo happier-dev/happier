@@ -497,6 +497,24 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(rpc.calls).toEqual([]);
     });
 
+    it('asks the user to sign in again when tapping a Finished notification for a signed-out Home', async () => {
+        const { homeA, setActiveServerId } = await setupHomes();
+        await setActiveServerId(homeA.id);
+        await mountRouting();
+        const response = sessionNavigationResponse(homeA, 'expo.modules.notifications.actions.DEFAULT', 'finished-signed-out');
+        await waitFor(() => notifications.listener !== null);
+        await act(async () => { notifications.listener!({
+            ...response,
+            notification: { request: { ...response.notification.request, content: {
+                data: { sessionId: SESSION_ID, serverId: homeA.id, serverUrl: homeA.serverUrl, accountId: 'notification-account', kind: 'ready' },
+            } } },
+        }); });
+        const { t } = await import('@/text');
+        await waitFor(() => nativeUI.alerts.mock.calls.length === 1);
+        expect(nativeUI.alerts.mock.calls[0]?.[1]).toBe(t('session.accountSignedOut.detail'));
+        expect(pushSpy).not.toHaveBeenCalled();
+    });
+
     it('revalidates supplied Account navigation after switching to its saved Home', async () => {
         const { homeA, homeB, setActiveServerId } = await setupHomes();
         await saveNotificationAccount(homeA);
@@ -686,6 +704,8 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         await rpcBoundary!.setAccount(homeA.serverUrl, 'replacement-account');
         await act(async () => { review?.onPress?.(); });
         await waitFor(() => nativeUI.alerts.mock.calls.length === 2);
+        const { t } = await import('@/text');
+        expect(nativeUI.alerts.mock.calls[1]?.[1]).toBe(t('notifications.permissionActionReviewUnavailable'));
         expect(pushSpy).not.toHaveBeenCalled();
         expect(rpc.calls).toEqual([]);
     });

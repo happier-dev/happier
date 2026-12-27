@@ -195,6 +195,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                                 navigate: () => { navigateExplicit('/inbox'); },
                                 refreshAuth: refreshAuthRef.current,
                                 isDisposed: () => cancellation.signal.aborted || AppState.currentState !== 'active',
+                                unavailableMessage: t('notifications.permissionActionReviewUnavailable'),
                             }), { tag: 'notificationPermissionAction.review' });
                         },
                     },
