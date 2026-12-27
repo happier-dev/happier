@@ -103,6 +103,7 @@ function createMachineDiscoveryActionSpecs() {
     outputSchema: StrictJsonValueSchema,
     inputSchema: MachinesListInputSchema,
     cli: {
+      acceptsServerId: true,
       commands: [{ path: ['machines', 'list'], visibility: 'canonical' }],
     },
   } satisfies PreNormalizedActionSpec,

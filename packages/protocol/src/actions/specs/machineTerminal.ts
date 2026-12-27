@@ -137,7 +137,7 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
     originalExecution: { daemonIngressSurfaces: ['cli'] },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { rpcMethod, mcpToolName: actionId.replaceAll('.', '_'), voiceClientToolName: actionId.replaceAll('.', '_') },
-    cli: { commands: [{ path: actionId.split('.'), visibility: 'canonical' }] },
+    cli: { acceptsServerId: true, commands: [{ path: actionId.split('.'), visibility: 'canonical' }] },
     inputSchema: MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS[actionId], outputSchema: MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS[actionId],
     ...(actionId === 'machines.terminal.read' || actionId === 'machines.terminal.write'
       ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),
