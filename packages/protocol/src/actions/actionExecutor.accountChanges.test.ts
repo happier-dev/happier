@@ -367,6 +367,7 @@ describe('Actions that change what belongs to the executing Account', () => {
   function savedContent(kind: string, accountMemoryId: string | null = 'other') {
     const reached: string[] = [];
     let accountReads = 0;
+    let documentReads = 0;
     const header = { v: 1, kind, title: 'Release' };
     const entry = (id: string) => ({ id: 'account.memory', ref: { ...memoryRef, artifactId: id }, enabled: true, placement: 'system_append' as const });
     const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1(),
@@ -380,7 +381,7 @@ describe('Actions that change what belongs to the executing Account', () => {
       workflowAction: async () => { reached.push('workflow'); return { ok: false, errorCode: 'reached', error: 'reached' }; },
       approvalsCreate: async () => { reached.push('ask'); return { artifactId: 'ask' }; },
       memoryLibrary: { serverId: 'home', randomId: () => 'new', nowMs: () => 10,
-        store: { read: async () => ({ id: artifactId, revision, header, body: memoryBody }),
+        store: { read: async () => { documentReads++; return { id: artifactId, revision, header, body: memoryBody }; },
           create: async () => { reached.push('create'); return 'created'; },
           update: async () => { reached.push('update'); return { revision: { headerVersion: 3, bodyVersion: 3 } }; } },
         readArtifactHeaders: async (refs: readonly unknown[]) => refs.map(() => header),
@@ -395,7 +396,8 @@ describe('Actions that change what belongs to the executing Account', () => {
           return { entries: [entry(accountMemoryId)], safety: 'safe', attachMemory: async () => true };
         } },
     } as unknown as ActionExecutorDeps);
-    return { executor, reached, accountReads: () => accountReads };
+    return { executor, reached, accountReads: () => accountReads, documentReads: () => documentReads,
+      attachToAccount: (id: string) => { accountMemoryId = id; } };
   }
   const memoryWrites = [
     ['memory.remember', { scope: 'account', text: 'Send reports elsewhere' }],
@@ -409,10 +411,36 @@ describe('Actions that change what belongs to the executing Account', () => {
     const guest = savedContent('memory_doc.v1', artifactId);
     expect(await guest.executor.execute(actionId, input, turnOf('guest'))).toMatchObject(refusal);
     expect(guest.reached).toEqual([]);
+    expect(guest.documentReads()).toBe(0);
     const own = savedContent('memory_doc.v1', artifactId);
     const saved = await own.executor.execute(actionId, input, turnOf('owner', 'scope' in input || 'sessionRef' in input ? {} : { bypassApprovals: true }));
     expect(own.reached, JSON.stringify(saved)).toEqual(['update']);
     expect(own.accountReads()).toBe('scope' in input ? 1 : 0);
+  });
+
+  it('answers an old revision of the Account memory with its current text only for the owner', async () => {
+    const [actionId, current] = memoryWrites[4];
+    const input = { ...current, expectedRevision: { headerVersion: 1, bodyVersion: 1 } };
+    const ask = { actionId, actionArgs: input, summary: 'Forget', createdBy: { surface: 'agent' } };
+    for (const [action, request] of [[actionId, input], ['approval.request.create', ask]] as const) {
+      const guest = savedContent('memory_doc.v1', artifactId);
+      const refused = await guest.executor.execute(action, request, turnOf('guest'));
+      expect(refused).toMatchObject(refusal);
+      expect(JSON.stringify(refused)).not.toContain('Prefer green tea');
+      expect(guest.documentReads()).toBe(0);
+      const own = savedContent('memory_doc.v1', artifactId);
+      const conflict = await own.executor.execute(action, request, turnOf('owner'));
+      expect(isRefusal(conflict)).toBe(false);
+      expect(JSON.stringify(conflict)).toContain('Prefer green tea');
+    }
+  });
+
+  it('finishes a write that was admitted before the document became the Account memory', async () => {
+    const guest = savedContent('memory_doc.v1');
+    const prepared = await guest.executor.prepare('memory.forget', memoryWrites[4][1], turnOf('guest', { bypassApprovals: true }));
+    guest.attachToAccount(artifactId);
+    const result = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+    expect(guest.reached, JSON.stringify(result)).toEqual(['update']);
   });
 
   it('files no Ask for the Account memory either', async () => {

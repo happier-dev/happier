@@ -4507,13 +4507,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (!deps.memoryLibrary) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
       try {
         const current = memoryAdmission && existingAdmission?.memoryAdmissionAtExecution
-          ? memoryAdmission : await readMemoryWriteAdmissionV1(deps.memoryLibrary, actionId, admittedInput, ctx, options?.approvalReplay);
+          ? memoryAdmission : await readMemoryWriteAdmissionV1(deps.memoryLibrary, actionId, admittedInput, ctx, options?.approvalReplay,
+            existingAdmission !== undefined);
         if (memoryAdmission && memoryAdmission.audienceDigest !== current.audienceDigest) {
           return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
         }
-        const accountMemoryRefusal = existingAdmission ? null
-          : await readAccountMemoryRefusalV1(deps.memoryLibrary, current.target?.ref.artifactId ?? null, ctx, current.createScope);
-        if (accountMemoryRefusal) return accountMemoryRefusal;
         memoryAdmission = current;
         memoryDuplicateReview = current.duplicateReview;
         admittedInput = bindMemoryWriteApprovalInputV1(actionId, admittedInput, memoryAdmission);
@@ -10045,8 +10043,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (isMemoryWriteActionV1(targetActionId)) {
           if (!deps.memoryLibrary) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${targetActionId}` };
           const admission = await readMemoryWriteAdmissionV1(deps.memoryLibrary, targetActionId, targetArgs, ctx);
-          const accountMemoryRefusal = await readAccountMemoryRefusalV1(deps.memoryLibrary, admission.target?.ref.artifactId ?? null, ctx, admission.createScope);
-          if (accountMemoryRefusal) return accountMemoryRefusal;
           targetArgs = bindMemoryWriteApprovalInputV1(targetActionId, targetArgs, admission);
           if (admission.duplicateReview) return { ok: true, result: admission.duplicateReview };
         }

@@ -115,7 +115,8 @@ async function findScopeMemory(port: MemoryLibraryActionPortV1, entries: readonl
   return docs.find((_, index) => headers[index]?.kind === 'memory_doc.v1');
 }
 
-export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1, actionId: string, input: unknown, context: ActionExecutorContext, approvalReplay = false): Promise<MemoryWriteAdmissionV1> {
+export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1, actionId: string, input: unknown, context: ActionExecutorContext, approvalReplay = false,
+  alreadyAdmitted = false): Promise<MemoryWriteAdmissionV1> {
   assertMemoryHomeV1(port, context.serverId);
   const store = port.storeForContext?.(context) ?? port.store;
   const decisionRequest = actionId === 'memory.decision.save' ? MemoryDecisionSaveInputV1Schema.parse(input) : null;
@@ -131,6 +132,11 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
       && (!('reviewedAudienceDigest' in request) || request.reviewedAudienceDigest !== digest)) refuse('approval_stale');
     return digest;
   };
+  /** Before the document is read: a conflict answers with its current text. */
+  const admitTarget = async (artifactId: string | null, createScope?: MemoryWriteAdmissionV1['createScope']) => {
+    const refusal = alreadyAdmitted ? null : await readAccountMemoryRefusalV1(port, artifactId, context, createScope);
+    if (refusal) throw new Error(refusal.error, { cause: refusal });
+  };
   let target: MemoryDocMutationTargetV1;
   let currentRead: MemoryDocMutationReadV1 | undefined;
   let scopeSafety: 'safe' | 'danger' = 'safe';
@@ -143,11 +149,13 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
     scopeSafety = scope.safety;
     const attached = await findScopeMemory(port, scope.entries, context);
     if (!attached) {
+      await admitTarget(null, request.scope);
       if (request.reviewedTarget != null) refuse('approval_stale');
       return { safety: scopeSafety, target: null, audienceDigest: bindAudience({ scopeSafety }),
         createScope: request.scope, attachMemory: scope.attachMemory };
     }
     if (attached.ref.kind !== 'doc') refuse('memory_doc_invalid');
+    await admitTarget(attached.ref.artifactId);
     if (request.reviewedTarget !== undefined) {
       if (request.reviewedTarget === null || request.reviewedTarget.ref.artifactId !== attached.ref.artifactId) refuse('approval_stale');
       assertMemoryHomeV1(port, request.reviewedTarget.ref.serverId);
@@ -194,6 +202,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
         selection = selectMemoryTargetV1({ isBot: false, botRef: null, project,
           account: { status: 'ready', ref: accountEntry ? { ...accountEntry.ref, kind: 'doc' } : null } });
         if (!selection.ref) {
+          await admitTarget(null, 'account');
           if (request.reviewedTarget != null) refuse('approval_stale');
           return { safety: 'safe', target: null, audienceDigest: bindAudience({ scopeSafety: 'safe' }),
             createScope: 'account', attachAccountMemory: account.attachAccountMemory, sessionRef };
@@ -203,6 +212,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
     }
     if (!selectedRef) refuse('memory_doc_invalid');
     assertMemoryHomeV1(port, selectedRef.serverId);
+    await admitTarget(selectedRef.artifactId);
     if (request.reviewedTarget !== undefined) {
       if (request.reviewedTarget === null || request.reviewedTarget.ref.artifactId !== selectedRef.artifactId) refuse('approval_stale');
       assertMemoryHomeV1(port, request.reviewedTarget.ref.serverId);
@@ -213,6 +223,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
     }
   } else {
     assertMemoryHomeV1(port, request.ref.serverId);
+    await admitTarget(request.ref.artifactId);
     target = request;
   }
   // The revision and candidates of a newly resolved target belong to the same admitted read.
