@@ -9,7 +9,7 @@ import { AccessibleMachineAccessV1Schema, type AccessibleMachineAccessV1, type M
 import { resolveMachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 import { DevcontainerChildProjectionV1Schema, type DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { isMachineReachableV1, isMachineReportedOfflineV1, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
-import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { StoredMachinePublishedMetadataV1Schema, type MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readMachineName, resolveMachineDisplayNameParts, type MachineNameMetadata } from '@happier-dev/protocol/machines/machineDisplayNames';
@@ -59,6 +59,7 @@ export type CurrentAccountMachineInventoryItem = Readonly<{
   operationProtocolCapabilitiesRevision?: unknown;
   devcontainerChild?: DevcontainerChildProjectionV1;
   deploymentApp?: z.infer<typeof ACCOUNT_MACHINE_ROW_SCHEMA>['deploymentApp'];
+  publication?: MachinePublishedRowV1;
 }>;
 
 export type CurrentAccountMachineTargetResolution =
@@ -102,8 +103,8 @@ export async function listCurrentAccountMachines(params: Readonly<{
   effectActionId?: string;
   serverHttpBaseUrl?: string;
   signal?: AbortSignal;
-  /** Host selection consumes identity, current access and presence, never private metadata. */
-  projection?: 'hostFacts';
+  /** Full publications include offline daemon state. Host facts omit private content. */
+  projection?: 'hostFacts' | 'fullPublication';
   machineIds?: readonly string[];
   sharedWithTeamId?: string;
 }>): Promise<readonly CurrentAccountMachineInventoryItem[]> {
@@ -129,7 +130,7 @@ export async function listCurrentAccountMachines(params: Readonly<{
     }) : { Authorization: `Bearer ${params.token}` };
     if (!headers) throw new Error('Requester Machine inventory authority is unavailable');
     const batch = !params.authorization && demandedIds !== undefined && exactId === undefined;
-    const compactOffline = !params.authorization && demandedIds === undefined && params.projection !== 'hostFacts';
+    const compactOffline = !params.authorization && demandedIds === undefined && params.projection === undefined;
     const config = {
       ...(params.sharedWithTeamId || compactOffline ? { params: {
         ...(params.sharedWithTeamId ? { sharedWithTeamId: params.sharedWithTeamId } : {}),
@@ -229,6 +230,7 @@ async function projectCurrentAccountMachineInventory(
     params.signal?.throwIfAborted();
     const nameMetadata = params.projection === 'hostFacts' ? null
       : metadata ?? (params.credentials ? null : readMachineNameMetadata(row.metadata));
+    const publication = params.projection === 'fullPublication' ? MachinePublishedRowV1Schema.safeParse(row) : undefined;
     return {
       host: nameMetadata?.host,
       machine: {
@@ -243,6 +245,7 @@ async function projectCurrentAccountMachineInventory(
         ...(metadata?.agentInventory ? { agentInventory: metadata.agentInventory } : {}),
         ...(row.access ? { access: row.access } : {}),
         ...(row.deploymentApp === undefined ? {} : { deploymentApp: row.deploymentApp }),
+        ...(publication?.success ? { publication: publication.data } : {}),
         ...(row.sharedWithTeamScope ? { sharedWithTeamScope: row.sharedWithTeamScope } : {}),
         ...(params.projection !== 'hostFacts' && row.devcontainerChild ? { devcontainerChild: row.devcontainerChild } : {}),
         ...(params.projection === 'hostFacts' || row.operationProtocolCapabilities === undefined ? {} : { operationProtocolCapabilities: row.operationProtocolCapabilities }),

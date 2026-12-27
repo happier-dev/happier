@@ -1221,6 +1221,15 @@ export class ApiClient {
     return this.getOwnMachine(machineId, options);
   }
 
+  /** Open a publication already read under this Account's credential. */
+  async openCurrentAccountMachinePublication(row: PublishedMachineRow, signal?: AbortSignal): Promise<Machine> {
+    signal?.throwIfAborted();
+    const accountMode = await this.getAccountEncryptionMode({ signal });
+    const machine = await this.decodePublishedMachine(row.id, row, accountMode);
+    signal?.throwIfAborted();
+    return machine;
+  }
+
   /**
    * Reads non-secret machine operation capabilities without decrypting E2EE metadata or daemonState.
    */

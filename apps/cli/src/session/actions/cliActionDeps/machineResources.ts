@@ -21,6 +21,8 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, c
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliProjectAdmission, CliProjectAdmissionFailure } from './projectAdmission';
@@ -302,15 +304,22 @@ export function createCliMachineResourceActionDeps(
         const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
         const { ApiClient } = await import('@/api/api');
         const authorization = context.externalActionExecutionAuthorization;
+        const publicationCredentials = !authorization && !params.readOwnedMachine && params.credentials?.token === params.token
+          && readRestrictedMachineCredentialScope(params.token) === undefined && parseAccountApiTokenBearerV1(params.token) === null
+          ? params.credentials : undefined;
         await assertCurrent();
         const inventory = await listCurrentAccountMachines({ token: params.token, ...(authorization ? { authorization } : {}),
+          ...(publicationCredentials ? { projection: 'fullPublication' } : {}),
           effectActionId: actionId, ...(signal ? { signal } : {}) });
-        const readOwnedMachine = authorization ? null : await resolveOwnedMachineReader();
+        const publicationApi = publicationCredentials ? await ApiClient.create(publicationCredentials) : null;
+        const readOwnedMachine = authorization || publicationApi ? null : await resolveOwnedMachineReader();
         const machines = await Promise.all(inventory.filter(row => row.revokedAt === null && row.replacedByMachineId === null).map(async row => {
           try {
             const opened = authorization
               ? await ApiClient.getRequesterMachine(row.id, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) })
-              : await readOwnedMachine?.(row.id, { ...(signal ? { signal } : {}) });
+              : publicationApi
+                ? row.publication && await publicationApi.openCurrentAccountMachinePublication(row.publication, signal)
+                : await readOwnedMachine?.(row.id, { ...(signal ? { signal } : {}) });
             await assertCurrent();
             return { machineId: row.id, name: opened?.metadata?.displayName ?? opened?.metadata?.host ?? row.label,
               online: row.active, monitoringMode: readMachineVitalsMonitoringModeV1(opened?.metadata),
