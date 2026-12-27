@@ -2,8 +2,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64, encodeHex } from 'privacy-kit';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
-import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { sealTerminalProvisioningV3Payload, sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import { tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -20,8 +21,9 @@ import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import * as inTxModule from '@/storage/inTx';
 import { auth } from '@/app/auth/auth';
 import { readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
-import { cancelManagedCreation } from './managedRead';
-import { admitManagedControl } from './managedMutations';
+import { cancelManagedCreation, readManagedPairingBinding } from './managedRead';
+import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
+import { admitManagedControl, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerTerminalAuthRequestRoutes } from '@/app/api/routes/auth/registerTerminalAuthRequestRoutes';
 import { resolveTerminalAuthRequestPolicyFromEnv } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
@@ -54,8 +56,12 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture(cloud = false, rootAuthKind: 'terminal' | 'account' = 'terminal', guestProcess = false) {
-        const account = await db.account.create({ data: { encryptionMode: 'plain',
+    const sealMachineKey = (recipientPublicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+        dataKey: tweetnacl.randomBytes(32), recipientPublicKey, randomBytes: tweetnacl.randomBytes }));
+    async function fixture(cloud = false, rootAuthKind: 'terminal' | 'account' = 'terminal', guestProcess = false, encrypted = false) {
+        const content = encrypted ? tweetnacl.box.keyPair() : null;
+        const contentBinding = content ? createSignedAccountContentBinding(content.publicKey) : null;
+        const account = await db.account.create({ data: { encryptionMode: encrypted ? 'e2ee' : 'plain', ...contentBinding,
             ...(cloud ? { cloudMachineDefaultAccess: 'restricted' } : {}) } });
         const hostToken = await auth.createToken(account.id, undefined,
             { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
@@ -66,8 +72,9 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             signInId: verified.signIn.id, active: true, accessClass: 'full', installationId: randomUUID(),
             installationPublicKey: keys.publicKey, pluginMaterializationRevision: 1n,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-            metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux' }),
-            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+            ...(content ? { metadata: 'encrypted-controller', dataEncryptionKey: sealMachineKey(content.publicKey) } : {
+                metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux' }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) }) } });
         const controller = { machineId: host.id, installationId: host.installationId! };
         const launch = defineProtocolObject({ image: defineProtocolString({ minLength: 1 }) }, { policy: "closed" });
         const native = defineProtocolObject({ id: defineProtocolString({ minLength: 1 }) }, { policy: "closed" });
@@ -78,10 +85,11 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             { id: "bootstrap", inputSchema: roles.bootstrapInput.jsonSchema, resultSchema: MachineProvisionerBootstrapCarrierV1Schema.jsonSchema },
             { id: "inspect", inputSchema: roles.resourceInput.jsonSchema, resultSchema: MachineProvisionerObservationV1Schema.jsonSchema },
             { id: "destroy", inputSchema: roles.resourceInput.jsonSchema, resultSchema: MachineProvisionerPowerResultV1Schema.jsonSchema },
+            { id: "rebuild", inputSchema: roles.rebuildInput.jsonSchema, resultSchema: roles.rebuildResult.jsonSchema },
             { id: "power", inputSchema: roles.powerInput.jsonSchema, resultSchema: MachineProvisionerPowerResultV1Schema.jsonSchema },
         ];
         const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: "fixture.compute", version: "1.0.0", displayName: "Managed integration fixture", engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 }, contributes: {
-            machineProvisioners: [{ id: "compute", title: "Guest", icon: "machine", resourceKind: "vm", schemaVersion: 1, launchSchema: launch.jsonSchema, resourceSchema: native.jsonSchema, platforms: ["linux"], prerequisites: [], billing: { location: cloud ? 'cloud' : 'local', stoppedBilling: cloud ? 'billed' : 'not-billed' }, retention: { supportedIntents: ["start", "stop", "delete", "resume"] }, actions: { check: "check", acquire: "acquire", bootstrap: "bootstrap", inspect: "inspect", power: "power", destroy: "destroy" } }],
+            machineProvisioners: [{ id: "compute", title: "Guest", icon: "machine", resourceKind: "vm", schemaVersion: 1, launchSchema: launch.jsonSchema, resourceSchema: native.jsonSchema, platforms: ["linux"], prerequisites: [], billing: { location: cloud ? 'cloud' : 'local', stoppedBilling: cloud ? 'billed' : 'not-billed' }, retention: { supportedIntents: ["start", "stop", "delete", "resume", "rebuild"] }, actions: { check: "check", acquire: "acquire", bootstrap: "bootstrap", inspect: "inspect", power: "power", rebuild: "rebuild", destroy: "destroy" } }],
             actions: actions.map(action => ({ ...action, title: action.id, execution: { target: "daemon" }, surfaces: ["plugin"], scopes: ["global"], dangerLevel: "safe" })),
         } });
         const declaration = createReleaseLessDeclarationV1(manifest);
@@ -164,10 +172,13 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 publicKey, supportsV2: true, claimSecretHash: createHash('sha256').update(secret).digest('base64url'),
                 installationBindingCandidate } });
             expect(requested.statusCode, requested.body).toBe(200);
-            const response = encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({ terminalEphemeralPublicKey: pair.publicKey,
+            const answer = { terminalEphemeralPublicKey: pair.publicKey,
                 pairingSecret: secret, createdAtMs: Date.now(), expiresAtMs: Date.now() + terminalAuthPolicy.ttlMs,
-                randomBytes: length => new Uint8Array(randomBytes(length)) }));
-            return { publicKey, publicKeyHex: encodeHex(pair.publicKey), response, responseKind: 'tokenOnly' as const,
+                randomBytes: (length: number) => new Uint8Array(randomBytes(length)) };
+            const response = encodeBase64(content
+                ? sealTerminalProvisioningV3Payload({ ...answer, contentPrivateKey: content.secretKey, contentRoot: tweetnacl.randomBytes(32) })
+                : sealTerminalProvisioningV3TokenOnlyPayload(answer));
+            return { publicKey, publicKeyHex: encodeHex(pair.publicKey), response, responseKind: content ? 'dataKey' as const : 'tokenOnly' as const,
                 claimSecret, machineId, installationId, keys };
         }
         const approve = (candidate: Awaited<ReturnType<typeof guest>>, extra: Record<string, unknown> = {}) => signed(path,
@@ -175,7 +186,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 responseKind: candidate.responseKind, ...extra } });
         async function prepareRetry(candidate: Awaited<ReturnType<typeof guest>>) {
             const retryRequestId = randomUUID();
-            const retryInput = { homeId, managedId: correlation.managedId, expectedIntentRevision: 0 };
+            const retryInput = { homeId, managedId: correlation.managedId, expectedIntentRevision: correlation.expectedIntentRevision };
             const retryEnvelope = { v: 1, requestId: retryRequestId, target, input: retryInput } as const;
             const retry = await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId: homeId,
                 machineId: host.id, actionId: MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, requestId: retryRequestId, target,
@@ -192,7 +203,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 .toMatchObject({ response: null, responseAccountId: null });
         };
         const approveViaRetry = async (candidate: Awaited<ReturnType<typeof guest>>) => (await prepareRetry(candidate))();
-        return { app, account, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, prepareRetry, pending,
+        return { app, account, contentBinding, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, prepareRetry, pending,
             launch: input.selection.launch, observedAuth, afterAuthentication };
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -220,11 +231,16 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
     } = {}) {
         const id = overrides.id ?? guest.machineId;
         const installationId = overrides.installationId ?? guest.installationId;
+        const { contentBinding } = f;
+        const contentPublicKeyFingerprint = contentBinding ? computeContentPublicKeyFingerprint(contentBinding.contentPublicKey) : undefined;
         return f.app.inject({ method: 'POST', url: '/v1/machines', headers: headers(token),
-            payload: { id, metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux' }),
-                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId, installationPublicKey: encodeProtocolBase64(guest.keys.publicKey, 'base64url'),
+            payload: { id, ...(contentBinding ? { metadata: 'encrypted-guest', contentPublicKeyFingerprint,
+                dataEncryptionKey: encodeBase64(sealMachineKey(contentBinding.contentPublicKey)),
+                contentPublicKey: encodeBase64(contentBinding.contentPublicKey), contentPublicKeySig: encodeBase64(contentBinding.contentPublicKeySig),
+            } : { metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux' }),
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }), installationId, installationPublicKey: encodeProtocolBase64(guest.keys.publicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: id, installationId,
-                    accountId: f.account.id }, privateKey: overrides.invalidProof ? tweetnacl.sign.keyPair().secretKey : guest.keys.secretKey }),
+                    accountId: f.account.id, ...(contentPublicKeyFingerprint ? { contentPublicKeyFingerprint } : {}) }, privateKey: overrides.invalidProof ? tweetnacl.sign.keyPair().secretKey : guest.keys.secretKey }),
                 ...(overrides.managedEnrollment === null ? {} : { managedEnrollment: overrides.managedEnrollment ?? f.correlation }) } });
     }
     async function enroll(f: Fixture, guest: Guest) {
@@ -643,6 +659,127 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                         expectedRevision: 0, reviewedDependencies: true } } });
         }
     }
+
+    /** An admitted rebuild, up to the provider's answer. */
+    async function submitRebuild(f: Fixture) {
+        const { resource, ...submitted } = f.correlation;
+        const requestId = randomUUID();
+        const expectedRevision = submitted.expectedIntentRevision;
+        await admitManagedControl({ actorAccountId: f.account.id, custodianAccountId: f.account.id, input: {
+            action: 'machines.managed.rebuild', requestId, input: { homeId, managedMachineId: submitted.managedId,
+                expectedRevision, kind: 'rebuild', reviewedEffectDigest: 'reviewed' } } });
+        const current = { ...submitted, requestId, expectedIntentRevision: expectedRevision + 1 };
+        expect(await submitManagedIntent(current)).toMatchObject({ submitted: true });
+        return { current, resource };
+    }
+    /** The provider replaced the container, and with it the installation that held the sign-in. */
+    async function rebuild(f: Fixture) {
+        const { current, resource } = await submitRebuild(f);
+        const replacement = { ...resource, value: { id: randomUUID() } };
+        await reportManagedIntent({ ...current, result: { kind: 'bound', resource: replacement } });
+        Object.assign(f.correlation, { resource: replacement, expectedIntentRevision: current.expectedIntentRevision });
+    }
+    const approveAsPerson = async (f: Fixture, guest: Guest, accountId = f.account.id) => f.app.inject({ method: 'POST', url: '/v1/auth/response',
+        headers: { authorization: `Bearer ${await auth.createToken(accountId, undefined,
+            { kind: 'account', authority: 'present_user', signIn: 'new' })}` },
+        payload: { publicKey: guest.publicKey, response: guest.response, responseKind: guest.responseKind } });
+    const readBinding = async (f: Fixture) =>
+        readManagedPairingBinding((await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } })).admittedInput);
+
+    it.each([
+        { mode: 'plain', approver: 'controller' }, { mode: 'plain', approver: 'person' },
+        { mode: 'encrypted', approver: 'controller' }, { mode: 'encrypted', approver: 'person' },
+    ] as const)('signs a rebuilt computer in again on an Account ($mode) through the $approver, in place of the old one', async ({ mode, approver }) => {
+        const f = await fixture(false, 'terminal', false, mode === 'encrypted');
+        const first = await f.guest();
+        await accept(f, first);
+        const firstToken = await claimToken(f, first);
+        const firstRegistered = await register(f, first, firstToken);
+        expect(firstRegistered.statusCode, firstRegistered.body).toBe(200);
+        const original = { ...f.correlation };
+        await rebuild(f);
+
+        // The old container can't come back as this computer, not with its answered request and not with its sign-in.
+        expect((await claim(f, first)).json()).not.toHaveProperty('token');
+        for (const managedEnrollment of [null, original]) {
+            expect((await register(f, first, firstToken, { managedEnrollment })).statusCode).toBe(409);
+        }
+        const second = await f.guest();
+        const approved = approver === 'controller' ? await f.approveViaRetry(second) : await approveAsPerson(f, second);
+        expect(approved.statusCode, approved.body).toBe(200);
+        const registered = await register(f, second, await claimToken(f, second));
+        expect(registered.statusCode, registered.body).toBe(200);
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } }))
+            .toMatchObject({ enrolledMachineId: second.machineId });
+        // Its Sessions name the old Machine; clients and daemon follow this pointer to the new one.
+        const machines = await db.machine.findMany({ where: { accountId: f.account.id }, select: { id: true, replacedByMachineId: true } });
+        expect(resolveCanonicalMachineId(first.machineId, machines)).toMatchObject({ machineId: second.machineId, reason: 'replacement' });
+        expect((await register(f, first, firstToken)).statusCode).not.toBe(200);
+    });
+
+    it('keeps the Machine of a rebuilt computer whose installation outlived the container', async () => {
+        const f = await fixture();
+        const guest = await f.guest();
+        await accept(f, guest);
+        const token = await claimToken(f, guest);
+        expect((await register(f, guest, token)).statusCode).toBe(200);
+        await rebuild(f);
+        const registered = await register(f, guest, token);
+        expect(registered.statusCode, registered.body).toBe(200);
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } })).toMatchObject({ enrolledMachineId: guest.machineId });
+    });
+
+    it("refuses another Account's sign-in for a rebuilt computer", async () => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        await enroll(f, first);
+        await rebuild(f);
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const second = await f.guest();
+        // Anybody may answer a pairing with their own Account; it never makes the computer theirs.
+        expect((await approveAsPerson(f, second, foreign.id)).statusCode).toBe(200);
+        const claimed = (await claim(f, second)).json();
+        const denied = await register({ ...f, account: { ...f.account, id: foreign.id } }, second, claimed.token);
+        expect(denied.statusCode, denied.body).toBe(409);
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } })).toMatchObject({ enrolledMachineId: null });
+        expect(await db.machine.findUnique({ where: { id: second.machineId } })).toBeNull();
+    });
+
+    it('withdraws an unused approval when the computer is rebuilt before its first sign-in', async () => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        const token = await claimToken(f, first);
+        await rebuild(f);
+        expect((await register(f, first, token)).statusCode).toBe(401);
+        const second = await f.guest();
+        expect((await f.approve(second)).statusCode).toBe(200);
+        await enroll(f, second);
+    });
+
+    it.each(['refused', 'unknown', 'same container'] as const)('keeps the sign-in of a computer whose rebuild was %s', async outcome => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        const token = await claimToken(f, first);
+        expect((await register(f, first, token)).statusCode).toBe(200);
+        const binding = await readBinding(f);
+        expect(binding).not.toBeNull();
+        const devcontainerObservation = { nativeResourceId: 'container-1', user: 'dev', workspaceFolder: '/workspace',
+            storage: { kind: 'child' as const, childPath: '/workspace' } };
+        if (outcome === 'same container') await db.managedMachine.update({ where: { id: f.correlation.managedId },
+            data: { resource: { ...f.correlation.resource, devcontainerObservation } } });
+        const { current, resource } = await submitRebuild(f);
+        const report = reportManagedIntent({ ...current, result: outcome === 'refused' ? { kind: 'refused', code: 'build_failed' }
+            : outcome === 'unknown' ? { kind: 'unknown', recovery: { reference: 'container-1', reason: 'native_rebuild_unknown' } }
+            : { kind: 'bound', resource: { ...resource, devcontainerObservation } } });
+        if (outcome === 'same container') await expect(report).rejects.toMatchObject({ code: 'resource_mismatch' });
+        else await report;
+        expect(await readBinding(f)).toEqual(binding);
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } })).toMatchObject({ enrolledMachineId: first.machineId });
+        expect((await register(f, first, token, { managedEnrollment: null })).statusCode).toBe(200);
+    });
 
     it.each(['cancel', 'delete', 'retire'] as const)('withdraws the pending sign-in through the actual %s lifecycle owner', async mode => {
         const f = await fixture();

@@ -943,7 +943,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             };
             if (canonical.result.kind === 'bound') {
                 if (pending.intent !== 'rebuild') throw new ManagedMachineError('resource_mismatch');
-                const { submittedEffect: _settled, bootstrapInstalled: _installed, ...retained } = admitted;
+                const { submittedEffect: _settled, bootstrapInstalled: _installed, managedPairingBinding: _pairing, ...retained } = admitted;
                 const currentAdmission = admitted.currentAdmission;
                 const settlesCurrentRebuild = currentAdmission?.kind === 'control'
                     && currentAdmission.request.action === 'machines.managed.rebuild'
@@ -961,6 +961,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                     launch: { equals: readManagedJsonEqualityOperand(row.launch) },
                     admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data });
                 if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+                // The replaced installation's pairing is used up; the new one needs its own approval.
+                await revokePendingManagedPairingInTx(tx, row);
                 const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
                 await invalidateManagedMachineInTx(tx, row);
                 if (settlesCurrentRebuild) await recordManagedInfrastructureActionInTx(tx, row.id, 'rebuild', actorAccountId);
@@ -1098,7 +1100,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 .safeParse({ ...previous, enrolledMachineId: undefined, devcontainerChild: undefined, resource: canonical.result.resource });
             if (!parsed.success) throw new ManagedMachineError('resource_mismatch');
             const replacementResource = ManagedMachineV1Schema.parse(parsed.data).resource;
-            const { submittedEffect: _settled, bootstrapInstalled: _installed, ...retained } = admitted;
+            const { submittedEffect: _settled, bootstrapInstalled: _installed, managedPairingBinding: _pairing, ...retained } = admitted;
             const currentAdmission = admitted.currentAdmission;
             const settlesCurrentRebuild = currentAdmission?.kind === 'control'
                 && currentAdmission.request.action === 'machines.managed.rebuild'
@@ -1117,6 +1119,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
                 admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data });
             if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+            // The replaced installation's pairing is used up; the new one needs its own approval.
+            await revokePendingManagedPairingInTx(tx, row);
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
             if (settlesCurrentRebuild) await recordManagedInfrastructureActionInTx(tx, row.id, 'rebuild', actorAccountId);
