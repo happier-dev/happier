@@ -21,6 +21,7 @@ it('keeps the marked Session visible through paging and resize, then selects it'
           agentId: 'codex',
           updatedAt: Date.now(),
           annotation: 'Retained on this computer with the working directory available',
+          ...(index === 16 ? { disabled: true, disabledReason: 'Its files are gone' } : {}),
         })),
       });
       console.log('Selection: ' + result.sessionId);
@@ -56,6 +57,12 @@ it('keeps the marked Session visible through paging and resize, then selects it'
     const resized = await waitFor(/Resume a Session[\s\S]*Use ↑\/↓ to select[\s\S]*Showing \d+-18 of 18/);
     expect.soft(resized).toMatch(/› Session 18\s/);
     expect.soft(resized).not.toContain('Updated');
+
+    screen.resize(48, 30);
+    child.resize(48, 30);
+    const taller = await waitFor(/Cannot resume[\s\S]*Session 17[\s\S]*› Session 18\s/);
+    expect.soft(taller).toMatch(/^── Cannot resume ─+\s*$/m);
+    expect.soft(taller).not.toMatch(/^─+\s*$/m);
 
     child.write('\r');
     expect(await exit).toBe(0);

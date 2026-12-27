@@ -338,8 +338,9 @@ export function SessionActionSelector(props: Readonly<{
 
   const { displayRows, divider, rowLines } = useMemo(() => {
     const firstDisabledIndex = rows.findIndex((row) => row.disabled);
+    const dividerLabel = `── ${resolveSessionActionSelectorDisabledGroupLabel(props.actionVerb)} `;
     const divider = firstDisabledIndex > 0
-      ? wrapSelectorText(`── ${resolveSessionActionSelectorDisabledGroupLabel(props.actionVerb)} ──────────────────────────────────────────`, columns)
+      ? wrapSelectorText(dividerLabel + '─'.repeat(Math.max(0, Math.min(42, columns - stringWidth(dividerLabel)))), columns)
       : [];
     const displayRows = rows.map((row, index) => {
       const text = resolveRowText(row, layout, columns);
