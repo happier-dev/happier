@@ -632,18 +632,22 @@ function compactDiscoverySummary(definition: ActionDefinitionSummaryV1, compact:
   return compact ? { ...definition, inputHints: null } : definition;
 }
 
-const defaultHostActionSearchSummaries = new WeakMap<ActionSpec, HostActionSearchSummary>();
-const apiHostActionSearchSummaries = new WeakMap<ActionSpec, HostActionSearchSummary>();
+type ActionCatalogBindingSurface = ReturnType<typeof resolveActionCatalogBindingSurface>;
+const hostActionSearchSummaries = new WeakMap<ActionSpec, Map<ActionCatalogBindingSurface, HostActionSearchSummary>>();
 
 function getHostActionSearchSummary(
   spec: ActionSpec,
-  params: ActionCatalogSurfaceParams,
+  requestedSurface: ActionCatalogSurfaceParams['surface'],
 ): HostActionSearchSummary {
-  const summaries = params.surface === 'api'
-    ? apiHostActionSearchSummaries
-    : defaultHostActionSearchSummaries;
-  const cached = summaries.get(spec);
+  const surface = resolveActionCatalogBindingSurface(requestedSurface);
+  let summaries = hostActionSearchSummaries.get(spec);
+  if (!summaries) {
+    summaries = new Map();
+    hostActionSearchSummaries.set(spec, summaries);
+  }
+  const cached = summaries.get(surface);
   if (cached) return cached;
+  const params = { surface };
 
   // Compact empty-query discovery never needs inputHints, so avoid triggering
   // lazy Zod-to-JSON-Schema derivation unless search text or full summaries demand it.
@@ -658,7 +662,7 @@ function getHostActionSearchSummary(
   const readFullDefinition = () => fullDefinition ??= Object.freeze(
     serializeActionSpecMetadata(spec, params),
   );
-  const readSearchText = () => searchText ??= readActionSpecSearchText(spec, params.surface);
+  const readSearchText = () => searchText ??= readActionSpecSearchText(spec, surface);
   const projectFull = () => projectedFull ??= Object.freeze(
     projectSerializedActionOutput(readFullDefinition(), spec, { ...params, includeOutputSchema: true }),
   );
@@ -684,7 +688,7 @@ function getHostActionSearchSummary(
       return result;
     },
   };
-  summaries.set(spec, summary);
+  summaries.set(surface, summary);
   return summary;
 }
 
@@ -692,7 +696,7 @@ export function readCachedActionSpecSearchText(
   spec: ActionSpec,
   surface?: keyof ActionSurfaces | null,
 ): string {
-  return getHostActionSearchSummary(spec, surface === 'api' ? { surface: 'api' } : {}).readSearchText();
+  return getHostActionSearchSummary(spec, surface).readSearchText();
 }
 
 type ActionCatalogSearchPurpose = 'workflow_step' | 'automation';
@@ -722,7 +726,7 @@ function rankActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly 
     ? listActionSpecs().filter(spec => isWorkflowStepActionSpecV1(spec)
       && (params.isActionEnabled?.(spec.id as ActionId) ?? true))
     : listActionSpecsForCatalogSurface(catalog);
-  const hostDefinitions = specs.map(spec => getHostActionSearchSummary(spec, params));
+  const hostDefinitions = specs.map(spec => getHostActionSearchSummary(spec, catalog.surface));
   const hostIds = new Set(hostDefinitions.map((summary) => summary.id));
   const additionalDefinitions = (params.additionalDefinitions ?? [])
     .filter((definition) => (

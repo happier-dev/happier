@@ -51,6 +51,27 @@ describe('actionCatalog cold search cost contract and parity (W24-A)', () => {
     }
   });
 
+  it.each([false, true])('uses Voice-specific input hints after or before picker discovery (Voice first: %s)', async voiceFirst => {
+    vi.resetModules();
+    const { getActionSpec: readSpec } = await import('./actionSpecs.js');
+    const { readCachedActionSpecSearchText: readSearch, searchSerializedActionSpecsForSurface: search } =
+      await import('./actionCatalog.js');
+    const spawn = readSpec('session.spawn_new');
+    const voiceField = 'spokenagentname spoken agent name';
+    const inspectVoice = () => {
+      expect(readSearch(spawn, 'voice')).toContain(voiceField);
+      expect(search({ surface: 'voice', query: 'spokenAgentName', limit: 3 }).map(row => row.id))
+        .toContain(spawn.id);
+    };
+    if (voiceFirst) inspectVoice();
+    const picker = { surface: 'ui' as const, query: 'session' };
+    search({ ...picker, purpose: 'automation' });
+    search({ ...picker, purpose: 'workflow_step' });
+    expect(readSearch(spawn)).not.toContain(voiceField);
+    expect(readSearch(spawn, 'agent')).not.toContain(voiceField);
+    if (!voiceFirst) inspectVoice();
+  });
+
   it.each([
     ['agent', 'goal', 'session.goal.set'],
     ['mcp', 'goal', 'session.goal.get'],
