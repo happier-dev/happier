@@ -176,19 +176,54 @@ it('offers to remove one leftover beside the canonical service', async () => {
   });
 });
 
+it('names findings left by --yes and explains why it left the startup plan', async () => {
+  await withServices(async ({ repair, unit }) => {
+    unit('default', 'default-following');
+    const output = captureConsoleText();
+    try {
+      await repair(['--yes']);
+    } finally {
+      output.restore();
+    }
+    expect(output.text()).toContain('happier doctor repair');
+    expect(output.text()).toContain('No background service is configured to auto-start on boot');
+    expect(output.text()).toContain('You’re not signed in on the “Staging” server profile');
+    expect(output.text()).toMatch(/automatic startup.*confirmation.*left|automatic startup.*left.*confirmation/i);
+  }, 'preview');
+});
+
 it.each([false, true])('requires explicit approval to replace a different release channel (%s)', async (approved) => {
   await withServices(async ({ repair, unit }) => {
     const stable = unit('default', 'default-following');
     const before = readFileSync(stable, 'utf8');
     if (approved) vi.stubEnv('HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY', 'replace-all');
-    const json = captureConsoleJsonOutput<{ executedActions: string[] }>();
+    const json = captureConsoleJsonOutput<{
+      schemaVersion: number;
+      executed: boolean;
+      actions: unknown[];
+      executedActions: string[];
+      heldActions?: unknown[];
+      report: { findings: { kind: string; autoApplyWithoutPrompt: boolean }[] };
+    }>();
     try {
       await repair(['--yes', '--json']);
+      const result = json.json();
+      expect(result.schemaVersion).toBe(2);
+      expect(result.executed).toBe(true);
       if (approved) {
-        expect(json.json().executedActions).toEqual(['remove:happier-daemon.default', 'install-default:preview']);
+        expect(result.executedActions).toEqual(['remove:happier-daemon.default', 'install-default:preview']);
+        expect(result.heldActions).toBeUndefined();
         expect(readFileSync(stable, 'utf8')).toContain('HAPPIER_PUBLIC_RELEASE_CHANNEL=preview');
       } else {
-        expect(json.json().executedActions).toEqual([]);
+        expect(result.actions).toEqual([]);
+        expect(result.executedActions).toEqual([]);
+        expect(result.heldActions).toEqual([
+          expect.objectContaining({ kind: 'remove-service', service: expect.objectContaining({ installedPath: stable }) }),
+          expect.objectContaining({ kind: 'install-default-following-service', releaseChannel: 'preview' }),
+        ]);
+        expect(result.report.findings).toContainEqual(expect.objectContaining({
+          kind: 'automatic_startup_missing', autoApplyWithoutPrompt: false,
+        }));
         expect(readFileSync(stable, 'utf8')).toBe(before);
       }
     } finally {

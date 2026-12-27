@@ -374,7 +374,8 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     finding.kind === 'channel_switch_recommended' || finding.kind.startsWith('automatic_startup_'));
   const installerApproved = parsed.execute && planNeedsConfirmation && !onMigration
     && (await import('@/daemon/service/installer')).resolveDaemonServiceInstallerStrategyFromEnv(process.env) === 'replace-all';
-  const approvedPlan = planNeedsConfirmation && !onMigration && !installerApproved ? { ...plan, actions: [] } : plan;
+  const heldActions = planNeedsConfirmation && !onMigration && !installerApproved ? plan.actions : [];
+  const approvedPlan = heldActions.length > 0 ? { ...plan, actions: [] } : plan;
 
   if (runtime.platform === 'linux' && runtime.uid !== 0 && approvedPlan.actions.some((action) =>
     action.kind === 'remove-service' ? action.service.mode === 'system' : action.mode === 'system')) {
@@ -406,6 +407,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
       defaultFollowingMatchesSelectedReleaseChannel,
       actions: approvedPlan.actions,
       executedActions: result.executedActions,
+      ...(heldActions.length > 0 ? { heldActions } : {}),
       manualWarnings: plan.manualWarnings,
       warning: ownershipWarningText,
       ...repairSnapshotJson,
@@ -426,5 +428,12 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     console.log('');
     const noun = outstandingFindings.length === 1 ? 'finding needs' : 'findings need';
     console.log(chalk.yellow(`${outstandingFindings.length} ${noun} interactive confirmation — run \`happier doctor repair\` to address ${outstandingFindings.length === 1 ? 'it' : 'them'}.`));
+    const { formatFindingHeader } = await import('./prompts/_copy');
+    for (const finding of outstandingFindings) {
+      for (const line of formatFindingHeader(finding)) console.log(line);
+    }
+    if (heldActions.length > 0) {
+      console.log('The entire automatic startup plan was left pending because it needs confirmation.');
+    }
   }
 }
