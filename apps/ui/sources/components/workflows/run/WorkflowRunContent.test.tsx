@@ -6790,6 +6790,8 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     await screen.pressByTestIdAsync('workflow-run-report-menu');
     await layoutPopoverContent(screen);
     await screen.pressByTestIdAsync('workflow-run-report-raw-json');
+    // The menu closes before its choice takes effect.
+    await vi.waitFor(() => expect(screen.findByTestId('workflow-run-report-raw')).not.toBeNull());
     const raw = screen.findByTestId('workflow-run-report-raw');
     expect(JSON.parse(String(raw?.props.children))).toEqual({ headline: 'Ship it', sections: ['Fixes', 'Features'] });
     await screen.unmount();
