@@ -4,7 +4,7 @@ import type {
     AutomationDefinitionRun,
     AutomationDefinitionUnavailableRow,
 } from '@/sync/domains/automations/automationTypes';
-import { createAutomationDefinitionSummary, createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
+import { createAutomationDefinitionSummary, createAutomationDefinitionFromDetail, markAutomationDefinitionContentUnavailable } from '@/sync/domains/automations/automationDefinitionProjection';
 import {
     listAutomationDefinitions,
     listAutomationDefinitionDetails,
@@ -23,6 +23,7 @@ import {
 import {
     hasPrivateAutomationDefinitionDisplayCarrierV1,
     materializeAutomationDefinitionDisplaysV1,
+    type AutomationDefinitionDisplayRowV1,
 } from '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1';
 import { fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
@@ -43,7 +44,7 @@ async function openAutomationListDisplays<T extends AutomationDefinitionListResp
     signal?: AbortSignal;
     automations: T[];
     shouldContinue: () => boolean;
-}>): Promise<T[]> {
+}>): Promise<AutomationDefinitionDisplayRowV1<T>[]> {
     if (!params.automations.some(hasPrivateAutomationDefinitionDisplayCarrierV1)) return params.automations;
     // Opening stored displays is a read: it borrows the held Account observation
     // (pushed mode/key changes retire it) instead of a fresh read per sync.
@@ -134,6 +135,7 @@ export async function readAutomationDefinitionDisplaysByIds(
             serverId: context.serverId, serverUrl: context.endpointUrl, automations: rows, shouldContinue, signal: options.signal,
             readCurrentness: context.readBorrowedAccountEncryptionCurrentness });
         return shouldContinue() ? opened.flatMap(row => {
+            if (row.displayUnavailable) return [];
             const displayName = workflowTriggerDisplayNameV1({ name: row.name });
             return displayName ? [{ automationId: row.id, displayName }] : [];
         }) : [];
@@ -284,7 +286,11 @@ export async function fetchAndApplyAutomations(params: {
         params.onDefinitionsRead?.(page);
         const opened = await openAutomationListDisplays({ credentials: params.credentials!, requestContext: params.requestContext,
             serverId, automations: page.automations, shouldContinue });
-        return { automations: opened.map(project), nextCursor: page.nextCursor, unavailableAutomations: page.unavailableAutomations };
+        const automations = opened.map(row => {
+            const automation = project(row);
+            return row.displayUnavailable ? markAutomationDefinitionContentUnavailable(automation) : automation;
+        });
+        return { automations, nextCursor: page.nextCursor, unavailableAutomations: page.unavailableAutomations };
     };
     const query = { ...(params.cursor ? { cursor: params.cursor } : {}) };
     const result = params.includePrivateDefinitions

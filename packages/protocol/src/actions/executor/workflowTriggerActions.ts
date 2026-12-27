@@ -11,6 +11,7 @@ import type {
   AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
 import { deriveAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayV1.js';
+import type { AutomationDefinitionDisplayRowV1 } from '../../automations/automationDefinitionDisplayReaderV1.js';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, readHomeMonitorHealthCheckV1, readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
@@ -161,6 +162,7 @@ function actorConsentMatching(selection: Pick<WorkflowActorConsentSelection, 'ma
   return { ...selection.matching, actionIds: [...new Set(selection.matching.actionIds)].sort() };
 }
 
+type WorkflowTriggerListRow = AutomationDefinitionDisplayRowV1<AutomationDefinitionDetail>;
 type WorkflowTriggerWrittenRow = AutomationDefinitionDetail & Readonly<{
   /** Custody saved by the Account host during this write. */
   savedArmedWorkflow?: ArmedWorkflowVersionsV1;
@@ -168,7 +170,7 @@ type WorkflowTriggerWrittenRow = AutomationDefinitionDetail & Readonly<{
 
 export type WorkflowTriggerAutomationOperations = Readonly<{
   list: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<AutomationDefinitionListResponse>;
-  listDetails: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<AutomationDefinitionDetailsResponse>;
+  listDetails: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<Omit<AutomationDefinitionDetailsResponse, 'automations'> & Readonly<{ automations: WorkflowTriggerListRow[] }>>;
   readTriggerEventDeclarations?: (input: AutomationTriggerEventDeclarationsRequest) => Promise<AutomationTriggerEventDeclarationsResponse>;
   get: (automationId: string, options?: Readonly<{ dataViewReview: true }>) => Promise<AutomationDefinitionDetail | null>;
   /** Awaited encoding adapters re-run this owner-supplied check immediately before transport. */
@@ -586,7 +588,7 @@ async function automationRows<T>(readPage: (input: Readonly<Partial<AutomationDe
 }
 
 async function selectedAutomationRows(readPage: WorkflowTriggerAutomationOperations['listDetails'], automationIds: readonly string[]) {
-  const rows: AutomationDefinitionDetail[] = [];
+  const rows: WorkflowTriggerListRow[] = [];
   for (let offset = 0; offset < automationIds.length; offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
     rows.push(...await automationRows(readPage, {
       automationIds: automationIds.slice(offset, offset + AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) }));
@@ -1502,7 +1504,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   /** Whoever reads a set may learn that it is not turned off yet, never the secret that turns it off. */
   const disclosedContext = ({ privateProvisionArm, startedByBroker: _starter, ...context }: WorkflowTriggerContextV1) => ({ context,
     ...(privateProvisionArm?.withdrawalPending ? { turnOffPending: true as const } : {}) });
-  const projectedDefinition = async (row: WorkflowTriggerWrittenRow, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
+  const projectedDefinition = async (row: WorkflowTriggerWrittenRow & WorkflowTriggerListRow, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Readonly<{
       sourceUnavailable?: boolean;
       missedSchedules?: WorkflowTriggerSetV1['missedSchedules'];
@@ -1511,10 +1513,19 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       caller?: Caller;
     }>): Promise<Readonly<{ set: WorkflowTriggerSetV1; definition?: WorkflowDefinitionV1;
       children?: ReadonlyMap<string, WorkflowDefinitionV1> }>> => {
+    const signed = isSignedForBroker(row);
+    const unreadableSet = async (base: ReturnType<typeof triggerSetReceipt> & Pick<WorkflowTriggerSetV1, 'triggers'>,
+      pending: Pick<WorkflowTriggerSetV1, 'turnOffPending'>, contentUnavailable: boolean): Promise<WorkflowTriggerSetV1> => {
+      const contentLost = signed && contentUnavailable && await deps.holdsEveryAccountKey?.();
+      return { ...base, ...pending, ...(contentLost ? { contentLost } : {}), health: 'source_unavailable' };
+    };
+    // Without its content nobody can ask the Broker for a receipt, so one that is off here stays marked.
+    let turnOffPending: Pick<WorkflowTriggerSetV1, 'turnOffPending'> = signed && !row.enabled ? { turnOffPending: true } : {};
     const triggers: WorkflowTriggerSetV1['triggers'] = [];
     const scheduleOccurrences = new Map(row.scheduleOccurrences?.map(occurrence => [occurrence.triggerId, occurrence]));
     for (const trigger of row.triggers) {
       if (isHealthCheckSourceMovedToHomeV1(trigger, row.triggers)) continue;
+      if (row.displayUnavailable && trigger.kind !== 'schedule') continue;
       if (trigger.kind === 'sessionLifecycle') {
         if (!deps.openSessionLifecycleTrigger) refuse('target_unavailable');
         const definition = await deps.openSessionLifecycleTrigger(row, trigger);
@@ -1554,6 +1565,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     const base = { ...triggerSetReceipt(row, options?.missedSchedules), triggers,
       ...(row.cloudGscSchedule ? { cloudGscSchedule: row.cloudGscSchedule } : {}) };
+    if (row.displayUnavailable) {
+      return { set: await unreadableSet(base, turnOffPending, true) };
+    }
     if (row.observationOnly) return { set: { ...base, observationOnly: row.observationOnly, health: 'available',
       ...(row.hostedDataViewDeliveryReview === undefined ? {} : { hostedDataViewDeliveryReview: row.hostedDataViewDeliveryReview }) } };
     if (prepared) {
@@ -1570,9 +1584,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           })) : [] } : {}),
       } };
     }
-    const signed = isSignedForBroker(row);
-    // Without its content nobody can ask the Broker for a receipt, so one that is off here stays marked.
-    let turnOffPending: Pick<WorkflowTriggerSetV1, 'turnOffPending'> = signed && !row.enabled ? { turnOffPending: true } : {};
     try {
       if (base.legacy && !reviewed && await deps.requiresLegacyReview?.(row)) {
         return { set: { ...base, health: 'source_unavailable', legacy: { ...base.legacy, lockedReason: 'review_required' } } };
@@ -1644,8 +1655,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // A retained existing-Session target may have lost its Session. It does not block listing or removal.
       if (code !== 'source_unavailable' && code !== 'invalid_input' && !(signed && code === 'content_unavailable')
         && !(base.legacy && (code === 'target_unavailable' || code === 'legacy_conversion_unsupported'))) throw error;
-      const contentLost = signed && code === 'content_unavailable' && await deps.holdsEveryAccountKey?.();
-      return { set: { ...base, ...turnOffPending, ...(contentLost ? { contentLost } : {}), health: 'source_unavailable' } };
+      return { set: await unreadableSet(base, turnOffPending, code === 'content_unavailable') };
     }
   };
   const backupTargets = (value: Awaited<ReturnType<typeof projectedDefinition>>) => {
@@ -1690,7 +1700,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     return { environments: [...environments.values()], captures };
   };
-  const projection = async (row: WorkflowTriggerWrittenRow, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
+  const projection = async (row: WorkflowTriggerWrittenRow & WorkflowTriggerListRow, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Parameters<typeof projectedDefinition>[3]) => (await projectedDefinition(row, reviewed, prepared, options)).set;
   const eventDefinition = async (row: AutomationDefinitionDetail, triggerId: string) => {
     const trigger = row.triggers.find(item => item.id === triggerId);

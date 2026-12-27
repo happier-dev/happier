@@ -25,6 +25,11 @@ function device({ held, homeKey = held, sealedWith, history }: Readonly<{
     workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
     createdAt: 1, updatedAt: 1, assignments: [], triggers: [], executionRecipe: { v: 2, templateVersion: 1,
       workflow: { t: 'encrypted', c: ciphertext }, triggerEvidence: null, presetTarget: { homeId: 'home', presetId: 'preset' }, privateProvisionArm: true } });
+  const { executionRecipe: _recipe, ...summary } = row;
+  const unsigned = AutomationDefinitionDetailSchema.parse({ ...summary, id: 'unsigned',
+    executionRecipe: { v: 2, templateVersion: 1, workflow: { t: 'encrypted', c: ciphertext }, triggerEvidence: null } });
+  const healthy = AutomationDefinitionDetailSchema.parse({ ...summary, id: 'healthy', name: 'Release watcher',
+    observationOnly: { kind: 'observationOnly', templateVersion: 1 } });
   const remove = vi.fn(async () => ({ ok: true as const }));
   const refuse = async () => { throw new Error('Not part of this'); };
   const resolveEncryption = async (): Promise<AdmittedAutomationAccountEncryptionV1> => {
@@ -37,9 +42,10 @@ function device({ held, homeKey = held, sealedWith, history }: Readonly<{
   };
   const actions = createAccountWorkflowTriggerActions({ resolveEncryption, randomBytes: length => new Uint8Array(length).fill(3), newId: () => 'unused',
     resolveWorkflow: refuse, automations: { get: async () => row, list: async () => ({ automations: [row], nextCursor: null }),
-      listDetails: async () => ({ automations: [row], nextCursor: null }), create: refuse, reconcile: refuse, patch: refuse, delete: remove } as never });
+      listDetails: async () => ({ automations: [unsigned, row, healthy], nextCursor: null }), create: refuse, reconcile: refuse, patch: refuse, delete: remove } as never });
   const caller = { surface: 'ui_button' as const, presentUserConsent: true };
-  return { remove, list: () => actions.list({ automationId: 'signed' }), press: () => actions.remove({ automationId: 'signed', mayStillStart: true }, caller as never) };
+  return { remove, list: () => actions.list({ automationId: 'signed' }),
+    listAccount: () => actions.list({ scope: 'account_all' }), press: () => actions.remove({ automationId: 'signed', mayStillStart: true }, caller as never) };
 }
 
 describe('a signed Workflow that this device cannot open', () => {
@@ -53,6 +59,17 @@ describe('a signed Workflow that this device cannot open', () => {
     expect(listed).not.toHaveProperty('contentLost');
     await expect(own.press()).rejects.toMatchObject({ code: 'content_unavailable' });
     expect(own.remove).not.toHaveBeenCalled();
+  });
+
+  it('keeps healthy and unreadable siblings visible on the Account page, with existing Broker recovery', async () => {
+    const own = device({ held: current, sealedWith: unknown });
+    expect((await own.listAccount()).sets).toMatchObject([
+      { automationId: 'unsigned', health: 'source_unavailable' },
+      { automationId: 'signed', health: 'source_unavailable', contentLost: true, turnOffPending: true },
+      { automationId: 'healthy', name: 'Release watcher', health: 'available' },
+    ]);
+    await own.press();
+    expect(own.remove).toHaveBeenCalledOnce();
   });
 
   it('is not shown or deleted by a device that still has an earlier Account key', async () => {

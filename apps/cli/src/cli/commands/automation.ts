@@ -167,7 +167,7 @@ async function materializeAutomationListDisplays(
   result: AutomationDefinitionListResponse,
   resolveEncryption: (credentials: StoredCredentials) => Promise<AvailableAutomationAccountEncryptionV1>,
   credentials: StoredCredentials,
-): Promise<AutomationDefinitionListResponse> {
+) {
   const [
     { hasPrivateAutomationDefinitionDisplayCarrierV1, materializeAutomationDefinitionDisplaysV1 },
     { sameAvailableAutomationAccountContentIdentityV1 },
@@ -228,7 +228,8 @@ export async function handleAutomationCommand(
     } else {
       for (const automation of result.automations) {
         const state = automation.enabled ? chalk.green('active') : chalk.yellow('paused');
-        console.log(`${automation.id}\t${automation.name || '(unnamed)'}\t${state}`);
+        const name = 'displayUnavailable' in automation ? '(display unavailable)' : automation.name || '(unnamed)';
+        console.log(`${automation.id}\t${name}\t${state}`);
       }
     }
     if (result.nextCursor) {

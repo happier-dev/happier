@@ -119,6 +119,12 @@ describe('handleAutomationCommand', () => {
         readCredentialsFn: async () => ({ token: 'token-1' } as never),
         listAutomationDefinitionsFn: async () => ({
           automations: [{
+            id: 'automation-unreadable', name: 'Automation', description: null,
+            enabled: false, targetType: null, existingSessionId: null, templateVersion: 1,
+            lastRunAt: null, createdAt: 1, updatedAt: 2, assignments: [], triggers: [],
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+              workflow: { t: 'encrypted', c: 'unreadable' } },
+          }, {
             id: 'automation-private', name: 'Automation', description: null,
             enabled: true, targetType: null, existingSessionId: null, templateVersion: 1,
             lastRunAt: null, createdAt: 1, updatedAt: 2, assignments: [], triggers: [],
@@ -137,6 +143,7 @@ describe('handleAutomationCommand', () => {
         resolveAutomationEncryptionFn,
       });
       expect(output.text()).toContain('Nightly release review');
+      expect(output.text()).toContain('automation-unreadable\t(display unavailable)');
       expect(output.text()).not.toContain('\tAutomation\t');
     } finally {
       output.restore();
@@ -159,6 +166,7 @@ describe('handleAutomationCommand', () => {
     const humanOutput = captureConsoleText();
     try {
       await handleAutomationCommand(['list', '--cursor', 'opaque_cursor-2'], deps);
+      expect(humanOutput.text()).toContain('No automations.');
       expect(humanOutput.text()).toContain(
         'happier automation list --cursor opaque_cursor-3',
       );

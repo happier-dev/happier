@@ -71,6 +71,7 @@ import {
 } from '../../automations/automationRunExecutionRecipeV1.js';
 import {
   hasPrivateAutomationDefinitionDisplayCarrierV1,
+  materializeAutomationDefinitionDisplaysV1,
   readAutomationDefinitionDisplayV1,
 } from '../../automations/automationDefinitionDisplayReaderV1.js';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
@@ -609,7 +610,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     try {
       return await materializePrivateDisplay(row, current);
     } catch (error) {
-      // One a Broker may start stays in every list, or nobody could see it or turn it off.
+      // An exact read must keep an unreadable Broker arm available for turn-off.
       if (row.executionRecipe?.v !== 2 || !row.executionRecipe.privateProvisionArm || readActionErrorCodeV1(error) !== 'content_unavailable') throw error;
       return row;
     }
@@ -1215,7 +1216,10 @@ if (trigger.kind === 'sessionLifecycle') {
       list: (input) => params.automations.list(input),
       listDetails: async (input) => {
         const page = await listDefinitionDetails(input);
-        return { ...page, automations: await Promise.all(page.automations.map(materializePrivateDetail)) };
+        if (!page.automations.some(hasPrivateAutomationDefinitionDisplayCarrierV1)) return page;
+        const current = await resolveReadEncryption();
+        const automations = await materializeAutomationDefinitionDisplaysV1(page.automations, current, () => readHistory(current));
+        return { ...page, automations };
       },
       get: async (automationId, options) => {
         const row = await params.automations.get(automationId, options);

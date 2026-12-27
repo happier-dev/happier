@@ -6381,7 +6381,7 @@ describe('workflow trigger Automation composition', () => {
         workspace: { directory: project.directory }, executionTarget: { kind: 'session' },
       } } } });
       await expect(host.list(WorkflowTriggerListRequestV1Schema.parse({ scope: 'account_source_unavailable' })))
-        .rejects.toMatchObject({ code: 'content_unavailable' });
+        .resolves.toMatchObject({ sets: [{ automationId: goneRow.id, health: 'source_unavailable' }] });
       f.rows.set(goneRow.id, goneRow);
     }
     await host.remove({ automationId: gone.set.automationId });
