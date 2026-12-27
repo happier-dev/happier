@@ -1,5 +1,9 @@
 import type { AccountDirectoryCapabilities } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { withAccountServiceContactTransport } from '@/auth/accountDirectory/accountServiceContactTransport';
+import { createHomeIdentityMismatchFailure } from '@/auth/flows/authenticationFailure';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { accountDirectoryCredentialStorage } from '@/auth/accountDirectory/accountDirectoryCredentialStorage';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createAccountDirectorySession, parseAccountDirectoryCapability } from '@/sync/domains/accountDirectory/accountDirectorySession';
@@ -18,17 +22,25 @@ export async function resolveRelocationDirectoryPublication(
     endpoint: AccountServiceEndpointV1 | null,
 ): Promise<RelocationDirectoryPublication | null> {
     if (!endpoint?.url.trim()) return null;
-    const observed = await probeServerFeaturesAtUrl({ endpointUrl: endpoint.url, force: true });
-    const serverIdentityId = observed.status === 'ready' ? observed.serverIdentityId?.trim() ?? '' : '';
-    const capability = parseAccountDirectoryCapability(
-        observed.status === 'ready' ? observed.features.capabilities.accountDirectory : null,
-    );
-    if (!serverIdentityId || capability?.homeDirectory !== true
-        || (endpoint.serverIdentityId && endpoint.serverIdentityId !== serverIdentityId)) {
-        return null;
-    }
+    const observed = await withAccountServiceContactTransport(endpoint.url, {}, transport => probeServerFeaturesAtUrl({
+        endpointUrl: endpoint.url,
+        ...transport,
+        force: true,
+    })).catch((error: unknown) => {
+        if (error instanceof HomeClientCertificateTransportError) return error;
+        throw error;
+    });
+    const ready = !(observed instanceof HomeClientCertificateTransportError) && observed.status === 'ready' ? observed : null;
+    const observedIdentity = ready?.serverIdentityId?.trim();
+    const serverIdentityId = endpoint.serverIdentityId ?? observedIdentity;
+    if (!serverIdentityId) return null;
     const credential = await accountDirectoryCredentialStorage.read({ endpoint: endpoint.url, serverIdentityId });
-    return credential.kind === 'valid' ? { endpoint: endpoint.url, serverIdentityId, capability } : null;
+    if (credential.kind !== 'valid') return null;
+    if (observed instanceof HomeClientCertificateTransportError) throw observed;
+    if (!ready) throw new ServerScopedTransportUnavailableError();
+    if (observedIdentity !== serverIdentityId) throw createHomeIdentityMismatchFailure();
+    const capability = parseAccountDirectoryCapability(ready.features.capabilities.accountDirectory);
+    return capability?.homeDirectory === true ? { endpoint: endpoint.url, serverIdentityId, capability } : null;
 }
 
 export async function createPersonalHomeRelocationTaskContinuation(input: Readonly<{

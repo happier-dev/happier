@@ -1,6 +1,11 @@
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { derivePasswordAuthenticationKey } from '@/auth/password/preparePasswordCredential';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
+import { preparePasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
+import { recoverPasswordEnvelopeSecret } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
+import type { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockModal';
+import { NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { JSDOM } from 'jsdom';
@@ -49,6 +54,21 @@ import {
 
 installTokenStorageWebPlatformMocks();
 const boundary = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        hostReadsPolicy: true,
+        prepareBinding: async () => ({ status: 'unbound' }),
+        prepareManagedBinding: async (_origin: string, reference: string, _locked: boolean, _policy: string | null, scope: string) => (
+            scope === 'accountService' && reference === 'service-grant'
+                ? { status: 'ready', bindingId: reference }
+                : { status: 'failed', code: 'client_certificate_unavailable' }
+        ),
+        startEndpoint: async (_origin: string, bindingId: string) => ({ handle: bindingId, port: 49_151, capability: bindingId }),
+        stopEndpoint: async () => {},
+        isEndpointListening: async () => true,
+        addListener: () => ({ remove() {} }),
+    },
+}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -353,6 +373,62 @@ describe('Account Service settings continuation composition', () => {
         vi.mocked(Modal.show).mockClear();
         await screen.pressByTestIdAsync('settings-account-service-recovery-key-row-reveal');
         expect(vi.mocked(Modal.show)).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the recovery key with the configured service certificate for both password requests', async () => {
+        onTestFinished(installWebLockManagerMock().restore);
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        vi.stubGlobal('isTauri', true);
+        const browser = new JSDOM('');
+        onTestFinished(() => browser.window.close());
+        vi.stubGlobal('document', browser.window.document);
+        if (typeof window === 'undefined') vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+        const runtime = window as unknown as { __HAPPIER_WEB_RUNTIME_CONFIG__?: unknown };
+        runtime.__HAPPIER_WEB_RUNTIME_CONFIG__ = { organizationPolicyJson: JSON.stringify({
+            schemaVersion: 4, organization: 'Example Co',
+            accountService: { url: fixture.service.endpointUrl, locked: true,
+                clientCertificate: { reference: 'service-grant', locked: true } },
+        }) };
+        onTestFinished(() => { delete runtime.__HAPPIER_WEB_RUNTIME_CONFIG__; });
+        expect(await TokenStorage.accountDirectoryAuthCredentials.set({
+            endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId,
+        }, { token: fixture.directoryToken })).toBe(true);
+        fixture.state.me = { ...fixture.state.me, recoveryKey: 'password_unlock' };
+        const secret = new Uint8Array(32).fill(29);
+        const password = 'right password value';
+        const material = await preparePasswordCredentialMaterialV1({ password, secret });
+        const requests: string[] = [];
+        boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+            const admitted = origin === 'http://127.0.0.1:49151'
+                && new Headers(init?.headers).get('x-happier-home-client-certificate-admission') === 'service-grant';
+            if (path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1 || path === NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1) {
+                if (!admitted) throw new TypeError('Service requires its client certificate');
+                requests.push(path);
+                return path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1
+                    ? Response.json({ v: 1, kind: 'e2ee_password_unlock', kdf: material.envelope.kdf })
+                    : Response.json({ envelope: material.envelope, expectedAccountId: 'account-a',
+                        challenge: keyChallengeV2Fixture({ challengeId: 'service-recovery', nonce: 'service-nonce' }),
+                    });
+            }
+            return fixture.request(admitted ? fixture.service.endpointUrl : origin, path, init);
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const viewKey = await vi.waitFor(() => {
+            const action = screen!.findAllByType(ItemRowActions)
+                .flatMap(node => node.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>)
+                .find(item => item.id === 'settings-account-service-view-recovery-key');
+            expect(action?.onPress).toBeDefined();
+            return action!.onPress!;
+        });
+        await act(async () => { viewKey(); });
+        vi.mocked(Modal.show).mockClear();
+        await screen.pressByTestIdAsync('settings-account-service-recovery-key-row-reveal');
+        const modal = vi.mocked(Modal.show).mock.calls[0]?.[0];
+        const props = modal?.props as React.ComponentProps<typeof RecoveryKeyUnlockModal>;
+        await expect(recoverPasswordEnvelopeSecret({
+            email: 'person@example.test', password, request: props.request, readAddress: props.readAddress,
+        })).resolves.toEqual(secret);
+        expect(requests).toEqual([NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1]);
     });
 
     it('says why a key-only service account has no key to unlock here, with no action', async () => {

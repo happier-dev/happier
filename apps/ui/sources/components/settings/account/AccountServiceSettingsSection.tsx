@@ -12,6 +12,8 @@ import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from 
 import { moveAccountCredentialJourneyToMain } from '@/auth/flows/accountCredentialJourney';
 import { View } from 'react-native';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { bufferResponse } from '@/sync/http/bufferResponse';
+import { withAccountServiceContactTransport } from '@/auth/accountDirectory/accountServiceContactTransport';
 import { AccountServiceContinuation } from '@/components/account/auth/AccountServiceContinuation';
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
 import { describeAccountDirectoryMutationFailure, describeAccountHomeUnlinkFailure, describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
@@ -1107,13 +1109,16 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         scopeKey={`${serviceKey}|${account.accountId}`}
                         source={{
                             kind: 'account_service',
-                            request: createServerFetchAtEndpoint({
+                            request: (path, init, options) => withAccountServiceContactTransport(discovery.endpointUrl, {
+                                runtimeOrigin: entry.transport?.runtimeOrigin,
+                                homeCarrier: entry.transport?.homeCarrier,
+                                signal: init?.signal ?? undefined,
+                            }, transport => createServerFetchAtEndpoint({
                                 endpointUrl: discovery.endpointUrl,
                                 serverId: discovery.serverIdentityId,
                                 credentials: null,
-                                ...(entry.transport?.runtimeOrigin ? { runtimeOrigin: entry.transport.runtimeOrigin } : {}),
-                                ...(entry.transport?.homeCarrier ? { homeCarrier: entry.transport.homeCarrier } : {}),
-                            }),
+                                ...transport,
+                            })(path, init, options, bufferResponse)),
                             address: entry.transport?.homeCarrier ? null : {
                                 serverUrl: discovery.endpointUrl,
                                 runtimeOrigin: entry.transport?.runtimeOrigin || discovery.endpointUrl,
