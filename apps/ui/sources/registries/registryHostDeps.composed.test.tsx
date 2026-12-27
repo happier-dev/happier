@@ -326,6 +326,98 @@ it('reads the Environment database picker on its controller when another own Mac
         .map(call => call.machineId))).toEqual(new Set([controller.id]));
 });
 
+it('retains daemon-free MCP server and Agent update checks in their Account catalogs', async () => {
+    const { readAcpCatalogInContext } = await import('@/sync/api/account/apiAcpCatalog');
+    const { readMcpServerCatalogInContext } = await import('@/sync/api/account/apiMcpServerCatalog');
+    const { AcpCatalogRowMutationV1Schema, ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+    const { McpServerCatalogRowMutationV1Schema, MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
+    const { MCP_REGISTRY_V01_READ_FIXTURE } = await import('../../../../packages/protocol/src/registries/formats/fixtures/mcpRegistryV01Fixture');
+    const origin = (format: 'acp-registry' | 'mcp-registry', itemId: string) => {
+        const source = BUILT_IN_REGISTRY_SOURCES_V1.find(candidate => candidate.format === format);
+        if (!source) throw new Error('Missing built-in source');
+        return { kind: 'registry', provenance: { sourceId: source.id, format, itemId, sourceUrl: source.url,
+            ref: { kind: 'version', version: '1.0.0' }, importedAt: 1 } };
+    };
+    const agent = { id: 'my-agent', name: 'my-agent', title: 'My Agent', launch: { kind: 'command', command: 'my-agent', args: [] },
+        createdAt: 1, updatedAt: 1, origin: origin('acp-registry', 'my-agent') };
+    const mcp = { id: 'my-mcp', name: 'my-mcp', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
+        remote: { url: 'https://mcp.example.test/api', headers: {} },
+        origin: origin('mcp-registry', MCP_REGISTRY_V01_READ_FIXTURE.server.name) };
+    const rows = new Map<string, { revision: number; content: unknown }>([
+        [ACP_CATALOG_ROWS_ROUTE_V1, { revision: 1, content: { t: 'plain', v: { v: 1, definitions: [agent] } } }],
+        [MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { revision: 1, content: { t: 'plain', v: { v: 1, servers: [mcp], bindings: [] } } }],
+    ]);
+    let candidateVersion = '2.0.0';
+    let replaceOrigins = false;
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://account-registry-updates.test', {
+        key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+    }, 'updated', {
+        handleRequest: async (path, init) => {
+            const row = rows.get(path);
+            if (!row) return null;
+            if (init?.method !== 'POST') return Response.json({ status: 'present', ...row });
+            const schema = path === ACP_CATALOG_ROWS_ROUTE_V1 ? AcpCatalogRowMutationV1Schema : McpServerCatalogRowMutationV1Schema;
+            const mutation = schema.parse(JSON.parse(String(init.body)));
+            expect(mutation.expectedRevision).toBe(row.revision);
+            row.content = mutation.content;
+            row.revision += 1;
+            return Response.json({ status: 'updated', revision: row.revision, cursor: row.revision });
+        },
+        handleExternalRequest: async url => {
+            if (replaceOrigins && url === agent.origin.provenance.sourceUrl) {
+                rows.set(ACP_CATALOG_ROWS_ROUTE_V1, { revision: 3, content: { t: 'plain', v: {
+                    v: 1, definitions: [{ ...agent, origin: { ...agent.origin, provenance: { ...agent.origin.provenance, importedAt: 2 } } }],
+                } } });
+            }
+            if (replaceOrigins && new URL(url).origin === new URL(mcp.origin.provenance.sourceUrl).origin) {
+                rows.set(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { revision: 3, content: { t: 'plain', v: {
+                    v: 1, servers: [{ ...mcp, origin: { ...mcp.origin, provenance: { ...mcp.origin.provenance, importedAt: 2 } } }], bindings: [],
+                } } });
+            }
+            if (url === agent.origin.provenance.sourceUrl) return Response.json({ version: '1.0.0', agents: [{
+                id: 'my-agent', name: 'My Agent', version: candidateVersion, description: 'Fixture Agent',
+                distribution: { npx: { package: `my-agent@${candidateVersion}` } },
+            }] });
+            if (new URL(url).origin === new URL(mcp.origin.provenance.sourceUrl).origin) return Response.json({
+                servers: [{ ...MCP_REGISTRY_V01_READ_FIXTURE, server: { ...MCP_REGISTRY_V01_READ_FIXTURE.server, version: candidateVersion } }],
+                metadata: { count: 1 },
+            });
+            return new Response(null, { status: 503 });
+        },
+    });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    await publishMachineInventoryForTest(account.accountLifetime.scope, []);
+    const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization;
+    if (!port) throw new Error('Missing prompt library');
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const check = () => Promise.all((['mcpServer', 'agent'] as const).map(kind =>
+        createUiRegistryActionExecuteV1(account, port)({ actionId: 'registries.updates.check', input: { kind }, context })));
+    const upstream = { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } };
+    expect(await check()).toMatchObject([
+        { results: [{ key: mcp.id, kind: 'mcpServer', upstream }] },
+        { results: [{ key: agent.id, kind: 'agent', upstream }] },
+    ]);
+    const reopened = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => reopened.dispose());
+    const [mcpCatalog, { catalog: agentCatalog }] = await Promise.all([
+        readMcpServerCatalogInContext(reopened), readAcpCatalogInContext(reopened),
+    ]);
+    expect({ mcpCatalog, agentCatalog }).toMatchObject({
+        mcpCatalog: { status: 'ready', revision: 2, catalog: { servers: [{ origin: { ...mcp.origin, upstream } }] } },
+        agentCatalog: { status: 'ready', revision: 2, record: { definitions: [{ launch: agent.launch, origin: { ...agent.origin, upstream } }] } },
+    });
+    await check();
+    expect([...rows.values()].map(row => row.revision)).toEqual([2, 2]);
+
+    // Re-import both entries while the upstream reads are in flight.
+    replaceOrigins = true;
+    candidateVersion = '3.0.0';
+    await check();
+    expect([...rows.values()].map(row => row.revision)).toEqual([3, 3]);
+});
+
 it('shows the saved MCP source name without fetching the unrelated Picks catalog', async () => {
     const sourceId = 'partner-mcp';
     const sourceUrl = 'https://mcp-catalog.example.test';
