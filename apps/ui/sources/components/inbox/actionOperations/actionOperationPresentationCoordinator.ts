@@ -110,15 +110,20 @@ export function createActionOperationPresentationCoordinator(deps: Readonly<{
         deps.markPresented(operation);
     };
 
+    const presentationAddressKey = (address: ActionOperationAddress) => actionOperationAddressKey({ ...address,
+        serverId: resolveServerProfileScopeIdForIdentifier(address.serverId) || address.serverId });
+
     function presentOnce(address: ActionOperationAddress, present: () => void): void {
-        const key = actionOperationAddressKey({ ...address,
-            serverId: resolveServerProfileScopeIdForIdentifier(address.serverId) || address.serverId });
+        const key = presentationAddressKey(address);
         if (presentedOperationIds.has(key)) return;
         presentedOperationIds.add(key);
         present();
     }
 
     return Object.freeze({
+        markDetailPresented(address: ActionOperationAddress): void {
+            presentedOperationIds.add(presentationAddressKey(address));
+        },
         openDetailOnStart(address: ActionOperationAddress): void {
             presentOnce(address, () => deps.openDetail(address));
         },

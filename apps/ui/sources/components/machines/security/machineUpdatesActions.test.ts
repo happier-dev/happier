@@ -16,6 +16,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { publishActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationRuntime';
 
@@ -30,7 +31,7 @@ const { t } = await import('@/text');
 const baseline = storage.getState();
 afterEach(async () => { standardCleanup(); actionOperationStore.reset(); await homes.reset(); storage.setState(baseline, true); });
 
-it.each(['accepted', 'plan_changed', 'settled', 'settled_refusal'] as const)('uses the first Install decision for the exact Machine plan and shows its %s outcome', async outcome => {
+it.each(['accepted', 'opened_detail', 'plan_changed', 'settled', 'settled_refusal'] as const)('uses the first Install decision for the exact Machine plan and shows its %s outcome', async outcome => {
   const { useMachineUpdatesReview } = await import('./useMachineUpdatesReview');
   const { MachineSecurityView } = await import('./MachineSecuritySection');
   const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
@@ -53,6 +54,7 @@ it.each(['accepted', 'plan_changed', 'settled', 'settled_refusal'] as const)('us
     } } };
   } });
   const nativeInputs: unknown[] = [];
+  let installRequestId: string | undefined;
   const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
     actionAutomations: createActionAutomationHttpPortV1({
       accountId: 'updates-owner',
@@ -73,6 +75,7 @@ it.each(['accepted', 'plan_changed', 'settled', 'settled_refusal'] as const)('us
       const failure = ActionExecuteFailureSchema.safeParse(result);
       return failure.success ? failure.data : null;
     }, execute: async (input, transport) => {
+      installRequestId = transport.requestId;
       const authorization = transport.authorization;
       if (!authorization) throw new Error('The first Install must use the signed Home admission');
       const result = await receiver.execute('machines.setup.updates.apply', input, {
@@ -121,12 +124,47 @@ it.each(['accepted', 'plan_changed', 'settled', 'settled_refusal'] as const)('us
     expect(nativeInputs).toHaveLength(1);
   }
   const { updates, review } = hook.getCurrent();
+  const { openActionOperationDetail } = await import('@/components/inbox/actionOperations/openActionOperationDetail');
   const screen = await renderScreen(React.createElement(MachineSecurityView, { updates, machineName: 'shop-prod', online: true,
     controls: { review: review.review, onPrepare: scope => { void review.prepare(scope); }, onApply: () => { void review.apply(); },
       onCancel: review.cancel, reboot: { kind: 'idle' }, canReboot: true, onReboot: () => {}, onDismissReboot: () => {}, onOpenAdminAccess: () => {},
-      onOpenApproval: () => {}, onOpenOperation: () => {} } }));
-  if (outcome === 'accepted') {
+      onOpenApproval: () => {}, onOpenOperation: operationId => openActionOperationDetail({ serverId, operationId }) } }));
+  if (outcome === 'accepted' || outcome === 'opened_detail') {
     expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-installing-row' })).toBeTruthy();
+    const { Modal } = await import('@/modal');
+    const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
+    const { consumeActionOperationSnapshotPush } = await import('@/sync/domains/actionOperations/consumeActionOperationSnapshotPush');
+    const show = vi.mocked(Modal.show);
+    show.mockClear();
+    try {
+      expect(installRequestId).toEqual(expect.any(String));
+      const running = ActionOperationSnapshotV1Schema.parse({
+        version: 1, operationId: 'updates-operation', requestId: installRequestId, revision: 1,
+        actionId: MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1, state: 'running',
+        scope: { accountId: 'updates-owner', machineId }, title: 'Install updates', createdAt: 1, startedAt: 2, cancellation: 'supported',
+      });
+      const push = (operation: typeof running) => act(async () => {
+        await consumeActionOperationSnapshotPush({
+          update: { type: 'action-operation-updated', machineId, content: { t: 'plain', v: operation } },
+          accountEncryptionMode: 'plain', accountId: 'updates-owner', sourceServerId: serverId,
+          readSnapshot: async () => ({ kind: 'found', operation }), onSnapshot: actionOperationPresentationCoordinator.observe,
+        });
+      });
+      await push(running);
+      expect(show).not.toHaveBeenCalled();
+      if (outcome === 'opened_detail') await screen.pressByTestIdAsync('machine-security-installing-row');
+      const question = ActionOperationSnapshotV1Schema.parse({ ...running, revision: 2,
+        domainRef: { kind: 'machineSetup', serverId: homeId, machineId, setupTask: {
+          id: 'updates-task', taskKind: 'machine.setup.apply.v1', prompt: { kind: 'sudo.password', adminUsername: 'ops.admin' },
+        } },
+      });
+      await push(question);
+      await push(ActionOperationSnapshotV1Schema.parse({ ...question, revision: 3 }));
+      expect(show).toHaveBeenCalledOnce();
+      expect(show.mock.calls[0]?.[0].props).toMatchObject({ operationId: running.operationId });
+    } finally {
+      actionOperationPresentationCoordinator.reset();
+    }
   } else if (outcome === 'settled') {
     expect(findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-installed' })?.props.kind).toBe('success');
   } else if (outcome === 'settled_refusal') {

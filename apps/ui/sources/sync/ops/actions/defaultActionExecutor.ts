@@ -20,6 +20,7 @@ import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialSh
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
 import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -408,9 +409,9 @@ import { invokeNextPendingRequest } from '@/activity/source/pendingNavigationRun
 import { executeApiTokenAction, type ApiTokenActionTransport } from './apiTokenActionTransport';
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { createMachinePresetActionClient, MachinePresetActionError } from '@/sync/api/machines/managedMachinePresets';
-import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_GET_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createManagedMachineActionClient, ManagedMachineActionError, type ManagedMachineGetBatchMember } from '@/sync/api/machines/managedMachineActions';
-import { executeManagedMachineNativeAction, isManagedMachineRetainedControlAction, prepareUiManagedPresetAcquire } from '@/sync/api/machines/managedMachineOrigination';
+import { executeManagedMachineNativeAction as dispatchManagedMachineNativeAction, isManagedMachineRetainedControlAction, prepareUiManagedPresetAcquire } from '@/sync/api/machines/managedMachineOrigination';
 import { executeUiManagedMachinePresetCapture, executeUiManagedProvisionerList, prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
 import { readMachinePresetCaptureSetupV1 } from '@happier-dev/cli-common/machines/managed';
 import { prepareUiManagedMachineWake } from './managedMachineWakePreparation';
@@ -852,6 +853,28 @@ function createSessionArchiveInvocation(
 
 function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | undefined): void {
   for (const operation of invocation?.owned ?? []) storage.getState().finishSessionArchive(operation);
+}
+
+function registerMachineSudoPrompt(
+  account: Pick<LazyActionAccountContext, 'serverId' | 'accountId'>,
+  actionId: ActionId,
+  context: ActionExecutorContext,
+  requestId = context.actionRequestId,
+): Promise<void> | undefined {
+  if (!requestId || context.surface !== 'ui' || !isPresentUserHostInvocation(context)) return;
+  if (actionId !== MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 && actionId !== MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1
+    && !MACHINE_REACHABILITY_ACTION_IDS_V1.some(id => id === actionId)) return;
+  return import('@/components/inbox/actionOperations/actionOperationPresentationRuntime').then(({ actionOperationPresentationCoordinator }) => {
+    actionOperationPresentationCoordinator.register({
+      serverId: account.serverId, accountId: account.accountId, requestId, onStart: 'sudoPrompt',
+    });
+  });
+}
+
+async function executeManagedMachineNativeAction(params: Parameters<typeof dispatchManagedMachineNativeAction>[0]) {
+  const presentation = registerMachineSudoPrompt(params.account, params.actionId, params.context);
+  if (presentation) await presentation;
+  return dispatchManagedMachineNativeAction(params);
 }
 
 type VoiceActionExecutorBinding = Readonly<{
@@ -1653,12 +1676,8 @@ function deferActionPort<T>(create: () => T): () => T {
     }) : null;
     if (needsInvocation && !invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     const requestId = context.actionRequestId ?? randomUUID();
-    if (context.surface === 'ui' && isPresentUserHostInvocation(context)
-      && MACHINE_REACHABILITY_ACTION_IDS_V1.some(actionId => actionId === args.actionId)) {
-      const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
-      actionOperationPresentationCoordinator.register({ serverId: accountContext.serverId,
-        accountId: accountContext.accountId, requestId, onStart: 'sudoPrompt' });
-    }
+    const presentation = registerMachineSudoPrompt(accountContext, args.actionId, context, requestId);
+    if (presentation) await presentation;
     const issued = await executeOriginalAccountMachineAction({ account: accountContext,
       actionId: args.actionId, input: relayInput, machineId,
       ...(recovery ? { responseRecovery: recovery } : {}),
@@ -7521,7 +7540,12 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       return result;
     },
     machineServiceLogsRead: ({ input, context, signal }) => machineActionRpc('machines.services.logs.read', input, signal, context.actionRequestId ?? undefined),
-    machineAdminAccessAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined),
+    machineAdminAccessAction: async ({ actionId, input, context, signal }) => {
+      const requestId = context.actionRequestId ?? undefined;
+      const presentation = registerMachineSudoPrompt(account, actionId, context, requestId);
+      if (presentation) await presentation;
+      return machineActionRpc(actionId, input, signal, requestId);
+    },
     machineAgentIsolationAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined,
       resolveMachineAgentIsolationOperationTimeoutMs(actionId)),
     machineReboot: ({ input, context, signal }) => machineActionRpc('machines.reboot', input, signal, context.actionRequestId ?? undefined),

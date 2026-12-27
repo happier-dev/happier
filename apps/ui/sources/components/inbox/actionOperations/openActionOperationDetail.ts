@@ -1,5 +1,8 @@
 import * as React from 'react';
+import { router } from 'expo-router';
 
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { acknowledgeActionOperationPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { refreshActionOperationSnapshot } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
@@ -9,6 +12,22 @@ import type { ActionOperationAddress, QualifiedActionOperation } from '@/sync/do
 
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
+import { createActionOperationPresentationCoordinator } from './actionOperationPresentationCoordinator';
+import { readActionOperationDestinationServerId } from './actionOperationPresentation';
+
+export const actionOperationPresentationCoordinator = createActionOperationPresentationCoordinator({
+    openDetail: openActionOperationDetail,
+    openDestination: (sessionId, operation) => {
+        router.push(buildScopedSessionRouteHref({
+            sessionId,
+            serverId: readActionOperationDestinationServerId(operation.snapshot, operation.serverId),
+        }) as never);
+    },
+    markPresented: (operation) => {
+        acknowledgeActionOperationPresented(operation.snapshot, operation.serverId);
+    },
+});
 
 const DetailContent = retryableLazy(async () => ({
     default: (await import('./ActionOperationDetailModal')).ActionOperationDetailModal,
@@ -24,6 +43,7 @@ export function openActionOperationDetail(target: ActionOperationAddress | Pick<
     const hasOwnerSnapshot = 'snapshot' in target;
     const address = hasOwnerSnapshot ? { serverId: target.serverId, operationId: target.snapshot.operationId } : target;
     if (!address.serverId?.trim()) return;
+    actionOperationPresentationCoordinator.markDetailPresented(address);
     if (hasOwnerSnapshot) {
         actionOperationStore.mergeSnapshots({ serverId: address.serverId, snapshots: [target.snapshot], snapshotComplete: true });
     }
