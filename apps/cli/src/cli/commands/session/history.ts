@@ -6,6 +6,7 @@ import type { StoredCredentials } from '@/persistence';
 import { invalidCommandArguments, readIntFlagValue, readFlagValue, hasFlag, hasFlagValue, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { normalizeTranscriptHistoryResult } from '@/session/services/transcript/transcriptHistoryRows';
 import {
   formatCliActionFailureText,
@@ -121,11 +122,16 @@ async function waitForHistoryFollowPoll(signal: AbortSignal | undefined): Promis
 function isHistoryHomeUnreachable(result: Extract<NormalizedCliActionExecuteResult, { ok: false }>): boolean {
   const cause = result.failureCause;
   if (result.errorCode === 'server_unreachable') return true;
+  if (result.errorCode === 'target_unavailable' && !cause && result.details === undefined
+    && (!result.errorMessage || result.errorMessage === result.errorCode)) return true;
+  if (isNetworkConnectionErrorCode(result.errorCode)) return true;
   return result.errorCode === 'action_failed'
     && cause?.phase === 'dispatch'
-    && cause.errorClass === 'HttpStatusError'
-    && cause.errorCode === null
-    && (cause.httpStatus === 502 || cause.httpStatus === 503 || cause.httpStatus === 504);
+    && (isNetworkConnectionErrorCode(cause.errorCode) || (
+      cause.errorClass === 'HttpStatusError'
+      && (cause.errorCode === null || cause.errorCode === 'target_unavailable')
+      && (cause.httpStatus === 502 || cause.httpStatus === 503 || cause.httpStatus === 504)
+    ));
 }
 
 async function followSessionHistory(params: Readonly<{
@@ -139,12 +145,14 @@ async function followSessionHistory(params: Readonly<{
   /** Lease release must outlive a caller cancellation. */
   releaseExecutor: SessionActionExecutor;
   initialCursor: string;
+  stopWhenInactive: boolean;
 }>): Promise<Readonly<{ stopped: 'inactive' | 'aborted' }>> {
   const leaseId = randomUUID();
   const { followTranscriptSourceWithFiniteActions } = await import(
     '@happier-dev/agents/runtime/facets/transcriptSource'
   );
   let waitingForHome = false;
+  let canRelease = true;
   const actionContext = { surface: 'cli', defaultSessionId: null } as const;
 
   async function read(
@@ -156,6 +164,7 @@ async function followSessionHistory(params: Readonly<{
         (value) => normalizeActionExecuteResult(value),
         (error: unknown) => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }),
       );
+      if (params.signal?.aborted) break;
       if (result.ok) {
         if (waitingForHome && !params.signal?.aborted) {
           waitingForHome = false;
@@ -163,8 +172,13 @@ async function followSessionHistory(params: Readonly<{
         }
         return result;
       }
-      if (!isHistoryHomeUnreachable(result)) throwNormalizedActionError(result);
-      if (params.signal?.aborted) break;
+      if (!isHistoryHomeUnreachable(result)) {
+        // A revoked credential can no longer make an authenticated release.
+        if (result.errorCode === 'not_authenticated' || result.errorCode === 'provider_authorization_changed') {
+          canRelease = false;
+        }
+        throwNormalizedActionError(result);
+      }
       if (!waitingForHome) {
         waitingForHome = true;
         console.error('Waiting for Home to reconnect…');
@@ -177,21 +191,28 @@ async function followSessionHistory(params: Readonly<{
   return await followTranscriptSourceWithFiniteActions({
     initialCursor: params.initialCursor,
     leaseId,
+    stopWhenInactive: params.stopWhenInactive,
     follow: async ({ cursor, leaseId: activeLeaseId }) => {
       const result = await read('transcript.follow', { sessionId: params.sessionId, cursor, leaseId: activeLeaseId });
       return result ? readFollowPage(result.data) : { items: [], nextCursor: null, truncated: false };
     },
     release: async ({ leaseId: activeLeaseId }) => {
       // When interrupted during an outage, let the existing follow lease expire.
-      if (waitingForHome && params.signal?.aborted) return;
-      const normalized = normalizeActionExecuteResult(await params.releaseExecutor.execute(
-        'transcript.unfollow',
-        { sessionId: params.sessionId, leaseId: activeLeaseId },
-        actionContext,
-      ));
-      if (!normalized.ok) throwNormalizedActionError(normalized);
+      if (!canRelease || (waitingForHome && params.signal?.aborted)) return;
+      try {
+        const normalized = normalizeActionExecuteResult(await params.releaseExecutor.execute(
+          'transcript.unfollow',
+          { sessionId: params.sessionId, leaseId: activeLeaseId },
+          actionContext,
+        ));
+        if (!normalized.ok) throwNormalizedActionError(normalized);
+      } catch (error) {
+        console.error('Could not release the session history follow lease.',
+          normalizeCliActionThrownError(error).failure.errorCode);
+      }
     },
     isSessionActive: async () => {
+      if (!params.stopWhenInactive) return true;
       const result = await read('session.status.get', { sessionId: params.sessionId });
       return result !== null && isSessionActive(result.data);
     },
@@ -281,9 +302,20 @@ export async function cmdSessionHistory(
     process.exit(1);
   }
 
+  const settledHistoryFollow = follow && deps.initialFollowCursor === undefined && machineId === null
+    ? (await import('@/api/session/createServerBackedSessionTranscriptStore')).createSettledTranscriptHistoryFollow()
+    : undefined;
+  const transcriptFollowLeaseRegistry = settledHistoryFollow
+    ? await import('@/api/session/followSessionTranscript').then(({ createSessionTranscriptFollowLeaseRegistry,
+      DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS }) => createSessionTranscriptFollowLeaseRegistry({
+      idleTtlMs: DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
+    }))
+    : undefined;
   const actionExecutor = createCliActionExecutorFromCredentials({
     credentials,
     ...(!follow ? { includeInheritedHistory: true as const } : {}),
+    ...(follow && deps.initialFollowCursor === undefined ? { readCredentials: deps.readCredentialsFn } : {}),
+    ...(settledHistoryFollow ? { settledHistoryFollow, transcriptFollowLeaseRegistry } : {}),
     ...(machineId !== null ? { machineId } : {}),
   });
   const executor = deps.signal ? actionExecutor.bindInvocation(deps.signal) : actionExecutor;
@@ -295,9 +327,16 @@ export async function cmdSessionHistory(
       includeStructuredPayload,
       jsonl,
       initialCursor: deps.initialFollowCursor ?? 'tail',
+      stopWhenInactive: deps.initialFollowCursor !== undefined,
       ...(deps.signal ? { signal: deps.signal } : {}),
       executor,
       releaseExecutor: actionExecutor,
+    }).finally(async () => {
+      for (const resource of [settledHistoryFollow, transcriptFollowLeaseRegistry]) {
+        await resource?.dispose().catch((error: unknown) => {
+          console.error('Could not close the session history update connection.', error);
+        });
+      }
     });
     if (followResult.stopped === 'aborted') {
       if (jsonl) {
@@ -307,6 +346,7 @@ export async function cmdSessionHistory(
           error: { code: 'cancelled' },
         }, { exitCode: 1 });
       } else {
+        console.error('Stopped following session history (interrupted).');
         if (process.exitCode === undefined || process.exitCode === 0 || process.exitCode === '0') {
           process.exitCode = 1;
         }

@@ -158,11 +158,11 @@ describe('happier session history API Token machine selection', () => {
     }
   });
 
-  it('emits PAT-backed follow rows while the Session remains active, then drains and releases after it becomes inactive', async () => {
+  it('follows PAT-backed history on the selected machine and releases on interruption', async () => {
     const actionIds: string[] = [];
     const actionRequests: Array<Readonly<{ actionId: string; body: Record<string, unknown> }>> = [];
     let followRead = 0;
-    let statusRead = 0;
+    const controller = new AbortController();
     actionResponder = (actionId, body) => {
       actionIds.push(actionId);
       actionRequests.push({ actionId, body });
@@ -184,26 +184,13 @@ describe('happier session history API Token machine selection', () => {
             truncated: false,
           };
         }
+        if (followRead === 3) controller.abort();
         return {
           ok: true,
           leaseId: 'lease-live',
           items: [],
           nextCursor: followRead === 1 ? '0' : '1',
           truncated: false,
-        };
-      }
-      if (actionId === 'session.status.get') {
-        statusRead += 1;
-        return {
-          ok: true,
-          session: {
-            id: 'c123456789012345678901234',
-            createdAt: 123,
-            updatedAt: 123,
-            active: statusRead === 1,
-            activeAt: 123,
-            encryption: null,
-          },
         };
       }
       if (actionId === 'transcript.unfollow') {
@@ -213,6 +200,7 @@ describe('happier session history API Token machine selection', () => {
     };
 
     const output = captureConsoleJsonOutput();
+    const previousExitCode = process.exitCode;
     try {
       await handleSessionCommand([
         'history',
@@ -222,6 +210,7 @@ describe('happier session history API Token machine selection', () => {
         '--follow',
         '--jsonl',
       ], {
+        signal: controller.signal,
         readCredentialsFn: async () => ({
           token: apiToken,
           encryption: null,
@@ -236,13 +225,15 @@ describe('happier session history API Token machine selection', () => {
         role: 'agent',
         kind: 'text',
         text: 'live message',
+      }, {
+        v: 1,
+        ok: false,
+        kind: 'session_history',
+        error: { code: 'cancelled' },
       }]);
       expect(actionIds).toEqual([
         'transcript.follow',
-        'session.status.get',
         'transcript.follow',
-        'transcript.follow',
-        'session.status.get',
         'transcript.follow',
         'transcript.unfollow',
       ]);
@@ -266,11 +257,6 @@ describe('happier session history API Token machine selection', () => {
           target: { kind: 'machine', machineId: 'machine-remote' },
           input: { sessionId: 'c123456789012345678901234', cursor: '1', leaseId },
         },
-        {
-          v: 1,
-          target: { kind: 'machine', machineId: 'machine-remote' },
-          input: { sessionId: 'c123456789012345678901234', cursor: '1', leaseId },
-        },
       ]);
       expect(actionRequests.at(-1)).toEqual({
         actionId: 'transcript.unfollow',
@@ -282,6 +268,7 @@ describe('happier session history API Token machine selection', () => {
         },
       });
     } finally {
+      process.exitCode = previousExitCode;
       output.restore();
     }
   });

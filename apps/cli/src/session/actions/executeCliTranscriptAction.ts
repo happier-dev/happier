@@ -35,7 +35,7 @@ const TRANSCRIPT_ACTION_IDS = new Set<ActionId>([
 export type CliTranscriptActionExecutorOptions = Readonly<{
     transcriptSessionId?: string;
     transcriptStore?: FileBackedTranscriptSessionStore<SessionTranscriptActionItem>;
-    resolveTranscriptStore?: (sessionId: string) => Promise<FileBackedTranscriptSessionStore<SessionTranscriptActionItem>>;
+    resolveTranscriptStore?: (sessionId: string, signal?: AbortSignal) => Promise<FileBackedTranscriptSessionStore<SessionTranscriptActionItem>>;
     transcriptFollowLeaseRegistry?: SessionTranscriptFollowLeaseRegistry;
     writeTranscriptItems?: (
         sessionId: string,
@@ -76,10 +76,11 @@ async function resolveStore(
     params: Readonly<{
         options: CliTranscriptActionExecutorOptions;
         sessionId: string;
+        signal?: AbortSignal;
     }>,
 ): Promise<FileBackedTranscriptSessionStore<SessionTranscriptActionItem> | null> {
     if (params.options.resolveTranscriptStore) {
-        return await params.options.resolveTranscriptStore(params.sessionId);
+        return await params.options.resolveTranscriptStore(params.sessionId, params.signal);
     }
     if (params.options.transcriptStore) {
         const boundSessionId = params.options.transcriptSessionId;
@@ -175,7 +176,7 @@ export async function executeCliTranscriptAction(
         };
     }
 
-    const store = await resolveStore({ options: params.options, sessionId });
+    const store = await resolveStore({ options: params.options, sessionId, signal: params.context?.signal });
     if (!store) {
         return unsupported(params.actionId, 'transcript_store_unavailable');
     }

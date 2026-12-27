@@ -210,6 +210,7 @@ describe('happier session history (action executor)', () => {
     const output = captureConsoleJsonOutput();
     try {
       await cmdSessionHistory(['history', 'sess-1', '--follow', '--jsonl'], {
+        initialFollowCursor: '0',
         readCredentialsFn: async () => ({
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -219,7 +220,7 @@ describe('happier session history (action executor)', () => {
       expect(execute).toHaveBeenNthCalledWith(
         1,
         'transcript.follow',
-        expect.objectContaining({ sessionId: 'sess-1', cursor: 'tail' }),
+        expect.objectContaining({ sessionId: 'sess-1', cursor: '0' }),
         { surface: 'cli', defaultSessionId: null },
       );
       expect(execute).toHaveBeenNthCalledWith(
@@ -285,6 +286,7 @@ describe('happier session history (action executor)', () => {
     const output = captureConsoleText();
     try {
       await cmdSessionHistory(['history', 'sess-1', '--follow'], {
+        initialFollowCursor: '0',
         readCredentialsFn: async () => ({
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -334,6 +336,7 @@ describe('happier session history (action executor)', () => {
     const output = captureConsoleJsonOutput();
     try {
       await cmdSessionHistory(['history', 'sess-1', '--follow', '--raw'], {
+        initialFollowCursor: '0',
         readCredentialsFn: async () => ({
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -373,6 +376,7 @@ describe('happier session history (action executor)', () => {
         ok: false, errorCode: 'action_failed', error: 'Bad Gateway',
         failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 502 },
       })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false })
       .mockRejectedValueOnce(createActionExecuteFailureError({
         ok: false,
         errorCode: 'server_unreachable',
@@ -392,7 +396,7 @@ describe('happier session history (action executor)', () => {
 
       const followCalls = execute.mock.calls.filter(([action]) => action === 'transcript.follow');
       expect(followCalls.map(([, input]) => input.cursor))
-        .toEqual(['tail', 'cursor-1', 'cursor-1', 'cursor-1', 'cursor-2']);
+        .toEqual(['tail', 'cursor-1', 'cursor-1', 'cursor-1', 'cursor-1', 'cursor-2']);
       expect(new Set(followCalls.map(([, input]) => input.leaseId)).size).toBe(1);
       expect(execute.mock.calls.map(([action]) => action).at(-1)).toBe('transcript.unfollow');
       const notices = stderr.mock.calls.map(([line]) => line);

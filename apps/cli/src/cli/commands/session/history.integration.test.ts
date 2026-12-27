@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
+import { Server as SocketServer } from 'socket.io';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListQueryResponseFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
 import {
@@ -25,16 +29,38 @@ describe('happier session history (integration)', () => {
   let currentnessHttpStatus = 200;
   let homeAway = false;
   let gatewayRequests = 0;
+  let followOutage: 'typed-target' | 'closed-connection' | 'inactive-session' | null;
+  let followCursors: string[];
+  let transcriptSocket: SocketServer;
+  let finishStreamedRow: (() => void) | null;
+  let streamedFollow: boolean;
+  let streamedRowWasRead: boolean;
+  let streamedExactReads: number;
 
   beforeEach(async () => {
     currentnessHttpStatus = 200;
     homeAway = false;
     gatewayRequests = 0;
+    followOutage = null;
+    followCursors = [];
+    finishStreamedRow = null;
+    streamedFollow = false;
+    streamedRowWasRead = false;
+    streamedExactReads = 0;
     happyHomeDir = await createTempDir('happier-cli-session-history-');
 
     const dek = new Uint8Array(32).fill(3);
     const machineKeySeed = new Uint8Array(32).fill(8);
     const recipientPublicKey = deriveBoxPublicKeyFromSeed(machineKeySeed);
+    const settingsContent = prepareAccountSettingsV2Content({
+      credentials: {
+        token: 'token_test',
+        encryption: { type: 'dataKey', publicKey: recipientPublicKey, machineKey: machineKeySeed },
+      },
+      raw: {},
+      envelopeKind: 'encrypted',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    });
     const envelope = sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
       suite: 'legacy',
@@ -168,6 +194,25 @@ describe('happier session history (integration)', () => {
       },
     });
 
+    let segmentComplete = false;
+    const streamedRow = () => ({
+      id: 'streamed-answer', localId: 'segment-6', seq: 6, createdAt: 6, updatedAt: segmentComplete ? 7 : 6,
+      content: { t: 'encrypted' as const, c: encodeBase64Session(encryptWithDataKey({
+        role: 'agent',
+        content: { type: 'text', text: segmentComplete ? 'First piece and the complete answer' : 'First piece' },
+        meta: { happierStreamSegmentV1: {
+          v: 1, segmentKind: 'assistant', segmentLocalId: 'segment-6',
+          segmentState: segmentComplete ? 'complete' : 'streaming',
+        } },
+      }, dek), 'base64') },
+    });
+    finishStreamedRow = () => {
+      segmentComplete = true;
+      transcriptSocket.emit('update', UpdateContainerSchema.parse({
+        id: 'streamed-answer-revision', seq: 1, createdAt: 7,
+        body: { t: 'message-updated', sid: sessionId, delivery: 'full', message: streamedRow() },
+      }));
+    };
     server = createServer((req, res) => {
       if (homeAway) {
         gatewayRequests += 1;
@@ -176,6 +221,10 @@ describe('happier session history (integration)', () => {
       }
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       const teamMember = req.headers.authorization === `Bearer ${memberToken}`;
+      if (req.method === 'GET' && url.pathname === '/v2/account/settings' && (followOutage || streamedFollow)) {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ content: settingsContent, version: 1 }));
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/v1/features/authenticated' && teamMember) {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ features: { sharing: { session: { enabled: true } } }, capabilities: {} }));
@@ -222,13 +271,58 @@ describe('happier session history (integration)', () => {
         res.setHeader('content-type', 'application/json');
         res.end(
           JSON.stringify({
-            session: teamMember ? teamSession : sessionRow,
+            session: teamMember ? teamSession : streamedFollow ? { ...sessionRow, active: true } : followOutage
+              ? { ...sessionRow, active: followCursors.length < 4 }
+              : sessionRow,
           }),
         );
         return;
       }
 
       if (req.method === 'GET' && url.pathname === `/v1/sessions/${sessionId}/messages`) {
+        if (streamedFollow) {
+          const after = url.searchParams.get('afterSeq');
+          const exact = url.searchParams.get('messageId');
+          if (exact === 'streamed-answer') streamedExactReads += 1;
+          const messages = exact === 'streamed-answer' || after === '5' ? [streamedRow()]
+            : after === null && exact === null ? [{
+              id: 'before-follow', seq: 5, createdAt: 5, content: { t: 'encrypted', c: acpTextCiphertext },
+            }] : [];
+          if (after === '6') streamedRowWasRead = true;
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            messages, hasMore: false, nextBeforeSeq: null,
+            nextAfterSeq: exact === null ? messages.at(-1)?.seq ?? null : null,
+          }));
+          return;
+        }
+        if (followOutage) {
+          const cursor = url.searchParams.get('afterSeq') ?? 'tail';
+          followCursors.push(cursor);
+          const request = followCursors.length;
+          if (request === 3) {
+            if (followOutage === 'typed-target') {
+              res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'target_unavailable' }));
+            } else {
+              res.writeHead(502).end('Bad Gateway');
+            }
+            return;
+          }
+          if (request === 5 && followOutage === 'closed-connection') {
+            res.destroy();
+            return;
+          }
+          const seq = request === 1 ? 5 : request === 2 ? 6 : request === 7 ? 7 : null;
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            messages: seq === null ? [] : [{
+              id: `follow-${seq}`, seq, createdAt: seq,
+              content: { t: 'encrypted', c: seq === 6 ? acpMessageCiphertext : acpTextCiphertext },
+            }],
+            hasMore: false,
+            nextBeforeSeq: null,
+            nextAfterSeq: seq,
+          }));
+          return;
+        }
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(
@@ -271,6 +365,7 @@ describe('happier session history (integration)', () => {
       res.end();
     });
 
+    transcriptSocket = new SocketServer(server, { path: '/v1/updates/' });
     await new Promise<void>((resolve) => {
       server!.listen(0, '127.0.0.1', () => resolve());
     });
@@ -289,7 +384,7 @@ describe('happier session history (integration)', () => {
   afterEach(async () => {
     if (server) {
       await new Promise<void>((resolve, reject) => {
-        server!.close((error) => (error ? reject(error) : resolve()));
+        transcriptSocket.close((error) => (error ? reject(error) : resolve()));
       });
     }
     server = null;
@@ -304,6 +399,90 @@ describe('happier session history (integration)', () => {
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
   });
+
+  it.each(['compact', 'jsonl'] as const)('prints one settled streamed answer in %s follow output', async (format) => {
+    streamedFollow = true;
+    const { handleSessionCommand } = await import('./index');
+    const controller = new AbortController();
+    const output = captureConsoleJsonOutput();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const previousExitCode = process.exitCode;
+    const follow = handleSessionCommand(['history', sessionId, '--follow', ...(format === 'jsonl' ? ['--jsonl'] : [])], {
+      signal: controller.signal,
+      readCredentialsFn: async () => {
+        const machineKey = new Uint8Array(32).fill(8);
+        return { token: 'token_test', credentialProvenance: 'stored_session', encryption: {
+          type: 'dataKey', machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
+        } };
+      },
+    });
+    void follow.catch(() => undefined);
+    try {
+      await expect.poll(() => streamedRowWasRead, { timeout: 5_000 }).toBe(true);
+      // The next finite read proves the follower has processed the streaming row.
+      expect([...output.logs]).toEqual([]);
+      // Wait until the observer's initial catch-up has already read the partial row.
+      await expect.poll(() => streamedExactReads, { timeout: 5_000 }).toBe(1);
+      finishStreamedRow?.();
+      await expect.poll(() => streamedExactReads, { timeout: 3_000 }).toBe(2);
+      await expect.poll(() => output.logs.filter(line => line.includes('First piece and the complete answer'))).toHaveLength(1);
+      controller.abort();
+      await follow;
+      expect(output.logs.filter(line => line.includes('First piece'))).toHaveLength(1);
+      if (format === 'jsonl') expect(JSON.parse(output.logs[0]!)).toMatchObject({
+        seq: 6, text: 'First piece and the complete answer',
+      });
+    } finally {
+      controller.abort();
+      await follow.catch(() => undefined);
+      process.exitCode = previousExitCode;
+      stderr.mockRestore();
+      output.restore();
+    }
+  });
+
+  it.each(['typed-target', 'closed-connection', 'inactive-session'] as const)(
+    'follows through a Home outage and %s using the last visible sequence',
+    async (outage) => {
+      followOutage = outage;
+      const { handleSessionCommand } = await import('./index');
+      const controller = new AbortController();
+      const output = captureConsoleJsonOutput();
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const deadline = setTimeout(() => controller.abort(), 4_000);
+      const previousExitCode = process.exitCode;
+      try {
+        await handleSessionCommand(['history', sessionId, '--follow', '--jsonl'], {
+          signal: controller.signal,
+          readCredentialsFn: async () => ({
+            token: 'token_test',
+            credentialProvenance: 'stored_session',
+            encryption: {
+              type: 'dataKey',
+              publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
+              machineKey: new Uint8Array(32).fill(8),
+            },
+          }),
+        });
+        const lines = output.logs.map((line) => JSON.parse(line));
+        expect(lines, JSON.stringify({ cursors: followCursors, stderr: stderr.mock.calls })).toEqual([
+          expect.objectContaining({ seq: 6, text: 'provider compact text' }),
+          expect.objectContaining({ seq: 7, text: 'CODEX_LUNA_LOW_READY' }),
+          expect.objectContaining({ error: { code: 'cancelled' } }),
+        ]);
+        expect(followCursors.slice(0, 7)).toEqual(['tail', '5', '6', '6', '6', '6', '6']);
+        const intervals = outage === 'closed-connection' ? 2 : 1;
+        expect(stderr.mock.calls.map(([line]) => line)).toEqual(Array.from({ length: intervals }, () => [
+          expect.stringMatching(/waiting.*Home/i), expect.stringMatching(/Home.*back/i),
+        ]).flat());
+      } finally {
+        clearTimeout(deadline);
+        process.exitCode = previousExitCode;
+        stderr.mockRestore();
+        output.restore();
+      }
+    },
+  );
 
   it.each(['abort', 'sign-in refusal'] as const)('ends an encrypted Home outage wait on %s', async (ending) => {
     const { handleSessionCommand } = await import('./index');
@@ -342,7 +521,10 @@ describe('happier session history (integration)', () => {
       } else {
         await expect(follow).rejects.toMatchObject({ actionFailure: { errorCode: 'not_authenticated' } });
       }
-      expect(stderr.mock.calls).toEqual([[expect.stringMatching(/waiting.*Home/i)]]);
+      expect(stderr.mock.calls.map(([line]) => line)).toEqual([
+        expect.stringMatching(/waiting.*Home/i),
+        ...(ending === 'abort' ? [expect.stringMatching(/interrupted/i)] : []),
+      ]);
     } finally {
       process.exitCode = previousExitCode;
       stderr.mockRestore();

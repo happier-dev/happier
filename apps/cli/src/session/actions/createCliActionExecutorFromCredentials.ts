@@ -63,7 +63,7 @@ import {
   tryDecryptSessionOwnerMetadataView,
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
-import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { resolveSessionTransportContext, runWithScopedSessionTransportSeed } from '@/session/services/resolveSessionTransportContext';
 import { isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { readCliActionBoundSessionId, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
@@ -650,6 +650,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
    * requests can release leases retained by earlier requests.
    */
   transcriptFollowLeaseRegistry?: SessionTranscriptFollowLeaseRegistry;
+  settledHistoryFollow?: import('@/api/session/createServerBackedSessionTranscriptStore').SettledTranscriptHistoryFollow;
   /** Exact installation key used only for proof-bound external Action Home requests. */
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
   externalActionMachineInstallationId?: string;
@@ -1366,7 +1367,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               params.resolveComposerAttachmentSendPreparation,
           }
         : {}),
-      resolveTranscriptStore: async (sessionId) => {
+      resolveTranscriptStore: async (sessionId, signal) => {
         const [{ createServerBackedSessionTranscriptStore }, { fetchOpenedSessionStateFromServer }] = await Promise.all([
           import('@/api/session/createServerBackedSessionTranscriptStore'), import('@/api/session/snapshotSync'),
         ]);
@@ -1375,6 +1376,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           reason: 'session-action',
           credentials,
           idOrPrefix: sessionId,
+          ...(signal ? { signal } : {}),
           ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
         });
         if (!transport.ok) {
@@ -1388,6 +1390,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return createServerBackedSessionTranscriptStore({
           token: credentials.token,
           sessionId: transport.sessionId,
+          ...(params.settledHistoryFollow ? { settledHistoryFollow: params.settledHistoryFollow } : {}),
           ...(transport.mode === 'plain' ? { mode: transport.mode, ctx: null } : { mode: transport.mode, ctx: transport.ctx }),
           readOpenedSessionState: (versions) => fetchOpenedSessionStateFromServer({
             reason: 'session-action',
@@ -1703,6 +1706,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         context: ActionExecutorContext;
         invocation?: ReturnType<typeof createOneShotPatInvocation> | null;
         preparedSessionInput?: unknown;
+        storedHistoryFollowSeed?: Parameters<typeof runWithScopedSessionTransportSeed>[0];
       }>> => {
       if (params.machineId && await isPluginMachineChildAdmittedAtHome(actionId, input, context)) {
         return prepareHomeAdmittedPluginChild(actionId, input, context, credentials,
@@ -2098,6 +2102,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           invocation: createOneShotPatInvocation(async () => reconciliation.execution) };
       const sessionTarget = sessionPlaced && reconciliation.kind === 'ready' && reconciliation.target?.kind === 'session'
         ? reconciliation.target.sessionId : null;
+      const localHistoryFollow = originalCliCaller && params.settledHistoryFollow && !requireDaemonIngress
+        && context.authority !== 'account_automation' && !params.machineId && !context.externalActionTarget;
+      if (localHistoryFollow && actionId === 'transcript.unfollow' && sessionTarget
+        && transcriptFollowLeaseRegistry.get({ sessionId: sessionTarget, leaseId: readNonEmptyString(readRecord(admittedInput)?.leaseId) ?? '' })) {
+        return { context };
+      }
       // The exact Provider choice already names its receiving Machine. Home
       // verifies the committed Session placement without the CLI opening its owner metadata.
       const exactRestartMachineId = originalCliCaller && ordinary
@@ -2124,6 +2134,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }
         if (!transport.ok) return { context,
           invocation: createOneShotPatInvocation(async () => actionResolutionFailure(transport)) };
+        if (localHistoryFollow && actionId === 'transcript.follow'
+          && transport.rawSession.currentStorageState !== 'machine_only') {
+          // As with snapshot history, this terminal opens Home-stored rows with its own Account custody.
+          return { context, storedHistoryFollowSeed: {
+            sessionId: transport.sessionId, token: credentials.token, rawSession: transport.rawSession,
+            accountEncryptionCurrentness: transport.accountEncryptionCurrentness,
+          } };
+        }
         // The Home keeps a note itself; no computer has to take it.
         if (actionId === 'session.message.send' && readRecord(admittedInput)?.kind === 'notice') return { context };
         const request = buildTrustedHostSessionInputAdmissionV1(context.surface, context.actionRequestAttributionV1).request;
@@ -2894,7 +2912,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }
         const routing = await trace('cli.approval_context', () => resolveInvocationRoutingContext(rawContext, credentials, actionId));
         const context = routing.context;
-        const { context: originalContext, invocation, preparedSessionInput } = await trace('cli.original_invocation', () => prepareOriginalCliActionInvocation(actionId, input, context, credentials));
+        const { context: originalContext, invocation, preparedSessionInput, storedHistoryFollowSeed } = await trace('cli.original_invocation', () => prepareOriginalCliActionInvocation(actionId, input, context, credentials));
         if (invocation) {
           const result = await invocation.run();
           // That Machine runs the Session without this sign-in. What the CLI does itself, over the Home and the
@@ -3000,7 +3018,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               }), signal));
           }
         }
-        return await timeApprovalPhase('approval.cli.execute', executeWithFullExecutor);
+        return await timeApprovalPhase('approval.cli.execute', () => storedHistoryFollowSeed
+          ? runWithScopedSessionTransportSeed(storedHistoryFollowSeed, executeWithFullExecutor)
+          : executeWithFullExecutor());
       }), undefined, args[2]?.actionRequestId),
       continueConfidentialApprovalRequest: async (input, context) => {
         const selection = await readApprovalReplayCredentials(context?.runtimeAccountId);

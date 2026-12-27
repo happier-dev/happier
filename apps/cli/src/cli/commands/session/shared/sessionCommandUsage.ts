@@ -60,10 +60,12 @@ export const SESSION_TOP_LEVEL_HELP_LINES = [
   SESSION_HELP_LINES.resume,
 ] as const;
 
+const HISTORY_FOLLOW_HELP = 'Follow resumes when Home reconnects. When signed in and following Home-stored history directly, compact and --jsonl print each streamed row when it finishes.';
+
 export const SESSION_SUBCOMMAND_HELP_LINES: Record<string, readonly string[]> = {
   create: [SESSION_HELP_LINES.create],
   preflight: [SESSION_HELP_LINES.preflight],
-  history: [SESSION_HELP_LINES.history],
+  history: [SESSION_HELP_LINES.history, HISTORY_FOLLOW_HELP],
   review: [SESSION_HELP_LINES.reviewStart],
   plan: [SESSION_HELP_LINES.planStart],
   delegate: [SESSION_HELP_LINES.delegateStart],
@@ -95,7 +97,7 @@ const FIRST_CLASS_SESSION_COMMAND_GUIDANCE: Readonly<Record<string, Readonly<{
     ],
   },
   history: {
-    description: 'Read a session transcript once, or follow it as it updates.',
+    description: `Read a session transcript once, or follow it as it updates. ${HISTORY_FOLLOW_HELP}`,
     examples: [
       'happier history <session-id-or-prefix-or-tag> --tail 50 --machine-id <machineId>',
       'happier history <session-id-or-prefix-or-tag> --follow --jsonl',

@@ -6,6 +6,7 @@ import type {
 } from './fileBackedTranscripts/store';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { OpenedSessionStateSnapshot, OpenedSessionStateVersions } from './snapshotSync';
@@ -26,9 +27,80 @@ type ServerBackedSessionTranscriptStoreParams = Readonly<{
     token: string;
     sessionId: string;
     readOpenedSessionState?: (versions: OpenedSessionStateVersions) => Promise<OpenedSessionStateSnapshot>;
+    settledHistoryFollow?: SettledTranscriptHistoryFollow;
     /** Given for a conversation the Home doesn't keep: no message reaches the Home, so the running Session says when one was added. */
     observeOutsideContent?: (listener: () => void) => () => void;
 }> & SessionStoredContentCryptoContext;
+
+type HistoryFollowItem = SessionTranscriptActionItem & Readonly<{ deferredHistoryId?: string }>;
+type ObserveChanges = NonNullable<FileBackedTranscriptSessionStore['observeChanges']>;
+
+// The command owns this projection across its finite reads. The transcript
+// cursor advances through stored rows, while unfinished rows remain eligible
+// for an exact read when their existing revision notification arrives.
+export function createSettledTranscriptHistoryFollow() {
+    const pending = new Set<string>();
+    const revised = new Set<string>();
+    let refreshPending = false;
+    let observation: ReturnType<ObserveChanges> | undefined;
+    let observationFailed: { error: unknown } | undefined;
+
+    return {
+        async selectItems(
+            items: readonly HistoryFollowItem[],
+            observe: ObserveChanges,
+            readRow: (id: string) => Promise<HistoryFollowItem | null>,
+        ): Promise<readonly SessionTranscriptActionItem[]> {
+            if (observationFailed) {
+                const { error } = observationFailed;
+                observationFailed = undefined;
+                const failedObservation = observation;
+                observation = undefined;
+                await failedObservation?.dispose().catch(() => undefined);
+                throw error;
+            }
+            const refresh = refreshPending;
+            const hints = [...revised];
+            refreshPending = false;
+            revised.clear();
+            const nextPending = new Set(pending);
+            const settled: SessionTranscriptActionItem[] = [];
+            for (const row of items) {
+                if (row.deferredHistoryId) nextPending.add(row.deferredHistoryId);
+                else settled.push(row);
+            }
+            const updated = refresh ? nextPending : hints.filter(id => nextPending.has(id));
+            try {
+                for (const id of updated) {
+                    const row = await readRow(id);
+                    if (row?.deferredHistoryId) continue;
+                    nextPending.delete(id);
+                    if (row) settled.push(row);
+                }
+            } catch (error) {
+                refreshPending ||= refresh;
+                for (const id of hints) revised.add(id);
+                throw error;
+            }
+            pending.clear();
+            for (const id of nextPending) pending.add(id);
+            if (pending.size && !observation) {
+                observation = observe((change) => {
+                    if (change.kind === 'revision') revised.add(change.messageId);
+                    if (change.kind === 'reset') refreshPending = true;
+                }, (error) => { observationFailed = { error }; });
+                // A row may settle between its first read and socket readiness.
+                void observation.ready.then(() => { refreshPending = true; }, () => undefined);
+            }
+            return settled;
+        },
+        async dispose(): Promise<void> {
+            await observation?.dispose();
+        },
+    };
+}
+
+export type SettledTranscriptHistoryFollow = ReturnType<typeof createSettledTranscriptHistoryFollow>;
 
 function rowToOpenedMessage(row: RawTranscriptRow, params: ServerBackedSessionTranscriptStoreParams) {
     const parsed = SessionMessageV1Schema.safeParse(row);
@@ -72,7 +144,8 @@ function rowToTranscriptItem(
     index: number,
     ctx: ServerBackedSessionTranscriptStoreParams['ctx'],
     sequenceState: TranscriptHistoryNormalizationSequenceState,
-): SessionTranscriptActionItem | null {
+    deferStreaming = false,
+): HistoryFollowItem | null {
     const seq = typeof row.seq === 'number' && Number.isFinite(row.seq) ? Math.floor(row.seq) : undefined;
     const decrypted = tryResolveDecryptedTranscriptPayload({ content: row.content, ctx });
     if (decrypted && shouldSuppressTranscriptItemForEmptyCanonicalTurnDiff(decrypted, sequenceState)) {
@@ -85,20 +158,22 @@ function rowToTranscriptItem(
             fallbackId: typeof seq === 'number' ? String(seq) : String(index),
         })
         : null;
+    const unfinished = deferStreaming && readStreamSegmentMetaV1(readRecord(decrypted).meta)?.segmentState === 'streaming';
     return {
         id: typeof seq === 'number' ? String(seq) : String(index),
         ...(typeof seq === 'number' ? { seq } : {}),
         ...(typeof row.createdAt === 'number' ? { createdAt: row.createdAt } : {}),
         ...(compact?.text ? { text: compact.text } : {}),
+        ...(unfinished && typeof row.id === 'string' ? { deferredHistoryId: row.id } : {}),
         content: row.content,
     };
 }
 
-function limitItemsByEncodedBytes(
-    items: readonly SessionTranscriptActionItem[],
+function limitItemsByEncodedBytes<T extends SessionTranscriptActionItem>(
+    items: readonly T[],
     maxBytes: number,
-): Readonly<{ items: readonly SessionTranscriptActionItem[]; truncated: boolean }> {
-    const limited: SessionTranscriptActionItem[] = [];
+): Readonly<{ items: readonly T[]; truncated: boolean }> {
+    const limited: T[] = [];
     let bytes = 0;
     for (const item of items) {
         const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
@@ -130,12 +205,13 @@ export function createServerBackedSessionTranscriptStore(
 
     const rowsToTranscriptItems = (
         rows: readonly RawTranscriptRow[],
-    ): SessionTranscriptActionItem[] => rows.flatMap((row, index) => {
-        const item = rowToTranscriptItem(row, index, params.ctx, sequenceState);
+        deferStreaming = false,
+    ): HistoryFollowItem[] => rows.flatMap((row, index) => {
+        const item = rowToTranscriptItem(row, index, params.ctx, sequenceState, deferStreaming);
         return item ? [item] : [];
     });
 
-    return {
+    const store: FileBackedTranscriptSessionStore<SessionTranscriptActionItem> & { observeChanges: ObserveChanges } = {
         warm: async () => undefined,
         dispose: async () => undefined,
         setLifecycleState: async () => undefined,
@@ -203,12 +279,21 @@ export function createServerBackedSessionTranscriptStore(
             });
             tailCursor = typeof page.nextAfterSeq === 'number' ? String(page.nextAfterSeq) : tailCursor;
             const limited = limitItemsByEncodedBytes(
-                openedProjection ? page.messages.map((row) => rowToOpenedMessage(row, params)) : rowsToTranscriptItems(page.messages),
+                openedProjection ? page.messages.map((row) => rowToOpenedMessage(row, params))
+                    : rowsToTranscriptItems(page.messages, params.settledHistoryFollow !== undefined),
                 maxBytes,
             );
             const emittedCursor = cursorForLastEmittedItem(limited.items);
             return {
-                items: limited.items,
+                items: params.settledHistoryFollow && !openedProjection
+                    ? await params.settledHistoryFollow.selectItems(limited.items, store.observeChanges, async (id) => {
+                        const exact = await fetchEncryptedTranscriptMessagesPage({
+                            token: params.token, sessionId: params.sessionId, messageId: id, limit: 1,
+                            ...(signal ? { signal } : {}),
+                        });
+                        return rowsToTranscriptItems(exact.messages, true)[0] ?? null;
+                    })
+                    : limited.items,
                 nextCursor: limited.truncated
                     ? emittedCursor ?? (typeof page.nextAfterSeq === 'number' ? String(page.nextAfterSeq) : null)
                     : typeof page.nextAfterSeq === 'number' ? String(page.nextAfterSeq) : emittedCursor,
@@ -256,4 +341,5 @@ export function createServerBackedSessionTranscriptStore(
         getActivity: async () => null,
         getPreview: async () => null,
     };
+    return store;
 }

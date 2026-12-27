@@ -237,6 +237,7 @@ export async function followSessionTranscript<TItem>(
     try {
         read = await params.store.readAfter({
             cursor,
+            ...(params.signal ? { signal: params.signal } : {}),
             maxBytes: normalizeBoundedInt(input.maxBytes, 64 * 1024, 1024 * 1024),
             maxItems: normalizeBoundedInt(input.maxItems, 100, 500),
             ...(input.projection === 'openedMessagesV1' ? {
