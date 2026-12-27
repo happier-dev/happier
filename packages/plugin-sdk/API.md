@@ -3905,7 +3905,9 @@
 | `./scm` | `parseScmPatchPaths` | value | any |
 | `./scm` | `parseScmRemoteUrl` | value | any |
 | `./scm` | `parseUnifiedDiffHunks` | value | any |
+| `./scm` | `resolveScmReviewBranchPushTarget` | value | any |
 | `./scm` | `resolveScmScopedChangedPaths` | value | any |
+| `./scm` | `reviewBranchNameFor` | value | any |
 | `./scm` | `sameScmHostingRepositoryIdentity` | value | any |
 | `./scm` | `splitUnifiedDiffByFile` | value | any |
 | `./scm` | `stripTrailingSlash` | value | any |

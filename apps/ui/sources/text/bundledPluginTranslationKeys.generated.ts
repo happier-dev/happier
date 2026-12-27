@@ -6308,6 +6308,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.preview.needsApproval'
     | 'plugins.github.ui.preview.needsApproval.reason'
     | 'plugins.github.ui.preview.open'
+    | 'plugins.github.ui.preview.outcomeUnknown'
     | 'plugins.github.ui.preview.outdated'
     | 'plugins.github.ui.preview.outdated.reason'
     | 'plugins.github.ui.preview.prUpdatePending'
@@ -10321,6 +10322,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.preview.badge.removed'
     | 'plugins.triage.preview.badge.removing'
     | 'plugins.triage.preview.badge.unavailable'
+    | 'plugins.triage.preview.outcomeUnknown'
     | 'plugins.triage.publication.answers'
     | 'plugins.triage.publication.canceled'
     | 'plugins.triage.publication.canceled.description'
@@ -18055,6 +18057,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.preview.needsApproval",
   "plugins.github.ui.preview.needsApproval.reason",
   "plugins.github.ui.preview.open",
+  "plugins.github.ui.preview.outcomeUnknown",
   "plugins.github.ui.preview.outdated",
   "plugins.github.ui.preview.outdated.reason",
   "plugins.github.ui.preview.prUpdatePending",
@@ -22068,6 +22071,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.preview.badge.removed",
   "plugins.triage.preview.badge.removing",
   "plugins.triage.preview.badge.unavailable",
+  "plugins.triage.preview.outcomeUnknown",
   "plugins.triage.publication.answers",
   "plugins.triage.publication.canceled",
   "plugins.triage.publication.canceled.description",
