@@ -164,8 +164,9 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
             const state = await TokenStorage.readPendingExternalAuthContinuationState();
             const pending = state.value;
             const continuation = pending?.postAuthInvitation;
+            const serverUrl = pending?.serverUrl;
             const matches = !state.serverMismatch && continuation
-                && pending?.serverUrl
+                && serverUrl
                 && continuation.teamId === teamId
                 && pending?.teamContinuation?.teamId === teamId
                 && pending.teamContinuation.homeServerIdentityId === carrier;
@@ -174,7 +175,7 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
             }
             // A reload while the seat is waiting needs the opaque reference, never the
             // sign-in secret. The Home owns invitation consumption and the reference's expiry.
-            const target = { serverUrl: pending.serverUrl, serverId: pending.serverId };
+            const target = { serverUrl, serverId: pending.serverId };
             const { secret, ...held } = pending;
             if (secret !== undefined && !await TokenStorage.setPendingExternalAuth(held, target)
                 && !await TokenStorage.clearPendingExternalAuth({ ...target, removeExact: pending })) {
