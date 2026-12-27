@@ -37,6 +37,7 @@ vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/m
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 installDisconnectedServerSocketBoundary();
 const { SkillsList } = await import('./SkillsRail');
+const { SkillsFilterDraftScope } = await import('./SkillsFilterDraft');
 const { t } = await import('@/text');
 const { CapabilityRow } = await import('@/components/capabilities/row/CapabilityRow');
 const { useReachMachines } = await import('@/sync/domains/capabilities/reach/useReachProjection');
@@ -251,19 +252,22 @@ it('moves rendered rows from use groups to personal folders, filters by the rout
         const on = skill('on');
         const off = skill('off', { rules: [] });
         const elsewhere = skill('elsewhere', { rules: [{ ...skill('elsewhere').rules[0]!, target: { t: 'machine', machineId: 'away' } }] });
-        const screen = await renderScreen(<SkillsList variant="page" library={library([on, off, elsewhere])} />);
+        const page = (first: typeof on) => <SkillsFilterDraftScope scope={home.scope}>
+            <SkillsList variant="page" library={library([first, off, elsewhere])} />
+        </SkillsFilterDraftScope>;
+        const screen = await renderScreen(page(on));
         await vi.waitFor(() => expect(screen.findByTestId('skills.rail.group.inUse')).not.toBeNull());
         expect(screen.findByTestId('skills.rail.group.off')).not.toBeNull();
         expect(groupOf(screen, 'on')).toBe('inUse');
         expect(groupOf(screen, 'off')).toBe('off');
-        await screen.update(<SkillsList variant="page" library={library([{ ...on, folderId: 'writing' }, off, elsewhere])} />);
+        await screen.update(page({ ...on, folderId: 'writing' }));
         await vi.waitFor(() => expect(screen.findByTestId('skills.rail.group.folder.writing')).not.toBeNull());
         expect(screen.findByTestId('skills.rail.group.folder.none')).not.toBeNull();
         expect(groupOf(screen, 'on')).toBe('folder.writing');
         expect(groupOf(screen, 'off')).toBe('folder.none');
         expect(screen.findByTestId('skills.rail.group.inUse')).toBeNull();
         navigation.params = { machine: 'nl2' };
-        await screen.update(<SkillsList variant="page" library={library([on, off, elsewhere])} />);
+        await screen.update(page(on));
         expect(screen.findByTestId('skills.rail.row.on')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.off')).toBeNull();
         expect(screen.findByTestId('skills.rail.row.elsewhere')).toBeNull();
@@ -305,7 +309,9 @@ it.each(['rail', 'page'] as const)('keeps an unknown route Machine as a removabl
     const items = [skill('on'), skill('off', { rules: [] })];
     navigation.params = { machine: 'not-in-this-account' };
     try {
-        const screen = await renderScreen(<SkillsList variant={variant} library={library(items)} />);
+        const screen = await renderScreen(<SkillsFilterDraftScope scope={home.scope}>
+            <SkillsList variant={variant} library={library(items)} />
+        </SkillsFilterDraftScope>);
         expect(screen.findByTestId('skills.rail.row.on')).toBeNull();
         expect(screen.findByTestId('skills.rail.row.off')).toBeNull();
         expect(screen.findByTestId('skills.rail-filter-token:machine')).not.toBeNull();
@@ -395,7 +401,7 @@ it('keeps maker tokens bound to creator ids across Session rename and loss, with
     } finally { await screen.unmount(); await home.dispose(); }
 });
 
-it('uses the route Machine once and keeps Source and search through Back and Machine edits', async () => {
+it.each(['rail', 'page'] as const)('uses the route Machine once and keeps Source and search through Back and Machine edits on the %s', async variant => {
     const home = await createSkillsSurfaceHarness('https://skills-independent-conditions.test');
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { skillSourceId } = await import('./skillSource');
@@ -405,7 +411,21 @@ it('uses the route Machine once and keeps Source and search through Back and Mac
     const on = { ...onMachine('postgres-on', 'nl2'), upstream: { state: 'update_available' as const } };
     const away = onMachine('postgres-away', 'away');
     const items = [on, away, skill('notes'), skill('postgres-built-in', { provenance: { kind: 'first_party' } })];
-    const page = () => <SkillsList variant="rail" library={library(items)} />;
+    const [{ SkillsSettingsLayout }, { DestinationInstanceHost }, { WorkspaceRouteOutlet }, { router }] = await Promise.all([
+        import('./SkillsSettingsLayout'),
+        import('@/components/appShell/workspace/DestinationInstanceHost'),
+        import('@/components/appShell/workspace/WorkspaceRouteOutlet'),
+        import('expo-router'),
+    ]);
+    const list = <SkillsList variant={variant} library={library(items, { scope: home.scope })} />;
+    const page = () => variant === 'rail' ? <SkillsFilterDraftScope scope={home.scope}>{list}</SkillsFilterDraftScope> : (
+        <DestinationInstanceHost tabId="phone-skills" ref={{ kind: 'settings', params: navigation.params }}
+            pathname={navigation.pathname} navigation={router} phone focused visible>
+            <WorkspaceRouteOutlet.Provider value={navigation.pathname === '/settings/skills' ? list : null}>
+                <SkillsSettingsLayout />
+            </WorkspaceRouteOutlet.Provider>
+        </DestinationInstanceHost>
+    );
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     const screen = await renderScreen(page());
     const executor = createDefaultActionExecutor();
@@ -441,9 +461,11 @@ it('uses the route Machine once and keeps Source and search through Back and Mac
         navigation.params = {};
         navigation.resetParams();
         await screen.update(page());
+        if (variant === 'page') expect(screen.findByTestId('skills.rail.search')).toBeNull();
         navigation.pathname = '/settings/skills';
         navigation.params = backParams;
         await screen.update(page());
+        await expectFilters({ source, machine: machine('nl2') });
 
         await act(async () => { screen.pressByTestId('skills.rail-filter-token:machine:remove'); });
         expect(screen.findByTestId('skills.rail-filter-token:machine')).toBeNull();

@@ -6,6 +6,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { SKILL_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
+import { SkillsFilterDraftScope } from './SkillsFilterDraft';
 import { SkillsRail } from './SkillsRail';
 import { SKILLS_COLLECTION_ROUTE } from './skillsCollectionModel';
 
@@ -26,7 +27,7 @@ export const SkillsSettingsLayout = React.memo(function SkillsSettingsLayout() {
     const enabled = useFeatureEnabled('prompts.library');
     const scope = useAccountSettingsScope();
     if (!enabled) return null;
-    return <>
+    return <SkillsFilterDraftScope scope={scope}>
         <PluginSurfaceProjectionDemand accountScope={scope} presents="allInstallations" sections={SKILL_PROJECTION_SECTIONS} />
         <SettingsCollectionLayout
             navigator="skills"
@@ -37,5 +38,5 @@ export const SkillsSettingsLayout = React.memo(function SkillsSettingsLayout() {
             detailMinWidthPx={SKILLS_DETAIL_MIN_WIDTH_PX}
             testID="settings-skills"
         />
-    </>;
+    </SkillsFilterDraftScope>;
 });

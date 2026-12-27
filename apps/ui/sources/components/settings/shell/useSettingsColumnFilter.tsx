@@ -53,17 +53,12 @@ export function useSettingsColumnFilter<Field extends string>(
     }>;
     fields: Readonly<Record<Field, SettingsColumnFilterField>>;
     facts: readonly SettingsCollectionRowFacts<Field>[];
-    /** A remote list must narrow demand before acquisition; it supplies the same draft back here. */
+    /** A collection that already owns its scoped draft supplies it here. */
     draft?: Readonly<{ filters: SettingsCollectionFilter; setFilters: React.Dispatch<React.SetStateAction<SettingsCollectionFilter>> }>;
     /** Loaded rows alone cannot establish completeness of a paged or unavailable corpus. */
     corpusCoverage?: EntityListFilterResultV1['coverage'];
     /** The existing query owner; inputs and Actions write this same transient draft. */
     search?: Readonly<{ value: string; set: (query: string) => void }>;
-    /**
-     * Conditions the route hands the column (Skills' `?machine=`). They replace only the supplied fields
-     * whenever the route supplies a new seed; the person edits them like any other conditions.
-     */
-    seed?: Readonly<{ key: string | null; filter: SettingsCollectionFilter }>;
     /** Fields another control on the page already states; they get no token (one indicator per condition). */
     statedFields?: readonly Field[];
   }>,
@@ -73,22 +68,13 @@ export function useSettingsColumnFilter<Field extends string>(
   const layoutPresented = useLayoutPresentationActive();
   const screenFocused = useOptionalScreenIsFocused();
   const scopeKey = lifetime ? JSON.stringify([lifetime.scope.serverId, lifetime.scope.accountId]) : null;
-  const seedKey = input.seed?.key ?? null;
-  const [ownedFilters, setOwnedFilters] = React.useState<SettingsCollectionFilter>(
-    () => (seedKey !== null && input.seed ? input.seed.filter : EMPTY_FILTER),
-  );
+  const [ownedFilters, setOwnedFilters] = React.useState(EMPTY_FILTER);
   const filters = input.draft?.filters ?? ownedFilters;
   const setFilters = input.draft?.setFilters ?? setOwnedFilters;
-  const [appliedSeedKey, setAppliedSeedKey] = React.useState(seedKey);
   const [retainedScopeKey, setRetainedScopeKey] = React.useState(scopeKey);
   if (scopeKey !== null && scopeKey !== retainedScopeKey) {
     setRetainedScopeKey(scopeKey);
-    setFilters(seedKey !== null && input.seed ? input.seed.filter : EMPTY_FILTER);
-  }
-  if (seedKey !== appliedSeedKey) {
-    setAppliedSeedKey(seedKey);
-    const seedFilter = input.seed?.filter;
-    if (seedKey !== null && seedFilter) setFilters((current) => ({ ...current, ...seedFilter }));
+    setOwnedFilters(EMPTY_FILTER);
   }
   const fieldWords = input.fields;
 

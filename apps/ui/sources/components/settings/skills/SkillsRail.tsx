@@ -3,7 +3,6 @@ import * as React from 'react';
 import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import {
-  useGlobalSearchParams,
   usePathname,
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
@@ -69,16 +68,13 @@ import { skillSourceId } from './skillSource';
 import { SkillMark } from './SkillKindGlyph';
 import { buildCapabilityHeaderMeta } from '@/components/capabilities/facts/CapabilityFacts';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
+import { SkillsFilterDraftContext } from './SkillsFilterDraft';
 import { SkillsHomeOverviewView, type SkillsHomeReach } from './SkillsHomeOverview';
 import { useSkillMakers } from './useSkillMakers';
 import { skillMakerFilterLabel } from './skillMaker';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { areSessionBotFaceFactsEqual, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 
-function readParam(value: string | string[] | undefined): string | null {
-  const raw = Array.isArray(value) ? value[0] : value;
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
-}
 const readFolders = (snapshot: PromptLibraryCatalogValueSnapshot<'folders'>) => snapshot.value;
 
 function selectedSkillId(pathname: string): string | null {
@@ -150,15 +146,12 @@ export const SkillsListView = React.memo(function SkillsListView(
   const { library } = props;
   const makerFor = useSkillMakers(library.items, library.scope);
   const { machines, placeMachines, agentIds } = props.reach;
-  const { machine: routeMachineParam } = useGlobalSearchParams<{ machine?: string | string[] }>();
-  const routeMachineId = readParam(routeMachineParam);
-  React.useEffect(() => {
-    if (routeMachineParam !== undefined) router.setParams({ machine: undefined });
-  }, [routeMachineParam, router]);
   const foundCount = useFoundSkillsCount(
     React.useMemo(() => machines.map((machine) => machine.machineId), [machines]),
   );
-  const [query, setQuery] = React.useState('');
+  const draft = React.useContext(SkillsFilterDraftContext);
+  const [localQuery, setLocalQuery] = React.useState('');
+  const { query, setQuery } = draft ?? { query: localQuery, setQuery: setLocalQuery };
   const { names } = useWhereItsOnNames({
     agentIds,
     machines: placeMachines,
@@ -206,10 +199,7 @@ export const SkillsListView = React.memo(function SkillsListView(
     adapter: skillsColumnAdapter,
     fields: filterFields,
     facts: columnFacts.facts,
-    seed: {
-      key: routeMachineId,
-      filter: { machine: { include: routeMachineId ? [routeMachineId] : [], exclude: [] } },
-    },
+    draft: draft ?? undefined,
   });
   const matchesFilter = columnFilter.matches;
   const ownerGroups = React.useMemo(() => {
