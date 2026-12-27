@@ -21,6 +21,7 @@ import type {
 } from '@happier-dev/plugin-sdk/managed-services';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 
+import type { LatestVersionCheck } from '@/capabilities/deps/managedBinary';
 import type { RuntimeInstallableAdapter } from '@/packagedRuntime/installables/registry';
 import { selectRunnerManagedDependencySourceCustody } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import { isMachinePluginSourceCustody } from '@/plugins/runtime/sourceAuthority';
@@ -49,8 +50,14 @@ type ResolvedExecutableLease = Readonly<{
     release(): void;
 }>;
 
+export type HostManagedDependencyStatus = ManagedDependencyStatus & Readonly<{ latestVersionCheck?: LatestVersionCheck }>;
+
+type HostManagedDependenciesService = Omit<ManagedDependenciesService, 'status'> & Readonly<{
+    status(id: string, options?: Readonly<{ signal?: AbortSignal; includeLatestVersion?: boolean }>): Promise<HostManagedDependencyStatus>;
+}>;
+
 export interface StablePluginManagedDependenciesHost {
-    bind(pluginId: string): ManagedDependenciesService;
+    bind(pluginId: string): HostManagedDependenciesService;
     resolveExecutable(executable: ManagedExecutableRef, requestingPluginId: string, options?: Readonly<{ requireReady?: boolean }>): Promise<ResolvedExecutableLease>;
     retireGeneration(generationId: string): Promise<void>;
     snapshotRunnerRetention(
@@ -222,6 +229,21 @@ function readVersion(status: unknown, ...keys: readonly string[]): string | null
     return null;
 }
 
+function readLatestVersionCheck(status: unknown): LatestVersionCheck | undefined {
+    if (!status || typeof status !== 'object' || !('latestVersionCheck' in status)) return undefined;
+    const check = status.latestVersionCheck;
+    if (!check || typeof check !== 'object' || !('ok' in check)) return undefined;
+    if (check.ok === true && 'latestVersion' in check && 'label' in check
+        && (typeof check.latestVersion === 'string' || check.latestVersion === null)
+        && (typeof check.label === 'string' || check.label === null)) {
+        return { ok: true, latestVersion: check.latestVersion, label: check.label };
+    }
+    if (check.ok === false && 'errorMessage' in check && typeof check.errorMessage === 'string') {
+        return { ok: false, errorMessage: check.errorMessage };
+    }
+    return undefined;
+}
+
 export function createStablePluginManagedDependenciesHost(params: Readonly<{
     installablesRegistry: InstallablesRegistry;
     sourceModel?: V2ManagedDependencySourceModel;
@@ -370,7 +392,7 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
         promise: Promise<ManagedDependencyReady>;
     }>>();
     const removals = new Map<string, Promise<void>>();
-    const inspections = new Map<string, Promise<ManagedDependencyStatus>>();
+    const inspections = new Map<string, Map<boolean, Promise<HostManagedDependencyStatus>>>();
     const activeLeases = new Map<string, number>();
     const pendingRunnerRetentionByQualifiedId =
         new Map<string, number>();
@@ -779,7 +801,7 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
         return comparison !== null && comparison >= 0;
     }
 
-    async function inspect(owner: DescriptorOwner, publicId: string, signal?: AbortSignal): Promise<ManagedDependencyStatus> {
+    async function inspect(owner: DescriptorOwner, publicId: string, signal?: AbortSignal, includeLatestVersion = true): Promise<HostManagedDependencyStatus> {
         assertNotAborted(signal);
         assertV2Current(owner);
         const code = unsupportedCode(owner);
@@ -820,7 +842,7 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
                     continue;
                 }
                 const capabilityStatus = adapter.detectCapabilityStatus
-                    ? await adapter.detectCapabilityStatus({ env: params.env, includeLatestVersion: true, onlyIfInstalled: true })
+                    ? await adapter.detectCapabilityStatus({ env: params.env, includeLatestVersion, onlyIfInstalled: true })
                     : null;
                 if (!await sourceVersionQualifies(resolvedAdapter, { capabilityStatus })) {
                     sawMissing = true;
@@ -828,16 +850,19 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
                 }
                 const version = readVersion(capabilityStatus, 'version', 'installedVersion') ?? UNKNOWN_VERSION;
                 const availableVersion = readVersion(capabilityStatus, 'availableVersion', 'latestVersion');
+                const latestVersionCheck = includeLatestVersion ? readLatestVersionCheck(capabilityStatus) : undefined;
                 const executable = Object.freeze({ kind: 'managedDependency' as const, id: publicId });
                 if (availableVersion && availableVersion !== version) {
                     return Object.freeze({
                         state: 'updateAvailable', id: publicId, version, availableVersion,
                         sourceId: resolvedAdapter.sourceId ?? launch.source, executable,
+                        ...(latestVersionCheck ? { latestVersionCheck } : {}),
                     });
                 }
                 return Object.freeze({
                     state: 'ready', id: publicId, version,
                     sourceId: resolvedAdapter.sourceId ?? launch.source, executable,
+                    ...(latestVersionCheck ? { latestVersionCheck } : {}),
                 });
             } catch (error) {
                 if (signal?.aborted) {
@@ -962,8 +987,8 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
         }
     }
 
-    function bind(pluginId: string): ManagedDependenciesService {
-        const service: ManagedDependenciesService = {
+    function bind(pluginId: string): HostManagedDependenciesService {
+        const service: HostManagedDependenciesService = {
             async status(id, options) {
                 assertNotAborted(options?.signal);
                 const owner = resolveOwner(pluginId, id);
@@ -982,14 +1007,16 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
                     }
                     throw error;
                 }
-                const existing = inspections.get(owner.qualifiedKey);
+                const includeLatestVersion = options?.includeLatestVersion ?? true;
+                const byIntent = inspections.get(owner.qualifiedKey) ?? new Map<boolean, Promise<HostManagedDependencyStatus>>();
+                const existing = byIntent.get(includeLatestVersion);
                 if (existing) return await waitWithAbort(existing, options?.signal);
-                const inspection = Promise.resolve().then(async () => await inspect(owner, id));
-                inspections.set(owner.qualifiedKey, inspection);
+                const inspection = Promise.resolve().then(async () => await inspect(owner, id, undefined, includeLatestVersion));
+                byIntent.set(includeLatestVersion, inspection);
+                inspections.set(owner.qualifiedKey, byIntent);
                 const cleanup = () => {
-                    if (inspections.get(owner.qualifiedKey) === inspection) {
-                        inspections.delete(owner.qualifiedKey);
-                    }
+                    byIntent.delete(includeLatestVersion);
+                    if (byIntent.size === 0) inspections.delete(owner.qualifiedKey);
                 };
                 void inspection.then(cleanup, cleanup);
                 return await waitWithAbort(inspection, options?.signal);

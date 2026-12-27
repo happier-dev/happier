@@ -1,7 +1,7 @@
 import { BUILT_IN_INSTALLABLES_REGISTRY } from '@happier-dev/protocol/installables';
 import type { InstallablesRegistry } from '@happier-dev/protocol/installables';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
+import type { HostManagedDependencyStatus } from '@/plugins/runtime/invocation/services/managedDependencies';
 
 import { createInstallableCapability } from '@/capabilities/deps/installables';
 import type { CapabilitiesDetectContext, Capability } from '@/capabilities/service';
@@ -31,7 +31,7 @@ export async function createInstallableCapabilities(params: Readonly<{
   installablesRegistry: InstallablesRegistry;
   existingCapabilityIds?: ReadonlySet<CapabilityId>;
   getRuntimeInstallableAdapter?: RuntimeInstallableAdapterResolver;
-  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1, context: CapabilitiesDetectContext) => Promise<ManagedDependencyStatus>;
+  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1, context: CapabilitiesDetectContext, includeLatestVersion: boolean) => Promise<HostManagedDependencyStatus>;
   managedDependencyContributions?: readonly ResolvedInstallableContribution[];
 }>): Promise<Capability[]> {
   const resolveAdapter = params.getRuntimeInstallableAdapter ?? getRuntimeInstallableAdapter;
@@ -60,8 +60,8 @@ export async function createInstallableCapabilities(params: Readonly<{
     const dependency = dependenciesByInstallId.get(descriptor.key)?.find(entry =>
       entry.pluginId === contribution.owner.pluginId && entry.manifestPath === contribution.owner.manifestPath)?.managedDependency;
     const readStatus = params.readManagedDependencyStatus;
-    capabilities.push(createInstallableCapability(descriptor, adapter, dependency ? context => readStatus
-      ? readStatus(dependency, context) : context.readManagedDependencyStatus?.(dependency) : undefined));
+    capabilities.push(createInstallableCapability(descriptor, adapter, dependency ? (context, includeLatestVersion) => readStatus
+      ? readStatus(dependency, context, includeLatestVersion) : context.readManagedDependencyStatus?.(dependency, includeLatestVersion) : undefined));
   }
 
   return capabilities;
@@ -71,7 +71,7 @@ export async function createInstallableCapabilitiesFromContributions(params: Rea
   installables?: readonly ResolvedInstallableContribution[];
   existingCapabilityIds?: ReadonlySet<CapabilityId>;
   getRuntimeInstallableAdapter?: RuntimeInstallableAdapterResolver;
-  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1, context: CapabilitiesDetectContext) => Promise<ManagedDependencyStatus>;
+  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1, context: CapabilitiesDetectContext, includeLatestVersion: boolean) => Promise<HostManagedDependencyStatus>;
 }>): Promise<Capability[]> {
   const installablesRegistry = params.installables
     ? createInstallablesRegistryFromResolvedContributions(params.installables)

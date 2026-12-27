@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
@@ -105,6 +105,7 @@ afterEach(async () => {
   vi.doUnmock('@/persistence');
   vi.doUnmock('@/settings/accountSettings/bootstrapAccountSettingsContext');
   vi.doUnmock('undici');
+  vi.doUnmock('node:fs/promises');
   uiCapabilityTransport.invoke.mockReset();
   vi.resetModules();
   process.env = { ...originalEnv };
@@ -234,6 +235,34 @@ describe('capabilities.invoke connected-service preflight', () => {
     tempDir = mkdtempSync(join(tmpdir(), 'happier-capability-connected-preflight-'));
     const nativeHome = join(tempDir, 'native-codex');
     mkdirSync(join(nativeHome, 'sessions'), { recursive: true });
+    const methodsPath = join(tempDir, 'captured-methods.json');
+    const attemptsPath = join(tempDir, 'daemon', 'connected-services', 'materialized', '.attempts');
+    let artifactFault: 'cleanup' | 'preparation' | undefined;
+    const rejectedRemovals = new Set<string>();
+    if (targetId === 'codex') {
+      // The filesystem is the boundary. The RPC and its retained materialization run normally.
+      vi.doMock('node:fs/promises', async importOriginal => {
+        const fs = await importOriginal<typeof import('node:fs/promises')>();
+        const mkdir: typeof fs.mkdir = ((path, options) => {
+          if (artifactFault === 'preparation' && typeof path === 'string' && dirname(path) === attemptsPath) {
+            return Promise.reject(new Error('Cannot prepare the Account artifact'));
+          }
+          return fs.mkdir(path, options);
+        }) as typeof fs.mkdir;
+        const rm: typeof fs.rm = async (path, options) => {
+          if (artifactFault && typeof path === 'string' && dirname(path) === attemptsPath) {
+            const nativeModesRead = existsSync(methodsPath)
+              && (JSON.parse(readFileSync(methodsPath, 'utf8')) as string[]).includes('collaborationMode/list');
+            if (artifactFault === 'preparation' || nativeModesRead) {
+              rejectedRemovals.add(path);
+              throw Object.assign(new Error('Cannot remove the Account artifact'), { code: 'EACCES' });
+            }
+          }
+          return fs.rm(path, options);
+        };
+        return { ...fs, mkdir, rm };
+      });
+    }
     const agentId = targetId === 'external' ? `${SAMPLE_PLUGIN_ID}/sample-provider`
       : targetId === 'codex-pool-refusal' ? 'codex' : targetId;
     const fixture = join(tempDir, `${targetId}.mjs`);
@@ -828,6 +857,32 @@ describe('capabilities.invoke connected-service preflight', () => {
     const methods = JSON.parse(readFileSync(join(tempDir, 'captured-methods.json'), 'utf8')) as string[];
     expect(methods).toContain('model/list');
     expect(methods.some((method) => method.startsWith('thread/') || method.startsWith('realtime/'))).toBe(false);
+
+    phase = 'retained artifact removal after capability settlement';
+    const { logger } = await import('@/ui/logger');
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile');
+    const probeModes = () => call(RPC_METHODS.CAPABILITIES_INVOKE, {
+      id: 'cli.codex', method: 'probeModes',
+      params: { cwd: tempDir, timeoutMs: 5_000, runtimeKindOverride: 'appServer', connectedServices },
+    });
+    try {
+      artifactFault = 'cleanup';
+      writeFileSync(methodsPath, '[]');
+      await expect.soft(probeModes()).resolves.toMatchObject({ ok: true });
+      expect.soft(JSON.parse(readFileSync(methodsPath, 'utf8'))).toContain('collaborationMode/list');
+      expect.soft(rejectedRemovals.size).toBe(1);
+      expect.soft(diagnostic.mock.calls.filter(([message]) => message === '[agent-preflight] Retained catalog cleanup failed')).toHaveLength(1);
+
+      artifactFault = 'preparation';
+      rejectedRemovals.clear();
+      diagnostic.mockClear();
+      await expect.soft(probeModes()).resolves.toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
+      expect.soft(rejectedRemovals.size).toBe(1);
+      expect.soft(diagnostic.mock.calls.filter(([message]) => message === '[agent-preflight] Retained catalog cleanup failed')).toHaveLength(1);
+    } finally {
+      artifactFault = undefined;
+      diagnostic.mockRestore();
+    }
     complete = true;
   }, 90_000);
 

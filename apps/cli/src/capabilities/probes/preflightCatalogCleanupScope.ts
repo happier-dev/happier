@@ -1,3 +1,5 @@
+import { logger } from '@/ui/logger';
+
 export type PreflightCatalogCleanupScope = Readonly<{
   retain(cleanup: () => Promise<void>): Promise<() => void>;
   dispose(): Promise<void>;
@@ -18,14 +20,16 @@ export function createPreflightCatalogCleanupScope(): PreflightCatalogCleanupSco
     },
     dispose() {
       disposal ??= (async () => {
-        const failures: unknown[] = [];
+        let failedCleanupCount = 0;
         // Native execution is retained after its prepared artifacts and must
         // close before those artifacts are removed.
         for (const cleanup of [...retained].reverse()) {
           retained.delete(cleanup);
-          try { await cleanup(); } catch (error) { failures.push(error); }
+          try { await cleanup(); } catch { failedCleanupCount++; }
         }
-        if (failures.length > 0) throw new AggregateError(failures, 'Agent catalog cleanup failed');
+        if (failedCleanupCount > 0) {
+          logger.warnLocalFile('[agent-preflight] Retained catalog cleanup failed', { count: failedCleanupCount });
+        }
       })();
       return disposal;
     },

@@ -584,10 +584,10 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
             let lease: ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease> | undefined;
             return { ...context, ...(dependencies.agentInstallExecutionScope
                 ? { agentInstallExecutionScope: dependencies.agentInstallExecutionScope } : {}),
-                async readManagedDependencyStatus(dependency) {
+                async readManagedDependencyStatus(dependency, includeLatestVersion) {
                     const host = standaloneDependencies ?? (await (lease ??= acquireAuthoritativePluginRuntimeRegistryLease())).registry.managedDependencies;
-                    const service = host?.bind(dependency.pluginId) ?? createUnavailableManagedServices().dependencies;
-                    return await service.status(dependency.localId);
+                    if (host) return await host.bind(dependency.pluginId).status(dependency.localId, { includeLatestVersion });
+                    return await createUnavailableManagedServices().dependencies.status(dependency.localId);
                 },
                 async dispose() {
                     // Each requested status has already surfaced a failed acquisition.

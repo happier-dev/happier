@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CODEX_ACP_INSTALLABLE_DESCRIPTOR } from '@happier-dev/plugins-codex/agent/installables/codexAcp';
 
+import type { InstallableDepDataLike } from '../../../../ui/sources/capabilities/installablesRegistry';
+import { isInstallableDepUpdateAvailable } from '../../../../ui/sources/capabilities/installablesUpdateAvailable';
+
 vi.mock('@happier-dev/cli-common/agents', async () => {
   const actual = await vi.importActual<typeof import('@happier-dev/cli-common/agents')>('@happier-dev/cli-common/agents');
   return {
@@ -58,6 +61,7 @@ afterEach(async () => {
   if (ORIGINAL_PATH === undefined) delete process.env.PATH;
   else process.env.PATH = ORIGINAL_PATH;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.resetModules();
   for (const dir of tempDirs) {
     await rm(dir, { recursive: true, force: true });
@@ -66,6 +70,49 @@ afterEach(async () => {
 });
 
 describe('codexAcp release-binary installer', () => {
+  it('keeps passive Machine Tool status local and returns release facts on request', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-codex-acp-status-'));
+    tempDirs.add(home);
+    process.env.HAPPIER_HOME_DIR = home;
+    process.env.PATH = home;
+    const source = CODEX_ACP_INSTALLABLE_DESCRIPTOR.source;
+    if (source.kind !== 'github_release_binary') throw new Error('Expected Codex ACP release source');
+    const assets = Object.values(source.targetByPlatform ?? {}).map(target => {
+      const name = `codex-acp-0.9.5-${target}${target.endsWith('msvc') ? '.zip' : '.tar.gz'}`;
+      return { name, browser_download_url: `https://github.com/${source.repo}/releases/download/v0.9.5/${name}` };
+    });
+    const lookup = vi.fn<typeof fetch>(async url => {
+      expect(String(url)).toBe(`https://api.github.com/repos/${source.repo}/releases/latest`);
+      return new Response(JSON.stringify({ tag_name: 'v0.9.5', assets }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', lookup);
+    const { reloadConfiguration } = await import('@/configuration');
+    reloadConfiguration();
+    const { managedBinaryBinPath, stageManagedBinaryState } = await import('./managedBinary');
+    const executable = managedBinaryBinPath(CODEX_ACP_INSTALLABLE_DESCRIPTOR);
+    await mkdir(dirname(executable), { recursive: true });
+    await writeFile(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await stageManagedBinaryState(dirname(dirname(executable)), '0.9.4');
+
+    const { createCliCapabilitiesService } = await import('@/rpc/handlers/capabilities');
+    const service = await createCliCapabilitiesService();
+    const id = CODEX_ACP_INSTALLABLE_DESCRIPTOR.capabilityId;
+    const read = async (includeLatestVersion: boolean) => (await service.detect({
+      requests: [{ id, params: { includeLatestVersion, onlyIfInstalled: true } }],
+    })).results[id];
+    const passive = await read(false);
+    expect(passive).toMatchObject({ ok: true, data: { installed: true, installedVersion: '0.9.4' } });
+    expect.soft(lookup).not.toHaveBeenCalled();
+    const explicit = await read(true);
+    expect(explicit).toMatchObject({ ok: true, data: {
+      installed: true, installedVersion: '0.9.4',
+      latestVersionCheck: { ok: true, latestVersion: '0.9.5', label: 'v0.9.5' },
+    } });
+    expect(isInstallableDepUpdateAvailable(passive?.ok ? passive.data as InstallableDepDataLike : null)).toBe(false);
+    expect(isInstallableDepUpdateAvailable(explicit?.ok ? explicit.data as InstallableDepDataLike : null)).toBe(true);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
   it.skipIf(process.platform === 'win32')('recognizes a legacy managed launch using the Session relative JavaScript runtime', async () => {
     const root = await mkdtemp(join(tmpdir(), 'managed-legacy-session-runtime-'));
     tempDirs.add(root);

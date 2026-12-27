@@ -37,7 +37,8 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import type { ConnectedAccountPurposeDeclarationV1, ManagedExecutableRef, PluginAgentCliMetadata, PluginAgentContributionV2, RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { type PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
 
-import { probeAcpCatalogs, probeAcpSessionControls } from '@/capabilities/probes/probeAcpCatalogs';
+import { probeAcpCatalogs, probeAcpSessionControls, type AcpCatalogProcessObservation } from '@/capabilities/probes/probeAcpCatalogs';
+import { createPluginExecClientExitError } from '@/plugins/runtime/exec/errors';
 import type { PreflightSessionControlsProbeAdapter, PreflightSessionControlsProbeParams } from '@/capabilities/probes/preflightSessionControlsProbeAdapterTypes';
 import type { CliAuthNativeExecution, CliAuthSpec, CliAuthStatusDraft } from '@/capabilities/cliAuth/types';
 import type {
@@ -995,6 +996,11 @@ async function withPreparedPreflightCommand<T>(
 }
 
 type PreflightCommandRequest = Parameters<AgentPreflightSessionControlsProbeContextV1['withDeclaredJsonRpcClient']>[0];
+type HostPreflightJsonRpcInspection<TResult> = (
+    client: AgentPreflightJsonRpcRequestClientV1,
+    signal: AbortSignal,
+    processObservation: AcpCatalogProcessObservation,
+) => Promise<TResult> | TResult;
 
 function isExactPreflightCommand(
     command: AgentPreflightSessionControlsCommandV1,
@@ -1290,8 +1296,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     return unavailable();
                 }
             };
-        const withDeclaredJsonRpcClient: AgentPreflightSessionControlsProbeContextV1['withDeclaredJsonRpcClient'] =
-            async (request, inspect) => {
+        const withDeclaredHostJsonRpcClient =
+            async <T>(request: PreflightCommandRequest, inspect: HostPreflightJsonRpcInspection<T>): Promise<T> => {
                 const command = resolveDeclaredPreflightCommand(contribution, request);
                 if (!command) {
                     throw new Error('Agent preflight JSON-RPC command is not declared');
@@ -1399,13 +1405,13 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 readOnlyPermissionModeConfigOptionId };
         };
         const probeDeclaredAcpCatalogs: AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpCatalogs'] =
-            async (request) => await withDeclaredJsonRpcClient(request, async (client, scopedSignal) => (
-                await probeAcpCatalogs({ client, signal: scopedSignal, cwd: probeParams.cwd,
+            async (request) => await withDeclaredHostJsonRpcClient(request, async (client, scopedSignal, processObservation) => (
+                await probeAcpCatalogs({ client, processObservation, signal: scopedSignal, cwd: probeParams.cwd,
                     ...await resolveRequestedAcpControls(request),
                 })
             ));
         const probeDeclaredAcpSessionControls: NonNullable<AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpSessionControls']> =
-            async (request) => await withDeclaredJsonRpcClient(request, async (client, scopedSignal) => {
+            async (request) => await withDeclaredHostJsonRpcClient(request, async (client, scopedSignal) => {
                 const modelConfigOptionId = request.modelConfigOptionId ?? await resolveModelConfigOptionId();
                 const controls = await probeAcpSessionControls({ client, signal: scopedSignal, cwd: probeParams.cwd,
                     modelConfigOptionId: request.modelConfigOptionId ?? modelConfigOptionId,
@@ -1427,7 +1433,9 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
                 };
             });
-        return Object.freeze({
+        const withDeclaredJsonRpcClient: AgentPreflightSessionControlsProbeContextV1['withDeclaredJsonRpcClient'] =
+            (request, inspect) => withDeclaredHostJsonRpcClient(request, (client, signal) => inspect(client, signal));
+        const context = Object.freeze({
             acquireNativeInput: async () => (await acquireNativeContext()).input,
             ...input,
             ...(probeParams.configOptionOverrides ? { configOptionOverrides: probeParams.configOptionOverrides } : {}),
@@ -1442,11 +1450,12 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             resolveDeclaredSystemTool,
             withDeclaredManagedService,
         });
+        return { context, withDeclaredHostJsonRpcClient };
     };
     const withNativeInspection: NonNullable<PreflightSessionControlsProbeAdapter['withNativeInspection']> = async (probeParams, inspect) => {
         const cleanupScope = createPreflightCatalogCleanupScope();
         try {
-            const context = await createContext({ ...probeParams, probeKind: 'resume_reachability', cleanupScope });
+            const { context } = await createContext({ ...probeParams, probeKind: 'resume_reachability', cleanupScope });
             return await inspect(Object.freeze({
                 cwd: probeParams.cwd,
                 withDeclaredJsonRpcClient: context.withDeclaredJsonRpcClient,
@@ -1456,7 +1465,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         }
     };
     const withDeclaredAcpPreflight = async <T>(
-        context: Awaited<ReturnType<typeof createContext>>,
+        { context, withDeclaredHostJsonRpcClient }: Awaited<ReturnType<typeof createContext>>,
         catalogs: AcpPreflightDeclaration,
         inspect: (params: Parameters<typeof probeAcpCatalogs>[0]) => Promise<T>,
     ): Promise<T> => {
@@ -1470,10 +1479,10 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             })
             : catalogs.command.toolId;
         if (catalogs.resolveCommandToolId && !toolId) throw new Error('Agent catalog preflight tool is unavailable');
-        return await context.withDeclaredJsonRpcClient(
+        return await withDeclaredHostJsonRpcClient(
             toolId ? { toolId, args: catalogs.command.args } : { executable: catalogs.command.executable!, args: catalogs.command.args },
-            async (client, signal) => await inspect({
-                client, signal, cwd: context.cwd,
+            async (client, signal, processObservation) => await inspect({
+                client, signal, processObservation, cwd: context.cwd,
                 configOptionOverrides: context.configOptionOverrides,
                 parameterizedModelPicker: catalogs.parameterizedModelPicker,
                 resolveSessionModeIds: catalogs.resolveSessionModeIds,
@@ -1528,10 +1537,10 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         }
     };
     const invoke = <T>(
-        callback: ((context: Awaited<ReturnType<typeof createContext>>) => Promise<T> | T) | undefined,
+        callback: ((context: Awaited<ReturnType<typeof createContext>>['context']) => Promise<T> | T) | undefined,
         probeParams: PreflightSessionControlsProbeParams,
     ): Promise<T | null> => callback
-        ? withProbeLifetime(probeParams, async (scopedParams) => callback(await createContext(scopedParams)))
+        ? withProbeLifetime(probeParams, async (scopedParams) => callback((await createContext(scopedParams)).context))
         : Promise.resolve(null);
     return Object.freeze({
         ...(params.resolvePluginSettings ? { resolveProbePluginSettings: params.resolvePluginSettings } : {}),
@@ -1599,11 +1608,12 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 : {}),
             ...(contribution.catalogs || contribution.probeCatalogs ? {
                 probeCatalogsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await withProbeLifetime(probeParams, async (scopedParams) => {
-                    const context = await createContext(scopedParams);
+                    const native = await createContext(scopedParams);
+                    const { context } = native;
                     if (contribution.probeCatalogs) return await contribution.probeCatalogs(context);
                     const catalogs = contribution.catalogs!;
                     if ('kind' in catalogs && catalogs.kind === 'acp') {
-                        return await withDeclaredAcpPreflight(context, catalogs, probeAcpCatalogs);
+                        return await withDeclaredAcpPreflight(native, catalogs, probeAcpCatalogs);
                     }
                     const toolId = catalogs.resolveCommandToolId
                         ? resolveSettingsSelectedSystemToolId({
@@ -1623,7 +1633,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             } : {}),
             ...(acpDeclaration ? {
                 probeModelsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await withProbeLifetime(probeParams, async (scopedParams, keepAtDeadline) => {
-                    const context = await createContext(scopedParams);
+                    const native = await createContext(scopedParams);
                     const modelConfigOptionId = await resolveModelConfigOptionId();
                     const { normalizeAcpModelsSnapshot } = await import('@/capabilities/probes/agentModelsProbe');
                     const modelsResult = (controls: Awaited<ReturnType<typeof probeAcpSessionControls>>) => {
@@ -1636,26 +1646,26 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     };
                     // Only the models read selects each model; modes and configuration need the initial snapshot.
                     // The listed models, with every option learned before the deadline, outlive that phase.
-                    return modelsResult(await withDeclaredAcpPreflight(context, acpDeclaration, async (inspectParams) => await probeAcpSessionControls({
+                    return modelsResult(await withDeclaredAcpPreflight(native, acpDeclaration, async (inspectParams) => await probeAcpSessionControls({
                         ...inspectParams,
                         ...(acpDeclaration.modelScopedOptionsDiscovery ? { modelScopedOptionsDiscovery: acpDeclaration.modelScopedOptionsDiscovery,
                             observePartialSessionControls: (controls) => keepAtDeadline(modelsResult(controls)) } : {}),
                     })));
                 }),
-                probeModesRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
+                probeModesRaw: async (probeParams: PreflightSessionControlsProbeParams) => await withProbeLifetime(probeParams, async (scopedParams) => {
                     const { normalizeAcpModesSnapshot } = await import('@/capabilities/probes/agentModesProbe');
-                    const controls = await withDeclaredAcpPreflight(context, acpDeclaration, probeAcpSessionControls);
+                    const controls = await withDeclaredAcpPreflight(await createContext(scopedParams), acpDeclaration, probeAcpSessionControls);
                     return normalizeAcpModesSnapshot(controls.modes, controls.configOptions)
                         ?? (Array.isArray(controls.modes) && controls.modes.length === 0 ? [] : null);
-                }, probeParams),
-                probeConfigOptionsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
-                    const controls = await withDeclaredAcpPreflight(context, acpDeclaration, probeAcpSessionControls);
+                }),
+                probeConfigOptionsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await withProbeLifetime(probeParams, async (scopedParams) => {
+                    const controls = await withDeclaredAcpPreflight(await createContext(scopedParams), acpDeclaration, probeAcpSessionControls);
                     return controls.configOptions === null ? null : { configOptions: controls.configOptions,
                         ...(controls.refreshError ? { refreshError: true } : {}),
                         ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
                         ...(controls.failureCause ? { failureCause: controls.failureCause } : {}),
                         ...(controls.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: controls.modelConfigOptionId }) };
-                }, probeParams),
+                }),
             } : {}),
             ...(contribution.models
                 ? {
@@ -1675,7 +1685,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                         if (!toolId) return null;
                         const primaryParams = withRemainingTimeout();
                         if (!primaryParams) return null;
-                        const primary = await (await createContext(primaryParams)).runDeclaredSystemToolCommand({
+                        const primary = await (await createContext(primaryParams)).context.runDeclaredSystemToolCommand({
                             toolId,
                             args: contribution.models!.command.args,
                         });
@@ -1689,7 +1699,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                         if (!fallback) return null;
                         const fallbackParams = withRemainingTimeout();
                         if (!fallbackParams) return null;
-                        const fallbackResult = await (await createContext(fallbackParams)).runDeclaredSystemToolCommand({
+                        const fallbackResult = await (await createContext(fallbackParams)).context.runDeclaredSystemToolCommand({
                             toolId,
                             args: fallback.command.args,
                         });
@@ -1729,7 +1739,7 @@ async function inspectWithJsonRpcClient<TResult>(params: Readonly<{
     assertCurrent(): void;
     retainCleanup?(dispose: () => Promise<void>): Promise<() => void> | undefined;
     onCleanupError(error: unknown): void;
-}>, inspect: (client: AgentPreflightJsonRpcRequestClientV1, signal: AbortSignal) => Promise<TResult> | TResult): Promise<TResult> {
+}>, inspect: HostPreflightJsonRpcInspection<TResult>): Promise<TResult> {
     const { signal } = params;
     const handle = await params.exec.clients.spawn({
         kind: 'jsonRpc',
@@ -1759,7 +1769,17 @@ async function inspectWithJsonRpcClient<TResult>(params: Readonly<{
                 await handle.client.notify(method, notificationParams);
             },
         });
-        const result = await inspect(client, signal);
+        const result = await inspect(client, signal, {
+            onNotificationReceived: handle.client.onNotificationReceived.bind(handle.client),
+            async waitForCompletion() {
+                const { termination: { observed } } = await handle.wait();
+                throw createPluginExecClientExitError({
+                    exitCode: observed.kind === 'exit' ? observed.exitCode : null,
+                    signal: observed.kind === 'signal' ? observed.signal : null,
+                    ...(observed.kind === 'failed' ? { diagnostic: observed.diagnostic.code } : {}),
+                });
+            },
+        });
         params.assertCurrent();
         return result;
     } finally {

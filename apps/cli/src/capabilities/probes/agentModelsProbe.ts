@@ -858,19 +858,9 @@ async function probeAgentModels(params: {
       const remainingMs = deadlineAtMs - Date.now();
       if (params.deadlineSignal?.aborted || remainingMs <= 0) expire();
       const deadlineTimer = sharedDeadline.signal.aborted ? undefined : setTimeout(expire, remainingMs);
-      let cleanupSettled: Promise<void> | undefined;
       const handle: SharedProbeCleanupHandle = {
         signal: dedupeContext.signal,
-        settle: () => (cleanupSettled ??= (async () => {
-          try {
-            await sharedCleanupScope.dispose();
-          } catch (cleanupError) {
-            logger.warnLocalFile('[agent-preflight] Shared model probe cleanup failed', {
-              agentId: params.agentId,
-              error: cleanupError,
-            });
-          }
-        })()),
+        settle: () => sharedCleanupScope.dispose(),
       };
       sharedProbeCleanups.set(inFlightKey, handle);
       const onSharedAbort = () => { void handle.settle(); };
