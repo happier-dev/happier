@@ -49,7 +49,7 @@ export function isUnfinishedInstall(state: ModelCatalogRowState): boolean {
 
 export type ModelCatalogRow = Readonly<{
   packId: string;
-  kind: ModelPackKind;
+  kind: ModelPackKind | null;
   displayName: string;
   model: string;
   state: ModelCatalogRowState;
@@ -154,17 +154,17 @@ function resolveDefaultPackId(kind: ModelPackKind, selected: string | null): str
 
 /** One kind's rows; the Local models screen projects every kind through this same owner. */
 export function buildModelCatalogRowsForKind(
-  kind: ModelPackKind,
+  kind: ModelPackKind | null,
   statusByPackId: ReadonlyMap<string, DaemonVoiceInferenceModelStatus>,
   selectedPackId: string | null,
   statusUnavailable: boolean,
   actionError: BuildModelCatalogRowsParams['actionError'],
 ): readonly ModelCatalogRow[] {
-  const defaultPackId = resolveDefaultPackId(kind, selectedPackId);
+  const defaultPackId = kind === null ? null : resolveDefaultPackId(kind, selectedPackId);
   const explicitSelectedPackId = typeof selectedPackId === 'string' && selectedPackId.trim().length > 0
     ? resolveCanonicalModelPackId(selectedPackId)
     : null;
-  const builtIns = listModelPackCatalogEntries(kind).map((entry) => ({
+  const builtIns = (kind === null ? [] : listModelPackCatalogEntries(kind)).map((entry) => ({
     ...entry,
     external: false as const,
     publicationAvailable: isPublishedModelPackCatalogEntry(entry),

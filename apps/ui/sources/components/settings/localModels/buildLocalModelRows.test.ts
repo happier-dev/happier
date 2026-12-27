@@ -53,6 +53,21 @@ describe('buildLocalModelRows', () => {
         expect(installed.installed.map(model => model.row.packId)).toContain(unpublished.packId);
     });
 
+    it('offers removal of a retained public pack whose runtime and task are unknown', () => {
+        const packId = 'dev.happier.example/retained';
+        const retained = status(STT_PACK, {
+            packId, pluginIdentity: { pluginId: 'dev.happier.example', packId: 'retained' },
+            kind: null, task: undefined, model: 'retained', runtimeFamily: null, runtimeSupported: false,
+            installState: 'installed',
+        });
+        const rows = buildLocalModelRows({ statuses: [retained] });
+        expect(rows.installed).toEqual([expect.objectContaining({
+            task: null,
+            row: expect.objectContaining({ packId, canRemove: true, canInstall: false }),
+        })]);
+        expect(rows.available.some(model => model.row.packId === packId)).toBe(false);
+    });
+
     it('splits every task into installed and available with catalog sizes and the installed footprint', () => {
         const groups = buildLocalModelRows({ statuses: [
             status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' }),

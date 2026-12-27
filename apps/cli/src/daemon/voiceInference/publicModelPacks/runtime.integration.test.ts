@@ -321,9 +321,11 @@ describe('daemon public Voice model-pack consumed vertical', () => {
         read.mockClear();
         const summary = await orphanedWorker.getModelsStatus(null);
         expect(summary.filter(model => model.pluginIdentity !== null)).toHaveLength(32);
-        // Historical cleanup records have no kind/model bookkeeping or rich
-        // metadata; the status owner recovers identity once per readable pack.
-        expect(manifestsRead()).toHaveLength(32);
+        expect(summary).toContainEqual(expect.objectContaining({
+          packId: selected.key, pluginIdentity: selected.identity,
+          kind: null, model: selected.identity.packId, installState: 'installed', runtimeSupported: false,
+        }));
+        expect(manifestsRead()).toHaveLength(0);
         await orphanedWorker.removeModel(selected.key);
         await expect(orphanedWorker.getModelsStatus(null)).resolves.not.toContainEqual(
           expect.objectContaining({ packId: selected.key }),

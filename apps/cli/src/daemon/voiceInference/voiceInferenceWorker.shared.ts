@@ -1,13 +1,13 @@
 import { assertPackIdFilesystemSafe } from '@happier-dev/protocol/modelPacks/pathSafety';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DaemonVoiceInferenceModelStatus, ModelPackManifest, VoiceModelPackRuntimeV1, VoiceModelPackSupportArtifactV1 } from '@happier-dev/protocol';
+import type { ModelPackManifest, VoiceModelPackRuntimeV1, VoiceModelPackSupportArtifactV1 } from '@happier-dev/protocol';
 
 import type { VoiceInferenceRuntime } from './voiceInferenceRuntimeTypes';
 
 export type RuntimeLoader = () => Promise<VoiceInferenceRuntime | null>;
 
 export type VoiceInferenceModelIdentity = Readonly<{
-  kind: DaemonVoiceInferenceModelStatus['kind'];
+  kind: ModelPackManifest['kind'];
   model: string;
 }>;
 
@@ -62,7 +62,7 @@ export function isVoiceInferenceWavMimeType(inputMimeType: string): boolean {
   return normalized === 'audio/wav' || normalized === 'audio/wave' || normalized === 'audio/x-wav';
 }
 
-export function isVoiceInferenceModelKind(value: string | null | undefined): value is DaemonVoiceInferenceModelStatus['kind'] {
+export function isVoiceInferenceModelKind(value: string | null | undefined): value is ModelPackManifest['kind'] {
   return value === 'tts_sherpa' || value === 'stt_sherpa' || value === 'transformers_onnx';
 }
 

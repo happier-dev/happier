@@ -2967,6 +2967,16 @@ their declared codes.
 Replies without a cause remain valid. Matching 0.3 daemon and UI peers reload
 together; no persisted format, error-code vocabulary or retry policy changes.
 
+## Retained public model pack status (unreleased 0.3)
+
+A public model pack retained on a Machine can report `kind: null` when its
+cleanup record identifies the pack but lacks a usable runtime identity. These
+rows carry the existing public pack identity and report
+`runtimeSupported: false`. Installed rows remain removable through Local Models.
+Installed model resolution still verifies the selected pack. Retained
+installation records keep their existing format. Matching 0.3 Protocol,
+daemon and UI peers reload together.
+
 ## Deployment traffic observation causes (unreleased 0.3)
 
 A closed deployment target role result can carry an optional typed failure

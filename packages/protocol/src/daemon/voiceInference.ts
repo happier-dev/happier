@@ -132,7 +132,8 @@ export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.objec
   packId: z.string().check(z.minLength(1)),
   /** Null is the built-in/legacy namespace; non-null is a structured public-plugin identity. */
   pluginIdentity: z._default(z.nullable(VoiceModelPackIdentityV1Schema), null),
-  kind: ModelPackKindSchema,
+  /** A retained, withdrawn public pack can be removable before its task is known. */
+  kind: z.nullable(ModelPackKindSchema),
   task: z.optional(ModelPackTaskSchema),
   model: z.string().check(z.minLength(1)),
   version: z._default(z.nullable(z.string().check(z.minLength(1))), null),
@@ -158,7 +159,11 @@ export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.objec
   /** Resolved explicit catalog default (or the first declared voice for legacy manifests). */
   defaultVoiceId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
 }).check(z.superRefine((status, ctx) => {
-  if (!modelPackTaskMatchesKind(status.kind, status.task)) {
+  if (status.kind === null) {
+    if (!status.pluginIdentity || status.runtimeSupported !== false || status.task !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['kind'], message: 'Model-pack kind is required outside withdrawn public inventory.' });
+    }
+  } else if (!modelPackTaskMatchesKind(status.kind, status.task)) {
     ctx.addIssue({ code: 'custom', path: ['task'], message: 'Model-pack task must match its kind.' });
   }
   if (status.pluginIdentity && buildQualifiedPluginContributionKey({

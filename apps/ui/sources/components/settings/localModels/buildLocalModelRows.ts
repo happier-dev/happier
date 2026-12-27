@@ -11,7 +11,7 @@ import {
 /** One model on the Local models screen: the canonical row plus the facts this screen shows beside it. */
 export type LocalModelRow = Readonly<{
     row: ModelCatalogRow;
-    task: ModelPackTask;
+    task: ModelPackTask | null;
     /** Catalog download bytes, or null while the catalog has not published them. */
     sizeBytes: number | null;
     /** Installed transformers manifest bytes, only while its exact catalog version is present. */
@@ -37,12 +37,12 @@ export type LocalModelGroups = Readonly<{
 const TASK_ORDER: readonly ModelPackTask[] = [
     'background-removal', 'automatic-speech-recognition', 'text-to-speech', 'feature-extraction',
 ];
-const KINDS: readonly ModelPackKind[] = ['transformers_onnx', 'stt_sherpa', 'tts_sherpa'];
+const KINDS: readonly (ModelPackKind | null)[] = ['transformers_onnx', 'stt_sherpa', 'tts_sherpa', null];
 
 function readTask(row: ModelCatalogRow, status: DaemonVoiceInferenceModelStatus | undefined): ModelPackTask | null {
     const declared = getModelPackCatalogEntry(row.packId)?.task ?? status?.task;
     if (declared) return declared;
-    return row.kind === 'transformers_onnx' ? null : getVoiceModelPackTask(row.kind);
+    return row.kind === null || row.kind === 'transformers_onnx' ? null : getVoiceModelPackTask(row.kind);
 }
 
 /**
@@ -70,7 +70,7 @@ export function buildLocalModelRows(params: Readonly<{
         for (const row of buildModelCatalogRowsForKind(kind, statusByPackId, null, statusUnavailable, params.actionError)) {
             const status = statusByPackId.get(row.packId);
             const task = readTask(row, status);
-            if (!task) continue;
+            if (!task && status?.installState !== 'installed') continue;
             const entry = getModelPackCatalogEntry(row.packId);
             const license = entry?.license;
             const removalBytes = entry && 'manifest' in entry
@@ -97,7 +97,8 @@ export function buildLocalModelRows(params: Readonly<{
             }
         }
     }
-    const byTask = (left: LocalModelRow, right: LocalModelRow) => TASK_ORDER.indexOf(left.task) - TASK_ORDER.indexOf(right.task);
+    const taskOrder = (task: LocalModelRow['task']) => task === null ? TASK_ORDER.length : TASK_ORDER.indexOf(task);
+    const byTask = (left: LocalModelRow, right: LocalModelRow) => taskOrder(left.task) - taskOrder(right.task);
     return {
         installed: installed.sort(byTask),
         available: available.sort(byTask),

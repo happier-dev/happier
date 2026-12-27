@@ -345,12 +345,12 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     statByPackId: ReadonlyMap<string, Awaited<ReturnType<typeof statInstalledVoiceModelPack>>>;
   }>;
 
-  async function resolveModelIdentity(
+  function resolveModelIdentity(
     packId: string,
-    manifest: Readonly<{ kind: DaemonVoiceInferenceModelStatus['kind']; model: string }> | null,
+    manifest: VoiceInferenceModelIdentity | null,
     publicSnapshot: PublicModelPackSnapshot,
     installed: InstalledInferenceModel | null,
-  ): Promise<VoiceInferenceModelIdentity> {
+  ): VoiceInferenceModelIdentity | null {
     if (manifest) {
       return {
         kind: manifest.kind,
@@ -381,7 +381,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       };
     }
 
-    throw createVoiceInferenceError('internal_error', 'voice_inference_model_identity_missing');
+    return null;
   }
 
   async function buildModelStatus(
@@ -393,17 +393,17 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     const publicEntry = publicSnapshot.get(packId) ?? null;
     const catalogEntry = getModelPackCatalogEntry(packId);
     const installed = snapshot ? snapshot.installEntriesByPackId.get(packId) ?? null : await installBookkeeping.status(packId);
-    // Published inventory has a catalog identity. Compatibility and voice choices
-    // still require the installed manifest on an exact read or execution path.
+    // A public inventory row describes installation or cleanup. Exact status
+    // and execution can still open the installed manifest for runtime facts.
     const storedSpeechIdentity = installed && isVoiceInferenceModelKind(installed.kind)
       && installed.kind !== 'transformers_onnx' && typeof installed.model === 'string' && installed.model.trim().length > 0;
-    const shallow = mode === 'inventory' && Boolean(catalogEntry || publicEntry?.descriptor || storedSpeechIdentity);
+    const shallow = mode === 'inventory' && Boolean(catalogEntry || publicEntry || storedSpeechIdentity);
     const publicManifest = publicEntry?.installedManifest ?? (publicEntry && !shallow
-      && (mode === 'inventory' || (!publicEntry.descriptor && !publicEntry.installedMetadata))
+      && !publicEntry.descriptor && !publicEntry.installedMetadata
       ? await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId: publicEntry.directoryKey }) : null);
     const statResult = publicEntry
       ? {
-          exists: Boolean(shallow ? (publicEntry.installedMetadata || storedSpeechIdentity) &&
+          exists: Boolean(shallow ? (!publicEntry.descriptor || publicEntry.installedMetadata || storedSpeechIdentity) &&
             (await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId: publicEntry.directoryKey })).exists
             : publicManifest),
           updatedAtMs: publicEntry.installedMetadata?.verifiedAtMs ?? null,
@@ -411,7 +411,13 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       : snapshot?.statByPackId.get(packId) ?? await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId });
     const manifest = publicEntry ? publicManifest
       : statResult.exists && !shallow ? await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId }) : null;
-    const identity = await resolveModelIdentity(packId, manifest, publicSnapshot, installed);
+    const identity = resolveModelIdentity(packId, manifest, publicSnapshot, installed);
+    const task = publicEntry?.descriptor?.contribution?.task ?? manifest?.task ?? catalogEntry?.task;
+    const model = identity?.model ?? (shallow ? publicEntry?.identity.packId : undefined);
+    if (!model) {
+      throw createVoiceInferenceError('internal_error', 'voice_inference_model_identity_missing');
+    }
+    const kind = shallow && publicEntry && !task && identity?.kind === 'transformers_onnx' ? null : identity?.kind ?? null;
     // Interrupted-install reconciliation is the canonical integrity decision.
     // A retained pack.json is only a shallow recovery/discard locator and must
     // not overrule the verifier's durable error result after restart.
@@ -447,9 +453,9 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     return {
       packId,
       pluginIdentity: publicEntry?.identity ?? null,
-      kind: identity.kind,
-      task: publicEntry?.descriptor?.contribution?.task ?? manifest?.task ?? catalogEntry?.task,
-      model: identity.model,
+      kind,
+      ...(task ? { task } : {}),
+      model,
       version: installed?.version ?? manifest?.version ?? publicEntry?.installedMetadata?.packVersion
         ?? publicEntry?.descriptor?.contribution?.manifest.version ?? null,
       executionSupport: ['daemon'],
@@ -501,7 +507,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
             },
           }
         : { licenseReview: null }),
-      ...(identity.kind === 'tts_sherpa'
+      ...(kind === 'tts_sherpa'
         ? {
             voices: declaredVoices,
             defaultVoiceId: declaredDefaultVoiceId,

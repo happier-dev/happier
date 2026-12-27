@@ -153,8 +153,8 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
             catalogOnly: !hasTarget || (!targetOnline && activeCatalog.state.statuses.length === 0),
         });
         if (!speechOnly) return built;
-        const installed = built.installed.filter((item) => SPEECH_TASKS.has(item.task));
-        const available = built.available.filter((item) => SPEECH_TASKS.has(item.task));
+        const installed = built.installed.filter((item) => item.task !== null && SPEECH_TASKS.has(item.task));
+        const available = built.available.filter((item) => item.task !== null && SPEECH_TASKS.has(item.task));
         return { ...built, installed, available };
     }, [activeCatalog.state.actionError, activeCatalog.state.errorCode, activeCatalog.state.statuses, hasTarget, speechOnly, targetOnline]);
 
@@ -426,10 +426,10 @@ function LocalModelItem(props: Readonly<{
     const installLabel = retrying ? t('common.retry') : t('localModels.download');
     const accessibleInstallLabel = retrying || size === null
         ? installLabel : t('settingsVoice.local.models.downloadSize', { size });
-    const use = [taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
-    const subtitle = [props.compact && size && !downloading ? `${use} · ${size}` : use,
+    const use = [task && taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
+    const subtitle = [[use, props.compact && !downloading ? size : null].filter(Boolean).join(' · '),
         row.state === 'error' ? row.lastError
-            : row.state === 'stopped' ? modelCatalogStateLabel(row.state) : null].filter(Boolean).join('\n');
+            : row.state === 'stopped' || row.state === 'unsupported' ? modelCatalogStateLabel(row.state) : null].filter(Boolean).join('\n');
 
     const progressLine = downloading && row.progress !== null ? (
         <View style={styles.progress} testID={`${testID}-progress`}>
@@ -496,7 +496,7 @@ function LocalModelItem(props: Readonly<{
     return (
         <Item
             testID={testID}
-            icon={<Icon name={TASK_ICON[task]} />}
+            icon={<Icon name={task ? TASK_ICON[task] : 'package'} />}
             title={row.displayName}
             subtitle={downloading ? undefined : subtitle}
             subtitleLines={0}
