@@ -966,7 +966,9 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         }
     });
 
-    it("coalesces scoped pending firings without reserving another bounded occurrence, then claims the newest after active completion", async () => {
+    it.each([1, 2])("preserves or replaces scoped queued work under a concurrent Run allowance of %i", async allowance => {
+        vi.stubEnv("HAPPIER_AUTOMATIONS__CONCURRENT_RUNS_MAX", "2");
+        vi.stubEnv("HAPPIER_PLANS__AUTOMATION_RUNS_ROLLOUT_MODE", "enforce");
         const current = await source();
         const attached = await trigger({ ...current, scoped: true, policy: { kind: "nextMatches", count: 2 } });
         const assignment = await db.automationAssignment.findFirstOrThrow({ where: { automationId: attached.automationId } });
@@ -981,6 +983,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const active = await claimAutomationRun({ accountId: current.accountId, machineId: assignment.machineId, leaseDurationMs: 60_000 });
         expect(active.run?.triggerId).toBe(attached.id);
         for (const [index, name] of ["B", "C"].entries()) {
+            if (name === "C") vi.stubEnv("HAPPIER_AUTOMATIONS__CONCURRENT_RUNS_MAX", String(allowance));
             const turnId = `${name}-${current.suffix}`;
             await expect(applySessionTurnMutation({ actorUserId: current.accountId,
                 mutation: { v: 1, sessionId: current.sessionId, turnId, action: "begin", initiator: "user", workDepth: 0,
@@ -989,6 +992,13 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             await complete(turnId, at + index * 2 + 2);
         }
         const rows = await db.automationRun.findMany({ where: { triggerId: attached.id } });
+        if (allowance === 1) {
+            expect(rows).toHaveLength(2);
+            expect(rows.find(row => row.causeSourceTurnId === `B-${current.suffix}`))
+                .toMatchObject({ state: "queued", errorCode: null });
+            expect(rows.find(row => row.id === active.run?.id)?.state).toBe("claimed");
+            return;
+        }
         expect(rows).toHaveLength(3);
         expect(rows.find((row) => row.causeSourceTurnId === `B-${current.suffix}`))
             .toMatchObject({ state: "skipped", errorCode: "superseded_by_newer_occurrence" });

@@ -240,6 +240,13 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     return run as AutomationRunItem;
 }
 
+export function readQueuedAutomationRunsForSupersessionTx(tx: Tx, accountId: string, triggerId: string) {
+    return tx.automationRun.findMany({
+        where: { accountId, triggerId, state: "queued" },
+        select: automationRunItemSelect,
+    });
+}
+
 /**
  * Supersedes every queued Run on a scoped latest-pending trigger in batches so
  * admission never performs O(N) per-row rereads, updates, or Session queries inside FOR UPDATE.
@@ -249,11 +256,10 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
     accountId: string;
     triggerId: string;
     now: Date;
+    pendingRows?: Awaited<ReturnType<typeof readQueuedAutomationRunsForSupersessionTx>>;
 }>): Promise<ReadonlySet<string>> {
-    const pendingRows = await params.tx.automationRun.findMany({
-        where: { accountId: params.accountId, triggerId: params.triggerId, state: "queued" },
-        select: automationRunItemSelect,
-    });
+    const pendingRows = params.pendingRows
+        ?? await readQueuedAutomationRunsForSupersessionTx(params.tx, params.accountId, params.triggerId);
     if (pendingRows.length === 0) return new Set();
 
     const runs = pendingRows.map((row) => {

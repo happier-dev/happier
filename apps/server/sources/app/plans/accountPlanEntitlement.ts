@@ -942,6 +942,7 @@ export async function admitAutomationConcurrentRunInTx(
     accountId: string,
     env: NodeJS.ProcessEnv,
     now = new Date(),
+    readReplacedQueuedSlots?: () => Promise<number>,
 ): Promise<HostedCapAdmissionResult> {
     const rolloutMode = readHostedCapRolloutMode(env, 'HAPPIER_PLANS__AUTOMATION_RUNS_ROLLOUT_MODE');
     if (rolloutMode === 'off') return { ok: true, allowance: { kind: 'unlimited' } };
@@ -964,8 +965,9 @@ export async function admitAutomationConcurrentRunInTx(
     }
     if (hosted.teamPool) await acquireTeamMutationLockInTx(tx, hosted.teamPool.teamId);
     const activeRuns = await countConcurrentAutomationRunsInTx(tx, accountId, hosted.teamPool);
+    const replacedQueuedSlots = await readReplacedQueuedSlots?.() ?? 0;
     return applyHostedCapRolloutMode(
-        checkFiniteAllowance(allowance, activeRuns, 1, 'automation_concurrent_runs_limit'),
+        checkFiniteAllowance(allowance, activeRuns - replacedQueuedSlots, 1, 'automation_concurrent_runs_limit'),
         allowance,
         rolloutMode,
         { cap: 'automationConcurrentRuns', accountId },

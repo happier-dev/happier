@@ -70,7 +70,7 @@ import { invalidateHostedSavedQueryEditsInTx } from "@/app/dataViews/hostedSaved
 import { automationPullRequestWatchDeadlineId, isPullRequestWatchDeadlineId } from "./automationPullRequestWatch";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { matchScopedAutomationConversationTriggersBatchTx } from "./automationConversationTargetVerificationService";
-import { applyAutomationRunTerminalEffectsTx, supersedeQueuedAutomationRunsTx } from "./automationRunSucceeded";
+import { applyAutomationRunTerminalEffectsTx, readQueuedAutomationRunsForSupersessionTx, supersedeQueuedAutomationRunsTx } from "./automationRunSucceeded";
 import type { WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import {
     decodeAutomationRunCause,
@@ -874,15 +874,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const botPaused = terminal?.state === 'skipped';
     const executionInputEnvelope = botPaused ? null : params.admission.executionInputEnvelope;
     const triggerId = cause.kind === "manual" ? undefined : cause.triggerId;
-    let invalidatedReviewSessionIds: ReadonlySet<string> = new Set();
-    if (!botPaused && automation.scopeSessionId !== null && triggerId && replacesQueuedScopedOccurrences(request, cause)) {
-        invalidatedReviewSessionIds = await supersedeQueuedAutomationRunsTx({
-            tx: params.tx,
-            accountId: params.accountId,
-            triggerId,
-            now: request.now,
-        });
-    }
+    const supersededTriggerId = !terminal && automation.scopeSessionId !== null && triggerId
+        && replacesQueuedScopedOccurrences(request, cause) ? triggerId : undefined;
+    let pendingRows: Awaited<ReturnType<typeof readQueuedAutomationRunsForSupersessionTx>> | undefined;
     const scheduledFor = cause.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : undefined;
     const requestedPress = cause.kind === 'manual' ? request.privateProvisionPress : undefined;
     const storedArm = !terminal && presetTarget && 'hostedAccountId' in presetTarget
@@ -948,6 +942,10 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         if (!params.batchCache?.concurrentRunUnlimited) {
             const concurrentAdmission = await admitAutomationConcurrentRunInTx(
                 params.tx, params.accountId, homeEffectiveEnv, request.now,
+                supersededTriggerId === undefined ? undefined : async () => {
+                    pendingRows = await readQueuedAutomationRunsForSupersessionTx(params.tx, params.accountId, supersededTriggerId);
+                    return pendingRows.length;
+                },
             );
             if (!concurrentAdmission.ok) {
                 return { kind: 'ineligible', reason: concurrentAdmission.error === 'plan_config_unavailable'
@@ -966,6 +964,13 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                     ? 'planConfigUnavailable' : 'hostedEventLimitReached' };
         }
     }
+    const invalidatedReviewSessionIds = supersededTriggerId === undefined ? new Set<string>() : await supersedeQueuedAutomationRunsTx({
+        tx: params.tx,
+        accountId: params.accountId,
+        triggerId: supersededTriggerId,
+        now: request.now,
+        pendingRows,
+    });
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
         ? workflowSource.artifactId
         : null;
