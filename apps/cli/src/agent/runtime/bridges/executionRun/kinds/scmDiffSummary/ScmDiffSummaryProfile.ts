@@ -153,7 +153,9 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     }).outputLanguage;
     const input = { ...parsedInput, ...(outputLanguage ? { outputLanguage } : {}) };
     const context = capturedScmComparison ?? await loadScmDiffSummaryContext({
-      ...(captureScmCommitTarget ? { captureCommitTarget: captureScmCommitTarget } : {}),
+      ...(captureScmCommitTarget ? {
+        captureCommitTarget: comparisonRepositoryRoot => captureScmCommitTarget({ cwd, comparisonRepositoryRoot }),
+      } : {}),
       input,
       workingDirectory: cwd,
       ...(sessionId ? { sessionId } : {}),

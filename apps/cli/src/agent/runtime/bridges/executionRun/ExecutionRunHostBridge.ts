@@ -520,7 +520,7 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   executionRunProfileCatalog?: ExecutionRunProfileContributionCatalog;
   resolveExecutionRunProfileCatalog?: (backendTarget?: ExecutionRunManagerStartParams['backendTarget'],
     runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'], nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'],
-    pickedSecretNames?: readonly string[]) =>
+    pickedSecretNames?: readonly string[], scmRequesterAccountId?: string) =>
     | Promise<ExecutionRunProfileCatalogResolution>
     | ExecutionRunProfileCatalogResolution;
   happyHomeDir?: string;
@@ -1810,7 +1810,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async resolveExecutionRunProfileCatalog(backendTarget?: ExecutionRunManagerStartParams['backendTarget'], runId?: string,
     reuseLiveRuntimeOnly = false, runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'],
     nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'],
-    secretReferenceOverlay?: SecretReferenceOverlayV1): Promise<Readonly<{
+    secretReferenceOverlay?: SecretReferenceOverlayV1, scmRequesterAccountId?: string): Promise<Readonly<{
     profileCatalog: ExecutionRunProfileContributionCatalog;
     engineRegistry?: ResolvedCliEngineRegistry;
     release?: () => Promise<void>;
@@ -1834,7 +1834,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const resolved = await resolver(backendTarget, runnerAgentTarget
       ?? (run ? resolveExecutionRunResumeBackendOptions({ run }).runnerAgentTarget : undefined),
       nativeRequester === undefined ? run?.nativeRequester : nativeRequester,
-      pickedSecrets ? listSecretReferenceOverlayV1BindingNames(pickedSecrets) : run?.launch?.startEnvironment?.names);
+      pickedSecrets ? listSecretReferenceOverlayV1BindingNames(pickedSecrets) : run?.launch?.startEnvironment?.names,
+      scmRequesterAccountId ?? run?.requesterWorkAttributionV1?.accountId);
     if (!isExecutionRunProfileCatalogResolution(resolved)) {
       throw executionRunContributionSnapshotUnavailable();
     }
@@ -3873,7 +3874,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (retained) await this.recoverRetainedRun(retained.runId);
     this.ensurePermissionResponseTargetHandlerRegistered();
     const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false,
-      params.runnerAgentTarget, params.nativeRequester, params.secretReferenceOverlay).catch(async (error: unknown) => {
+      params.runnerAgentTarget, params.nativeRequester, params.secretReferenceOverlay,
+      params.requesterWorkAttributionV1?.accountId).catch(async (error: unknown) => {
       await admittedAccount?.release().catch(() => {});
       throw markExecutionRunStartPreparationFailure(error, 'execution_run_contribution_snapshot_unavailable');
     });

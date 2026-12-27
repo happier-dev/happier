@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { runWithScmCommandOperation } from '../commandOperation';
 import { rm, unlink } from 'node:fs/promises';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, buildScmComparisonIdentity, classifyScmChangePath } from '@happier-dev/protocol/scm/comparison';
@@ -100,13 +101,22 @@ export type CaptureScmComparisonInput = Readonly<{
 }>;
 
 /** Capture publication authority through the SCM backend that owns the repository. */
-export function captureScmComparisonCommitTarget(input: Readonly<{ cwd: string; registry?: ScmBackendRegistry }>): Promise<ScmCommitTargetCaptureResponse> {
+export function captureScmComparisonCommitTarget(input: Readonly<{
+  cwd: string; registry?: ScmBackendRegistry; comparisonRepositoryRoot?: string;
+}>): Promise<ScmCommitTargetCaptureResponse> {
   return runScmRoute<{ cwd: string }, ScmCommitTargetCaptureResponse>({
     request: { cwd: input.cwd }, workingDirectory: input.cwd, registry: input.registry,
     onNonRepository: () => ({ success: false, errorCode: 'NOT_REPOSITORY' }),
-    runWithBackend: async ({ context, selection }) => selection.backend.commitCaptureTarget
-      ? selection.backend.commitCaptureTarget({ context })
-      : { success: false, errorCode: 'FEATURE_UNSUPPORTED' },
+    runWithBackend: async ({ context, selection }) => {
+      // The runner's comparison can name a different repository. Only the daemon's SCM selection supplies the target.
+      if (input.comparisonRepositoryRoot && (!context.detection.rootPath
+        || !canonicalAbsolutePathsEqual(context.detection.rootPath, input.comparisonRepositoryRoot))) {
+        return { success: false, errorCode: 'INVALID_PATH' };
+      }
+      return selection.backend.commitCaptureTarget
+        ? selection.backend.commitCaptureTarget({ context })
+        : { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
+    },
   });
 }
 

@@ -13,7 +13,8 @@ import type {
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ScmCommitMessageContext, ScmCommitMessageContextInput } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
-import type { CapturedScmComparison, CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
+import type { CapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import type { ScmCommitTargetCaptureResponse } from '@/scm/types';
 
 export type ExecutionRunProfileDiagnostic = Readonly<{
   code: string;
@@ -171,7 +172,7 @@ export type ExecutionRunProfilePrepareStartParams = Readonly<{
   /** Runner preparations reach SCM through their retained daemon snapshot. */
   resolveReviewScmScope?: (input: Readonly<{ cwd: string; intentInput?: unknown }>) => Promise<ReviewScmScopeV1>;
   loadScmCommitMessageContext?: (input: ScmCommitMessageContextInput) => Promise<ScmCommitMessageContext>;
-  captureScmCommitTarget?: CaptureScmComparisonInput['captureCommitTarget'];
+  captureScmCommitTarget?: (input: Readonly<{ cwd: string; comparisonRepositoryRoot: string }>) => Promise<ScmCommitTargetCaptureResponse>;
 }>;
 
 export type ExecutionRunIntentProfile = Readonly<{

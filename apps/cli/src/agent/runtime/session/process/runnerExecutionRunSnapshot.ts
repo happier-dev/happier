@@ -53,8 +53,8 @@ export function createRunnerExecutionRunProfileCatalog(input: Readonly<{
         code: 'execution_run_contribution_snapshot_unavailable', message: 'Execution Run SCM preparation is unavailable' });
       return result.context;
     },
-    captureScmCommitTarget: async cwd => {
-      const result = await input.dispatch({ kind: 'execution_run.scm_commit_target.capture_v1', cwd });
+    captureScmCommitTarget: async params => {
+      const result = await input.dispatch({ kind: 'execution_run.scm_commit_target.capture_v1', ...params });
       if (result.kind !== 'execution_run.scm_commit_target') throw new PluginError({
         code: 'execution_run_contribution_snapshot_unavailable', message: 'Execution Run SCM preparation is unavailable' });
       return result.capture;
@@ -74,7 +74,7 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
   NonNullable<ExecutionRunRpcHandlerContext['resolveExecutionRunProfileCatalog']> {
   const unavailable = () => { throw new PluginError({ code: 'execution_run_contribution_snapshot_unavailable',
     message: 'Execution Run executable snapshot is unavailable' }); };
-  return async (backendTarget, runnerAgentTarget, nativeRequester, pickedSecretNames) => {
+  return async (backendTarget, runnerAgentTarget, nativeRequester, pickedSecretNames, scmRequesterAccountId) => {
     const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
     if (!path) return unavailable();
     const current = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
@@ -107,6 +107,7 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
       ...(backendTarget ? { backendTarget: readBackendTargetRefV2(backendTarget) } : {}),
       ...(runnerAgentTarget ? { runnerAgentTarget } : {}),
       ...(nativeRequester !== undefined ? { nativeRequester } : {}),
+      ...(scmRequesterAccountId ? { scmRequesterAccountId } : {}),
       ...(pickedSecretNames?.length ? { pickedSecretNames: [...pickedSecretNames] } : {}) });
     if (snapshot.kind !== 'execution_run.snapshot') return unavailable();
     let source: Awaited<ReturnType<typeof createRunnerAgentSessionRuntimeSource>> = null;

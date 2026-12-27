@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { realpathSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // The fixture's real publication policy imports fs; load it before replacing that boundary.
@@ -36,7 +36,9 @@ import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { projectExecutionRunGetResponse } from './publicState';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
-import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type {
@@ -67,6 +69,41 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
   }, presentUser);
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
+  it('starts a committed Review with fresh evidence in the shared Session requester Account', async () => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-session' });
+    const computerOwnerAccountId = 'installed-account';
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'committed review evidence\n');
+      runScmExecutable(repo.rootPath, 'git', ['commit', '-am', 'Review target']);
+      const commit = runScmExecutable(repo.rootPath, 'git', ['rev-parse', 'HEAD']);
+      await withAdmittedSessionRun({ directOwner: true, computerOwnerAccountId, sessionDirectory: repo.rootPath,
+        runtimePluginIds: ['happier.scm.backend.git'], run: async fixture => {
+          const native = createNativeSessionBoundary();
+          fixture.nativeOpen.mockImplementation(native.open);
+          const started = await fixture.start({ intent: 'review', cwd: repo.rootPath,
+            requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+            intentInput: ReviewStartInputSchema.parse({ sessionId: fixture.session.sessionId, cwd: repo.rootPath,
+              scope: 'changes', changeType: 'committed', source: { kind: 'commit', commit },
+              reviewers: [{ kind: 'engine', engineId: 'fixture' }], instructions: 'Review the commit.' }) });
+          const comparison = fixture.bridge!.get(started.runId)?.intentInput as { comparisonId: string };
+          expect(comparison).toMatchObject({ comparisonId: expect.any(String),
+            comparison: { endpoints: { before: repo.headCommit, after: commit }, inventory: {
+              files: [expect.objectContaining({ path: repo.trackedPath })],
+            } } });
+          await vi.waitFor(() => expect([native.opens.length, fixture.bridge?.getPublic(started.runId)?.error]).toEqual([1, undefined]));
+          const readCapture = () => readCapturedScmComparison({ cwd: repo.rootPath,
+            sessionId: fixture.session.sessionId, comparisonId: comparison.comparisonId });
+          await expect(runWithScmAccountScope(fixture.requesterWorkAttributionV1.accountId, readCapture))
+            .resolves.toMatchObject({ comparison: { endpoints: { before: repo.headCommit, after: commit } } });
+          await expect(runWithScmAccountScope(computerOwnerAccountId, readCapture)).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+          await fixture.bridge!.stop(started.runId);
+          await fixture.bridge!.waitForTerminal(started.runId);
+        } });
+    } finally {
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
+  });
+
   it.each(['runner', 'provider', 'connected-account', 'team'] as const)('refuses an explicit %s on a named native RoboRev panel before creating a Run', async binding => {
     const runner = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const engine = { kind: 'agent' as const, identity: { pluginId: ROBOREV_PLUGIN.manifest.id, localId: 'roborev' } };

@@ -62,6 +62,9 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     // The authenticated host runner carries its admitted Agent identity, without
     // Account credentials or person break-glass. Null records withheld custody.
     nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
+    // The authenticated runner carries the SCM shelf owner from Run admission.
+    // Native launch qualification serves a separate purpose and can be withheld.
+    scmRequesterAccountId: z.optional(z.string().check(z.minLength(1))),
     // Names, never values, of the Saved Secrets picked for this Run.
     pickedSecretNames: z.optional(z.array(z.string().check(z.minLength(1)))) }),
   z.strictObject({ kind: z.literal('execution_run.snapshot.release_v1'), snapshotId: z.uuid() }),
@@ -78,7 +81,8 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     maxTotalDiffChars: asHostProtocolZod(zMini.nonoptional(ExecutionRunScmCommitMessageInputV1Schema.shape.maxTotalDiffChars)),
     scope: z.optional(asHostProtocolZod(ExecutionRunScmCommitMessageScopeV1Schema)),
   }),
-  z.strictObject({ kind: z.literal('execution_run.scm_commit_target.capture_v1'), cwd: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('execution_run.scm_commit_target.capture_v1'), cwd: z.string().check(z.minLength(1)),
+    comparisonRepositoryRoot: z.optional(z.string().check(z.minLength(1))) }),
   // Compatibility acknowledgement for surviving older Session runners; launch
   // authorization belongs exclusively to execution_run.provider.prepare_v1.
   z.strictObject({ kind: z.literal('execution_run.provider.admit_v1'), ...ProviderLaunchRequestShape }),

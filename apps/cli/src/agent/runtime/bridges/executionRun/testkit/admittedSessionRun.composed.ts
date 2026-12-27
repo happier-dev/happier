@@ -737,6 +737,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   skillStore = skillsScenario ? createSkillStore({ happyHomeDir: directory }) : undefined;
   const tracked: TrackedSession[] = [];
   runnerSnapshots = createRunnerExecutionRunSnapshots({ controller: pluginReloadController,
+    custodianAccountId: options?.computerOwnerAccountId ?? accountId,
     withNativeModelAccount: async (_context, read) => read({
       accountSettings: getActiveAccountSettingsSnapshot()?.rawSettings ?? null, promptCredentials: credentials,
     }),

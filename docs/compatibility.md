@@ -1048,6 +1048,17 @@ retain their existing formats.
 
 ## Review start and replay (unreleased 0.3)
 
+The private attached Execution Run snapshot can carry the admitted requester's
+Account for daemon-side SCM preparation. This scopes fresh comparison captures
+to that requester. Match the 0.3 development runner and daemon: an earlier
+strict daemon rejects the new optional acquire field, while the current daemon
+accepts acquire requests that omit it and retains their prior unscoped behavior.
+For working-tree evidence the current runner sends the Session directory plus
+the comparison's repository root. The daemon uses its tracked workspace to
+select the repository and supplies commit authority only for the same root.
+Older requests may omit the repository root and keep their original path check.
+Released 0.2 has no retained runner SCM snapshot bridge.
+
 Person-only Review creation and new rounds write `completed` start metadata with
 `finishedAt` equal to `startedAt`. Load matching 0.3 Protocol clients and servers
 together: earlier development servers require `running` on creation. Stored

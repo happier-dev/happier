@@ -15,6 +15,7 @@ import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -44,6 +45,7 @@ type Held = Readonly<{ context: Context;
   projection: ReturnType<typeof RunnerExecutionRunSnapshotV1Schema.parse>;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
   nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
+  scmRequesterAccountId?: string;
   pickedSecretNames?: readonly string[];
   /** Aborts when the runner's process ended: nothing asks it anything any more. */
   runnerEnded: AbortController;
@@ -142,6 +144,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
           held.set(projection.snapshotId, { context, snapshot, projection,
             ...(operation.backendTarget ? { backendTarget: operation.backendTarget } : {}),
             nativeRequester: operation.nativeRequester, pickedSecretNames: operation.pickedSecretNames,
+            scmRequesterAccountId: operation.scmRequesterAccountId,
             runnerEnded: new AbortController(),
             provider: { resources: createProviderLaunchResourceScope(), retired: false } });
           return { ok: true as const, result: projection };
@@ -290,7 +293,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
         const cwd = source.kind === 'target' && source.rootPath && getPathRemainderWithinBase(sessionCwd, source.rootPath) === null
           ? source.rootPath : sessionCwd;
         const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: retained.snapshot.runtimeRegistry });
-        const result = await runWithWorkspaceSourceDemand(source, async () => operation.kind === 'execution_run.review_scm_scope.resolve_v1'
+        const prepareScm = () => runWithWorkspaceSourceDemand(source, async () => operation.kind === 'execution_run.review_scm_scope.resolve_v1'
           ? { kind: 'execution_run.review_scm_scope' as const,
             scope: await resolveReviewScmScope({ cwd, intentInput: operation.intentInput, registry }) }
           : operation.kind === 'execution_run.commit_message_context.resolve_v1'
@@ -298,7 +301,9 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
               context: await loadScmCommitMessageContext({ ...operation, workingDirectory: cwd, registry }).then(context => context.ok
                 ? { ...context, diffsByPath: [...context.diffsByPath] } : context) }
             : { kind: 'execution_run.scm_commit_target' as const,
-              capture: await captureScmComparisonCommitTarget({ cwd, registry }) });
+              capture: await captureScmComparisonCommitTarget({ cwd, registry, comparisonRepositoryRoot: operation.comparisonRepositoryRoot }) });
+        const result = await (retained.scmRequesterAccountId
+          ? runWithScmAccountScope(retained.scmRequesterAccountId, prepareScm) : prepareScm());
         context.signal?.throwIfAborted();
         if (read(snapshotId!, context) !== retained || !await context.isCurrent()) return unavailable();
         return { ok: true as const, result };
