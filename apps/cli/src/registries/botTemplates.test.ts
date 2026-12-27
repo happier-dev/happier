@@ -113,7 +113,8 @@ it.each(['happier-npm', 'happier-catalog'] as const)('keeps a selected preview p
     const discovery = createMarketplaceNpmDiscoveryProjectionV1({ compatibility,
       manifestDigest: `sha256:${createHash('sha256').update(JSON.stringify(manifest)).digest('hex')}` });
     return { version, release, bytes, listing: { pluginId: manifest.id, publisher: { id: 'acme', displayName: 'Acme' }, display: discovery.display,
-      distribution: { kind: 'npm', registryOrigin: 'https://registry.example.test', packageName: '@acme/updates', version, integrity: sriSha512(bytes) },
+      distribution: { kind: 'npm', registryOrigin: 'https://registry.example.test', packageName: '@acme/updates', version, integrity: sriSha512(bytes),
+        registryProfileId: 'publisher-profile' },
       manifestDigest: discovery.manifestDigest, compatibility: { platforms: [] }, summary: discovery.summary,
       review: { status: 'unreviewed', reviewedAt: null }, categories: [], media: [], links: {} },
       metadata: { name: '@acme/updates', version, _npmUser: { name: 'acme' },

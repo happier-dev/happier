@@ -38,7 +38,8 @@ export function createCliRegistryBotTemplateReaderV1(options: Readonly<{
           },
       };
       const acquire = async () => {
-        const profileId = listing.distribution.registryProfileId ?? source.npmRegistryProfileId;
+        // A profile id in the listing names one on the publisher's computer. Only this source's own binding counts here.
+        const profileId = source.npmRegistryProfileId;
         if (!profileId) return resolveAndDownloadNpmArtifact({ ...request, client: registryClient });
         const authorization = options.actionContext?.externalActionExecutionAuthorization;
         if (authorization) {
