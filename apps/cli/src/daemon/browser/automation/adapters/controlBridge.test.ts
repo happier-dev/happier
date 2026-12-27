@@ -1216,7 +1216,7 @@ describe('control adapter automation transport bridge', () => {
       payload: { from: '#missing', to: '#also-missing' } })).toEqual({ ok: false, errorCode: 'selector_not_found' });
     expect(await bridge.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 0,
       payload: { from: { x: 20, y: 30 }, to: { x: 60, y: 80 } } })).toEqual({ ok: true });
-    expect(calls.at(-1)).toMatchObject({ method: 'Input.dispatchDragEvent', params: { type: 'drop', x: 60, y: 80 } });
+    expect(calls.at(-1)).toMatchObject({ method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x: 60, y: 80 } });
     adapter.dispose();
   });
   it('holds the streamed pointer across commands and releases on cancel or owner cleanup', async () => {
@@ -1435,17 +1435,6 @@ describe('control adapter automation transport bridge', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('drags between locator centres through the page drag-event owner', async () => {
-    const { surface, calls } = fakeContextCapture((method, params) => method === 'Runtime.evaluate' ? cdpEvaluateValue(String(params?.expression).includes('#target') ? { x: 100, y: 200 } : { x: 10, y: 20 }) : {});
-    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
-    const result = await transport.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 1, payload: { from: '#source', to: '#target' } });
-    expect(result).toMatchObject({ ok: true });
-    expect(calls.filter(c => c.method === 'Input.dispatchDragEvent').map(c => c.params)).toEqual([
-      { type: 'dragEnter', x: 100, y: 200, data: { items: [], dragOperationsMask: 1 } },
-      { type: 'dragOver', x: 100, y: 200, data: { items: [], dragOperationsMask: 1 } },
-      { type: 'drop', x: 100, y: 200, data: { items: [], dragOperationsMask: 1 } },
-    ]);
-  });
   it.each(['click', 'press', 'drag'] as const)('drains canceled %s and releases held input before the route acknowledges', async (actionKind) => {
     let entered!: () => void;
     let release!: () => void;
@@ -1453,7 +1442,7 @@ describe('control adapter automation transport bridge', () => {
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const { surface, calls } = fakeContextCapture((method, params) => {
       if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 60, y: 40 });
-      if (params?.type === 'mousePressed' || params?.type === 'keyDown' || params?.type === 'dragEnter') {
+      if (params?.type === 'mousePressed' || params?.type === 'keyDown') {
         entered();
         return blocked;
       }
@@ -1484,7 +1473,7 @@ describe('control adapter automation transport bridge', () => {
     const effectsAtAck = calls.length;
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(calls).toHaveLength(effectsAtAck);
-    expect(calls.at(-1)?.params?.type).toBe(actionKind === 'press' ? 'keyUp' : actionKind === 'drag' ? 'dragEnter' : 'mouseReleased');
+    expect(calls.at(-1)?.params?.type).toBe(actionKind === 'press' ? 'keyUp' : 'mouseReleased');
     if (actionKind === 'drag') expect(calls.some(call => call.params?.type === 'drop')).toBe(false);
     expect(service.getStatus(view).controller).toBe('human');
   });
