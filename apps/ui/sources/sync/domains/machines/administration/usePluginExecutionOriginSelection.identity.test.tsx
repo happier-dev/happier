@@ -535,6 +535,30 @@ describe('execution-origin plugin identity with real Account and machine owners'
         await hook.unmount();
     });
 
+    it('settles an origins-only observer when the pending inventory answers with no Machine', async () => {
+        const url = 'https://empty-origin-inventory.example.test';
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: 'srv_empty_origin_inventory',
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
+            machines: {}, machineListByServerId: { [home.id]: [] }, machineListStatusByServerId: { [home.id]: 'loading' } });
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+        } });
+        const hook = await renderHook(() => usePluginMachineExecutionOriginSelection({
+            pluginId: 'acme.empty-inventory', observeOriginsOnly: true, includeMachineCandidates: false,
+        }));
+        try {
+            expect(hook.getCurrent()).toMatchObject({ loading: true, selectedOrigin: null, candidates: [] });
+            await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
+            expect(hook.getCurrent()).toMatchObject({ loading: false, selectedOrigin: null, candidates: [] });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('keeps a cold selector pending before its Account reader is bound', async () => {
         await publishMachineSnapshot({ profileScope: null, settingsScope: null });
         const hook = await renderHook(() => usePluginMachineExecutionOriginSelection({

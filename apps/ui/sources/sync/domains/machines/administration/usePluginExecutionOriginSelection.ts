@@ -116,6 +116,7 @@ function observedOrigin(snapshot: ExecutionOriginMachineSnapshotSelection): Plug
 }
 
 function sameObservedOrigins(left: ExecutionOriginMachineSnapshotSelection, right: ExecutionOriginMachineSnapshotSelection): boolean {
+    if ((left.selection?.loading ?? true) !== (right.selection?.loading ?? true)) return false;
     const beforeTarget = left.selection?.projectionTarget;
     const afterTarget = right.selection?.projectionTarget;
     if (beforeTarget?.serverIdentityId !== afterTarget?.serverIdentityId || beforeTarget?.machineId !== afterTarget?.machineId) return false;
@@ -205,9 +206,8 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
         const notify = () => {
             for (const listener of listeners) queueMicrotask(() => { if (listeners.has(listener)) listener(); });
         };
-        // An origins-only observer reads the selected origin and the selectable
-        // origins. React wakes it only when that projection changes; render still
-        // reads the current owner snapshot, so nothing it presents is stale.
+        // An origins-only observer reads readiness, the selected origin, and the
+        // selectable origins. React wakes it only when that projection changes.
         let delivered: ExecutionOriginMachineSnapshotSelection | null = null;
         let deliveredFrom: ExecutionOriginMachineSnapshotSelection | null = null;
         const getDelivered = () => {
@@ -422,7 +422,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     readDeclaredDefaultOrigins?: () => readonly PluginMachineExecutionOriginV1[];
     /** Renderless app-shell consumers do not subscribe to machine labels or heartbeat timestamps. */
     includeMachineCandidates?: boolean;
-    /** The consumer reads only `selectedOrigin` and the selectable subset of `candidates`; other fact changes do not wake it. */
+    /** Notify the consumer of readiness, the selected origin, and selectable origin changes. */
     observeOriginsOnly?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
 }>): PluginMachineExecutionOriginSelectionV1 {
