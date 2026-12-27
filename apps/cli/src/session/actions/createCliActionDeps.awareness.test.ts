@@ -344,6 +344,34 @@ describe('CLI activity compatibility awareness', () => {
     expect(result).not.toHaveProperty('ok');
     expect(result).not.toHaveProperty('pendingCount');
   });
+  it('matches idle for a quiet attached Home Session while keeping detached and stale computer Sessions unmatched', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const lastObservedAt = now - 180_000;
+    const quiet = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}',
+      updatedAt: lastObservedAt, active: true, activeAt: lastObservedAt, latestTurnStatus: null,
+      pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 });
+    let row = quiet;
+    vi.mocked(axios.get).mockImplementation(async (url) => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const owner = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+      serverId: 'local-profile', serverIdentityId: 'srv_awareness_home', serverHttpBaseUrl: 'https://home.example' });
+    const condition = { kind: 'idle' } as const;
+    const wait = () => owner.sessionAwarenessWait!({ context,
+      input: { target: { kind: 'session', serverId: 'srv_awareness_home', sessionId }, condition },
+      options: { condition, timeoutMs: 1, deadlineMs: now },
+      readAwareness: () => owner.sessionActivityGet({ context, sessionId, view: 'awareness' }),
+    });
+
+    await expect(wait()).resolves.toMatchObject({ disposition: 'observation_timeout', snapshot: { awareness: { freshness: 'stale' } } });
+    row = { ...quiet, runtimePlacement: { kind: 'home' }, active: false };
+    await expect(wait()).resolves.toMatchObject({ disposition: 'observation_timeout', snapshot: { awareness: { runtime: 'offline' } } });
+    row = { ...row, active: true };
+    await expect(wait()).resolves.toMatchObject({ disposition: 'matched', snapshot: { awareness: { runtime: 'idle', freshness: 'live' } } });
+  });
   it.each(['idle', 'ready'] as const)('waits for %s from current V2 presence and follows presence changes without a cadence', async (kind) => {
     vi.useFakeTimers();
     const now = Date.now();

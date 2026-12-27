@@ -109,6 +109,8 @@ function buildCliSessionAwarenessInputFromPresentationV1(
   // the stalled owner. The shared projector still decides freshness, work and readiness.
   const active = readBoolean(row.active);
   const presence = active === null ? 'unknown' : active ? 'online' : 'offline';
+  // Home publishers stay present until detachment and do not renew presence with heartbeats.
+  const isAttachedHomePublisher = active === true && row.runtimePlacement?.kind === 'home';
 
   const hasPendingProjection = row.pendingPermissionRequestCount !== undefined
     && row.pendingUserActionRequestCount !== undefined;
@@ -140,7 +142,7 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     workStatus: readSessionRuntimeWorkStatusV1(params.agentState?.value),
     presence,
     active,
-    lastObservedAtMs: readNumber(row.activeAt),
+    lastObservedAtMs: isAttachedHomePublisher ? null : readNumber(row.activeAt),
     thinking: readBoolean(row.thinking),
     thinkingAtMs: readNumber(row.thinkingAt),
     activityState: row.runtimeActivityState ?? null,
@@ -192,7 +194,7 @@ function buildCliSessionAwarenessInputFromPresentationV1(
       // admitted and decodes to nothing: the work state is unknown, not absent. Readable
       // metadata carrying no work state stays observed.
       work: metadata ? 'observed' : 'unavailable',
-      observedAtMs,
+      observedAtMs: isAttachedHomePublisher ? null : observedAtMs,
     }),
   };
 }
