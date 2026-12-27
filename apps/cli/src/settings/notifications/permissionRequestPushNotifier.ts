@@ -200,6 +200,7 @@ export class PermissionRequestPushNotifier {
       kind: entry.kind,
       settings,
       settingsSecretsReadKeys: this.getSettingsSecretsReadKeys(),
+      toolInput: admission?.liveActivityRequest?.toolInput,
       toolDetails: entry.toolDetails,
       liveActivityRequest: admission?.liveActivityRequest,
       followEvent,
