@@ -5296,6 +5296,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     settings: {
       writeValueRefused: "Non è stato possibile applicare questa scelta. Aggiorna le impostazioni, controlla il valore attuale e scegli di nuovo.",
       writeContextChanged: "L’account o le impostazioni sono cambiati prima di applicare questa scelta. Aggiorna le impostazioni e controlla il valore attuale prima di riprovare.",
+      writeConcurrentChange: "Questa impostazione è cambiata mentre la modificavi, forse su un altro dispositivo. Controlla il valore attuale e riprova.",
       title: "Impostazioni",
       overview: 'Panoramica',
 

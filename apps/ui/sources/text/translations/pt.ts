@@ -5211,6 +5211,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   settings: {
     writeValueRefused: "Não foi possível aplicar esta opção. Atualize as configurações, confira o valor atual e escolha novamente.",
     writeContextChanged: "Sua conta ou as configurações mudaram antes de aplicar esta opção. Atualize as configurações e confira o valor atual antes de tentar novamente.",
+    writeConcurrentChange: "Esta configuração mudou enquanto você a editava, possivelmente em outro dispositivo. Confira o valor atual e tente novamente.",
     title: "Configurações",
       overview: 'Visão geral',
 

@@ -25,7 +25,7 @@ import { createUiAccountAction } from './accountActionDeps';
 import { ActionExecuteFailureSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 async function updateBuiltinPreferences(account: LazyActionAccountContext, record: NotificationChannelCatalogRecordV1, revision: number | 'absent',
-    patch: NotificationChannelConfigurationPatch, signal?: AbortSignal): Promise<void> {
+    patch: NotificationChannelConfigurationPatch, signal?: AbortSignal) {
     const baseline = await account.readRawSettingsSnapshot();
     const { accountMode, encryption } = await account.resolveAccountEncryption();
     const keys = await resolveSettingsSecretsKeySet({ credentials: account.credentials, scope: account.accountLifetime.scope });
@@ -52,8 +52,8 @@ async function updateBuiltinPreferences(account: LazyActionAccountContext, recor
             },
         } });
     if (result?.status === 'invalid') requireOneShotAccountSettingsMutationApplied(result);
-    if (result?.status !== 'applied') throw new NotificationChannelCatalogOperationError(
-        result?.status === 'conflict' ? 'settings-conflict' : 'outcome_unknown', result);
+    if (result?.status === 'conflict') return { ok: false, errorCode: 'settings-conflict', error: 'settings-conflict' } as const;
+    if (result?.status !== 'applied') throw new NotificationChannelCatalogOperationError('outcome_unknown', result);
 }
 
 function requireBuiltin(channels: readonly NotificationChannelRecordV1[]) {
@@ -205,7 +205,8 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
             return { channelId: edit.channelId };
         }
         if (edit.preferences) {
-            await updateBuiltinPreferences(account, edit.record, catalog.revision, edit.preferences, context.signal);
+            const refusal = await updateBuiltinPreferences(account, edit.record, catalog.revision, edit.preferences, context.signal);
+            if (refusal) return refusal;
         } else {
             const receipt = await writeNotificationChannelCatalogInContext(account, { record: edit.record,
                 expectedRevision: catalog.revision }, context.signal);

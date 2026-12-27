@@ -4927,6 +4927,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   settings: {
     writeValueRefused: "Ce choix n’a pas pu être appliqué. Actualisez les réglages, vérifiez la valeur actuelle et choisissez à nouveau.",
     writeContextChanged: "Votre compte ou vos réglages ont changé avant l’application de ce choix. Actualisez les réglages et vérifiez la valeur actuelle avant de réessayer.",
+    writeConcurrentChange: "Ce réglage a changé pendant que vous le modifiiez, peut-être sur un autre appareil. Vérifiez la valeur actuelle et réessayez.",
     title: "Réglages",
     overview: 'Vue d’ensemble',
 

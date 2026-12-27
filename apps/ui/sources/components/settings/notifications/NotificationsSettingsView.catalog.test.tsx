@@ -642,6 +642,23 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(fixture.pairedWrites).not.toHaveLength(0);
     });
 
+    it('explains a Settings conflict and keeps the saved notification type visible', async () => {
+        const fixture = await openCatalogScreen('builtin');
+        const setting = NOTIFICATIONS_SETTINGS.settings.typesReady;
+        fixture.refuseCatalogWrites('settings-conflict');
+
+        await setControl(fixture, setting, true, 'failed');
+
+        expect(modalAlert).toHaveBeenLastCalledWith('common.error', 'settings.writeConcurrentChange');
+        expect(catalogControl(fixture.screen, setting).value).toBe(false);
+        expect(fixture.readRecord().channels[0]?.topics.ready).toBe(false);
+
+        fixture.refuseCatalogWrites(null);
+        modalAlert.mockClear();
+        await setControl(fixture, setting, true);
+        expect(catalogControl(fixture.screen, setting).value).toBe(true);
+    });
+
     it.each(['empty', 'deleted', 'absent'] as const)('does not reseed %s membership or report a finite preference write when the builtin is not admitted', async membership => {
         const fixture = await openCatalogScreen(membership);
         await setControl(fixture, NOTIFICATIONS_SETTINGS.settings.pushEnabled, true, 'failed');

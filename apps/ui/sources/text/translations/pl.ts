@@ -4948,6 +4948,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         settings: {
           writeValueRefused: "Nie udało się zastosować tego wyboru. Odśwież ustawienia, sprawdź aktualną wartość i wybierz ponownie.",
           writeContextChanged: "Konto lub ustawienia zmieniły się przed zastosowaniem tego wyboru. Odśwież ustawienia i sprawdź aktualną wartość przed ponowną próbą.",
+          writeConcurrentChange: "To ustawienie zmieniło się podczas edycji, być może na innym urządzeniu. Sprawdź bieżącą wartość i spróbuj ponownie.",
           title: "Ustawienia",
       overview: 'Przegląd',
 

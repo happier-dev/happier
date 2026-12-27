@@ -21,6 +21,7 @@ import { NotificationConfigurationActionOutputSchemas,
     type NotificationChannelConfigurationPatch, type NotificationConfigurationActionId } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useNotificationChannelCatalog } from '@/sync/store/useNotificationChannelCatalog';
@@ -89,17 +90,22 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     const approval = settingApproval.approvalPending ? settingApproval : actionApproval;
     const executeNotificationAction = React.useCallback(async (actionId: NotificationConfigurationActionId, input: unknown) => {
         if (!actionReady) return null;
+        const fallback = t('common.requestFailed');
         try {
             const result = await executeAction(actionId, input);
             if (!isCurrent()) return null;
             if (!result.ok) {
                 if (result.errorCode === 'action_account_scope_changed' || isActionApprovalDeclinedErrorCode(result.errorCode)) return null;
                 if (presentActionTurnedOffNoticeIfOff(result, actionId)) return null;
-                throw new Error(result.error);
+                const message = resolveActionExecutionFailureMessage(result, fallback, { closedCodesOnly: true });
+                Modal.alert(t('common.error'), message ?? fallback);
+                return null;
             }
             return result.result;
         } catch (error) {
-            if (isCurrent()) Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
+            if (isCurrent()) {
+                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true }));
+            }
             return null;
         }
     }, [actionReady, executeAction, isCurrent]);

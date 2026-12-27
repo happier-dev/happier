@@ -4734,6 +4734,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     settings: {
         writeValueRefused: "Diese Auswahl konnte nicht übernommen werden. Aktualisiere die Einstellungen, prüfe den aktuellen Wert und wähle erneut.",
         writeContextChanged: "Dein Konto oder die Einstellungen haben sich vor dem Übernehmen geändert. Aktualisiere die Einstellungen und prüfe den aktuellen Wert, bevor du es erneut versuchst.",
+        writeConcurrentChange: "Diese Einstellung wurde während der Bearbeitung geändert, möglicherweise auf einem anderen Gerät. Prüfe den aktuellen Wert und versuche es erneut.",
         title: 'Einstellungen',
         overview: 'Überblick',
 

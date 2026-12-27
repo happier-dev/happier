@@ -5101,6 +5101,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   settings: {
     writeValueRefused: "No se pudo aplicar esta opción. Actualiza los ajustes, revisa el valor actual y vuelve a elegir.",
     writeContextChanged: "Tu cuenta o los ajustes cambiaron antes de aplicar esta opción. Actualiza los ajustes y revisa el valor actual antes de intentarlo de nuevo.",
+    writeConcurrentChange: "Este ajuste cambió mientras lo editabas, quizá en otro dispositivo. Comprueba el valor actual e inténtalo de nuevo.",
     title: "Configuración",
     overview: 'Resumen',
 

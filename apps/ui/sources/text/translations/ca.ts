@@ -4884,6 +4884,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     settings: {
         writeValueRefused: "No s’ha pogut aplicar aquesta opció. Actualitza la configuració, revisa el valor actual i torna a triar.",
         writeContextChanged: "El compte o la configuració han canviat abans d’aplicar aquesta opció. Actualitza la configuració i revisa el valor actual abans de tornar-ho a provar.",
+        writeConcurrentChange: "Aquest ajust ha canviat mentre l’editaves, potser en un altre dispositiu. Comprova el valor actual i torna-ho a provar.",
         remoteHostsTitle: 'Amfitrions remots',
         remoteHostsDesktopOnlyTitle: 'Els amfitrions remots només estan disponibles a l’escriptori',
         remoteHostsDesktopOnlySubtitle: 'Gestiona els amfitrions SSH desats a l’escriptori.',

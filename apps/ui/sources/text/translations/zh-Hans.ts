@@ -4872,6 +4872,7 @@ export const zhHans: TranslationStructure = {
   settings: {
     writeValueRefused: "无法应用此选项。请刷新设置，检查当前值后重新选择。",
     writeContextChanged: "应用此选项之前，账户或设置已发生变化。请刷新设置并检查当前值后重试。",
+    writeConcurrentChange: "编辑期间，此设置发生了变化，可能是在另一台设备上更改的。请检查当前值，然后重试。",
     title: "设置",
     overview: '概览',
 

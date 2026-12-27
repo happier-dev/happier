@@ -4457,6 +4457,7 @@ const enSubAgentGuidance = {
 const enSettings = {
   writeValueRefused: "This choice could not be applied. Refresh Settings, review the current value and choose again.",
   writeContextChanged: "Your Account or Settings changed before this choice could be applied. Refresh Settings and review the current value before trying again.",
+  writeConcurrentChange: "This setting changed while you were editing, possibly on another device. Check the current value and try again.",
   title: 'Settings',
   overview: 'Overview',
 

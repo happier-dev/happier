@@ -5440,6 +5440,7 @@ export const ja: TranslationStructure = {
   settings: {
     writeValueRefused: "この選択を適用できませんでした。設定を更新し、現在の値を確認してから選び直してください。",
     writeContextChanged: "選択を適用する前にアカウントまたは設定が変更されました。設定を更新し、現在の値を確認してから再試行してください。",
+    writeConcurrentChange: "編集中にこの設定が変更されました。別のデバイスで変更された可能性があります。現在の値を確認してから、もう一度お試しください。",
     title: "設定",
     overview: '概要',
 

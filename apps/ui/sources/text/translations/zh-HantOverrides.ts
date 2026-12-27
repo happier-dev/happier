@@ -4949,6 +4949,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         remoteHostsRelayRuntimeStopTitle: '停止 Home',
         remoteHostsRelayRuntimeRestartTitle: '重新啟動 Home',
         writeContextChanged: "套用此選項之前，帳戶或設定已變更。請重新整理設定並檢查目前值後再試一次。",
+        writeConcurrentChange: "編輯期間，這項設定發生了變化，可能是在另一部裝置上變更的。請確認目前的值，然後再試一次。",
         machineEnrollStepRestartService: '正在重新啟動背景服務',
         title: '設定',
         overview: '總覽',
