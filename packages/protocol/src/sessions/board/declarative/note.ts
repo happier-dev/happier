@@ -4,7 +4,7 @@ import { SessionSurfaceDeclarativeDocumentV1Schema, type SessionSurfaceDeclarati
 function sessionSurfaceNoteDocumentInputV1(text: string): unknown {
   return {
     version: 1,
-    root: text.length === 0 ? { kind: 'stack', children: [] } : { kind: 'markdown', text },
+    root: text.trim().length === 0 ? { kind: 'stack', children: [] } : { kind: 'markdown', text },
   };
 }
 
