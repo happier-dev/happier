@@ -924,6 +924,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       // endpoint cannot replace it with ambient Account settings or environment.
       const resolvedMcpServers = await materializeRunnerMcpMaterial({
         material: manifest.preparedAuthoring.mcpMaterial,
+        sessionId: binding.sessionId,
         directory: runtimeDirectory,
         processEnv: localState.environment,
         tmpDir: join(localState.homeDirectory, 'tmp'),

@@ -831,7 +831,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
           agentAcceptsUserMcp: true, resolveSavedSecret: () => null,
         });
         if (!prepared.ok) throw new Error('Expected reviewed MCP material');
-        await expect(materializeRunnerMcpMaterial({ material: prepared.material, directory: root,
+        await expect(materializeRunnerMcpMaterial({ material: prepared.material, directory: root, sessionId: 'session-reviewed',
           processEnv: env, tmpDir: root })).rejects.toThrow(/Failed to materialize MCP server package-tools: Configured MCP command npx was not found/);
       } else {
         const resolution = resolveRunnerMcpServers({ session: { ...session(),

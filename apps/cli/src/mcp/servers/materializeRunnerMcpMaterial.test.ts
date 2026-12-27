@@ -1,9 +1,14 @@
 import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
+import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
+
+import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, RemoteBridgeConfigSchema } from '@/mcp/bridges/connectRemoteMcpClient';
 import { createEphemeralRunnerLocalState } from '@/ephemeralRunner/localState';
 import { materializeRunnerMcpMaterial } from './materializeRunnerMcpMaterial';
 
@@ -14,6 +19,52 @@ afterEach(async () => {
 });
 
 describe('materializeRunnerMcpMaterial', () => {
+  it('sends the reviewed URL and the bound Session header on the first MCP request', async () => {
+    const parentDirectory = await mkdtemp(join(tmpdir(), 'happier-runner-mcp-request-'));
+    roots.push(parentDirectory);
+    const requests: Array<{ url: string | undefined; session: string | string[] | undefined }> = [];
+    const server = createServer((request, response) => {
+      requests.push({ url: request.url, session: request.headers['x-happier-session'] });
+      response.writeHead(403).end();
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected HTTP test endpoint');
+      const settings = McpServersSettingsV1Schema.parse({
+        servers: [{
+          id: 'remote', name: 'remote', transport: 'http', env: {}, createdAt: 1, updatedAt: 2,
+          remote: {
+            url: `http://127.0.0.1:${address.port}/mcp`,
+            urlTemplate: { t: 'template', template: `http://127.0.0.1:${address.port}/mcp?token={token}`,
+              vars: { token: { t: 'savedSecret', secretId: 'token' } } },
+            headers: { 'X-Happier-Session': { t: 'sessionAttested', field: 'sessionId' } },
+          },
+        }],
+        bindings: [{ id: 'all', serverId: 'remote', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 2 }],
+      });
+      const reviewed = resolveRunnerMcpMaterialV1({
+        settings, agentId: 'claude', agentAcceptsUserMcp: true,
+        resolveSavedSecret: id => id === 'token' ? { value: 'reviewed-token', revision: 3 } : null,
+      });
+      if (!reviewed.ok) throw new Error(reviewed.reason);
+      const configs = await materializeRunnerMcpMaterial({
+        material: reviewed.material, directory: parentDirectory, sessionId: 'bound-session',
+        processEnv: {}, tmpDir: parentDirectory,
+      });
+      const sidecarPath = configs.remote?.env?.HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE;
+      if (!sidecarPath) throw new Error('Expected MCP sidecar');
+      const config = RemoteBridgeConfigSchema.parse(JSON.parse(await readFile(sidecarPath, 'utf8')));
+      await expect(connectRemoteMcpClient(config, createRemoteMcpOutputRedaction(config))).rejects.toThrow();
+      expect(requests[0]).toEqual({ url: '/mcp?token=reviewed-token', session: 'bound-session' });
+    } finally {
+      await new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    }
+  });
+
   it('keeps remote credentials in an activation-local sealed sidecar and removes them with Runner custody', async () => {
     const parentDirectory = await mkdtemp(join(tmpdir(), 'happier-runner-mcp-test-'));
     roots.push(parentDirectory);
@@ -42,6 +93,7 @@ describe('materializeRunnerMcpMaterial', () => {
         }],
       },
       directory: '/workspace',
+      sessionId: 'bound-session',
       processEnv: state.environment,
       tmpDir: join(state.homeDirectory, 'tmp'),
     });
