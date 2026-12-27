@@ -24,7 +24,7 @@ export * from './widgetDefinitionPromotionV1.js';
 export * from './definitionActionsV1.js';
 export * from './widgetSnapshotV1.js';
 export * from './widgetSurfaceArtifactV1.js';
-export { createUsageSessionWidgetPresets, createUsageWidgetPresetFragments, createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, USAGE_SESSION_WIDGET_PRESET_ID, USAGE_WIDGET_PRESET_IDS,
+export { createUsageSessionWidgetPresets, createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, USAGE_SESSION_WIDGET_PRESET_ID, USAGE_WIDGET_PRESET_IDS,
     type UsageWidgetPresetId } from './usageWidgetPresetsV1.js';
 export * from './widgetLayoutFragmentV1.js';
 export * from './widgetLayoutFragmentArtifactV1.js';

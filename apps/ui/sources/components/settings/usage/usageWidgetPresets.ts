@@ -1,6 +1,5 @@
 import {
     createUsageSessionWidgetPresets as createProtocolUsageSessionWidgetPresets,
-    createUsageWidgetPresetFragments,
     createUsageWidgetPresets as createProtocolUsageWidgetPresets,
     USAGE_SESSION_WIDGET_AREA,
     USAGE_SESSION_WIDGET_PRESET_ID,
@@ -9,7 +8,6 @@ import {
 } from '@happier-dev/protocol/widgets';
 
 export {
-    createUsageWidgetPresetFragments,
     USAGE_SESSION_WIDGET_AREA,
     USAGE_SESSION_WIDGET_PRESET_ID,
     USAGE_WIDGET_PRESET_IDS,
