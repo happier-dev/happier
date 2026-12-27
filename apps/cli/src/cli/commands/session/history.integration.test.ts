@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { Server as SocketServer } from 'socket.io';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -35,8 +35,7 @@ describe('happier session history (integration)', () => {
   let finishStreamedRow: (() => void) | null;
   let loseStreamedAnswerHost: (() => void) | null;
   let streamedFollow: boolean;
-  let streamedRowWasRead: boolean;
-  let streamedExactReads: number;
+  let partialRowRead: PromiseWithResolvers<void>;
 
   beforeEach(async () => {
     currentnessHttpStatus = 200;
@@ -47,8 +46,7 @@ describe('happier session history (integration)', () => {
     finishStreamedRow = null;
     loseStreamedAnswerHost = null;
     streamedFollow = false;
-    streamedRowWasRead = false;
-    streamedExactReads = 0;
+    partialRowRead = Promise.withResolvers<void>();
     happyHomeDir = await createTempDir('happier-cli-session-history-');
 
     const dek = new Uint8Array(32).fill(3);
@@ -231,6 +229,12 @@ describe('happier session history (integration)', () => {
           latestTurnStatus: 'failed', latestTurnStatusObservedAt: 8, lastRuntimeIssue: hostLostIssue },
       }));
     };
+    const pushTranscriptChange = (sequence: number) => {
+      transcriptSocket.emit('update', UpdateContainerSchema.parse({
+        id: `transcript-change-${sequence}`, seq: sequence, createdAt: sequence,
+        body: { t: 'update-session', id: sessionId, ...(sequence === 6 && followOutage === 'inactive-session' ? { active: false } : {}) },
+      }));
+    };
     server = createServer((req, res) => {
       if (homeAway) {
         gatewayRequests += 1;
@@ -290,7 +294,7 @@ describe('happier session history (integration)', () => {
         res.end(
           JSON.stringify({
             session: teamMember ? teamSession : streamedFollow ? { ...sessionRow, active: true } : followOutage
-              ? { ...sessionRow, active: followCursors.length < 4 }
+              ? { ...sessionRow, active: followOutage !== 'inactive-session' || !followCursors.includes('6') }
               : sessionRow,
           }),
         );
@@ -309,12 +313,12 @@ describe('happier session history (integration)', () => {
         if (streamedFollow) {
           const after = url.searchParams.get('afterSeq');
           const exact = url.searchParams.get('messageId');
-          if (exact === 'streamed-answer') streamedExactReads += 1;
+          if (exact === 'streamed-answer') res.once('finish', partialRowRead.resolve);
+          if (after === null && exact === null) res.once('finish', () => pushTranscriptChange(5));
           const messages = exact === 'streamed-answer' || after === '5' ? [streamedRow()]
             : after === null && exact === null ? [{
               id: 'before-follow', seq: 5, createdAt: 5, content: { t: 'encrypted', c: acpTextCiphertext },
             }] : [];
-          if (after === '6') streamedRowWasRead = true;
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
             messages, hasMore: false, nextBeforeSeq: null,
             nextAfterSeq: exact === null ? messages.at(-1)?.seq ?? null : null,
@@ -324,20 +328,18 @@ describe('happier session history (integration)', () => {
         if (followOutage) {
           const cursor = url.searchParams.get('afterSeq') ?? 'tail';
           followCursors.push(cursor);
-          const request = followCursors.length;
-          if (request === 3) {
+          if (cursor === '6' && followCursors.filter(value => value === cursor).length === 1) {
             if (followOutage === 'typed-target') {
               res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'target_unavailable' }));
+            } else if (followOutage === 'closed-connection') {
+              res.destroy();
             } else {
               res.writeHead(502).end('Bad Gateway');
             }
             return;
           }
-          if (request === 5 && followOutage === 'closed-connection') {
-            res.destroy();
-            return;
-          }
-          const seq = request === 1 ? 5 : request === 2 ? 6 : request === 7 ? 7 : null;
+          const seq = cursor === 'tail' ? 5 : cursor === '5' ? 6 : cursor === '6' ? 7 : null;
+          if (seq === 5 || seq === 6) res.once('finish', () => pushTranscriptChange(seq));
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
             messages: seq === null ? [] : [{
               id: `follow-${seq}`, seq, createdAt: seq,
@@ -432,6 +434,7 @@ describe('happier session history (integration)', () => {
     streamedFollow = true;
     const { handleSessionCommand } = await import('./index');
     const controller = new AbortController();
+    onTestFinished(() => controller.abort());
     const output = captureConsoleJsonOutput();
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     const previousExitCode = process.exitCode;
@@ -444,13 +447,11 @@ describe('happier session history (integration)', () => {
         } };
       },
     });
-    void follow.catch(() => undefined);
     try {
-      await expect.poll(() => streamedRowWasRead, { timeout: 5_000 }).toBe(true);
-      // The next finite read proves the follower has processed the streaming row.
+      await Promise.race([partialRowRead.promise, follow.then(() => {
+        throw new Error('History follow ended before it read the partial row');
+      })]);
       expect([...output.logs]).toEqual([]);
-      // Wait until the observer's initial catch-up has already read the partial row.
-      await expect.poll(() => streamedExactReads, { timeout: 5_000 }).toBe(1);
       const expectedText = outcome === 'completed' ? 'First piece and the complete answer' : 'GUESTBED piece one.';
       if (outcome === 'completed') finishStreamedRow?.();
       else loseStreamedAnswerHost?.();
@@ -484,34 +485,37 @@ describe('happier session history (integration)', () => {
       const controller = new AbortController();
       const output = captureConsoleJsonOutput();
       const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const deadline = setTimeout(() => controller.abort(), 4_000);
       const previousExitCode = process.exitCode;
+      const follow = handleSessionCommand(['history', sessionId, '--follow', '--jsonl'], {
+        signal: controller.signal,
+        readCredentialsFn: async () => ({
+          token: 'token_test',
+          credentialProvenance: 'stored_session',
+          encryption: {
+            type: 'dataKey',
+            publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
+            machineKey: new Uint8Array(32).fill(8),
+          },
+        }),
+      });
+      void follow.catch(() => undefined);
       try {
-        await handleSessionCommand(['history', sessionId, '--follow', '--jsonl'], {
-          signal: controller.signal,
-          readCredentialsFn: async () => ({
-            token: 'token_test',
-            credentialProvenance: 'stored_session',
-            encryption: {
-              type: 'dataKey',
-              publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
-              machineKey: new Uint8Array(32).fill(8),
-            },
-          }),
-        });
+        await expect.poll(() => output.logs.some(line => line.includes('CODEX_LUNA_LOW_READY')), { timeout: 4_000 }).toBe(true);
+        controller.abort();
+        await follow;
         const lines = output.logs.map((line) => JSON.parse(line));
         expect(lines, JSON.stringify({ cursors: followCursors, stderr: stderr.mock.calls })).toEqual([
           expect.objectContaining({ seq: 6, text: 'provider compact text' }),
           expect.objectContaining({ seq: 7, text: 'CODEX_LUNA_LOW_READY' }),
           expect.objectContaining({ error: { code: 'cancelled' } }),
         ]);
-        expect(followCursors.slice(0, 7)).toEqual(['tail', '5', '6', '6', '6', '6', '6']);
-        const intervals = outage === 'closed-connection' ? 2 : 1;
-        expect(stderr.mock.calls.map(([line]) => line)).toEqual(Array.from({ length: intervals }, () => [
+        expect(followCursors).toEqual(['tail', '5', '6', '6']);
+        expect(stderr.mock.calls.map(([line]) => line)).toEqual([
           expect.stringMatching(/waiting.*Home/i), expect.stringMatching(/Home.*back/i),
-        ]).flat());
+        ]);
       } finally {
-        clearTimeout(deadline);
+        controller.abort();
+        await follow.catch(() => undefined);
         process.exitCode = previousExitCode;
         stderr.mockRestore();
         output.restore();
