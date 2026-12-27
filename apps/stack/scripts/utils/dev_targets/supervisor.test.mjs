@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Writable } from 'node:stream';
+import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,13 +39,26 @@ import { captureStackRuntimeStopSnapshot, finalizeStackRuntimeStop, readStackRun
 import { decideDevStartupTopology, observeDevServerStartupTopology } from '../dev/devStartupTopology.mjs';
 import { waitForBackgroundStackReadiness } from '../../stack/run_script_with_stack_env.mjs';
 import { resolveSourceRuntimeReloadArguments } from '../../runtime/launch/prepareSourceRuntimeReload.mjs';
+import { SOURCE_UI_UNAVAILABLE_HEADER } from '../expo/source_ui_status.cjs';
 
 function projectedStackEnv(input) {
   return input ? JSON.parse(Buffer.from(input.trim(), 'base64').toString('utf8')).frame.lines.join('\n') : '';
 }
 
 const successfulDependencyBootstrap = async () => ({ code: 0 });
-const repoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
+const repoUrl = new URL('../../../../../', import.meta.url);
+const repoDir = fileURLToPath(repoUrl);
+const sourceNodeArgs = ['--conditions=happier-source', '--import',
+  new URL('packages/cli-common/registerSourceRuntime.mjs', repoUrl).href];
+const execFileAsync = promisify(execFile);
+
+// The real controlled import command normally runs against built workspace
+// dependencies on the target. Here its shell runs on the source-only test host.
+function runControlledImportShell(command) {
+  return execFileAsync('/bin/bash', ['-c', command], {
+    env: { ...process.env, NODE_OPTIONS: sourceNodeArgs.join(' ') },
+  });
+}
 
 // Source snapshots check placement over SSH before starting the worker.
 function withRetainedServerData(runProcess) {
@@ -2116,7 +2130,9 @@ test('remote source preparation refusal keeps the launcher cause and leaves the 
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_DB_PROVIDER: 'sqlite' };
   const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
-  await Promise.all([mkdir(brokenRepoDir, { recursive: true }), mkdir(dirname(mutagen.projectFile), { recursive: true })]);
+  const launcher = join(brokenRepoDir, 'apps/stack/scripts/stack.mjs');
+  await Promise.all([mkdir(dirname(launcher), { recursive: true }), mkdir(dirname(mutagen.projectFile), { recursive: true })]);
+  await writeFile(launcher, "import './missing-activation-dependency.mjs';\n");
   await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets: [target], ownerId: 'producer' }));
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'source-snapshot' });
   await mkdir(paths.stackBaseDir, { recursive: true });
@@ -2133,7 +2149,6 @@ test('remote source preparation refusal keeps the launcher cause and leaves the 
   });
   const controller = new AbortController();
   const workerScript = fileURLToPath(new URL('../../runtime/launch/prepareSourceRuntimeReload.mjs', import.meta.url));
-  // This worker has a source directory without the activation launcher.
   const reloadArgs = ['--no-server', '--server-url=http://fixture.invalid', '--no-ui',
     `--source-after=${new Date().toISOString()}`];
   await assert.rejects(prepareStackDevTargetSourceReload({
@@ -2154,7 +2169,7 @@ test('remote source preparation refusal keeps the launcher cause and leaves the 
     runProcess: async () => readySyncResult(target),
     executorDependencies: {
       runCaptureResult: async () => ({ ok: true, out: readySyncResult(target).out, err: '', exitCode: 0 }),
-      spawnProcess: input => spawnProc(input.label, process.execPath, [workerScript, '--worker', JSON.stringify({
+      spawnProcess: input => spawnProc(input.label, process.execPath, [...sourceNodeArgs, workerScript, '--worker', JSON.stringify({
         stackName,
         stackBaseDir: paths.stackBaseDir,
         repoDir: brokenRepoDir,
@@ -2420,7 +2435,6 @@ test('source snapshot supervisor builds on each mirror without native transfer o
   const admissibleTargets = new Set();
   const observed = Object.fromEntries(targets.map(target => [target.name, { [target.name]: { selected: `${target.name}-source`, loaded: `${target.name}-source` } }]));
   const phaseLogs = [];
-  const execFileAsync = promisify(execFile);
   const runtimeStatePath = join(root, 'consumer', 'stack.runtime.json');
   const started = await recordStackRuntimeStart(runtimeStatePath, {
     stackName, ownerPid: process.pid, runtimeMode: 'source-snapshot',
@@ -2518,7 +2532,7 @@ test('source snapshot supervisor builds on each mirror without native transfer o
     assert.deepEqual(authorities, [{ targetName: 'server', dataObserved: true }]);
     const daemonStart = spawned.find(child => child.command === 'ssh' && child.args.includes('daemon-ssh')
       && child.args.at(-1).includes('stack start'));
-    assert.match(daemonStart.args.at(-1), /HAPPIER_WEB_LATENCY_TRACE=1/,
+    assert.match(projectedStackEnv(daemonStart?.input), /HAPPIER_WEB_LATENCY_TRACE=1/,
       'the controller trace setting must reach the real remote daemon launch');
     for (const target of targets) {
       const running = states.find(state => state.name === target.name && state.status === 'running');
@@ -2600,7 +2614,6 @@ test(`controlled co-located supervisor transfers admitted bytes and owns only ne
   let resolveRunning;
   const running = new Promise(resolve => { resolveRunning = resolve; });
   const authorityPath = join(root, 'server-authority.json');
-  const execFileAsync = promisify(execFile);
   const controller = await startStackDevTargets({
     stackName: 'agent-qa', stackBaseDir: join(root, 'consumer'), sourceDir: repoDir,
     syncStackBaseDir,
@@ -2624,7 +2637,7 @@ test(`controlled co-located supervisor transfers admitted bytes and owns only ne
       if (input.command === 'ssh' && command.includes('selectStackServicePort')) return { code: 0, out: JSON.stringify({ port: 3006 }) };
       if (input.command === 'ssh' && !/stack (?:start|stop)/.test(command)
         && (/runtime_artifact_transfer\.mjs|mkdir -p|s\.runtimeSnapshotId/.test(command))) {
-        await execFileAsync('/bin/bash', ['-c', command]);
+        await runControlledImportShell(command);
       }
       return readySyncResult(target);
     },
@@ -2692,7 +2705,6 @@ test('controlled supervisor imports and verifies each separate server and daemon
   const states = [];
   const calls = [];
   const spawned = [];
-  const execFileAsync = promisify(execFile);
   let finishRunning;
   const running = new Promise(resolve => { finishRunning = resolve; });
   const controller = await startStackDevTargets({
@@ -2713,7 +2725,7 @@ test('controlled supervisor imports and verifies each separate server and daemon
       calls.push(input);
       const command = input.args.at(-1);
       if (input.command === 'ssh' && !/stack (?:start|stop)/.test(command)
-        && (/runtime_artifact_transfer\.mjs|mkdir -p|s\.runtimeSnapshotId/.test(command))) await execFileAsync('/bin/bash', ['-c', command]);
+        && (/runtime_artifact_transfer\.mjs|mkdir -p|s\.runtimeSnapshotId/.test(command))) await runControlledImportShell(command);
       return { code: 0, out: JSON.stringify([serverTarget, daemonTarget].map(value => JSON.parse(readySyncResult(value).out)[0])) };
     },
     runCommand: async () => ({ code: 0, out: JSON.stringify({ retainedRemoteData: false }) }),
@@ -2764,7 +2776,6 @@ test('controlled pre-dispatch SSH unavailability is distinguishable from a rejec
     }, error => error.remotePreDispatchUnavailable === true);
     const snapshot = await writeManagedRuntimeSnapshotLayout({ stackDir: join(root, 'producer') });
     let partialArchive;
-    const execFileAsync = promisify(execFile);
     await assert.rejects(async () => {
       unexpectedController = await startStackDevTargets({ stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir,
         localServerPort: 3005, publicServerUrl: 'http://127.0.0.1:3005', runtimeSnapshot: snapshot, runtimeTarget: snapshot.manifest.target,
@@ -3539,7 +3550,7 @@ test(`typed prior Stack retirement refusal settles once without another prepare 
   let releaseRetry;
   const retryGate = new Promise(resolve => { releaseRetry = resolve; });
   const options = {
-    stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir, sourceSnapshot: true,
+    stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir,
     credentialPath: join(root, 'credential'),
     localServerPort: 3005, publicServerUrl: 'http://127.0.0.1:3005',
     targetPlans: [{ target, services: { server: false, expo: false, daemon: true } }],
@@ -3575,7 +3586,6 @@ test(`typed prior Stack retirement refusal settles once without another prepare 
     logger: { error() {}, info() {} },
   };
   let controller;
-  let lifecycleController;
   const startup = mode !== 'background'
     ? startStackDevTargets(options, dependencies)
     : (controller = startStackDevTargetsInBackground(options, {
@@ -3584,7 +3594,6 @@ test(`typed prior Stack retirement refusal settles once without another prepare 
     })).ready;
   const result = startup.then(async value => {
     if (mode !== 'recovery') return { value };
-    lifecycleController = value;
     await refusalPublished;
     return { error: value.targetFailures.at(-1)?.error };
   }, error => ({ error }));
@@ -3606,9 +3615,7 @@ test(`typed prior Stack retirement refusal settles once without another prepare 
   } finally {
     const closing = controller?.close().catch(() => {});
     releaseRetry();
-    const outcome = await result;
-    await outcome.value?.close();
-    await lifecycleController?.close();
+    if (mode !== 'background') await (await startup.catch(() => null))?.close();
     await closing;
   }
 });
@@ -3978,59 +3985,45 @@ test('remote server readiness has no default cutoff and preserves an operator de
   );
 });
 
-for (const service of ['expo']) {
-test(`remote ${service} startup may complete beyond the former default deadline`, { timeout: 15_000 }, async (t) => {
+test('remote Expo startup may complete beyond the former default deadline', { timeout: 15_000 }, async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-unbounded-readiness-' });
-  const credentialPath = join(root, 'access.key');
-  await writeFile(credentialPath, '{"token":"secret"}\n');
   const target = { name: 'linux', platform: 'posix', ssh: 'linux-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/cli' };
   let clock = Date.now();
-  // Clock and network/process adapters are real boundaries. The readiness
-  // owner and its probes stay real; a healthy listener starts two hours later.
   t.mock.method(Date, 'now', () => clock);
-  let networkProbes = 0;
-  t.mock.method(globalThis, 'fetch', async (url) => {
-    if (networkProbes++ === 0) {
+  let observations = 0;
+  const metro = createServer((_request, response) => {
+    if (++observations === 1) {
       clock += 2 * 60 * 60_000;
-      return new Response('', { status: 503 });
+      response.writeHead(503, { [SOURCE_UI_UNAVAILABLE_HEADER]: 'preparing' }).end();
+    } else {
+      response.end('packager-status:running');
     }
-    if (String(url).endsWith('/health')) {
-      return Response.json({ status: 'ok', service: 'happier-server' });
-    }
-    return new Response('packager-status:running');
   });
-  let daemonProbes = 0;
-  let finish;
-  const terminal = new Promise(resolve => { finish = resolve; });
+  await new Promise(resolve => metro.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => metro.close(resolve)));
+  const terminal = Promise.withResolvers();
   const controller = await startStackDevTargets({
     stackName: 'repo-test', stackBaseDir: root, sourceDir: repoDir,
-    localServerPort: 3005, localExpoPort: 18081, credentialPath,
-    targetPlans: [{ target, services: { server: service === 'server', expo: service === 'expo', daemon: service === 'daemon' } }],
+    localServerPort: 3005, localExpoPort: metro.address().port,
+    targetPlans: [{ target, services: { server: false, expo: true, daemon: false } }],
     env: {},
     onTargetStateChange: state => {
-      if (state.status === 'running' || state.status === 'degraded') finish(state);
+      if (state.status === 'running' || state.status === 'degraded') terminal.resolve(state);
     },
   }, {
     runDependencyBootstrap: successfulDependencyBootstrap,
-    runProcess: async ({ command, args }) => {
-      if (command === 'ssh' && String(args.at(-1)).includes('daemon.state.json')) {
-        if (daemonProbes++ === 0) { clock += 2 * 60 * 60_000; return { code: 1 }; }
-      }
-      return { code: 0 };
-    },
+    runProcess: async () => ({ code: 0 }),
     spawnProcess: input => ({ ...input, exitCode: null }),
     stopProcess: async child => { child.exitCode = 0; },
     waitForProcess: async () => await new Promise(() => {}),
     waitForRetry: async () => await new Promise(() => {}),
     logger: { error() {} },
   });
-  try {
-    const state = await terminal;
-    assert.equal(state.status, 'running', state.error);
-    assert.equal(state.serviceStatus[service], 'running');
-  } finally { await controller.close(); }
+  t.after(() => controller.close());
+  const state = await terminal.promise;
+  assert.equal(state.status, 'running', state.error);
+  assert.equal(state.serviceStatus.expo, 'running');
 });
-}
 
 test('dev target supervisor borrows an existing producer project and leaves it running on close', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-dev-target-reuse-'));
@@ -4886,7 +4879,7 @@ test(`remote ${scenario} refusal preserves producer facts and settles without li
     // Execute the production diagnostic writer across the real child-process boundary.
     spawnProcess: input => {
       if (input.label !== 'remote:fixture' || input.args.includes('-N')) return { ...input, exitCode: null };
-      return spawnProc(input.label, process.execPath, ['--input-type=module', '-e',
+      return spawnProc(input.label, process.execPath, [...sourceNodeArgs, '--input-type=module', '-e',
         `import {emitSourceReloadRefusal} from ${JSON.stringify(emitter)};
          import {classifyStackServerProfileFailure} from ${JSON.stringify(profileOwner)};
          import {run} from ${JSON.stringify(processOwner)};
@@ -5084,22 +5077,23 @@ test('remote Expo replaces a tunnel that dies during worker recovery backoff', a
 test('closing attended Expo readiness cancels its pending Metro read', { timeout: 10_000 }, async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-expo-readiness-deadline-' });
   const target = { name: 'linux', platform: 'posix', ssh: 'linux-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/cli' };
-  // Network is a genuine boundary; retain the real Metro polling and supervisor.
-  let reading;
-  const read = new Promise(resolve => { reading = resolve; });
-  let aborted = false;
-  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
-    reading();
-    return await new Promise((_, reject) => {
-      const cancel = () => { aborted = true; reject(signal.reason); };
-      if (signal.aborted) cancel();
-      else signal.addEventListener('abort', cancel, { once: true });
-    });
+  // Leave the observation deadline pending so only cancellation can end the read.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const read = Promise.withResolvers();
+  const disconnected = Promise.withResolvers();
+  const metro = createServer((_request, response) => {
+    response.once('close', disconnected.resolve);
+    read.resolve();
+  });
+  await new Promise(resolve => metro.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    metro.closeAllConnections();
+    return new Promise(resolve => metro.close(resolve));
   });
   const states = [];
   const controller = await startStackDevTargets({
     stackName: 'repo-test', stackBaseDir: root, sourceDir: repoDir,
-    localServerPort: 3005, localExpoPort: 18081,
+    localServerPort: 3005, localExpoPort: metro.address().port,
     targetPlans: [{ target, services: { server: false, expo: true, daemon: false } }],
     env: { HAPPIER_STACK_TUI: '1' },
     onTargetStateChange: state => states.push(state),
@@ -5112,14 +5106,11 @@ test('closing attended Expo readiness cancels its pending Metro read', { timeout
     waitForRetry: async () => await new Promise(() => {}),
     logger: { error() {} },
   });
-  try {
-    await read;
-    assert.equal(states.some(state => state.status === 'degraded'), false, 'an unfinished read remains pending');
-    await controller.close();
-    assert.equal(aborted, true, 'target cancellation reaches the real pending Metro request');
-  } finally {
-    await controller.close();
-  }
+  t.after(() => controller.close());
+  await read.promise;
+  assert.equal(states.some(state => state.status === 'degraded'), false, 'an unfinished read remains pending');
+  await controller.close();
+  await disconnected.promise;
 });
 
 test('remote Expo ownership does not launch a competing local workspace publication', async () => {
