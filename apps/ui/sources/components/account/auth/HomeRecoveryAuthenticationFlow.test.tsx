@@ -30,12 +30,26 @@ import { HomeAuthenticationFlow } from './HomeAuthenticationFlow';
 import { HomeRecoveryAuthenticationFlow } from './HomeRecoveryAuthenticationFlow';
 import { useExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
 
+const certificateStore = vi.hoisted(() => ({ expiredOrigin: '', repairedOrigin: '' }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({ homeClientCertificateNative: {
+    async prepareBinding(origin: string) {
+        if (origin === certificateStore.expiredOrigin) return { status: 'failed', code: 'client_certificate_expired' };
+        if (origin === certificateStore.repairedOrigin) return { status: 'ready', bindingId: 'replacement' };
+        return { status: 'unbound' };
+    },
+    async startEndpoint() { return { handle: 'replacement', capability: 'replacement', port: 0, direct: true }; },
+    async stopEndpoint() {},
+    async isEndpointListening() { return true; },
+} }));
+
 installTokenStorageWebPlatformMocks();
 installTerminalRouteCommonModuleMocks();
 await initializeTerminalRouteRuntimeForTests();
 
 let localStorage: ReturnType<typeof installLocalStorageMock>;
 beforeEach(() => {
+    certificateStore.expiredOrigin = '';
+    certificateStore.repairedOrigin = '';
     localStorage = installLocalStorageMock();
     resetServerProfilesRuntimeForTests();
     resetServerFeaturesClientForTests();
@@ -155,6 +169,36 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         expect(flow.props.transport).toEqual({ runtimeOrigin: fixture.home.canonicalServerUrl });
         expect(flow.props.returnTo).toBe('/session/session-1');
         expect(flow.props.homeLabel).toBe('Home B');
+        expect(state.requests.filter(url => url.pathname === '/v1/auth/entry').map(url => url.origin))
+            .toEqual([fixture.home.canonicalServerUrl]);
+        expect(getActiveServerSnapshot()).toEqual(focused);
+    });
+
+    it('carries a locally expired certificate through discovery for the exact saved Home', async () => {
+        const { fixture, selected, focused, state } = await createRecoveryHome();
+        certificateStore.expiredOrigin = fixture.home.canonicalServerUrl;
+        const catalog = await renderHook(() => useExactSavedHomeAuthenticationCatalog(selected));
+
+        await vi.waitFor(() => expect(catalog.getCurrent().state).toBe('unavailable'));
+        expect(catalog.getCurrent()).toMatchObject({
+            transport: null,
+            actions: [],
+            certificateFailure: {
+                failure: { code: 'client_certificate_expired' },
+                locked: false,
+                repairTarget: { profileId: selected.id, address: fixture.home.canonicalServerUrl },
+            },
+        });
+        expect(state.requests.filter(url => url.origin === fixture.home.canonicalServerUrl
+            && ['/v1/auth/entry', '/v1/features'].includes(url.pathname))).toEqual([]);
+
+        certificateStore.repairedOrigin = certificateStore.expiredOrigin;
+        certificateStore.expiredOrigin = '';
+        await act(async () => { catalog.getCurrent().retry(); });
+        await vi.waitFor(() => expect(catalog.getCurrent()).toMatchObject({
+            state: 'ready',
+            transport: { certificateEndpoint: { origin: fixture.home.canonicalServerUrl } },
+        }));
         expect(state.requests.filter(url => url.pathname === '/v1/auth/entry').map(url => url.origin))
             .toEqual([fixture.home.canonicalServerUrl]);
         expect(getActiveServerSnapshot()).toEqual(focused);

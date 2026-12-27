@@ -7,6 +7,7 @@ import { probeServerFeaturesAtUrl, type ServerFeaturesSnapshot, type VerifiedHom
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 
 import { isManagedHomeClientCertificateLocked } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 import { createUsableAuthEntryObservation, type AuthEntryOptions, type UsableAuthEntryObservation } from './useAuthEntryOptions';
 
@@ -71,6 +72,12 @@ export function useExactSavedHomeAuthenticationCatalog(
         const controller = new AbortController();
         const { signal } = controller;
         let close = async () => {};
+        const certificateFailure = (failure: HomeClientCertificateFailure | undefined, address: string | undefined) =>
+            failure && address ? {
+                failure,
+                locked: isManagedHomeClientCertificateLocked(address),
+                repairTarget: { profileId: target.profileId, address },
+            } : undefined;
         const loading = (async () => {
             const acquired = await acquireAccountServiceAuthTransport({
                 serverIdentityId: target.homeServerIdentityId,
@@ -101,11 +108,7 @@ export function useExactSavedHomeAuthenticationCatalog(
             const failure = snapshot.status === 'error' ? snapshot.certificateFailure : undefined;
             const address = acquired.transport.homeCarrier ? undefined : acquired.transport.runtimeOrigin ?? target.canonicalServerUrl;
             setObservation({
-                certificateFailure: failure && address ? {
-                    failure,
-                    locked: isManagedHomeClientCertificateLocked(address),
-                    repairTarget: { profileId: target.profileId, address },
-                } : undefined,
+                certificateFailure: certificateFailure(failure, address),
                 target,
                 transport: acquired.transport,
                 entry: entry.value,
@@ -120,8 +123,11 @@ export function useExactSavedHomeAuthenticationCatalog(
                 } : undefined,
             });
         })().catch((error: unknown) => {
-            if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null,
-                differentHome: error instanceof HomeCarrierPolicyError && error.code === 'identity_mismatch' });
+            if (!signal.aborted) setObservation({
+                target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null,
+                differentHome: error instanceof HomeCarrierPolicyError && error.code === 'identity_mismatch',
+                certificateFailure: certificateFailure(readHomeClientCertificateFailure(error), target.canonicalServerUrl),
+            });
         });
         return () => {
             controller.abort();
