@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -286,7 +287,7 @@ it('opens and reopens the saved Campaign Project in Side Chat while another Proj
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         launchInput: { view: 'campaigns' },
         handlers: {
-          executeAction: ({ action }) => {
+          executeAction: ({ action }): JsonValue => {
             const id = typeof action === 'string' ? action : action.localId;
             if (id === 'connectedServices.accounts.list') return {
               accounts: [{ account: { ref: linkedAccount, displayName: 'Alice', status: 'connected' } }],
@@ -296,7 +297,7 @@ it('opens and reopens the saved Campaign Project in Side Chat while another Proj
           },
           openSideChat: async ({ request }) => {
             const refusal = await opens({
-              version: 1, method: 'openSideChat', payload: request, requestId: 'draft-from-campaign',
+              version: 1, method: 'openSideChat', payload: projectNativeJsonValueForTransport(request), requestId: 'draft-from-campaign',
               surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'social-posts',
                 placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
             });

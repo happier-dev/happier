@@ -46,15 +46,15 @@ vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   const boundary = createModalModuleMock({ renderCustomModals: true });
   const show = boundary.spies.show.getMockImplementation()!;
-  const showWithTerms: typeof boundary.module.Modal.show = config => {
+  boundary.spies.show.mockImplementation(config => {
     const id = show(config);
     const props = 'props' in config ? config.props : undefined;
     if (props && 'onDecision' in props) {
       queueMicrotask(() => props.onDecision(termsPrompt.accept));
     }
     return id;
-  };
-  return { ...boundary.module, Modal: { ...boundary.module.Modal, show: vi.fn(showWithTerms) } };
+  });
+  return boundary.module;
 });
 
 // The Home is the HTTP boundary (plan read, Always-On Actions); the hook, the sequence and the Action front door run for real.

@@ -20,8 +20,9 @@ import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/au
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
-import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
+import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1, SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { openWorkflowFinalResultStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -42,7 +43,7 @@ import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/p
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as social from '@happier-dev/plugins-social/manifest';
@@ -1625,7 +1626,7 @@ describe('Growth worker SQLite execution', () => {
                         return { count: page.rows.length };
                     }
                     if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.put) {
-                        const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(raw) as { expectedRevision: number };
+                        const { expectedRevision } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.put].parse(raw);
                         const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
                         const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
                         if (!result.ok) throw new PluginError({ code: result.error });
@@ -1639,7 +1640,7 @@ describe('Growth worker SQLite execution', () => {
                             schedule: { kind: 'once', scheduledAt: trigger.scheduledAt!.getTime() } }],
                     }] };
                     if (action === 'workflow.trigger.update') {
-                        const { expectedRevision, patch, triggerId } = getActionSpec('workflow.trigger.update').inputSchema.parse(raw);
+                        const { expectedRevision, patch, triggerId } = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
                         const invalidated = refuseActivation;
                         refuseActivation = false;
                         try {

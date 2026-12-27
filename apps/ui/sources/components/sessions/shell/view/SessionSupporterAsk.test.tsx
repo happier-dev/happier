@@ -112,7 +112,9 @@ it('stops reading a star closed on another device and still shows a second Accou
     });
     const renderAs = async (accountId: string) => {
         const binding = await activateStorageAccountScope({ serverId, accountId });
-        getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata: { machineId: null } })]);
+        getStorage().getState().applySessions([createSessionFixture({
+            id: sessionId, serverId, metadata: { path: '/Users/tester/project', host: 'tester.local' },
+        })]);
         const screen = await renderScreen(<SessionSupporterAsk sessionId={sessionId} serverId={serverId} presence={presence} />);
         return { screen, dispose: async () => {
             await screen.unmount();

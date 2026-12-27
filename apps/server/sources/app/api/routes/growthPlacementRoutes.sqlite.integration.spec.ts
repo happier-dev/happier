@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { encodeBase64 } from 'privacy-kit';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as seo from '@happier-dev/plugins-seo';
@@ -24,6 +24,8 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
+import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerRemoveRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { registerApiRoutes } from '@/app/api/api';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -484,8 +486,8 @@ function growthCredentialActions(token: string, ref: QualifiedConnectedAccountRe
 
 // The plugin testkit bridges App host transport to Home using the Action's own recipe and schedule.
 async function submitGrowthSchedule(token: string, raw: unknown) {
-    const input = getActionSpec('workflow.trigger.add').inputSchema.parse(raw);
-    if (!('cloudGrowth' in input) || !input.cloudGrowth || input.target.kind !== 'inline' || !input.project) {
+    const input = WorkflowTriggerAddRequestV1Schema.parse(raw);
+    if (!('cloudGrowth' in input) || !input.cloudGrowth || input.target?.kind !== 'inline' || !input.project || !input.display?.name) {
         throw new Error('Expected an inline Home Growth schedule from the plugin');
     }
     const automationId = randomUUID();
@@ -544,7 +546,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
             try {
                 if (action === 'workflow.trigger.add') return await submitGrowthSchedule(token, input);
                 expect(action).toBe('workflow.trigger.remove');
-                const removed = getActionSpec('workflow.trigger.remove').inputSchema.parse(input);
+                const removed = WorkflowTriggerRemoveRequestV1Schema.parse(input);
                 const row = await db.automation.findUniqueOrThrow({ where: { id: removed.automationId }, include: { triggers: true } });
                 expect(row.triggers).toMatchObject([{ id: removed.triggerId }]);
                 const [trigger] = row.triggers;
@@ -742,7 +744,7 @@ it('publishes a scheduled X post from Home using the linked credential grant wit
                 return result;
             }
             expect(action).toBe(SOCIAL_SCHEDULED_POST_ACTION_V1.put);
-            const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(input) as { expectedRevision: number };
+            const { expectedRevision } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.put].parse(input);
             const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
             expect(result.ok).toBe(true);
             return result;

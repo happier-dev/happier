@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createInMemoryAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -479,9 +480,11 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             input: (account): JsonValue => {
                 if (group) {
                     const peer = { ...account, accountId: secondProfileId };
-                    return { targets: [account, peer].map(account => ({ account, parts: resolveDraft(base, draft, account) })) };
+                    return projectNativeJsonValueForTransport({
+                        targets: [account, peer].map(account => ({ account, parts: resolveDraft(base, draft, account) })),
+                    });
                 }
-                return { account, parts: resolveDraft(base, draft, account) };
+                return projectNativeJsonValueForTransport({ account, parts: resolveDraft(base, draft, account) });
             },
             onAsk: ask => asks.push(ask),
             secrets: (owner, accountId) => ({ token: owner, providerId: accountId, scopes: 'tweet.write' }),
@@ -496,7 +499,9 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         expect(asks).toHaveLength(1);
         const admission = resolveApprovalRequestApproveAdmission(asks[0]!);
         if (admission.status !== 'available') throw new Error('Missing Social Ask');
-        const threads = admission.presentation.postThreads?.map(thread => thread.parts.map(part => part.text));
+        const { postThreads } = admission.presentation;
+        if (!postThreads) throw new Error('Social Ask is missing its post preview');
+        const threads = postThreads.map(thread => thread.parts.map(part => part.text));
         expect(threads).toEqual(group ? [
             ['Account copy', 'Unchanged second part'], ['Network copy', 'Unchanged second part'],
         ] : [[scenario === 'network' ? 'Network copy' : 'Account copy', 'Unchanged second part']]);

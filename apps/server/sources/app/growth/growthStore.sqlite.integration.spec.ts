@@ -428,10 +428,10 @@ it('resumes scheduled Search Console sync from the last final day moved from a M
     const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, Date.now(), signal);
     const dateRequests: string[] = [];
     const observation = await fetchHostedGscSync({ gscProperty: property, accessToken: 'fixture', signal, ...basis,
-        http: { async request(input) {
-            const request = JSON.parse(Buffer.from(input.body ?? '').toString());
+        http: { async request({ body, url }) {
+            const request = JSON.parse(Buffer.from(body ?? '').toString());
             if (request.dimensions[0] === 'date') dateRequests.push(request.startDate);
-            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ rows: [] })) };
+            return { status: 200, finalUrl: url, headers: {}, body: Buffer.from(JSON.stringify({ rows: [] })) };
         } },
     });
     expect(dateRequests).toEqual(['2026-10-12']);
@@ -457,8 +457,8 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
     const secondDay = pacificDay(second);
     const beforeDay = pacificDay(dayAt(-23));
     const requested: string[] = [];
-    const http = { async request(input: { body?: Uint8Array | string | null }) {
-        const { dimensions: [dimension], startDate, endDate } = JSON.parse(Buffer.from(input.body ?? '').toString());
+    const http: Parameters<typeof fetchHostedGscSync>[0]['http'] = { async request({ body, url }) {
+        const { dimensions: [dimension], startDate, endDate } = JSON.parse(Buffer.from(body ?? '').toString());
         const dates = Array.from({ length: 28 }, (_, index) => pacificDay(dayAt(index - 30)))
             .filter(date => date !== pacificDay(dayAt(-18)));
         if (dimension === 'page' && Date.parse(endDate) - Date.parse(startDate) === 6 * 86_400_000) {
@@ -468,7 +468,7 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
             ? dates.filter(date => date >= startDate && date <= endDate).map(date => ({ keys: [date], ...metrics(100) }))
             : dimension === 'page' && (startDate === beforeDay || startDate === firstDay)
                 ? [{ keys: [pageUrl], ...metrics(startDate === beforeDay ? 100 : 40) }] : [];
-        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ rows })) };
+        return { status: 200, finalUrl: url, headers: {}, body: Buffer.from(JSON.stringify({ rows })) };
     } };
     const sync = async () => {
         const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, +now, signal);
