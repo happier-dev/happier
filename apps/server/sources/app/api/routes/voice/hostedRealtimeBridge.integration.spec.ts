@@ -1311,7 +1311,7 @@ it.each([
             expect(resumedFrame.session?.happier_image_tool_results).toBe(imageGranted ? true : undefined);
             expect(resumedFrame.session?.id).not.toBe(sessionId);
             sessionId = resumedFrame.session?.id;
-            const depleted = new Promise<CloseEvent>(resolve => resumed.addEventListener("close", resolve, { once: true }));
+            const depleted = new Promise<unknown>(resolve => resumed.addEventListener("close", resolve, { once: true }));
             vi.setSystemTime(lease.expiresAtMs);
             resumed.send(JSON.stringify({ type: "session.update", session: {} }));
             expect(await depleted).toMatchObject({ code: 4001, reason: "voice_balance_depleted" });
