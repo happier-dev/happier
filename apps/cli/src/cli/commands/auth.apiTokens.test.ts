@@ -328,6 +328,7 @@ describe('trusted auth api-tokens commands', () => {
       expect(requests).not.toContain('/v1/auth/api-tokens/create');
       const result = JSON.parse(output.text());
       expect(result).toMatchObject({ ok: false, error: { code: 'api_token_operation_failed' } });
+      expect(result.error.message).toMatch(/Account settings.*before trying again/i);
       expect(result.error).not.toHaveProperty('tokenId');
     } finally {
       output.restore();
@@ -675,6 +676,9 @@ describe('trusted auth api-tokens commands', () => {
         } else {
           expect(result).toMatchObject({ ok: false, error: { code: expectedCode } });
           expect(result.error).not.toHaveProperty('tokenId');
+        }
+        if (kind === 'noEffect503') {
+          expect(result.error.message).toMatch(/Account settings.*before trying again/i);
         }
         expect(createCount).toBe(kind === 'cancelled' ? 0 : 1); expect(listCount).toBe(0);
         expect(output.text()).not.toMatch(/hapc_v1|hap_v1|DO_NOT_DISCLOSE/);

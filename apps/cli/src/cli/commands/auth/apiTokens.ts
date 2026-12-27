@@ -21,6 +21,7 @@ class ApiTokenCommandError extends Error {
       credential_authentication_evidence_unavailable: 'This signed-in credential has no current authentication evidence to authorize for unattended Team access. Re-authenticate with the required method, then create the token again.',
       not_authenticated: 'Run happier auth login for the selected Home first.',
       present_user_required: 'Use a present-user Account sign-in for the selected Home to manage API tokens.',
+      api_token_operation_failed: 'The API-token operation failed. Open API tokens in Account settings for the selected Home to review the token list before trying again.',
       cancelled: 'The API-token operation was cancelled before creation began.',
       confirmation_declined: 'Confirmation declined. No API-token change was made.',
       private_label_unavailable: 'The Account label cannot be opened or sealed with the available Account encryption material.',
@@ -545,7 +546,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     const message = outcomeUnknown ? requestedTokenId
       ? 'Creation may have committed. List tokens and revoke the requested token before deliberately creating a replacement.'
       : 'Creation may have committed. The one-time secret cannot be recovered. Review the token list before deliberately creating a replacement.'
-      : commandError?.message ?? 'The API-token operation failed.';
+      : (commandError ?? new ApiTokenCommandError(code)).message;
     const reason = error instanceof ApiTokenCommandError ? error.reason : undefined;
     const failure = { code, message, ...(reason ? { reason } : {}), ...(recoveryTokenId ? { tokenId: recoveryTokenId } : {}) };
     if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: failure });
