@@ -85,6 +85,20 @@ describe('server scope for an explicit Home', () => {
     expect(calls.map((call) => call.args)).toEqual([['server', 'list', '--json']]);
   });
 
+  it('selects the saved profile and pinned service for a sibling Home by full address', async () => {
+    const { executor } = createRecordingExecutor(serverList('home-a', [
+      { id: 'home-a', serverUrl: 'https://gw.example.test/a' },
+      { id: 'home-b', serverUrl: 'https://gw.example.test/b' },
+    ]));
+    await expect(readLocalServerProfileScope(executor, { serverUrl: 'https://gw.example.test/b/' }, {
+      happierHomeDir: HOME_DIR,
+      readServices: async () => [
+        daemonService({ id: 'service-a', instanceId: 'home-a' }),
+        daemonService({ id: 'service-b', instanceId: 'home-b' }),
+      ],
+    })).resolves.toMatchObject({ serverId: 'home-b', activeServerId: 'home-a', selectedService: { id: 'service-b' } });
+  });
+
   it('reports no saved profile for a Home the CLI has never seen', async () => {
     const { executor } = createRecordingExecutor(serverList('cloud', []));
     await expect(readLocalServerProfileScope(executor, { serverUrl: 'http://127.0.0.1:43110' }, noServices))

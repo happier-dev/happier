@@ -120,14 +120,14 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
   const statuses = args.includes('--all') ? await (await import('@/daemon/multiDaemon')).listDaemonStatusesForAllKnownServers() : null;
   if (args.includes('--json')) {
     if (statuses) {
-      const [{ configuration }, { createServerUrlComparableKey }] = await Promise.all([
+      const [{ configuration }, { createServerAddressComparableKey }] = await Promise.all([
         import('@/configuration'),
         import('@happier-dev/protocol/server/urls/serverUrlComparableKey'),
       ]);
       const activeRelayUrl = configuration.publicServerUrl || configuration.serverUrl;
       const activeComparableKey = (() => {
         try {
-          return createServerUrlComparableKey(activeRelayUrl);
+          return createServerAddressComparableKey(activeRelayUrl);
         } catch {
           return null;
         }

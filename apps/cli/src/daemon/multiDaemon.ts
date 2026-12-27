@@ -2,7 +2,7 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } fr
 import { access, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type {
   CredentialReadinessState,
@@ -321,7 +321,7 @@ function resolveComparableKey(rawUrl: string): string | null {
     return null;
   }
   try {
-    return createServerUrlComparableKey(value);
+    return createServerAddressComparableKey(value);
   } catch {
     return null;
   }

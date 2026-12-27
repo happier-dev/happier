@@ -253,6 +253,44 @@ describe('happier relay --json', () => {
         }
     });
 
+    it('saves and activates a sibling Home with its own name and reports a repeated set as unchanged', async () => {
+        await addServerProfile({
+            name: 'Home A',
+            serverUrl: 'https://gw.example.test/a',
+            webappUrl: 'https://gw.example.test/a',
+            use: true,
+        });
+        const output = captureConsoleLogAndMuteStdout();
+        const previousExitCode = process.exitCode;
+        try {
+            const args = ['relay', 'set', 'https://gw.example.test/b', '--use', '--json'];
+            const invocation = { args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null };
+            await commandRegistry.relay(invocation);
+            const first = JSON.parse(output.logs.join('\n').trim());
+            output.logs.length = 0;
+            await commandRegistry.relay(invocation);
+            const second = JSON.parse(output.logs.join('\n').trim());
+
+            expect({
+                first: first.data,
+                second: second.data,
+                active: await getActiveServerProfile(),
+                siblings: (await listServerProfiles()).filter((profile) => profile.serverUrl.startsWith('https://gw.example.test/')),
+            }).toMatchObject({
+                first: { comparableKey: 'https://gw.example.test/b', changed: true, used: true },
+                second: { comparableKey: 'https://gw.example.test/b', changed: false, used: false },
+                active: { name: 'gw.example.test', serverUrl: 'https://gw.example.test/b' },
+                siblings: expect.arrayContaining([
+                    expect.objectContaining({ name: 'Home A', serverUrl: 'https://gw.example.test/a' }),
+                    expect.objectContaining({ name: 'gw.example.test', serverUrl: 'https://gw.example.test/b' }),
+                ]),
+            });
+        } finally {
+            output.restore();
+            process.exitCode = previousExitCode;
+        }
+    });
+
     it('saves and activates the first Home while none is active', async () => {
         await removeServerProfile('cloud');
         const output = captureConsoleLogAndMuteStdout();

@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/cli-common/homeTarget';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { configuration } from '@/configuration';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
@@ -16,7 +16,7 @@ export function withCliInvocationHomeEndpoints(profile: ServerProfile): ServerPr
   // Configuration owns environment precedence. Retain the saved identity and
   // re-read ordinary endpoint edits when no invocation override was supplied.
   if (profile.id !== configuration.activeServerId
-    || createServerUrlComparableKey(profile.serverUrl) !== createServerUrlComparableKey(configuration.serverUrl)) return profile;
+    || createServerAddressComparableKey(profile.serverUrl) !== createServerAddressComparableKey(configuration.serverUrl)) return profile;
   return {
     ...profile,
     ...(process.env.HAPPIER_LOCAL_SERVER_URL?.trim() ? { localServerUrl: configuration.apiServerUrl } : {}),

@@ -1,4 +1,4 @@
-import { createRelayUrlComparableKeySafe } from '@happier-dev/protocol/server/relayDrift';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import type { HappierJsonExecutor } from './happierJsonExecutor.js';
 
@@ -18,6 +18,15 @@ type ServerProfileSummary = Readonly<{
   /** The Home identity the CLI recorded for this profile; absent until its daemon observed one. */
   homeServerIdentityId: string | null;
 }>;
+
+function readServerAddressKey(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    return createServerAddressComparableKey(url);
+  } catch {
+    return null;
+  }
+}
 
 function readProfiles(parsed: unknown): Readonly<{ activeServerId: string | null; profiles: readonly ServerProfileSummary[] }> {
   const data = parsed && typeof parsed === 'object'
@@ -54,12 +63,12 @@ function selectTargetProfile(
   profiles: readonly ServerProfileSummary[],
   target: LocalServerProfileTarget,
 ): ServerProfileSummary | null {
-  const targetKeys = new Set([createRelayUrlComparableKeySafe(target.serverUrl), createRelayUrlComparableKeySafe(target.localServerUrl)].filter(
+  const targetKeys = new Set([readServerAddressKey(target.serverUrl), readServerAddressKey(target.localServerUrl)].filter(
     (key): key is string => key !== null,
   ));
   const urlMatches = profiles.filter((profile) => (
-    targetKeys.has(createRelayUrlComparableKeySafe(profile.serverUrl) ?? '')
-    || (profile.localServerUrl !== null && targetKeys.has(createRelayUrlComparableKeySafe(profile.localServerUrl) ?? ''))
+    targetKeys.has(readServerAddressKey(profile.serverUrl) ?? '')
+    || (profile.localServerUrl !== null && targetKeys.has(readServerAddressKey(profile.localServerUrl) ?? ''))
   ));
   const identity = target.serverIdentityId?.trim() || null;
   const candidates = identity

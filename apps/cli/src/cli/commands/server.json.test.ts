@@ -91,12 +91,12 @@ describe('happier server --json', () => {
     }
   });
 
-  it('prints a server_current JSON envelope', async () => {
+  it.each(['https://a.example.test', 'https://a.example.test/home-a'])('prints a server_current JSON envelope for %s', async (serverUrl) => {
     const output = captureConsoleLogAndMuteStdout();
     const prevExitCode = process.exitCode;
     process.exitCode = undefined;
     try {
-      await addServerProfile({ name: 'A', serverUrl: 'https://a.example.test', webappUrl: 'https://a.example.test', use: true });
+      await addServerProfile({ name: 'A', serverUrl, webappUrl: 'https://a.example.test', use: true });
 
       await handleServerCommand(['current', '--json']);
 
@@ -104,8 +104,8 @@ describe('happier server --json', () => {
       expect(parsed.v).toBe(1);
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('server_current');
-      expect(parsed.data?.active?.serverUrl).toBe('https://a.example.test');
-      expect(parsed.data?.active?.comparableKey).toBe('https://a.example.test');
+      expect(parsed.data?.active?.serverUrl).toBe(serverUrl);
+      expect(parsed.data?.active?.comparableKey).toBe(serverUrl);
       expect(process.exitCode).toBe(0);
     } finally {
       output.restore();

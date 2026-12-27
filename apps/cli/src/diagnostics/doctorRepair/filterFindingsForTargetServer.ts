@@ -1,4 +1,4 @@
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import type {
   AutomaticStartupEntry,
@@ -93,7 +93,7 @@ export function serverUrlsReferToSameServer(left: string | null | undefined, rig
   const r = String(right ?? '').trim();
   if (!l || !r) return false;
   try {
-    return createServerUrlComparableKey(l) === createServerUrlComparableKey(r);
+    return createServerAddressComparableKey(l) === createServerAddressComparableKey(r);
   } catch {
     return l.replace(/\/+$/, '') === r.replace(/\/+$/, '');
   }

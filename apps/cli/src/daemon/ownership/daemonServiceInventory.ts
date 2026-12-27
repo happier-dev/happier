@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { readSettings } from '@/persistence';
 import { readSettingsFileSnapshotSync } from '@/configuration/settingsFileSnapshot';
@@ -40,7 +40,7 @@ function normalizeComparableServerUrl(url: string | null | undefined): string | 
   const trimmed = String(url ?? '').trim();
   if (!trimmed) return null;
   try {
-    return createServerUrlComparableKey(trimmed);
+    return createServerAddressComparableKey(trimmed);
   } catch {
     return null;
   }

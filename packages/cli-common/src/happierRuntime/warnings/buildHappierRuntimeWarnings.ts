@@ -1,7 +1,7 @@
 import type { HappierInstallationInventory, HappierRuntimeWarning, HappierService, HappierServiceInventory } from '../types.js';
 import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
 import { buildRepairCommandsForHappierRuntimeWarning } from './buildRepairCommandsForHappierRuntimeWarning.js';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 type DaemonStatusForWarnings = Readonly<{
     daemon: Readonly<{
@@ -17,7 +17,7 @@ function normalizeComparableUrl(value: string | null | undefined): string | null
         return null;
     }
     try {
-        return createServerUrlComparableKey(trimmed);
+        return createServerAddressComparableKey(trimmed);
     } catch {
         return trimmed.replace(/\/+$/u, '').toLowerCase();
     }

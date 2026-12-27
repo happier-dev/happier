@@ -38,7 +38,7 @@ import {
   isLocalishServerUrl,
   isLoopbackHttpServerUrl,
 } from '@/server/serverUrlClassification';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import {
   completeServerSelectionMutation,
   readServerSelectionBackgroundServiceFollowUp,
@@ -134,7 +134,7 @@ function assertNoUnknownServerFlags(params: Readonly<{
 function safeComparableKey(serverUrlRaw: unknown): string {
   const serverUrl = String(serverUrlRaw ?? '');
   try {
-    return createServerUrlComparableKey(serverUrl);
+    return createServerAddressComparableKey(serverUrl);
   } catch {
     return serverUrl;
   }

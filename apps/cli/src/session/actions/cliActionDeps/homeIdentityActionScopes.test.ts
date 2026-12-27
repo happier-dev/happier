@@ -88,6 +88,22 @@ function sessionDeps() {
 }
 
 describe('Account Action Home identity admission', () => {
+  it('refuses a prepared SCM review scoped to a sibling Home without touching the workspace', async () => {
+    env.patch({ HAPPIER_ACTIVE_SERVER_ID: profileId, HAPPIER_SERVER_URL: `${base}/a` });
+    reloadConfiguration();
+    const deps = createCliActionDeps({
+      serverId: profileId, serverHttpBaseUrl: `${base}/b`, token: credentials.token,
+      credentials, sessionId: '', mode: 'plain', ctx: null,
+    });
+    const result = await deps.scmActionExecute?.({
+      actionId: 'scm.reviewWorkspace.materializePrepared',
+      input: { cwd: directory },
+      context: context(profileId),
+      executeCanonicalAction: async () => { throw new Error('Unexpected canonical Action'); },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
+  });
+
   it.each(['session.transcript.get', 'session.messages.recent.get', 'session.events.get', 'session.history.get'] as const)(
     'reads %s on its portable Home and refuses another Home before any request', async actionId => {
       const get = installSession({ machineId: 'worker' });

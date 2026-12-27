@@ -286,7 +286,10 @@ describe('daemonServiceInventory', () => {
         });
     });
 
-    it('treats a default-following launch agent as belonging to the current relay when the same-home settings target it', async () => {
+    it.each([
+        { selectedPath: '', matches: true },
+        { selectedPath: '/b', matches: false },
+    ])('matches a default-following service to the selected gateway path "$selectedPath": $matches', async ({ selectedPath, matches }) => {
         await withTempDir('happier-daemon-service-inventory-matching-home-', async (homeDir) => {
             const currentCliHomeDir = join(homeDir, 'current-cli-home');
             const serviceCliHomeDir = currentCliHomeDir;
@@ -393,6 +396,7 @@ describe('daemonServiceInventory', () => {
             const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
             expect(runtime.instanceId).toBe('company');
             expect(runtime.serverUrl).toBe('http://127.0.0.1:24880');
+            const selectedRuntime = { ...runtime, serverUrl: `http://127.0.0.1:24880${selectedPath}` };
             const { discoverInstalledDaemonServiceEntries } = await import('@/daemon/service/discoverInstalledDaemonServiceEntries');
             const discovered = await discoverInstalledDaemonServiceEntries({
                 platform: runtime.platform,
@@ -401,11 +405,10 @@ describe('daemonServiceInventory', () => {
                 mode: 'user',
                 serversById: {},
             });
-            const services = await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime);
+            const services = await resolveInstalledDaemonServiceInventoryForCurrentRelay(selectedRuntime);
 
             expect(discovered).toHaveLength(1);
-            expect(services).toHaveLength(1);
-            expect(services[0]?.label).toBe('com.happier.cli.daemon.default');
+            expect(services.map((service) => service.label)).toEqual(matches ? ['com.happier.cli.daemon.default'] : []);
         });
     });
 

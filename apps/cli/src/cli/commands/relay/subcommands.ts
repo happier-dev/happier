@@ -19,7 +19,7 @@ import {
 } from '../server/commandUtilities';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
 
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 type RelaySetJsonResult = Readonly<{
   serverId: string;
@@ -47,10 +47,10 @@ function resolveProfileByComparableKey(
 ): ServerProfile | null {
   for (const profile of profiles) {
     try {
-      if (createServerUrlComparableKey(profile.serverUrl) === comparableKey) {
+      if (createServerAddressComparableKey(profile.serverUrl) === comparableKey) {
         return profile;
       }
-      if (profile.localServerUrl && createServerUrlComparableKey(profile.localServerUrl) === comparableKey) {
+      if (profile.localServerUrl && createServerAddressComparableKey(profile.localServerUrl) === comparableKey) {
         return profile;
       }
     } catch {
@@ -77,7 +77,7 @@ function summarizeProfile(profile: ServerProfile): RelayInspectTargetJsonResult[
     serverUrl: profile.serverUrl,
     ...(profile.localServerUrl ? { localServerUrl: profile.localServerUrl } : {}),
     webappUrl: profile.webappUrl,
-    comparableKey: createServerUrlComparableKey(profile.serverUrl),
+    comparableKey: createServerAddressComparableKey(profile.serverUrl),
     ...(typeof profile.lastUsedAt === 'number' ? { lastUsedAt: profile.lastUsedAt } : {}),
   };
 }
@@ -247,7 +247,7 @@ async function cmdSet(args: string[], options: CmdSetOptions = {}): Promise<void
   }
 
   const serverUrl = normalizeUrlOrThrow(serverUrlRaw, 'relay url');
-  const comparableKey = createServerUrlComparableKey(serverUrl);
+  const comparableKey = createServerAddressComparableKey(serverUrl);
 
   const beforeProfiles = await listServerProfiles();
   // The first Home on this computer is saved here while none is active yet.

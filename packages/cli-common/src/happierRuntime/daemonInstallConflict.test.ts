@@ -92,6 +92,32 @@ describe('resolveDaemonServiceInstallConflictPlan', () => {
     expect(plan.servicesToRemove.map((service) => service.label)).toEqual(['happier-daemon.legacy']);
   });
 
+  it.each(['require-explicit', 'replace-ring'] as const)(
+    'leaves a sibling Home’s pinned service installed with %s',
+    (strategy) => {
+      const plan = resolveDaemonServiceInstallConflictPlan({
+        target: {
+          platform: 'linux',
+          backend: 'systemd-user',
+          targetMode: 'pinned',
+          ring: 'stable',
+          instanceId: 'home-b',
+          serverUrl: 'https://gw.example.test/b',
+        },
+        strategy,
+        services: [
+          createDaemonService({
+            instanceId: 'home-a',
+            serverUrl: 'https://gw.example.test/a',
+            publicServerUrl: 'https://gw.example.test/a',
+          }),
+        ],
+      });
+
+      expect(plan).toMatchObject({ competingServices: [], servicesToRemove: [] });
+    },
+  );
+
   it('treats same-instance services from another ring as competing', () => {
     const plan = resolveDaemonServiceInstallConflictPlan({
       target: {

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildLaunchdPlistXml, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
 
 import { waitForHttpReady, reserveEphemeralPort } from '@/testkit/http/portUtils';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 
 import {
@@ -241,6 +242,56 @@ describe('multi-daemon helpers', () => {
         });
       } finally {
         await sleepy.kill();
+      }
+    });
+  });
+
+  it('only marks the active Home among saved Homes behind one gateway', async () => {
+    const activeUrl = 'https://gw.example.test/a';
+    await withConfiguredDaemonTestHome({
+      prefix: 'happier-multi-daemon-shared-gateway-',
+      env: { HAPPIER_ACTIVE_SERVER_ID: 'home-a', HAPPIER_SERVER_URL: activeUrl },
+    }, async ({ homeDir }) => {
+      const siblingUrl = 'https://gw.example.test/b';
+      await writeDaemonSettingsFixture(homeDir, {
+        activeServerId: 'home-a',
+        servers: {
+          'home-a': { id: 'home-a', name: 'Home A', serverUrl: activeUrl, webappUrl: activeUrl },
+          'home-b': { id: 'home-b', name: 'Home B', serverUrl: siblingUrl, webappUrl: siblingUrl },
+        },
+      });
+
+      const results = await listDaemonStatusesForAllKnownServers();
+      expect.soft(results).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          serverId: 'home-a',
+          comparableKey: activeUrl,
+          drift: expect.objectContaining({ matchesActiveRelay: true }),
+        }),
+        expect.objectContaining({
+          serverId: 'home-b',
+          comparableKey: siblingUrl,
+          drift: expect.objectContaining({ matchesActiveRelay: false }),
+        }),
+      ]));
+
+      const output = captureStdoutJsonOutput<unknown>();
+      const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`exit:${code}`);
+      });
+      try {
+        const { handleDaemonStatusCommand } = await import('@/cli/commands/daemonStatus');
+        await expect(handleDaemonStatusCommand(['--all', '--json'])).rejects.toThrow('exit:0');
+        expect(output.json()).toMatchObject({
+          active: { serverId: 'home-a', relayUrl: activeUrl, comparableKey: activeUrl },
+          entries: expect.arrayContaining([
+            expect.objectContaining({ serverId: 'home-a', drift: expect.objectContaining({ matchesActiveRelay: true }) }),
+            expect.objectContaining({ serverId: 'home-b', drift: expect.objectContaining({ matchesActiveRelay: false }) }),
+          ]),
+        });
+      } finally {
+        exit.mockRestore();
+        output.restore();
       }
     });
   });

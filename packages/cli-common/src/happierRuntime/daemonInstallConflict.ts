@@ -6,7 +6,7 @@ import type {
 } from './types.js';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { resolveDaemonServiceNamespace } from '../service/daemonServiceNamespace.js';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 export type DaemonServiceInstallStrategy = 'require-explicit' | 'add' | 'replace-ring' | 'replace-all';
 
@@ -102,7 +102,7 @@ function comparableServerUrl(value: string | null | undefined): string {
     const trimmed = String(value ?? '').trim();
     if (!trimmed) return '';
     try {
-        return createServerUrlComparableKey(trimmed);
+        return createServerAddressComparableKey(trimmed);
     } catch {
         return '';
     }

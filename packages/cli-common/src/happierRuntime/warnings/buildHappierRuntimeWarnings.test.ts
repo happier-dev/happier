@@ -322,7 +322,10 @@ describe('buildHappierRuntimeWarnings', () => {
     ]));
   });
 
-  it('treats equivalent loopback aliases as the same pinned relay when building warnings', () => {
+  it.each([
+    { targetPath: '', conflict: true },
+    { targetPath: '/b', conflict: false },
+  ])('reports pinned services on equivalent loopback aliases with path "$targetPath" as conflicting=$conflict', ({ targetPath, conflict }) => {
     const installations: HappierInstallationInventory = {
       activeInvocation: null,
       installations: [],
@@ -363,13 +366,12 @@ describe('buildHappierRuntimeWarnings', () => {
           installed: true,
           running: false,
           serverUrl: 'http://happier-stack.localhost:53288',
-          publicServerUrl: 'http://happier-stack.localhost:53288',
+          publicServerUrl: `http://happier-stack.localhost:53288${targetPath}`,
         },
       ],
     };
 
-    expect(buildHappierRuntimeWarnings({ installations, services })).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: 'CONFLICTING_PINNED_DAEMON_SERVICES_FOR_SERVER' }),
-    ]));
+    const warnings = buildHappierRuntimeWarnings({ installations, services });
+    expect(warnings.some((warning) => warning.code === 'CONFLICTING_PINNED_DAEMON_SERVICES_FOR_SERVER')).toBe(conflict);
   });
 });

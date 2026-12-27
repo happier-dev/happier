@@ -3,6 +3,8 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 import {
@@ -55,6 +57,35 @@ describe('CLI Home target arguments', () => {
       rest: ['--skip-providers'],
     });
     expect(readDescriptorText).toHaveBeenCalledWith('-', CLI_HOME_DESCRIPTOR_MAX_BYTES);
+  });
+
+  it('keeps saved endpoints when an invocation uses the same profile ID for a sibling Home address', async () => {
+    await withTempDir('happier-home-target-sibling-', async (homeDir) => {
+      const env = createEnvKeyScope([
+        'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL',
+      ]);
+      try {
+        env.patch({
+          HAPPIER_HOME_DIR: homeDir,
+          HAPPIER_ACTIVE_SERVER_ID: 'stored-home',
+          HAPPIER_SERVER_URL: 'https://gw.example.test/b',
+          HAPPIER_LOCAL_SERVER_URL: 'http://127.0.0.1:3100/b',
+          HAPPIER_WEBAPP_URL: 'https://web.example.test/b',
+        });
+        reloadConfiguration();
+        const { withCliInvocationHomeEndpoints } = await import('./homeTarget');
+        const profile = {
+          id: 'stored-home', name: 'Home A', serverUrl: 'https://gw.example.test/a',
+          webappUrl: 'https://web.example.test/a', localServerUrl: 'http://127.0.0.1:3100/a',
+          createdAt: 0, updatedAt: 0, lastUsedAt: 0,
+        };
+        expect(withCliInvocationHomeEndpoints(profile)).toEqual(profile);
+      } finally {
+        env.restore();
+        reloadConfiguration();
+      }
+    });
   });
 
   it('retains released setup aliases as thin inputs to the same target parser', async () => {

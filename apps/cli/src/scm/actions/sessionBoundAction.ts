@@ -7,7 +7,7 @@ import { readMachineActionProject } from '@/session/actions/cliActionDeps/readMa
 import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
 import { SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -97,9 +97,9 @@ export function createSessionBoundScmAction(
       if (params.serverId && !await isServerProfileHomeIdentity(configuration.activeServerId, params.serverId)) return false;
       if (!params.serverHttpBaseUrl) return true;
       try {
-        const selected = createServerUrlComparableKey(params.serverHttpBaseUrl);
+        const selected = createServerAddressComparableKey(params.serverHttpBaseUrl);
         return Boolean(selected && [configuration.serverUrl, configuration.apiServerUrl, resolveServerHttpBaseUrl()]
-          .some(url => createServerUrlComparableKey(url) === selected));
+          .some(url => createServerAddressComparableKey(url) === selected));
       } catch { return false; }
     };
     const localReviewContext = { ...context, serverId: configuration.activeServerId };

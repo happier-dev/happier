@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { filterFindingsForTargetServer } from './filterFindingsForTargetServer';
+import { automaticStartupEntryIsRelevantToTargetServer, filterFindingsForTargetServer } from './filterFindingsForTargetServer';
 import type { AutomaticStartupEntry, RepairFinding, RunningDaemonEntry } from './types';
 
 function makeEntry(overrides: Partial<AutomaticStartupEntry> = {}): AutomaticStartupEntry {
@@ -40,6 +40,20 @@ function makeDaemon(overrides: Partial<RunningDaemonEntry> = {}): RunningDaemonE
 }
 
 describe('filterFindingsForTargetServer', () => {
+  it('excludes a default service on a sibling Home when the release ring also differs', () => {
+    const context = {
+      targetServerId: 'target-id',
+      activeServerUrl: 'https://gw.example.test/a',
+      currentCliReleaseChannel: 'stable' as const,
+    };
+    expect(automaticStartupEntryIsRelevantToTargetServer(
+      makeEntry({ relayUrl: 'https://gw.example.test/b' }), context,
+    )).toBe(false);
+    expect(automaticStartupEntryIsRelevantToTargetServer(
+      makeEntry({ relayUrl: 'https://gw.example.test/a/' }), context,
+    )).toBe(true);
+  });
+
   it('drops orthogonal stack-level findings', () => {
     const findings: RepairFinding[] = [
       { kind: 'channel_switch_recommended', severity: 'warning', autoApplyWithoutPrompt: false } as unknown as RepairFinding,
