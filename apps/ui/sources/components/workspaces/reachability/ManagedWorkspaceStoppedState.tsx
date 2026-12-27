@@ -3,6 +3,7 @@ import * as React from 'react';
 import { SurfaceStateCard, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ManagedMachinePowerFailure } from '@/components/settings/machines/managed/useManagedMachineStart';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { ManagedWorkspaceStartScope, useWorkspaceStartPresentation } from './ManagedWorkspaceStartScope';
@@ -38,7 +39,7 @@ export function ManagedWorkspaceStoppedState(
     onStarted?: () => void;
     /** A provider recovery link when the workspace has no admitted scope yet. */
     recoveryAction?: WorkspaceRecoveryAction;
-    /** `line` over rows a surface kept (lab project-stopped): the name and Start, without the reason. */
+    /** `line` over rows a surface kept (lab project-stopped): omit the surface's generic reason. */
     size?: SurfaceStateSize;
     testID: string;
   }>,
@@ -92,6 +93,7 @@ function StartableWorkspaceStoppedState(
       workspaceName={props.workspaceName}
       reason={power?.denied ? t('errors.permissionDenied') : props.reason}
       failure={failure}
+      startRefusal={power?.startRefusal}
       size={props.size}
       testID={props.testID}
       action={
@@ -137,12 +139,13 @@ function WorkspaceStoppedState(
     testID: string;
     action: WorkspaceRecoveryAction | null;
     failure?: ManagedMachinePowerFailure | null;
+    startRefusal?: string;
   }>,
 ) {
-  const { failure } = props;
+  const { failure, startRefusal } = props;
   const failureReason = failure
     ? resolveActionExecutionFailureMessage({ ...failure, ok: false, errorCode: failure.code }, t('common.requestFailed'))
-    : null;
+    : startRefusal ? describeManagedAcquisitionRefusal(startRefusal) : null;
   return (
     <SurfaceStateCard
       testID={props.testID}

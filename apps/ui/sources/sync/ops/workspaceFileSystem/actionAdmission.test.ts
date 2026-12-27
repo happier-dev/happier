@@ -385,7 +385,7 @@ describe('shared workspace filesystem Action admission', () => {
     });
 
     it.each(['controller reconnect', 'slow replacement watch', 'Start', 'ordinary Session Start', 'Code press',
-        'composer Files press', 'refused press', 'other custodian', 'Ask first', 'vendor Stop in Changes',
+        'composer Files press', 'composer Files provider refusal', 'refused press', 'other custodian', 'Ask first', 'vendor Stop in Changes',
         'Code re-entry while Starting', 'pending inventory', 'denied inventory', 'failed inventory', 'missing inventory row',
         'sleeping listing before inventory'] as const)('settles presented remote workspace reads after %s', async journey => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
@@ -405,7 +405,8 @@ describe('shared workspace filesystem Action admission', () => {
         const { useMountedScopeActionCommand } = await import('@/components/approvals/useMountedScopeActionCommand');
         const { rootPath, machineId } = target;
         const homeId = 'srv_filesystem_action';
-        const composer = journey === 'composer Files press';
+        const providerRefuses = journey === 'composer Files provider refusal';
+        const composer = journey === 'composer Files press' || providerRefuses;
         const ordinarySession = journey === 'ordinary Session Start' || composer;
         const enrolledScope = { ...target, machineId: 'enrolled-guest' };
         const refused = journey === 'refused press';
@@ -466,16 +467,19 @@ describe('shared workspace filesystem Action admission', () => {
         let recoveryCanList = false;
         const replacementWatch = createDeferred<void>();
         let startAccepted = entersDuringStart;
+        let startRefused = false;
         let powerRequests = 0;
         let directoryReads = 0;
         const starts: Phase[] = [];
-        const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };
+        const provider = providerRefuses ? { pluginId: 'happier.machine.e2b', localId: 'e2b' }
+            : { pluginId: 'happier.machine.coder', localId: 'coder' };
         const stopped = ManagedMachinePublicFullV1Schema.parse({
-            id: workspace.managedId, homeId, custodianAccountId: otherCustodian ? 'account-b' : accountScope.accountId, controller: workspace.controller,
+            id: workspace.managedId, homeId, custodianAccountId: otherCustodian ? 'account-b' : accountScope.accountId,
+            ...(providerRefuses ? { homeStop: true } : { controller: workspace.controller }),
             ...(ordinarySession ? { enrolledMachineId: enrolledScope.machineId } : {}),
             allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 3,
             launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
-            resource: { contributionRef: provider, schemaVersion: 1, value: { workspaceId: 'native' } },
+            resource: { contributionRef: provider, schemaVersion: 1, value: providerRefuses ? { sandboxId: 'native' } : { workspaceId: 'native' } },
             workspaceAttachment: { os: 'linux', arch: 'x64', home: '/guest' },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             observation: { availability: 'present', observedAt: 1, power: 'stopped' },
@@ -490,15 +494,25 @@ describe('shared workspace filesystem Action admission', () => {
             homes.answer(serverId, inventoryPath, { select: async () => {
                 if (pendingInventory) await inventoryGate.promise;
                 return { body: {
-                    ...stopped, ...(startAccepted ? { desired: 'start', intentRevision: 4 } : {}),
-                    ...(startAccepted && phase === 'starting' ? { submittedNativeEffect: { intent: 'start', requestId: 'pending-start',
+                    ...stopped, ...(startRefused ? { intentRevision: 5, startRefusal: 'provider_unavailable' }
+                        : startAccepted ? { desired: 'start', intentRevision: 4 } : {}),
+                    ...(!providerRefuses && startAccepted && phase === 'starting' ? { submittedNativeEffect: { intent: 'start', requestId: 'pending-start',
                         intentRevision: 4, controller: workspace.controller } } : {}),
                     observation: { ...stopped.observation, observedAt: startAccepted ? 2 : 1,
                         power: phase === 'before' || phase === 'ready' ? 'running' : 'stopped' },
                 } };
             } });
         }
-        if (startsStopped) {
+        if (providerRefuses) {
+            homes.answer(serverId, 'POST /v1/machines/managed/controller/admit-control', { select: input => {
+                expect(input).toMatchObject({ action: MANAGED_POWER_SET_ACTION_ID_V1,
+                    input: { homeId, managedId: stopped.id, intent: 'resume', when: 'now', expectedRevision: 3 } });
+                powerRequests++;
+                startAccepted = true;
+                phase = 'starting';
+                return { body: { machine: { ...stopped, desired: 'start', intentRevision: 4 }, replayed: false } };
+            } });
+        } else if (startsStopped) {
             const startPower = (input: unknown) => {
                 powerRequests++;
                 expect(input).toEqual({ homeId, managedId: stopped.id, intent: 'start', when: 'now', expectedRevision: 3 });
@@ -750,6 +764,20 @@ describe('shared workspace filesystem Action admission', () => {
                     return;
                 }
                 await vi.waitFor(() => expect(startAccepted).toBe(true));
+                if (providerRefuses) {
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.pane.managedStartingTitle', { workspace: 'Guest' })));
+                    // The Home withdraws the accepted wake and publishes its provider refusal on the computer record.
+                    startRefused = true;
+                    phase = 'stopped';
+                    await act(async () => { powerChanged(); });
+                    await vi.waitFor(() => {
+                        expect(screen.getTextContent()).toContain(t('session.startFailure.cause.provider_unavailable'));
+                        expect(screen.getTextContent()).toContain(t('managedMachines.actions.start'));
+                    });
+                    expect(powerRequests).toBe(1);
+                    expectNoReads();
+                    return;
+                }
                 // A second press is possible after the response, before the observation arrives.
                 if (fromPress) await screen.pressByTestIdAsync(press);
                 expect(powerRequests).toBe(1);

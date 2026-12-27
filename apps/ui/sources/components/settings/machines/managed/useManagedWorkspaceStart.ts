@@ -54,5 +54,6 @@ export function useManagedWorkspacePowerState(scope: WorkspaceScopeBase) {
     const poweredOff = power === 'stopped' || power === 'suspended';
     const stopped = poweredOff || start?.pending === true;
     const denied = poweredOff && !startTarget;
-    return useMemo(() => ({ start, stopped, denied }), [start, stopped, denied]);
+    const startRefusal = row?.startRefusal;
+    return useMemo(() => ({ start, stopped, denied, startRefusal }), [start, stopped, denied, startRefusal]);
 }
