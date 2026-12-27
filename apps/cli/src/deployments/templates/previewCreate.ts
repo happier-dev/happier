@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps, DeploymentEnvironmentCreateInputV1, EnvironmentSecretBindingInputV1,
     EnvironmentSecretBindingV1, EnvironmentVariableBindingInputV1, EnvironmentVariableBindingV1, StoredAppPresetInputV1 } from '@happier-dev/protocol';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -325,9 +325,10 @@ export async function executePreviewTemplateCreationForHost(input: Readonly<{
     try {
         effectAttempted = true;
         const bindings = await materializePreviewTemplateBindingsForHost(input.plan, input.context, host);
-        const created = input.existing ? { ok: true as const, ...input.existing }
-            : DeploymentEnvironmentCreateResultV1Schema.parse(await host.storage('deployments.environments.create',
-                input.prepared, input.context));
+        const result = input.existing ? { ok: true as const, ...input.existing }
+            : await host.storage('deployments.environments.create', input.prepared, input.context);
+        if (isActionExecuteFailure(result)) return { ...result, effectAttempted: result.effectAttempted ?? effectAttempted };
+        const created = DeploymentEnvironmentCreateResultV1Schema.parse(result);
         if (!created.ok) return { ok: false, errorCode: created.error, error: created.error, effectAttempted };
         const backup = input.plan.backup;
         let revision = created.revision;
