@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { View, type StyleProp, type TextStyle } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { Text } from '@/components/ui/text/Text';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { t } from '@/text';
-import type { WorkflowPendingRunStop } from './useWorkflowRunNowController';
+import type { WorkflowPendingRunApproval, WorkflowPendingRunStop } from './useWorkflowRunNowController';
 import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
 import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 
@@ -48,3 +50,31 @@ export function WorkflowPendingRunStopButton(props: WorkflowPendingRunStop & Rea
         onPress={props.cancel}
     />;
 }
+
+export function WorkflowPendingRunApprovalNotice(props: Readonly<{
+    approval: WorkflowPendingRunApproval | null | undefined;
+    testID: string;
+}>): React.ReactElement | null {
+    const { approval, testID } = props;
+    if (!approval?.waiting) return null;
+    return (
+        <View style={styles.approval}>
+            <ActionApprovalPendingNotice
+                testID={testID}
+                presentation="line"
+                message={t('approvals.waitingForYou')}
+                onOpenApproval={approval.reopen}
+            />
+            <SectionActionButton
+                testID={`${testID}-cancel`}
+                title={t('approvals.cancelRequest')}
+                loading={approval.cancelling}
+                onPress={approval.cancel}
+            />
+        </View>
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    approval: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+}));

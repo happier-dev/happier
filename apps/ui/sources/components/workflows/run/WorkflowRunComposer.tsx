@@ -116,10 +116,8 @@ import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
-import { WorkflowPendingRunStopButton, WorkflowStartingLine } from './WorkflowStartingLine';
+import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton, WorkflowStartingLine } from './WorkflowStartingLine';
 import { useApprovalAccountLabel } from '@/components/approvals/useApprovalAccountLabel';
-import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { WorkflowPendingRunApproval, WorkflowPendingRunStop } from './useWorkflowRunNowController';
 import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
 import { defaultPullRequestReviewComposition, readManualReviewSession, readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
@@ -1349,22 +1347,7 @@ export function WorkflowRunComposer(
               </Text>
             ) : null}
             {props.pendingApproval ? (
-              props.pendingApproval.waiting ? (
-                <View style={styles.readiness}>
-                  <ActionApprovalPendingNotice
-                    testID={`${prefix}-approval`}
-                    presentation="line"
-                    message={t('approvals.waitingForYou')}
-                    onOpenApproval={props.pendingApproval.reopen}
-                  />
-                  <SectionActionButton
-                    testID={`${prefix}-approval-cancel`}
-                    title={t('approvals.cancelRequest')}
-                    loading={props.pendingApproval.cancelling}
-                    onPress={props.pendingApproval.cancel}
-                  />
-                </View>
-              ) : null
+              <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID={`${prefix}-approval`} />
             ) : props.pending && !props.reconciling ? (
               <WorkflowStartingLine
                 testID={`${prefix}-starting`}

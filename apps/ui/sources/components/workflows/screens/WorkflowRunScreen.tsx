@@ -124,7 +124,7 @@ import {
     isWorkflowAttentionInvocation,
     summarizeWorkflowInvocationCoverage,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
+import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
 import {
@@ -2622,10 +2622,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const anotherRoundPending = anotherRoundState === 'submitting' || anotherRoundState === 'reconciling';
     // Another round has no review of its own, so its progress and refusal speak on the page; Run again's
     // speak in its open composer and on the page once that closes.
-    const pageStart = anotherRoundPending || anotherRoundStart.refusal !== null || anotherRoundStart.pendingStop
-        ? { state: anotherRoundState, pending: anotherRoundPending, refusal: anotherRoundStart.refusal, stop: anotherRoundStart.pendingStop }
-        : runAgainInputOpen ? null : { state: runAgainState, pending: runAgainPending, refusal: runAgainRefusal, stop: runNow.pendingStop };
-    const runAgainStatus = pageStart === null ? null : <>
+    const pageStart = anotherRoundPending || anotherRoundStart.refusal !== null || anotherRoundStart.pendingStop || anotherRoundStart.pendingApproval
+        ? { state: anotherRoundState, pending: anotherRoundPending, refusal: anotherRoundStart.refusal, stop: anotherRoundStart.pendingStop,
+            approval: anotherRoundStart.pendingApproval }
+        : runAgainInputOpen ? null : { state: runAgainState, pending: runAgainPending, refusal: runAgainRefusal, stop: runNow.pendingStop,
+            approval: runNow.pendingApproval };
+    const runAgainStatus = pageStart === null ? null : pageStart.approval ? (
+        <WorkflowPendingRunApprovalNotice approval={pageStart.approval} testID="workflow-run-again-approval" />
+    ) : <>
         {pageStart.pending ? <SurfaceStateCard testID="workflow-run-again-pending" size="line" kind="loading"
             title={t(pageStart.state === 'reconciling' ? 'workflows.start.stillStarting' : 'workflows.start.starting')}
             accessibilitySemantics="status" />
@@ -2690,7 +2694,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
         }),
-        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingComputer, runNow.pendingStop, sourceRef, visibleAcceptedContext, visibleDefinition],
+        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sourceRef, visibleAcceptedContext, visibleDefinition],
     );
 
     // One host, one presentation for one composer: Run again anchors to its button on wide layouts and

@@ -23,6 +23,7 @@ import { TranscriptContentDemandProvider, useTranscriptRowContentDemand } from '
 import type { DiscussionWorkflowRound } from './discussionTimelineProjection';
 import { WorkflowRunFoldHeader } from '@/components/workflows/presentation/WorkflowRunFoldHeader';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
+import { WorkflowPendingRunApprovalNotice } from '@/components/workflows/run/WorkflowStartingLine';
 import {
   formatWorkflowRunDisplayName,
   resolveWorkflowRunDisplayName,
@@ -251,11 +252,15 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
       title={startRefusal.message}
     />
   ) : null;
+  const feedback = <>
+    <WorkflowPendingRunApprovalNotice approval={controls.start.pendingApproval} testID={`discussion-workflow-run-approval:${runId}`} />
+    {refusal}
+  </>;
   if (props.placement === 'header') {
     return <DiscussionWorkflowRunHeader {...props} cancelRequested={controls.cancelRequested}
-      actions={pause || resume || stop || replay || another || save ? <>{pause}{resume}{stop}{nextSteps}</> : null} refusal={refusal} />;
+      actions={pause || resume || stop || replay || another || save ? <>{pause}{resume}{stop}{nextSteps}</> : null} refusal={feedback} />;
   }
-  return <DiscussionWorkflowRunEnd {...props} actions={nextSteps} refusal={refusal} />;
+  return <DiscussionWorkflowRunEnd {...props} actions={nextSteps} refusal={feedback} />;
 }
 
 function DiscussionWorkflowRunHeader(props: DiscussionWorkflowRunProps & Readonly<{
