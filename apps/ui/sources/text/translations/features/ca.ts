@@ -6516,6 +6516,7 @@ const detailPageTranslations = { ca: {
                 workflowRun: 'Demanat per una execució de flux de treball',
                 system: 'Demanat per Happier',
             },
+            afterPersonMessage: ({ name }) => name ? `Després d’un missatge de ${name}` : 'Després d’un missatge d’una altra persona',
             requester: {
                 title: 'Qui confirma',
                 descriptionYou: 'Ho has demanat tu, així que confirmes tu.',

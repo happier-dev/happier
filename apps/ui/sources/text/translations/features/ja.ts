@@ -6475,6 +6475,7 @@ const detailPageTranslations = { ja: {
                 workflowRun: 'ワークフロー実行が依頼',
                 system: 'Happier が依頼',
             },
+            afterPersonMessage: ({ name }) => name ? `${name}からのメッセージを受けて` : '別のユーザーからのメッセージを受けて',
             requester: {
                 title: '確認する人',
                 descriptionYou: 'あなたが依頼したので、あなたが確認します。',

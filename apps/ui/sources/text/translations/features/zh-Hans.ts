@@ -6415,6 +6415,7 @@ const detailPageTranslations = { 'zh-Hans': {
                 workflowRun: '由工作流运行请求',
                 system: '由 Happier 请求',
             },
+            afterPersonMessage: ({ name }) => name ? `收到 ${name} 的消息后发起` : '收到其他人的消息后发起',
             requester: {
                 title: '由谁确认',
                 descriptionYou: '这是你请求的，所以由你确认。',

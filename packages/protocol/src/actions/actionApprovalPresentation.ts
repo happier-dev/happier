@@ -38,7 +38,8 @@ import type { ApprovalTechnicalInputPath } from './specs/definition.js';
 import { phrase } from './specs/approvalPhrase.js';
 import { matchesConfidentialInputPath, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 import { actionInputFieldAcceptsNull } from './actionInputSchemaPath.js';
-import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ActionIdSchema, isAccountApiTokenApprovalProfileActionIdV1, PROMPT_DOC_CREATE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ActionIdSchema, isAccountApiTokenApprovalProfileActionIdV1, isSessionSpawnNewActionIdV1, PROMPT_DOC_CREATE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { isFromAnotherPersonV1 } from './actionRequestAttributionV1.js';
 import { VoiceConversationTargetSchema } from './voiceConversationActionFamily.js';
 import type { ActionInputFieldHint, ActionInputOption } from './actionInputHintsRuntime.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
@@ -1524,11 +1525,49 @@ function presentWorkflowTriggerApproval(
   ] };
 }
 
+function readBuiltInApprovalReceipt(result: unknown) {
+  const receipt = ApprovalRequestGetResultV1Schema.safeParse(result);
+  return receipt.success && 'actionId' in receipt.data.request ? receipt.data.request : null;
+}
+
+/** Whether someone else's message prompted a Session's Agent to ask for this start. */
+export function isSessionStartApprovalAfterPersonMessage(actionId: string, origin: Readonly<{
+  caller: Readonly<{ kind: string }>;
+  accountId?: string;
+  actionRequestAttributionV1?: ApprovalExecutionOriginV1['actionRequestAttributionV1'];
+}> | undefined): boolean {
+  return isSessionSpawnNewActionIdV1(actionId) && origin?.caller.kind === 'session'
+    && isFromAnotherPersonV1(origin.actionRequestAttributionV1, origin.accountId);
+}
+
+/** The terminal reads the same admitted fields as the App, with a multiline first message. */
+export function describeTerminalApprovalReadText(result: unknown): string | null {
+  const request = readBuiltInApprovalReceipt(result);
+  if (!request) return null;
+  if (!isSessionSpawnNewActionIdV1(request.actionId)) return describeWorkflowApprovalRequestText(request);
+  const { rows, unrepresentable } = describeApprovalRequestFields(request);
+  if (unrepresentable) return null;
+  const cause = isSessionStartApprovalAfterPersonMessage(request.actionId,
+    request.v === 2 ? request.executionOriginV1 : undefined);
+  const fields = rows.flatMap(row => {
+    if (row.kind !== 'value' || row.technical) return [];
+    if (row.path === 'initialInput.text') return [`${row.title}:\n${row.value}`];
+    const value = row.entries ? row.entries.filter(entry => !entry.technical && entry.value !== null)
+      .map(entry => `${entry.label}: ${entry.value}`).join(', ') : row.value;
+    return [`${row.title}: ${value}`];
+  });
+  return [
+    getActionSpec(request.actionId).title,
+    `Status: ${request.status}`,
+    ...(cause ? ['Asked by an agent, after a message from another person.'] : []),
+    ...fields,
+  ].join('\n');
+}
+
 /** Read only the authorized receipt's review fields. The structured Action result keeps its original contract. */
 export function describeWorkflowApprovalReadText(result: unknown): string | null {
-  const receipt = ApprovalRequestGetResultV1Schema.safeParse(result);
-  if (!receipt.success || !('actionId' in receipt.data.request)) return null;
-  return describeWorkflowApprovalRequestText(receipt.data.request);
+  const request = readBuiltInApprovalReceipt(result);
+  return request ? describeWorkflowApprovalRequestText(request) : null;
 }
 
 export function describeWorkflowApprovalRequestText(

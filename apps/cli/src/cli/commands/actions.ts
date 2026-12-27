@@ -827,7 +827,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     return;
   }
   const reviewText = invocation.actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
-    ? (await import('@happier-dev/protocol/actions/actionApprovalPresentation')).describeWorkflowApprovalReadText(data) : null;
+    ? (await import('@happier-dev/protocol/actions/actionApprovalPresentation')).describeTerminalApprovalReadText(data) : null;
   if (reviewText === null) await writeJsonStdout(data, { pretty: true });
   else console.log(stripVTControlCharacters(reviewText).replace(/[\p{Cc}&&[^\n]]/gv, ' '));
   await (await import('@/cli/actions/commandPresentation')).printActionCliSuccessWarning(invocation.actionId, data);

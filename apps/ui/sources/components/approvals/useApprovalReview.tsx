@@ -9,6 +9,7 @@ import { approvalArtifactBodyMatchesHeaderV1, readApprovalAskingSessionIdV1, typ
 import { actionAutomationTriggerKeyV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ApprovalRequesterConfirmationV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isSessionStartApprovalAfterPersonMessage } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { readDiscussionDraftApproval } from './discussionDraftApproval';
 import { readAccountSettingsHistoryRestoreApprovalConflict } from '@/components/settings/account/accountSettingsHistoryRestorePresentation';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -445,9 +446,9 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const proposal = useResourceProposalCheck(parsed?.kind === 'built_in' ? parsed.request : null, approvalServerId, props.artifactId);
   const proposalLabels = proposal ? resolveResourceProposalLabels(proposal) : null;
   const { resolution: approvalScopeResolution, binding: approvalAccountLifetime } = useServerCredentialAccountScopeBinding(approvalServerId);
-  const causingAccountId = readApprovalCausingAccountId(
-    parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined,
-  );
+  const builtInExecutionOrigin = parsed?.kind === 'built_in' && parsed.request.v === 2
+    ? parsed.request.executionOriginV1 : undefined;
+  const causingAccountId = readApprovalCausingAccountId(builtInExecutionOrigin);
   const causingAccount = useScopedSharingRead(causingAccountId, approvalServerId, async (scope, signal, _isCurrent, lifetime) => {
     if (!causingAccountId) return null;
     const profile = (await readAccountProfiles(lifetime, [causingAccountId], signal)).get(causingAccountId);
@@ -1025,6 +1026,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       requesterAgentId={parsed.request.createdBy.agentId ?? null}
       requesterAccountId={causingAccountId ?? requesterAccountId}
       requesterAccountActor={causingAccount.value}
+      afterPersonMessage={parsed.kind === 'built_in'
+        && isSessionStartApprovalAfterPersonMessage(parsed.request.actionId, builtInExecutionOrigin)}
       requesterSurface={requesterSurface}
       workflowRun={askingWorkflowRun ? { name: askingWorkflowRun.name,
         open: () => openRoute(createWorkflowRunRoute(askingWorkflowRun.runId, approvalServerId)) } : null}

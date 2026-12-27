@@ -84,6 +84,7 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     /** The person who asked directly or prompted the Agent or Workflow. */
     requesterAccountId?: string | null;
     requesterAccountActor?: TranscriptAccountActor | null;
+    afterPersonMessage?: boolean;
     requesterSurface: string;
     /** The Workflow Run that asked: its Workflow's name leads, and the section opens the Run. */
     workflowRun?: Readonly<{ name: string | null; open: () => void }> | null;
@@ -148,7 +149,9 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     if (!guard && !workflowName && !sessionTitle && !sessionResolving && !askerLine && !personLeads) {
         return null;
     }
-    const requesterPersonFact = personLeads ? null : personLabel;
+    const requesterPersonFact = !guard && props.afterPersonMessage
+        ? t('detailPages.approval.afterPersonMessage', { name: personLabel })
+        : personLeads ? null : personLabel;
     const requesterFacts = askerLine ? joinHappierFacts(requesterPersonFact, homeLabel)
         : joinHappierFacts(requesterPersonFact, agentLabel, originLabel, homeLabel);
     const mainLine = guard ? t('detailPages.approval.requesterGuard') : workflowName ?? sessionTitle ?? askerLine ?? (personLeads ? personLabel : null);

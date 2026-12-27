@@ -6510,6 +6510,7 @@ const detailPageTranslations = { pt: {
                 workflowRun: 'Pedido por uma execução de fluxo de trabalho',
                 system: 'Pedido pelo Happier',
             },
+            afterPersonMessage: ({ name }) => name ? `Após uma mensagem de ${name}` : 'Após uma mensagem de outra pessoa',
             requester: {
                 title: 'Quem confirma',
                 descriptionYou: 'Foi você que pediu, então você confirma.',

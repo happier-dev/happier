@@ -6436,6 +6436,7 @@ const detailPageTranslations = { 'zh-Hant': {
                 workflowRun: '由工作流程執行請求',
                 system: '由 Happier 請求',
             },
+            afterPersonMessage: ({ name }) => name ? `收到 ${name} 的訊息後發起` : '收到其他人的訊息後發起',
             requester: {
                 title: '由誰確認',
                 descriptionYou: '這是你請求的，所以由你確認。',

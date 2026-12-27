@@ -8,6 +8,7 @@ export type DetailPageTranslations = Readonly<{
         homeUnavailableTitle: string;
         contextTitle: string;
         contextDescription: string;
+        afterPersonMessage: (params: Readonly<{ name: string | null }>) => string;
         sessionOnHome: (params: Readonly<{ home: string }>) => string;
         sessionElsewhere: string;
         requesterYou: string;
@@ -91,6 +92,7 @@ export const detailPageTranslationsEnglish = { en: {
             sessionOnHome: ({ home }) => `A session on ${home}`,
             sessionElsewhere: 'A session that isn’t on this device',
             requesterYou: 'You',
+            afterPersonMessage: ({ name }) => name ? `After a message from ${name}` : 'After a message from another person',
             requesterGuard: 'Happier Guard',
             requesterGuardDescription: 'Guard found this and is asking before it acts.',
             origin: {

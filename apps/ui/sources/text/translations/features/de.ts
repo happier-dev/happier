@@ -6527,6 +6527,7 @@ const detailPageTranslations = { de: {
                 workflowRun: 'Von einer Workflow-Ausführung angefragt',
                 system: 'Von Happier angefragt',
             },
+            afterPersonMessage: ({ name }) => name ? `Nach einer Nachricht von ${name}` : 'Nach einer Nachricht von einer anderen Person',
             requester: {
                 title: 'Wer bestätigt',
                 descriptionYou: 'Du hast darum gebeten, also bestätigst du.',

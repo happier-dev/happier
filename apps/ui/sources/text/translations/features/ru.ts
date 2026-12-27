@@ -6550,6 +6550,7 @@ const detailPageTranslations = { ru: {
                 workflowRun: 'Запрошено запуском рабочего процесса',
                 system: 'Запрошено Happier',
             },
+            afterPersonMessage: ({ name }) => name ? `После сообщения от ${name}` : 'После сообщения от другого человека',
             requester: {
                 title: 'Кто подтверждает',
                 descriptionYou: 'Вы попросили об этом, поэтому подтверждаете вы.',

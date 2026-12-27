@@ -4516,13 +4516,13 @@ describe('ApprovalDetailScreen', () => {
     else expect(readRenderedText(screen)).toContain(t('approvals.unsafeDetailsTitle'));
   });
 
-  it('names the guest whose message prompted the owner’s key approval', async () => {
+  it.each(['providers.connections.secrets.bind', 'session.spawn_new'] as const)(
+    'shows who prompted the Agent’s %s approval and what it asks to do', async (actionId) => {
     await prepareApprovalFixture();
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { createActionAutomationPortV1 } = await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
     const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
-    const actionId = 'providers.connections.secrets.bind';
-    const requestId = 'bind-provider-key';
+    const requestId = 'guest-triggered-approval';
     const sessionId = 'session-1';
     const guest = 'account-guest';
     const home = approvalHomeFixture.serverIdentityId;
@@ -4530,13 +4530,20 @@ describe('ApprovalDetailScreen', () => {
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
     const attribution = { requestRef: 'guest-message', requester: { serverId: home, accountId: guest },
       persona: { serverId: home, sessionId }, origin: null };
-    const input = {
+    const message = Array.from({ length: 200 }, (_, index) => `Reviewed line ${index + 1}`).join('\n');
+    const input = actionId === 'session.spawn_new' ? {
+      executionTarget: { serverId: account.serverId, machineId: target.machineId },
+      directory: { kind: 'managed' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      initialInput: { text: message },
+    } : {
       action: 'bindSecret', connectionId: 'pc_secret', credentialSlotId: 'apiKey', savedSecretId: 'ss_saved_key', scope: 'account',
     };
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
     const executor = createActionExecutor({
       actionAutomations: createActionAutomationPortV1({ accountId: 'account-1', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+      sessionSpawnNew: async () => { throw new Error('Review must happen before starting'); },
       providerActionExecute: async () => ({
         ok: true, result: { status: 'success', connections: [], available: [], discoveryCandidates: [], localInstallations: [],
           diagnostics: [], diagnosticsTruncated: false, availableTruncated: false, discoveryCandidatesTruncated: false },
@@ -4552,7 +4559,9 @@ describe('ApprovalDetailScreen', () => {
       defaultSessionId: sessionId, defaultSessionMachineId: target.machineId, callerPermissionMode: null,
       sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
       actionRequestAttributionV1: attribution,
-      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+      requesterReviewRequired: actionId === 'session.spawn_new',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+        approvalWaivedSurfaces: actionId === 'session.spawn_new' ? {} : { [actionId]: ['agent'] } }),
       externalActionTarget: target,
       externalActionExecutionAuthorization: { v: 1, token: 'bind-provider-proof', binding: {
         actionId, accountId: 'account-1', custodianAccountId: 'account-1',
@@ -4561,7 +4570,8 @@ describe('ApprovalDetailScreen', () => {
         machineId: target.machineId, installationId: 'installation', target,
         sessionActionSource: { machineId: target.machineId, installationId: 'installation' },
         sessionActionOrigin: { v: 1, caller, requestId, sourceTurnId: 'turn', callerPermissionMode: null,
-          actionRequestAttributionV1: attribution },
+          actionRequestAttributionV1: attribution,
+          ...(actionId === 'session.spawn_new' ? { agentStartAdmission: { workDepth: 1 } } : {}) },
       } },
       signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
         actionId: args.actionId, target: args.target, input: args.input, privateKey: key.secretKey, sessionTargetsV1: args.sessionTargetsV1 }),
@@ -4574,8 +4584,27 @@ describe('ApprovalDetailScreen', () => {
     }] } });
     const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
     try {
-      await vi.waitFor(() => expect(screen.findByTestId('approvals.requester-origin')?.props.children).toContain('Ana Rivera'));
+      const expectedOrigin = actionId === 'session.spawn_new' ? 'After a message from Ana Rivera' : 'Ana Rivera';
+      await vi.waitFor(() => expect(screen.findByTestId('approvals.requester-origin')?.props.children).toContain(expectedOrigin));
       expect(homes.requestsFor(path).map(request => request.input)).toEqual([{ ids: [guest] }]);
+      if (actionId === 'session.spawn_new') {
+        expect(readRenderedText(screen)).toContain(message);
+        const request = ApprovalRequestV2Schema.parse(JSON.parse(currentArtifact.body));
+        const { readActionApprovalReview } = await import('./actionApprovalReview');
+        expect(readActionApprovalReview(request).simple).toBe(false);
+        // The person's own Agent asking on its own account is still decided where it is shown.
+        const { actionRequestAttributionV1: _cause, ...ownOrigin } = request.executionOriginV1;
+        expect(readActionApprovalReview({ ...request, executionOriginV1: ownOrigin }).simple).toBe(true);
+        const { describeTerminalApprovalReadText, projectApprovalRequestForPublicRead } =
+          await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+        const terminal = describeTerminalApprovalReadText({
+          artifactId: 'artifact-1', request: projectApprovalRequestForPublicRead(request),
+          canAllow: false,
+          queryPlan: { kind: 'approval_artifact_id_lookup', backingStore: 'ArtifactStore', boundedBy: 'artifactId', hydratedTranscripts: false },
+        });
+        expect(terminal).toContain('Asked by an agent, after a message from another person.');
+        expect(terminal).toContain(message);
+      }
     } finally {
       await screen.unmount();
     }

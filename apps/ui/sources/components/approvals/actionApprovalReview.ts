@@ -3,7 +3,7 @@ import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importAc
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isProjectSetupTrustRequestV1, PROJECT_ACTION_INPUT_SCHEMAS_V1, readProjectSetupTrustRequestOperationV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { isSessionStartApprovalAfterPersonMessage, readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveApprovalRequestApproveAdmission, resolveApprovalVisualPreview } from './approvalFieldValues';
 import { resolveApprovalExecutor, type ApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { t } from '@/text';
@@ -159,6 +159,8 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         || (request.v === 2 && readApprovalAutomaticChecksDecision(request.automaticChecks) !== null)
         // Text the Action declares must be read in full is decided on the page, never from a row that can't show it.
         || (spec?.approvalPresentation?.fullReviewInputPaths?.length ?? 0) > 0
+        // Someone else's message made the Agent ask for this start: the page says so, a compact row or card can't.
+        || isSessionStartApprovalAfterPersonMessage(request.actionId, request.v === 2 ? request.executionOriginV1 : undefined)
         || Boolean(spec?.approvalNarrowing || spec?.approvalInputCustody === 'live_only'
             || spec?.approvalResultCustody === 'live_only')
         || readPluginInstallApprovalPendingReview(request.preview) !== null
