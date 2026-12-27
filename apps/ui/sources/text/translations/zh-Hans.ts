@@ -13781,7 +13781,7 @@ export const zhHans: TranslationStructure = {
       turnedOff: '录制已关闭。',
       notAllowed: '此处不允许录制。',
       stoppedForPrivacy: '为保护隐私已停止',
-      endedWithSource: '页面或窗口关闭时结束',
+      endedWithSource: '已自动结束',
     },
   },
 

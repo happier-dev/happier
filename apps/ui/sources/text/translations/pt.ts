@@ -14248,7 +14248,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       turnedOff: 'A gravação está desativada.',
       notAllowed: 'A gravação não é permitida aqui.',
       stoppedForPrivacy: 'Interrompido para proteger a privacidade',
-      endedWithSource: 'Terminou quando a página ou janela foi fechada',
+      endedWithSource: 'Terminou automaticamente',
     },
   },
 

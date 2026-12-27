@@ -13975,7 +13975,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       turnedOff: 'L’enregistrement est désactivé.',
       notAllowed: 'L’enregistrement n’est pas autorisé ici.',
       stoppedForPrivacy: 'Arrêté pour préserver la confidentialité',
-      endedWithSource: 'Terminé à la fermeture de la page ou de la fenêtre',
+      endedWithSource: 'Terminé automatiquement',
     },
   },
 

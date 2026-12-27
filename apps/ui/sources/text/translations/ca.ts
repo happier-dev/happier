@@ -13360,7 +13360,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             turnedOff: 'L’enregistrament està desactivat.',
             notAllowed: 'Aquí no es permet enregistrar.',
             stoppedForPrivacy: 'Aturat per protegir la privadesa',
-            endedWithSource: 'S’ha aturat perquè s’ha tancat la pàgina o la finestra',
+            endedWithSource: 'S’ha aturat automàticament',
         },
     },
 

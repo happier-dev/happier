@@ -13968,7 +13968,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       turnedOff: 'Nagrywanie jest wyłączone.',
       notAllowed: 'Nagrywanie nie jest tu dozwolone.',
       stoppedForPrivacy: 'Zatrzymano dla ochrony prywatności',
-      endedWithSource: 'Zakończono po zamknięciu strony lub okna',
+      endedWithSource: 'Zakończono automatycznie',
     },
   },
 
