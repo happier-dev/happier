@@ -270,9 +270,10 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
+    const title = request.campaign ? `Weekly Social takeaways: ${request.campaign}` : 'Weekly Social takeaways';
     return {
-        title: 'Weekly Social takeaways',
-        markdown: ['# Weekly Social takeaways', '', '## Publications old enough for feedback', '',
+        title,
+        markdown: [`# ${title}`, '', '## Publications old enough for feedback', '',
             ...(entries.length ? entries : ['No eligible publications in this window.']), '', '## Takeaways', '',
             `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
             `Site visits were measured for ${measuredVisits} of ${eligibleVisitRecords} eligible publications.`].join('\n'),

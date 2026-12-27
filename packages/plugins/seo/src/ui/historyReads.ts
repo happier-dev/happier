@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -88,7 +88,7 @@ export function useSeoHistory(siteId: string, cloud: boolean, speed: SeoSpeedDem
   return { resource, refresh: entry.refresh, machineUnavailable, machineOffline: !pending && ready === false };
 }
 
-/** The App opens private deploy receipts through the Account that can read them. */
+/** The App opens private deploy receipts through the Account that can read them. A receipt doesn't change, so each is read once. */
 export function useSeoPrivateDeployLabels(serverId: string | undefined, crawls: readonly SeoCrawl[] | undefined) {
   const host = usePluginHostApi();
   const receipts = useMemo(() => {
@@ -100,22 +100,26 @@ export function useSeoPrivateDeployLabels(serverId: string | undefined, crawls: 
     }
     return byId;
   }, [crawls]);
-  const [read] = useSeoRead(serverId && receipts.size > 0 ? async signal => {
-    const results = await Promise.allSettled([...receipts].map(async ([deploymentId, environmentId]) => {
+  const answered = useRef<Readonly<{ host: typeof host; serverId: string; ids: ReadonlySet<string>; labels: Readonly<Record<string, SeoDeployLabel>> }> | null>(null);
+  const known = answered.current?.host === host && answered.current.serverId === serverId ? answered.current : null;
+  const missing = [...receipts].filter(([deploymentId]) => !known?.ids.has(deploymentId));
+  useSeoRead(serverId && missing.length > 0 ? async signal => {
+    const results = await Promise.allSettled(missing.map(async ([deploymentId, environmentId]) => {
       const receipt = await host.executeAction('deployments.receipts.get', {
         serverId, deploymentId, ...(environmentId ? { environmentId } : {}), projection: 'investigation',
       }, { signal });
-      const built = receipt.ok ? receipt.investigation?.sourceLabel : null;
-      const version = built?.kind === 'repository' ? shortSha(built.sha) : null;
-      return version ? [deploymentId, { version }] as const : null;
+      if (!receipt.ok) return null;
+      const built = receipt.investigation?.sourceLabel;
+      return { deploymentId, version: built?.kind === 'repository' ? shortSha(built.sha) : null };
     }));
-    const labels: Readonly<Record<string, SeoDeployLabel>> = Object.fromEntries(
-      results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []),
-    );
-    return { host, serverId, receipts, labels };
+    if (signal.aborted) return;
+    const read = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+    answered.current = {
+      host, serverId, ids: new Set([...known?.ids ?? [], ...read.map(({ deploymentId }) => deploymentId)]),
+      labels: { ...known?.labels, ...Object.fromEntries(read.flatMap(({ deploymentId, version }) => version ? [[deploymentId, { version }]] : [])) },
+    };
   } : null, [host, serverId, receipts]);
-  return read.kind === 'ready' && read.value.host === host && read.value.serverId === serverId
-    && read.value.receipts === receipts ? read.value.labels : undefined;
+  return known?.labels;
 }
 
 export function mergeCrawlDiff(previous: SeoDiff, next: SeoDiff): SeoDiff {

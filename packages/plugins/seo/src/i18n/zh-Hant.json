@@ -244,7 +244,7 @@
   "plugins.seo.ui.toVsTo": "{start} 至 {end}，對照 {priorStart} 至 {priorEnd}",
   "plugins.seo.ui.to": "{start} 至 {end}",
   "plugins.seo.ui.comparable28DayPeriodsUnavailable": "沒有可比較的 28 天期間",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "在稽核觀測到查詢和頁面資料之前，無法顯示互相競爭的頁面。",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "下次同步 Search Console 後，會顯示互相競爭的頁面。",
   "plugins.seo.ui.readingKeywords": "正在讀取關鍵字",
   "plugins.seo.ui.keywordsCouldNotBeRead": "無法讀取關鍵字",
   "plugins.seo.ui.attachKeywordsTo": "將關鍵字附加至 {displayName}",

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -227,6 +227,19 @@ describe('ConnectedAccountSignupOffer', () => {
     expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
       'https://railway.com/',
     ]);
+  });
+
+  it('opens the plain page on an iPhone without asking for offers when referral links are off', async () => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    await setShowReferralLinks(false);
+    const os = vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    try {
+      const screen = await render();
+      expect(screen.findAllHostsByTestId('connect-sheet:signup')).not.toHaveLength(0);
+      expect(offerReads).toHaveLength(0);
+    } finally {
+      os.mockRestore();
+    }
   });
 
   it('shows a promo benefit without the referral disclosure', async () => {

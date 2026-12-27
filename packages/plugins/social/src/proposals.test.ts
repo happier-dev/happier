@@ -108,9 +108,9 @@ it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifac
     const account = await fixture(true, learning);
     await account.publish('launch', 2.5, 'Lumen 1.43 is out.', alice, 'lumen');
     if (placement === 'machine') {
-        await expect(account.run(SOCIAL_ACTIONS.weeklyLearning, {})).resolves.toMatchObject({ artifactId: 'learning-artifact' });
+        await expect(account.run(SOCIAL_ACTIONS.weeklyLearning, { campaign: 'lumen' })).resolves.toMatchObject({ artifactId: 'learning-artifact' });
     } else {
-        learning.body = '# Weekly Social takeaways';
+        learning.body = '# Weekly Social takeaways: lumen';
     }
     learning.body += '\nThe readers asked for a short migration walkthrough.';
     const { definition } = normalizePluginWorkflowContributionV1(
@@ -134,6 +134,7 @@ it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifac
     const prompt = await materializeWorkflowStepInput({ document: write.document, references: write.input, runtime });
     const { takeaways } = input as { takeaways: string };
     expect(takeaways).toContain(learning.body);
+    expect(takeaways).toContain('# Weekly Social takeaways: lumen\n');
     expect(takeaways).toContain(learning.otherBody);
     expect(prompt.values).toContain(takeaways);
     // Today's numbers stay beside the saved text.

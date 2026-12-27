@@ -244,7 +244,7 @@
   "plugins.seo.ui.toVsTo": "{start} to {end} vs {priorStart} to {priorEnd}",
   "plugins.seo.ui.to": "{start} to {end}",
   "plugins.seo.ui.comparable28DayPeriodsUnavailable": "Comparable 28-day periods unavailable",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Competing pages unavailable until an Audit observes query and page data.",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Competing pages appear after the next Search Console sync.",
   "plugins.seo.ui.readingKeywords": "Reading keywords",
   "plugins.seo.ui.keywordsCouldNotBeRead": "Keywords could not be read",
   "plugins.seo.ui.attachKeywordsTo": "Attach keywords to {displayName}",

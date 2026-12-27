@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cloneElement, type ReactElement } from 'react';
+import { act, cloneElement, useState, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -14,6 +14,7 @@ import {
 } from './SeoSurface.js';
 import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
+import { useSeoPrivateDeployLabels } from './historyReads.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
@@ -1924,6 +1925,41 @@ describe('the site surface', () => {
     }
   });
 
+  it('reads each deploy receipt once and keeps its commit while a newer one is read', async () => {
+    const crawl = (deploymentId: string) => ({ ...CRAWLS[0]!, crawlId: `crawl-${deploymentId}`, trigger: 'deploy' as const, deploymentId, commitSha: null });
+    const reads: string[] = [];
+    let answerNewest!: () => void;
+    const newest = new Promise<void>(resolve => { answerNewest = resolve; });
+    let show!: (crawls: ReturnType<typeof crawl>[]) => void;
+    const seen: unknown[] = [];
+    function Labels() {
+      const [crawls, setCrawls] = useState(() => [crawl('known'), crawl('unlabelled')]);
+      show = setCrawls;
+      seen.push(useSeoPrivateDeployLabels('server-main', crawls));
+      return null;
+    }
+    mounted = await mountSeoSurface(defineUiSurface(() => <Labels />), {
+      ...handlers(true, []),
+      executeAction: async ({ input }) => {
+        const { deploymentId } = input as { deploymentId: string };
+        reads.push(deploymentId);
+        if (deploymentId === 'newest') await newest;
+        return json({ ok: true, investigation: deploymentId === 'unlabelled' ? {}
+          : { sourceLabel: { kind: 'repository', sha: (deploymentId === 'known' ? 'b' : 'c').repeat(40) } } });
+      },
+    });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ known: { version: 'bbbbbbb' } }));
+
+    // An unrelated change to the site's history lists the same crawls again.
+    await act(async () => show([crawl('known'), crawl('unlabelled')]));
+    expect(seen.at(-1)).toEqual({ known: { version: 'bbbbbbb' } });
+    await act(async () => show([crawl('newest'), crawl('known'), crawl('unlabelled')]));
+    expect(seen.at(-1)).toEqual({ known: { version: 'bbbbbbb' } });
+    await act(async () => { answerNewest(); });
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ known: { version: 'bbbbbbb' }, newest: { version: 'ccccccc' } }));
+    expect(reads.sort()).toEqual(['known', 'newest', 'unlabelled']);
+  });
+
   it('opens direct site setup when Growth opens from the rail with no sites yet', async () => {
     mounted = await mountSeoSurface(
       renderSeoSurface,
@@ -3086,7 +3122,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       await vi.waitFor(() => {
         expect(mounted!.text()).toContain('2026-11-08 to 2026-12-05 vs 2026-10-11 to 2026-11-07');
         expect(mounted!.text()).toContain('12 clicks (+8), 96 impressions (+64)');
-        expect(mounted!.text()).toContain('Competing pages unavailable');
+        expect(mounted!.text()).toContain('Competing pages appear after the next Search Console sync.');
       });
       expect(mounted.text()).not.toContain('pages compete');
       expect(providerFetch).not.toHaveBeenCalled();

@@ -244,7 +244,7 @@
   "plugins.seo.ui.toVsTo": "с {start} по {end} в сравнении с {priorStart} – {priorEnd}",
   "plugins.seo.ui.to": "с {start} по {end}",
   "plugins.seo.ui.comparable28DayPeriodsUnavailable": "Сопоставимые 28-дневные периоды недоступны",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Конкурирующие страницы появятся, когда аудит получит данные о запросах и страницах.",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Конкурирующие страницы появятся после следующей синхронизации с Search Console.",
   "plugins.seo.ui.readingKeywords": "Чтение ключевых слов",
   "plugins.seo.ui.keywordsCouldNotBeRead": "Не удалось прочитать ключевые слова",
   "plugins.seo.ui.attachKeywordsTo": "Привязать ключевые слова к {displayName}",

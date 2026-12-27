@@ -244,7 +244,7 @@
   "plugins.seo.ui.toVsTo": "del {start} al {end}, en comparació amb {priorStart}–{priorEnd}",
   "plugins.seo.ui.to": "del {start} al {end}",
   "plugins.seo.ui.comparable28DayPeriodsUnavailable": "No hi ha períodes de 28 dies comparables",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Les pàgines que competeixen no estaran disponibles fins que una auditoria observi dades de consultes i pàgines.",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Les pàgines que competeixen apareixeran després de la propera sincronització de Search Console.",
   "plugins.seo.ui.readingKeywords": "S’estan llegint les paraules clau",
   "plugins.seo.ui.keywordsCouldNotBeRead": "No s’han pogut llegir les paraules clau",
   "plugins.seo.ui.attachKeywordsTo": "Vincula paraules clau a {displayName}",

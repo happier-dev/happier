@@ -123,7 +123,7 @@ export const proposalsWorkflow: Omit<PluginWorkflowContributionV1, 'id'> = {
                     kind: 'step', id: 'write', name: 'Write the proposals',
                     document: document([
                         'Propose three to five social posts for next week. The values are: how recent posts did, the campaigns with their networks, keywords and recent posts, and the drafts that already wait.',
-                        'Takeaways can include the latest saved report from each learning schedule, including the person’s edits, followed by today’s report. Follow the person’s conclusions and use the numbers from today’s report.',
+                        'Takeaways can include the latest saved report from each learning schedule, including the person’s edits, followed by today’s report. Follow the person’s conclusions and use the numbers from today’s report. A report whose heading names a campaign counts for that campaign only.',
                         'Build on what did well and vary the angle. Do not repeat a recent post or a waiting draft.',
                         'Use only facts found in these posts. Do not invent features, numbers, dates or links. Missing metrics mean unknown, not zero.',
                         'Write in the language and voice of the recent posts, use a campaign’s keywords where they fit naturally, and stay within the length limit of every network that campaign posts to.',

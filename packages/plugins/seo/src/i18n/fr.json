@@ -244,7 +244,7 @@
   "plugins.seo.ui.toVsTo": "{start} au {end}, contre {priorStart} au {priorEnd}",
   "plugins.seo.ui.to": "{start} au {end}",
   "plugins.seo.ui.comparable28DayPeriodsUnavailable": "Périodes de 28 jours comparables indisponibles",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Les pages concurrentes sont indisponibles tant qu’un audit n’a pas observé les données de requêtes et de pages.",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Les pages concurrentes apparaîtront après la prochaine synchronisation de Search Console.",
   "plugins.seo.ui.readingKeywords": "Lecture des mots-clés",
   "plugins.seo.ui.keywordsCouldNotBeRead": "Les mots-clés n’ont pas pu être lus",
   "plugins.seo.ui.attachKeywordsTo": "Associer des mots-clés à {displayName}",

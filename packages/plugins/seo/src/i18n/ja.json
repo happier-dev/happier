@@ -244,7 +244,7 @@
   "plugins.seo.ui.toVsTo": "{start}～{end}、比較対象は {priorStart}～{priorEnd}",
   "plugins.seo.ui.to": "{start}～{end}",
   "plugins.seo.ui.comparable28DayPeriodsUnavailable": "比較できる 28 日間の期間がありません",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "監査でクエリとページのデータが観測されるまで、競合するページは表示できません。",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "競合するページは、次回のSearch Console同期後に表示されます。",
   "plugins.seo.ui.readingKeywords": "キーワードを読み込み中",
   "plugins.seo.ui.keywordsCouldNotBeRead": "キーワードを読み取れませんでした",
   "plugins.seo.ui.attachKeywordsTo": "{displayName} にキーワードを関連付ける",

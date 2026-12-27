@@ -278,7 +278,7 @@ function KeywordTrackingPeriods({ source, result }: Readonly<{ source: keyof Tra
           : `${text('plugins.seo.ui.to', '{start} to {end}', { start: periods.current.startDate, end: periods.current.endDate })} · ${text('plugins.seo.ui.comparable28DayPeriodsUnavailable', 'Comparable 28-day periods unavailable')}`}`
       } /> : <Text tone="secondary" value={`${name}: ${text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data')}`} />}
       {source === 'gsc' && cannibalization.status === 'unavailable'
-        ? <Text tone="secondary" value={text('plugins.seo.ui.competingPagesUnavailableUntilAn', 'Competing pages unavailable until an Audit observes query and page data.')} /> : null}
+        ? <Text tone="secondary" value={text('plugins.seo.ui.competingPagesUnavailableUntilAn', 'Competing pages appear after the next Search Console sync.')} /> : null}
     </>
   );
 }
