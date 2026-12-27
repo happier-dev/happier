@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as owner from './actionSettings.js';
+import { applyApprovalProfileOverlayV1, type ApprovalProfileV1 } from './approvalProfiles.js';
 import { applyAccountSettingMutationV1 } from '../account/settings/accountSettingMutationV1.js';
 
 const machine = { kind: 'machine', machineId: 'A' } as const;
@@ -38,6 +39,26 @@ describe('scoped Actions approval preferences', () => {
       scope: environment, surface: 'cli', mode: 'inherit' });
     expect(owner.readScopedActionApprovalPreference(restored, 'session.stop', environment)).toBeUndefined();
     expect(owner.readScopedActionApprovalPreference(restored, 'session.stop', machine)).toEqual(row);
+  });
+
+  it("keeps the person's own default Off when a scoped choice is set or cleared", () => {
+    const stored = owner.normalizeActionsSettingsV1({ v: 1, actions: {}, scopedApprovalPreferences: [row] });
+    const settings = applyApprovalProfileOverlayV1(stored, { v: 1, id: 'mine', name: 'Mine',
+      actions: { 'session.stop': { approvalRequiredSurfaces: [] } }, unlistedDefault: 'off' } as ApprovalProfileV1);
+    expect(owner.isActionEnabledByActionsSettings('session.archive', settings)).toBe(false);
+    const edited = owner.setScopedActionApprovalPreference({ settings, actionId: 'session.stop', scope: environment,
+      surface: 'cli', mode: 'waived' });
+    const cleared = owner.setScopedActionApprovalPreference({ settings, actionId: 'session.stop', scope: machine,
+      surface: 'cli', mode: 'inherit' });
+    const removed = owner.removeScopedActionApprovalPreference(settings, 'session.stop', machine);
+    expect(owner.readScopedActionApprovalPreference(edited, 'session.stop', environment)?.approvalWaivedSurfaces).toEqual(['cli']);
+    for (const next of [edited, cleared, removed]) {
+      expect(owner.isActionEnabledByActionsSettings('session.archive', next)).toBe(false);
+      expect(owner.isActionEnabledByActionsSettings('session.stop', next)).toBe(true);
+    }
+    for (const next of [cleared, removed]) expect(next.scopedApprovalPreferences).toEqual([]);
+    // Storage never receives the profile's default.
+    expect(owner.normalizeActionsSettingsV1(edited)).not.toHaveProperty('profileActionDefaults');
   });
 
   it('retains unchanged scoped-row identity at the normalization owner', () => {

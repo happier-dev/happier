@@ -418,12 +418,18 @@ export function tightenActionsSettingsV1(retained: ActionsSettingsV1, current: A
   };
 }
 
+/** Parse the edited rows only: an admitted object also carries its profile's defaults, which the stored shape drops. */
+function withScopedApprovalRows(settings: ActionsSettingsV1, rows: readonly ActionScopedApprovalPreferenceV1[]): ActionsSettingsV1 {
+  const { scopedApprovalPreferences = [] } = normalizeActionsSettingsV1({ v: 1, actions: {}, scopedApprovalPreferences: rows });
+  return reconcileActionsSettingsV1References(settings, { ...settings, scopedApprovalPreferences });
+}
+
 /** Only a deliberate scoped edit writes or clears this preference. */
 export function setScopedActionApprovalPreference(params: Readonly<{
   settings: ActionsSettingsV1; actionId: string; scope: ActionApprovalScopeV1;
   surface: ActionSurfaceKey; mode: 'inherit' | 'required' | 'waived';
 }>): ActionsSettingsV1 {
-  const settings = normalizeActionsSettingsV1(params.settings, params.settings);
+  const { settings } = params;
   const scope = ActionApprovalScopeV1Schema.parse(params.scope);
   const actionId = normalizeActionSettingsActionId(params.actionId) ?? params.actionId;
   const prior = readScopedActionApprovalPreference(settings, actionId, scope);
@@ -440,15 +446,15 @@ export function setScopedActionApprovalPreference(params: Readonly<{
     else rows[index] = row;
   } else if (index >= 0) rows.splice(index, 1);
   // An explicit empty collection clears the last row; omission is reserved for old writers.
-  return normalizeActionsSettingsV1({ ...settings, scopedApprovalPreferences: rows }, settings);
+  return withScopedApprovalRows(settings, rows);
 }
 
 /** Explicitly remove a retained orphan without authorizing that Action. */
 export function removeScopedActionApprovalPreference(settings: ActionsSettingsV1, actionId: string,
   scope: ActionApprovalScopeV1): ActionsSettingsV1 {
   const key = actionScopedApprovalPreferenceKey(actionId, scope);
-  return normalizeActionsSettingsV1({ ...settings, scopedApprovalPreferences: settings.scopedApprovalPreferences
-    ?.filter(row => actionScopedApprovalPreferenceKey(row.actionId, row.scope) !== key) ?? [] }, settings);
+  return withScopedApprovalRows(settings, (settings.scopedApprovalPreferences ?? [])
+    .filter(row => actionScopedApprovalPreferenceKey(row.actionId, row.scope) !== key));
 }
 
 /** Edits one approval preference without changing Action enablement or other surfaces. */
