@@ -10,6 +10,7 @@ import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveNavigationPlacements, type DetailNavigationAddress } from '@/sync/domains/settings/navigationPlacement';
 import { notifyShellColumnActionOwnersChanged, registerShellColumnActionOwner, type ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
+import { useWorkspaceStartPresentation } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { t } from '@/text';
 import { resolveDetailPhoneNavigationItem, type DetailPageNavigationItem } from './detailNavigationItems';
 import type { PluginCompanionOpenedFrom } from '@/components/plugins/pages/pluginPageNavigationContext';
@@ -92,6 +93,7 @@ export function usePresentedDetailNavigation(input: Readonly<{
     openedFrom?: PluginCompanionOpenedFrom;
 }>) {
     const { pageKind, identity, items, phone } = input;
+    const workspaceStart = useWorkspaceStartPresentation()?.start;
     const desktopAddress = React.useMemo<DetailNavigationAddress>(() => ({ pageKind, device: 'desktop', section: 'pages' }), [pageKind]);
     const companionAddress = React.useMemo<DetailNavigationAddress>(() => ({ pageKind, device: 'desktop', section: 'companions' }), [pageKind]);
     const phoneAddress = React.useMemo<DetailNavigationAddress>(() => ({ pageKind, device: 'phone', section: 'items' }), [pageKind]);
@@ -147,6 +149,11 @@ export function usePresentedDetailNavigation(input: Readonly<{
             items: entries.map(item => ({ id: itemId(item), label: item.title, available: !item.disabledReason,
                 ...(item.disabledReason ? { reason: item.disabledReason } : {}),
                 pageKind, placement: placed.effectivePlacements[phone ? item.id : itemId(item)] ?? 'overflow' })),
+            ...((pageKind === 'session' || pageKind === 'project') && workspaceStart ? {
+                onTabPress: (id: string) => {
+                    if (id === 'files' || id === 'browse' || id === 'code') workspaceStart.start();
+                },
+            } : {}),
             selectTab: id => {
                 if (main) {
                     latest.current.selectPage(id);

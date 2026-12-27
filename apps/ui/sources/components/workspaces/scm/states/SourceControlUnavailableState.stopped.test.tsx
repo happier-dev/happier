@@ -8,6 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -55,9 +56,12 @@ describe('SourceControlUnavailableState for a stopped attached workspace (remote
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             observation: { availability: 'present', observedAt: 1, power: 'stopped' },
         });
-        home.answer(serverId, '/v1/machines/managed/actions/get', { body: machine });
         const held = createDeferred<void>();
         let refuseStart = true;
+        let running = false;
+        home.answer(serverId, '/v1/machines/managed/actions/get', { select: () => ({ body: running
+            ? { ...machine, desired: 'start', intentRevision: 4, observation: { availability: 'present', observedAt: 2, power: 'running' } }
+            : machine }) });
         const accepted = await answerExternalActionAccountForHome(home, serverId, { ...controller,
             actionId: 'machines.managed.power.set', tokenEpoch: 0, requesterInvocation: 'optional', execute: async () => {
                 await held.promise;
@@ -84,6 +88,14 @@ describe('SourceControlUnavailableState for a stopped attached workspace (remote
             expect(retry).not.toHaveBeenCalled();
             refuseStart = false;
             await screen.pressByTestIdAsync('git-stopped-action');
+            await waitForHomeGovernance(() => expect(home.requestsFor('/v1/actions/machines.managed.power.set')).toHaveLength(2));
+            expect(retry).not.toHaveBeenCalled();
+            await act(async () => {
+                running = true;
+                publishHomeAccountChange(serverId, [machine.id], {
+                    feedPageConsumed: true, changeKinds: ['account'], managedMachineChangedIds: [machine.id],
+                });
+            });
             await waitForHomeGovernance(() => expect(retry).toHaveBeenCalledOnce());
             expect(screen.getTextContent()).not.toContain(t('managedMachines.controller.requiredUnnamed'));
         } finally {

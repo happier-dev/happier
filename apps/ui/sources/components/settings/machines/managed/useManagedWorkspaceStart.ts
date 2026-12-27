@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -7,34 +9,50 @@ import { useManagedMachineInventory } from './useManagedMachineInventory';
 import { useManagedMachineStart, type ManagedMachineStart } from './useManagedMachineStart';
 
 /**
- * The managed resource an attached workspace's page controls (Start, Forget): the exact row behind its address, read
- * through its current controller by someone who may control it. Null while any of that is unknown or differs.
+ * The exact managed row behind a workspace address or an enrolled Machine, and the authority to control it.
  */
-export function useManagedWorkspaceControlTarget(scope: WorkspaceScopeBase) {
-    const { serverId, workspace } = scope;
-    const inventory = useManagedMachineInventory(workspace ? [serverId] : [], workspace?.managedId);
+export function useManagedWorkspaceControlTarget(scope: WorkspaceScopeBase | null) {
+    const serverId = scope?.serverId ?? '';
+    const workspace = scope?.workspace;
+    const enrolledRef = useServerScopedMachine(serverId, workspace ? '' : scope?.machineId ?? '', machine => machine?.managedMachineRef);
+    const address = workspace ?? enrolledRef;
+    const homeId = workspace?.serverId ?? enrolledRef?.homeId;
+    const inventory = useManagedMachineInventory(address ? [serverId] : [], address?.managedId);
     const profileId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
     const binding = inventory.bindings.get(profileId);
+    const entry = inventory.entries[profileId];
     const machine = inventory.machinesByServerId[serverId]?.[0];
     const controller = useServerScopedMachine(serverId, workspace?.controller.machineId ?? '');
     const currentController = controller?.installationId === workspace?.controller.installationId ? controller ?? null : null;
-    const target = workspace && machine && binding && inventory.entries[profileId]?.status === 'ready'
-        && currentController && machine.homeId === workspace.serverId && machine.id === workspace.managedId
-        && machine.controller?.machineId === workspace.controller.machineId
-        && machine.controller.installationId === workspace.controller.installationId
-        && machine.archivedAt === undefined
-        && binding.isCurrent() && canPresentManagedMachineControl(binding.accountId, machine, currentController)
+    const row = address && machine && binding && entry?.status === 'ready' && binding.isCurrent()
+        && machine.homeId === homeId && machine.id === address.managedId && machine.archivedAt === undefined
+        && (workspace ? machine.controller?.machineId === workspace.controller.machineId
+            && machine.controller.installationId === workspace.controller.installationId
+            : machine.enrolledMachineId === scope?.machineId)
         ? machine : null;
-    return { target, binding, profileId };
+    const target = row && binding && (workspace
+        ? currentController && canPresentManagedMachineControl(binding.accountId, row, currentController)
+        : canPresentManagedMachineControl(binding.accountId, row, null)) ? row : null;
+    return { target, binding, profileId, address, homeId, row };
 }
 
 /** The stopped Project uses the same power admission and wake verb as Machines. */
 export function useManagedWorkspaceStart(scope: WorkspaceScopeBase): ManagedMachineStart | null {
+    return useManagedWorkspacePowerState(scope).start;
+}
+
+export function useManagedWorkspacePowerState(scope: WorkspaceScopeBase) {
     const { serverId, workspace } = scope;
-    const { target, binding, profileId } = useManagedWorkspaceControlTarget(scope);
-    return useManagedMachineStart({
-        serverId, target, binding,
-        scopeKey: JSON.stringify([profileId, binding?.accountId, workspace?.serverId, workspace?.managedId,
-            workspace?.controller.machineId, workspace?.controller.installationId]),
+    const { target, binding, profileId, address, homeId, row } = useManagedWorkspaceControlTarget(scope);
+    const startTarget = target?.custodianAccountId === binding?.accountId ? target : null;
+    const start = useManagedMachineStart({
+        serverId, target: startTarget, binding,
+        scopeKey: JSON.stringify([profileId, binding?.accountId, homeId, address?.managedId,
+            workspace?.controller.machineId, workspace?.controller.installationId, workspace ? null : scope.machineId]),
     });
+    const power = row?.observation?.power;
+    const poweredOff = power === 'stopped' || power === 'suspended';
+    const stopped = poweredOff || start?.pending === true;
+    const denied = poweredOff && !startTarget;
+    return useMemo(() => ({ start, stopped, denied }), [start, stopped, denied]);
 }

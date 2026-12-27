@@ -10,6 +10,8 @@ import { resolveMultiPaneDeviceType } from '@/components/appShell/panes/layout/r
 import { resolvePaneLayout } from '@/components/ui/panels/paneBreakpoints';
 import { PANE_SIZING_DEFAULTS } from '@/components/appShell/panes/layout/paneSizing';
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
+import { useWorkspaceStartPresentation } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 
 /** Session placement wraps the shared workspace command with the current cockpit/route owner. */
 export function useSessionFilePaneNavigation(params: Readonly<{ scopeId: string; sessionId: string; serverId?: string | null }>) {
@@ -40,5 +42,11 @@ export function useSessionFilePaneNavigation(params: Readonly<{ scopeId: string;
             router.push(resolveSessionPaneScreenRoutePath(params.sessionId, surface, { serverId: params.serverId }));
         }
     }, [switchSurface, deviceType, multiPaneEnabled, paneSupportsMultiPane, params.serverId, params.sessionId, router]);
-    return useWorkspaceFilePaneNavigation(params.scopeId, onNavigate);
+    const navigation = useWorkspaceFilePaneNavigation(params.scopeId, onNavigate);
+    const start = useWorkspaceStartPresentation()?.start;
+    const openFilesFromComposer = useEventCallback(() => {
+        start?.start();
+        navigation.openFiles();
+    });
+    return { ...navigation, openFilesFromComposer };
 }

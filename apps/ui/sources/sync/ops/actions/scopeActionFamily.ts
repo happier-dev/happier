@@ -71,6 +71,8 @@ export type ShellColumnActionOwner = Readonly<{
   arrangementAvailable?: boolean;
   /** The presented Project's admitted checkout, shared by file-search invocations. */
   searchScope?: UniversalSearchScopeSeed;
+  /** Presented UI presses may request work after a tab selection is admitted. */
+  onTabPress?(tab: string): void;
   selectTab?(tab: string): void;
   setVisible(visible: boolean): void;
 }>;

@@ -32,6 +32,8 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { GallerySkeleton } from '@/components/workspaces/files/gallery/GallerySkeleton';
 import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { ManagedWorkspaceFilesBoundary } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
+import { useSessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 
 const styles = StyleSheet.create({
     root: { flex: 1 },
@@ -88,6 +90,16 @@ export type SessionRepositoryTreeBrowserViewProps = Readonly<{
 
 /** Session is an authorization/navigation adapter, not a second filesystem browser. */
 export const SessionRepositoryTreeBrowserView = React.memo((props: SessionRepositoryTreeBrowserViewProps) => {
+    const scope = useSessionWorkspaceStartScope(props.sessionId, props.serverId);
+    const machineName = useSessionMachineName(props.sessionId, scope?.serverId ?? props.serverId);
+    return (
+        <ManagedWorkspaceFilesBoundary scope={scope} workspaceName={machineName}>
+            <SessionRepositoryTreeBrowserContent {...props} />
+        </ManagedWorkspaceFilesBoundary>
+    );
+});
+
+function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowserViewProps) {
     const { machineRpcTargetAvailable } = useSessionMachineReachability(props.sessionId, props.serverId);
     const target = useSessionWorkspaceTarget(props.sessionId, props.serverId);
     const scope = React.useMemo(() => target ? { serverId: target.serverId, machineId: target.machineId, rootPath: target.rootPath } : null,
@@ -184,4 +196,4 @@ export const SessionRepositoryTreeBrowserView = React.memo((props: SessionReposi
             gallery={gallery}
         />
     );
-});
+}

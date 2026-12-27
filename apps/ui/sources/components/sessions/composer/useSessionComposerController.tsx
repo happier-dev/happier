@@ -7237,7 +7237,7 @@ export function useSessionComposerController({
             });
         }, [canSelectModel, composerActionChipKeys, presence, sessionComposerAddress, sessionId]);
 
-    const { openFiles: openFileViewer } = useSessionFilePaneNavigation({
+    const { openFilesFromComposer: openFileViewer } = useSessionFilePaneNavigation({
         scopeId: pane.scopeId,
         sessionId,
         serverId: sessionRouteServerId,

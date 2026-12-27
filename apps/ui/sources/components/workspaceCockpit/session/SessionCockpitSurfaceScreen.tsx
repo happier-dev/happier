@@ -1,3 +1,4 @@
+import { SessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { SessionCockpitFullscreenSurface } from './SessionCockpitFullscreenSurface';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useSessionBoardFeatureEnabled } from '@/components/sessions/board/useSessionBoardFeatureEnabled';
@@ -159,7 +160,9 @@ export const SessionCockpitSurfaceScreen = React.memo((props: SessionCockpitSurf
                 <SessionCockpitSurfaceScreenContent {...props} />
             </PluginSurfacePaneLaunchScope>
         );
-    return inheritedDetailsLaunchScope ? content : <PluginDetailsDestinationLaunchScope>{content}</PluginDetailsDestinationLaunchScope>;
+    return <SessionWorkspaceStartScope sessionId={props.sessionId} serverId={props.routeHydrationState?.serverId ?? props.routeServerId}>
+        {inheritedDetailsLaunchScope ? content : <PluginDetailsDestinationLaunchScope>{content}</PluginDetailsDestinationLaunchScope>}
+    </SessionWorkspaceStartScope>;
 });
 
 /** The pane facts the cockpit renders from; a Details tab or bottom-panel edit keeps the same value. */

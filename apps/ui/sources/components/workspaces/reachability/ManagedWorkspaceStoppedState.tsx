@@ -1,10 +1,11 @@
 import * as React from 'react';
 
 import { SurfaceStateCard, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useManagedWorkspaceStart } from '@/components/settings/machines/managed/useManagedWorkspaceStart';
+import type { ManagedMachinePowerFailure } from '@/components/settings/machines/managed/useManagedMachineStart';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { ManagedWorkspaceStartScope, useWorkspaceStartPresentation } from './ManagedWorkspaceStartScope';
 
 const StartOfferedBeside = React.createContext(false);
 type WorkspaceRecoveryAction = Readonly<{ label: string; onPress: () => void }>;
@@ -42,11 +43,10 @@ export function ManagedWorkspaceStoppedState(
     testID: string;
   }>,
 ) {
-  return props.workspaceScope?.workspace ? (
-    <StartableWorkspaceStoppedState
-      {...props}
-      workspaceScope={props.workspaceScope}
-    />
+  return props.workspaceScope ? (
+    <ManagedWorkspaceStartScope scope={props.workspaceScope}>
+      <StartableWorkspaceStoppedState {...props} />
+    </ManagedWorkspaceStartScope>
   ) : (
     <WorkspaceStoppedState {...props} action={props.recoveryAction ?? null} />
   );
@@ -56,13 +56,14 @@ function StartableWorkspaceStoppedState(
   props: Readonly<{
     workspaceName: string | null;
     reason: string;
-    workspaceScope: WorkspaceScopeBase;
     onStarted?: () => void;
+    recoveryAction?: WorkspaceRecoveryAction;
     size?: SurfaceStateSize;
     testID: string;
   }>,
 ) {
-  const start = useManagedWorkspaceStart(props.workspaceScope);
+  const power = useWorkspaceStartPresentation();
+  const start = power?.start;
   const offeredBeside = React.useContext(StartOfferedBeside);
   const pending = start?.pending === true;
   const failure = start?.failure ?? null;
@@ -89,24 +90,43 @@ function StartableWorkspaceStoppedState(
   return (
     <WorkspaceStoppedState
       workspaceName={props.workspaceName}
-      reason={props.reason}
+      reason={power?.denied ? t('errors.permissionDenied') : props.reason}
       failure={failure}
       size={props.size}
       testID={props.testID}
       action={
         offeredBeside
           ? null
-          : start?.reviewApproval
-          ? { label: t('approvals.details'), onPress: start.reviewApproval }
           : start && !pending
             ? {
                 label: t(failure ? 'common.retry' : 'managedMachines.actions.start'),
                 onPress: start.start,
               }
-            : null
+            : props.recoveryAction ?? null
       }
     />
   );
+}
+
+/** Keeps passive read owners unmounted while managed power is known to be off or starting. */
+export function ManagedWorkspaceFilesBoundary(props: React.PropsWithChildren<Readonly<{
+  scope: WorkspaceScopeBase | null;
+  workspaceName: string | null;
+}>>) {
+  return (
+    <ManagedWorkspaceStartScope scope={props.scope}>
+      <ManagedWorkspaceFilesAvailability workspaceName={props.workspaceName}>{props.children}</ManagedWorkspaceFilesAvailability>
+    </ManagedWorkspaceStartScope>
+  );
+}
+
+function ManagedWorkspaceFilesAvailability(props: React.PropsWithChildren<{ workspaceName: string | null }>) {
+  const power = useWorkspaceStartPresentation();
+  if (power?.stopped) {
+    return <StartableWorkspaceStoppedState workspaceName={props.workspaceName} reason={t('files.pane.managedStoppedReason')}
+      testID="repository-tree-root-error" />;
+  }
+  return props.children;
 }
 
 function WorkspaceStoppedState(
@@ -116,7 +136,7 @@ function WorkspaceStoppedState(
     size?: SurfaceStateSize;
     testID: string;
     action: WorkspaceRecoveryAction | null;
-    failure?: NonNullable<ReturnType<typeof useManagedWorkspaceStart>>['failure'];
+    failure?: ManagedMachinePowerFailure | null;
   }>,
 ) {
   const { failure } = props;

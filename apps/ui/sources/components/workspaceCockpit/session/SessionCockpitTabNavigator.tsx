@@ -1,3 +1,4 @@
+import { SessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { DetailNavigationItemsContext, useDetailNavigationItems } from '@/components/appShell/rightSidebar/useDetailNavigationItems';
 import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
 import { useSessionBoardFeatureEnabled } from '@/components/sessions/board/useSessionBoardFeatureEnabled';
@@ -281,6 +282,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     }, [retentionRealm]);
 
     return (
+        <SessionWorkspaceStartScope sessionId={props.sessionId} serverId={sessionServerId}>
         <DetailNavigationItemsContext.Provider value={detailNavigation}>
         <SessionBoardControllerProvider
             sessionId={props.sessionId}
@@ -347,6 +349,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
             </PhoneAskSheetProvider>
         </SessionBoardControllerProvider>
         </DetailNavigationItemsContext.Provider>
+        </SessionWorkspaceStartScope>
     );
 });
 

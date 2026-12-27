@@ -13,13 +13,16 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ScmWorkspaceWatchRequestSchema } from '@happier-dev/protocol/scm';
 import { act } from 'react-test-renderer';
-import { createElement } from 'react';
+import { createElement, Fragment, memo, useState } from 'react';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { answerExternalActionAccountForHome, createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -381,7 +384,10 @@ describe('shared workspace filesystem Action admission', () => {
         expect(methods).toHaveLength(releasedCallCount);
     });
 
-    it.each(['controller reconnect', 'slow replacement watch', 'Start', 'vendor Stop in Changes', 'Code re-entry while Starting'] as const)('settles presented remote workspace reads after %s', async journey => {
+    it.each(['controller reconnect', 'slow replacement watch', 'Start', 'ordinary Session Start', 'Code press',
+        'composer Files press', 'refused press', 'other custodian', 'Ask first', 'vendor Stop in Changes',
+        'Code re-entry while Starting', 'pending inventory', 'denied inventory', 'failed inventory', 'missing inventory row',
+        'sleeping listing before inventory'] as const)('settles presented remote workspace reads after %s', async journey => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
         const { useWorkspaceRepositoryTreeBrowser } = await import('@/hooks/workspaces/files/useWorkspaceRepositoryTreeBrowser');
@@ -393,9 +399,29 @@ describe('shared workspace filesystem Action admission', () => {
         const { useManagedWorkspaceStart } = await import('@/components/settings/machines/managed/useManagedWorkspaceStart');
         const { ManagedMachinePublicFullV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { ManagedWorkspaceStartScope, SessionWorkspaceStartScope } =
+            await import('@/components/workspaces/reachability/ManagedWorkspaceStartScope');
+        const { usePresentedDetailNavigation, selectPresentedDetailNavigationItem } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
+        const { useMountedScopeActionCommand } = await import('@/components/approvals/useMountedScopeActionCommand');
         const { rootPath, machineId } = target;
         const homeId = 'srv_filesystem_action';
-        const startsStopped = journey === 'Start';
+        const composer = journey === 'composer Files press';
+        const ordinarySession = journey === 'ordinary Session Start' || composer;
+        const enrolledScope = { ...target, machineId: 'enrolled-guest' };
+        const refused = journey === 'refused press';
+        const otherCustodian = journey === 'other custodian';
+        const askFirst = journey === 'Ask first';
+        const sleepingListing = journey === 'sleeping listing before inventory';
+        const pendingInventory = journey === 'pending inventory' || sleepingListing;
+        const deniedInventory = journey === 'denied inventory';
+        const failedInventory = journey === 'failed inventory';
+        const missingInventory = journey === 'missing inventory row';
+        const inventoryUnavailable = pendingInventory || deniedInventory || failedInventory || missingInventory;
+        const inventoryGate = createDeferred<void>();
+        const inventoryPath = '/v1/machines/managed/actions/get';
+        const { MANAGED_POWER_SET_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/actionIdsV1');
+        const fromPress = journey === 'Code press' || composer || refused || otherCustodian || askFirst;
+        const startsStopped = journey === 'Start' || ordinarySession || fromPress;
         const changesOnly = journey === 'vendor Stop in Changes';
         const slowReplacementWatch = journey === 'slow replacement watch';
         const entersDuringStart = journey === 'Code re-entry while Starting';
@@ -407,7 +433,23 @@ describe('shared workspace filesystem Action admission', () => {
         const before = { status: 'running' as const, runtimeId: 'previous-runtime', pid: 1, startedAt: now - 1000 };
         const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: accountScope.accountId, machine: { active: true, activeAt: now,
             installationId: workspace.controller.installationId, daemonState: before, daemonStateVersion: 1, presenceProtocolVersion: 1 } });
-        storage.getState().applyMachines([machine], false, { sourceServerId: serverId, sourceAccountId: accountScope.accountId });
+        const enrolled = createHydratedPlainMachineFixture({ id: enrolledScope.machineId, accountId: accountScope.accountId,
+            machine: { active: false, managedMachineRef: { homeId, managedId: workspace.managedId } } });
+        storage.getState().applyMachines(ordinarySession ? [machine, enrolled] : [machine], false,
+            { sourceServerId: serverId, sourceAccountId: accountScope.accountId });
+        if (ordinarySession) {
+            const row = { ...createPlainMachineRowFixture({ id: enrolled.id, accountId: accountScope.accountId, machine: enrolled }),
+                managedMachineRef: enrolled.managedMachineRef };
+            homes.answer(serverId, 'GET /v1/machines/enrolled-guest', { body: { machine: row } });
+            homes.answer(serverId, 'GET /v1/machines', { body: [
+                createPlainMachineRowFixture({ id: machineId, accountId: accountScope.accountId, machine }), row,
+            ] });
+            const session = createSessionFixture({ id: 'session-files', serverId,
+                metadata: { machineId: enrolled.id, path: rootPath, host: 'guest' } });
+            storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session },
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                    [serverId]: { [session.id]: buildSessionListRenderableFromSession(session) } } }));
+        }
         expect(apiSocket.getMachineRequestScope()).toMatchObject(accountScope);
         const push = (event: string, data: unknown) => {
             const listeners = homeSocket?.listenersAny() ?? [];
@@ -420,14 +462,17 @@ describe('shared workspace filesystem Action admission', () => {
         });
 
         type Phase = 'before' | 'offline' | 'authenticating' | 'ready' | 'stopped' | 'starting';
-        let phase: Phase = startsStopped ? 'stopped' : entersDuringStart ? 'starting' : 'before';
+        let phase: Phase = startsStopped || sleepingListing ? 'stopped' : entersDuringStart ? 'starting' : 'before';
         let recoveryCanList = false;
         const replacementWatch = createDeferred<void>();
         let startAccepted = entersDuringStart;
+        let powerRequests = 0;
+        let directoryReads = 0;
         const starts: Phase[] = [];
         const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };
         const stopped = ManagedMachinePublicFullV1Schema.parse({
-            id: workspace.managedId, homeId, custodianAccountId: accountScope.accountId, controller: workspace.controller,
+            id: workspace.managedId, homeId, custodianAccountId: otherCustodian ? 'account-b' : accountScope.accountId, controller: workspace.controller,
+            ...(ordinarySession ? { enrolledMachineId: enrolledScope.machineId } : {}),
             allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 3,
             launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
             resource: { contributionRef: provider, schemaVersion: 1, value: { workspaceId: 'native' } },
@@ -435,23 +480,52 @@ describe('shared workspace filesystem Action admission', () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             observation: { availability: 'present', observedAt: 1, power: 'stopped' },
         });
-        if (startsStopped || entersDuringStart || changesOnly) {
-            homes.answer(serverId, '/v1/machines/managed/actions/get', { select: () => ({ body: {
-                ...stopped, ...(startAccepted ? { desired: 'start', intentRevision: 4 } : {}),
-                ...(startAccepted && phase === 'starting' ? { submittedNativeEffect: { intent: 'start', requestId: 'pending-start',
-                    intentRevision: 4, controller: workspace.controller } } : {}),
-                observation: { ...stopped.observation, observedAt: startAccepted ? 2 : 1,
-                    power: phase === 'before' || phase === 'ready' ? 'running' : 'stopped' },
-            } }) });
+        if (missingInventory) {
+            homes.answer(serverId, inventoryPath, { status: 404, body: { code: 'managed_not_found' } });
+        } else if (deniedInventory || failedInventory) {
+            homes.answer(serverId, inventoryPath, deniedInventory
+                ? { status: 403, body: { code: 'permission_denied' } }
+                : { status: 400, body: { code: 'managed_request_failed' } });
+        } else if (startsStopped || entersDuringStart || changesOnly || pendingInventory) {
+            homes.answer(serverId, inventoryPath, { select: async () => {
+                if (pendingInventory) await inventoryGate.promise;
+                return { body: {
+                    ...stopped, ...(startAccepted ? { desired: 'start', intentRevision: 4 } : {}),
+                    ...(startAccepted && phase === 'starting' ? { submittedNativeEffect: { intent: 'start', requestId: 'pending-start',
+                        intentRevision: 4, controller: workspace.controller } } : {}),
+                    observation: { ...stopped.observation, observedAt: startAccepted ? 2 : 1,
+                        power: phase === 'before' || phase === 'ready' ? 'running' : 'stopped' },
+                } };
+            } });
         }
         if (startsStopped) {
+            const startPower = (input: unknown) => {
+                powerRequests++;
+                expect(input).toEqual({ homeId, managedId: stopped.id, intent: 'start', when: 'now', expectedRevision: 3 });
+                if (refused) return { kind: 'refused', code: 'permission_denied' };
+                startAccepted = true;
+                phase = 'starting';
+                return { kind: 'accepted', managedId: stopped.id, intentRevision: 4 };
+            };
+            const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+            // The installed controller owns the saved Ask. Substitute its provider effect at the HTTP boundary.
+            const receiver = askFirst ? createActionExecutor({
+                actionAutomations: createEmptyActionAutomationPortV1(accountScope.accountId),
+                readActionsSettings: () => storage.getState().settings.actionsSettingsV1,
+                managedMachineAction: async ({ input }) => startPower(input),
+            }) : null;
             await answerExternalActionAccountForHome(homes, serverId, {
-                ...workspace.controller, actionId: 'machines.managed.power.set', tokenEpoch: 0, requesterInvocation: 'optional',
-                execute: async input => {
-                    expect(input).toEqual({ homeId, managedId: stopped.id, intent: 'start', when: 'now', expectedRevision: 3 });
-                    startAccepted = true;
-                    phase = 'starting';
-                    return { kind: 'accepted', managedId: stopped.id, intentRevision: 4 };
+                ...workspace.controller, actionId: MANAGED_POWER_SET_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
+                failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+                execute: async (input, { target: controller, requestId, invocation }) => {
+                    if (!receiver) return startPower(input);
+                    const result = await receiver.execute(MANAGED_POWER_SET_ACTION_ID_V1, input, {
+                        surface: 'ui', authority: 'present_user', actionCaller: invocation?.caller ?? { kind: 'host' },
+                        interactivePresentation: 'unavailable', presentUserConfirmation: invocation?.presentUserConfirmation,
+                        serverId: homeId, serverIdentityId: homeId, runtimeAccountId: accountScope.accountId,
+                        actionRequestId: requestId, externalActionTarget: controller,
+                    });
+                    return result.ok ? result.result : result;
                 },
             });
         }
@@ -466,6 +540,13 @@ describe('shared workspace filesystem Action admission', () => {
         let stopReadCount = 0;
         filesystem.response = async (request: FilesystemBoundaryRequest) => {
             const isReady = phase === 'before' || phase === 'ready';
+            if (ordinarySession && request.method === RPC_METHODS.LIST_DIRECTORY) {
+                directoryReads++;
+                expect(request.machineId).toBe(enrolled.id);
+                expect(request.payload).toMatchObject({ rootPath, path: rootPath });
+                expect(isReady).toBe(true);
+                return { success: true, entries: [{ name: `${phase}.txt`, type: 'file' }] };
+            }
             if (request.method === RPC_METHODS.SCM_WORKSPACE_WATCH) {
                 const observation = ScmWorkspaceWatchRequestSchema.parse(request.payload);
                 expect(observation.workspace).toEqual(workspace);
@@ -509,12 +590,19 @@ describe('shared workspace filesystem Action admission', () => {
         };
         await answerExternalActionAccountForHome(homes, serverId, {
             machineId, installationId: workspace.controller.installationId, tokenEpoch: 0, actionId: 'daemon.filesystem.listDirectory',
+            ...(ordinarySession ? { additionalMachines: [{ machineId: enrolled.id, installationId: 'guest-installation' }] } : {}),
             failure: result => {
                 const failure = ActionExecuteFailureSchema.safeParse(result);
                 return failure.success ? failure.data : null;
             },
-            execute: async input => {
-                expect(FilesystemListDirectoryInputSchema.parse(input).workspace).toEqual(workspace);
+            execute: async (input, { target: destination }) => {
+                directoryReads++;
+                const request = FilesystemListDirectoryInputSchema.parse(input);
+                if (ordinarySession) {
+                    expect(destination.machineId).toBe(enrolled.id);
+                    expect(request).toMatchObject({ rootPath, path: rootPath });
+                    expect(request.workspace).toBeUndefined();
+                } else expect(request.workspace).toEqual(workspace);
                 if (phase !== 'before' && !(phase === 'ready' && recoveryCanList)) {
                     const errorCode = stoppedCode();
                     return { ok: false, errorCode, error: errorCode };
@@ -522,6 +610,178 @@ describe('shared workspace filesystem Action admission', () => {
                 return { success: true, entries: [{ name: `${phase}.txt`, type: 'file' }] };
             },
         });
+        if (fromPress || ordinarySession || inventoryUnavailable) {
+            const readCounts = () => ({
+                directoryReads,
+                checkoutReads: (filesystem.calls as FilesystemBoundaryRequest[]).filter(call => call.method === RPC_METHODS.LIST_DIRECTORY
+                    || call.method === RPC_METHODS.SCM_STATUS_SNAPSHOT || call.method === RPC_METHODS.SCM_WORKSPACE_WATCH
+                    || call.method === RPC_METHODS.SCM_HISTORY_ENTRIES).length,
+            });
+            let readsBeforePress = readCounts();
+            const expectNoReads = () => expect(readCounts()).toEqual(readsBeforePress);
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+            const { useSessionFilePaneNavigation } = await import('@/components/sessions/panes/useSessionFileDetailsOpener');
+            const { ManagedWorkspaceFilesBoundary } = await import('@/components/workspaces/reachability/ManagedWorkspaceStoppedState');
+            const { useWorkspaceStartPresentation } = await import('@/components/workspaces/reachability/ManagedWorkspaceStartScope');
+            const { RepositoryTreeRootErrorState } = await import('@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState');
+            const { useProjectShellCheckout } = await import('@/components/projects/shell/ProjectShellHeaderHost');
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const { Pressable, Text } = await import('react-native');
+            const { t } = await import('@/text');
+            const powerScope = ordinarySession ? enrolledScope : { ...scope, serverId: workspace.serverId };
+            const { workspaceId: id, ...workspaceRef } = workspace;
+            const checkout = { ...workspaceRef, id, createdAtMs: 1 };
+            const paneId = 'test-files-pane';
+            const code = { id: 'code', title: 'Code', icon: 'code', disabledReason: null, phonePlacement: 'none', phoneOrder: 0,
+                navigation: { kind: 'page', page: 'code', desktop: 'tabs' } } as const;
+            function Tree() {
+                const tree = useWorkspaceRepositoryTreeBrowser({ scope: powerScope, enabled: true });
+                useWorkspaceScmSnapshotController(ordinarySession || inventoryUnavailable ? null : powerScope);
+                if (sleepingListing && tree.rootErrorCode) return createElement(RepositoryTreeRootErrorState, {
+                    error: tree.rootErrorCode, workspaceScope: powerScope, machineName: 'Guest', onRetry: () => {},
+                });
+                return createElement(Text, { testID: 'ready-listing', accessibilityHint: tree.rootErrorCode ?? undefined },
+                    tree.nodes.map(node => node.name).join());
+            }
+            function Header() {
+                const { branch } = useProjectShellCheckout({ workspaceRef: checkout, activeRootPath: rootPath,
+                    onSelectRootPath() {}, selection: { kind: 'builtin', page: 'code' } });
+                return createElement(Text, { testID: 'checkout-branch' }, branch);
+            }
+            let powerConsumerRenders = 0;
+            const PowerConsumer = memo(function PowerConsumer() {
+                powerConsumerRenders++;
+                const power = useWorkspaceStartPresentation();
+                return power?.stopped ? createElement(Text, { testID: 'known-off' }) : null;
+            });
+            function Page({ restored }: { restored: boolean }) {
+                const [page, selectPage] = useState(restored ? 'code' : 'overview');
+                const pane = useAppPaneScope(paneId, state => state?.right.activeTabId);
+                const navigation = usePresentedDetailNavigation({ pageKind: 'project', identity: 'test-project',
+                    scope: accountScope, items: [code], activeId: page, phone: false, presented: true, selectPage });
+                const execute = useMountedScopeActionCommand(accountScope);
+                const { openFilesFromComposer } = useSessionFilePaneNavigation({ scopeId: paneId, sessionId: 'session-files', serverId });
+                return createElement(Fragment, null,
+                    createElement(PowerConsumer),
+                    !ordinarySession && page === 'code' ? createElement(Header) : null,
+                    createElement(Pressable, { testID: 'open-code', onPress: () => selectPresentedDetailNavigationItem(execute,
+                        { items: [code], readColumn: navigation.readColumn }, 'code') }),
+                    createElement(Pressable, { testID: 'open-composer-files', onPress: openFilesFromComposer }),
+                    page === 'code' || pane.scopeState === 'files' ? createElement(ManagedWorkspaceFilesBoundary,
+                        { scope: powerScope, workspaceName: 'Guest', children: createElement(Tree) }) : null);
+            }
+            const layout = (restored: boolean) => {
+                const children = createElement(Page, { restored });
+                return createElement(AppPaneProvider, null, ordinarySession
+                    ? createElement(SessionWorkspaceStartScope, { sessionId: 'session-files', serverId, children })
+                    : createElement(ManagedWorkspaceStartScope, { scope: powerScope, children }));
+            };
+            if (inventoryUnavailable) {
+                const screen = await renderScreen(layout(true));
+                try {
+                    await vi.waitFor(() => expect(homes.requestsFor(inventoryPath).length).toBeGreaterThan(0));
+                    expect(screen.findByTestId('known-off')).toBeNull();
+                    if (sleepingListing) {
+                        await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props).toMatchObject({
+                            testID: 'repository-tree-root-error', reason: t('files.pane.managedStoppedReason'), action: undefined,
+                        }));
+                        await act(async () => { inventoryGate.resolve(); });
+                        await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props.action?.label)
+                            .toBe(t('managedMachines.actions.start')));
+                    } else {
+                        await vi.waitFor(() => expect(screen.findByTestId('ready-listing')?.props.children).toBe('before.txt'));
+                        await vi.waitFor(() => expect(screen.findByTestId('checkout-branch')?.props.children).toBe('main'));
+                    }
+                    expect(directoryReads).toBeGreaterThan(0);
+                    expect(homes.requestsFor(`/v1/actions/${MANAGED_POWER_SET_ACTION_ID_V1}`)).toHaveLength(0);
+                } finally {
+                    inventoryGate.resolve();
+                    await screen.unmount();
+                }
+                return;
+            }
+            // A cold restoration renders the same pane with a manual recovery, including cross-person refusal.
+            const restored = await renderScreen(layout(true));
+            try {
+                await vi.waitFor(() => expect(restored.findByType(SurfaceStateCard).props).toMatchObject({
+                    testID: 'repository-tree-root-error',
+                    ...(otherCustodian ? { action: undefined, reason: t('errors.permissionDenied') } : { action: { label: t('managedMachines.actions.start') } }),
+                }));
+                expect(powerRequests).toBe(0);
+                expect(homes.requestsFor(`/v1/actions/${MANAGED_POWER_SET_ACTION_ID_V1}`)).toHaveLength(0);
+            } finally { await restored.unmount(); }
+            if (askFirst) {
+                await homes.requireUiApproval(serverId, MANAGED_POWER_SET_ACTION_ID_V1);
+                await storage.getState().activateSettingsScope(accountScope);
+                expect(storage.getState().settings.actionsSettingsV1.actions[MANAGED_POWER_SET_ACTION_ID_V1]?.approvalRequiredSurfaces)
+                    .toContain('ui');
+            }
+            const screen = await renderScreen(layout(!fromPress));
+            try {
+                expect(powerRequests).toBe(0);
+                await vi.waitFor(() => expect(screen.findByTestId('known-off')).toBeTruthy());
+                if (journey === 'ordinary Session Start') {
+                    const settledRenders = powerConsumerRenders;
+                    await screen.update(layout(true));
+                    expect(powerConsumerRenders).toBe(settledRenders);
+                }
+                readsBeforePress = readCounts();
+                const press = composer ? 'open-composer-files' : 'open-code';
+                const question = askFirst ? holdNativeConfirmation() : null;
+                if (fromPress) await screen.pressByTestIdAsync(press);
+                else {
+                    await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props.action?.label)
+                        .toBe(t('managedMachines.actions.start')));
+                    await act(async () => { screen.findByType(SurfaceStateCard).props.action.onPress(); });
+                }
+                if (question) {
+                    await vi.waitFor(() => expect(question.presented, JSON.stringify(screen.findByType(SurfaceStateCard).props)).toHaveLength(1));
+                    expect(powerRequests).toBe(0);
+                    expectNoReads();
+                    await act(async () => { question.settle(true); });
+                }
+                if (otherCustodian || refused) {
+                    await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props).toMatchObject({
+                        ...(otherCustodian ? { action: undefined, reason: t('errors.permissionDenied') } : { diagnosticCode: 'permission_denied' }),
+                    }));
+                    expect(powerRequests).toBe(otherCustodian ? 0 : 1);
+                    expectNoReads();
+                    return;
+                }
+                await vi.waitFor(() => expect(startAccepted).toBe(true));
+                // A second press is possible after the response, before the observation arrives.
+                if (fromPress) await screen.pressByTestIdAsync(press);
+                expect(powerRequests).toBe(1);
+                await act(async () => { powerChanged(); });
+                await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props.kind).toBe('loading'));
+                if (fromPress) await screen.pressByTestIdAsync(press);
+                expect(powerRequests).toBe(1);
+                expectNoReads();
+                phase = 'ready';
+                recoveryCanList = true;
+                releaseReads();
+                await act(async () => {
+                    if (ordinarySession) push('ephemeral', { type: 'machine-activity', id: enrolled.id, active: true,
+                        activeAt: Date.now(), reconnected: true });
+                    powerChanged();
+                });
+                await vi.waitFor(() => {
+                    const listing = screen.findByTestId('ready-listing')?.props;
+                    expect(listing?.children, listing?.accessibilityHint).toBe('ready.txt');
+                });
+                if (fromPress) await screen.pressByTestIdAsync(press);
+                expect(powerRequests).toBe(1);
+                phase = 'stopped';
+                await act(async () => { powerChanged(); });
+                await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props.action?.label).toBe(t('managedMachines.actions.start')));
+                expect(powerRequests).toBe(1);
+            } finally {
+                releaseReads();
+                await screen.unmount();
+            }
+            return;
+        }
         const view = await renderHook(({ online }) => {
             const git = useWorkspaceScmSnapshotController(scope, changesOnly ? { entriesPageSize: 32 } : undefined);
             const tree = useWorkspaceRepositoryTreeBrowser({ scope, enabled: online && !changesOnly });
@@ -565,9 +825,11 @@ describe('shared workspace filesystem Action admission', () => {
                     expect(tree.rootErrorCode).toBe('managed_power_required');
                     expect(start?.pending).toBe(false);
                 });
+                expect(powerRequests).toBe(0);
                 await act(async () => { view.getCurrent().start!.start(); });
                 await vi.waitFor(() => expect(startAccepted).toBe(true));
                 await act(async () => { powerChanged(); });
+                expect(powerRequests).toBe(1);
                 expect(view.getCurrent().tree.rootErrorCode).toBe('managed_power_required');
                 phase = 'ready';
                 await act(async () => { powerChanged(); });

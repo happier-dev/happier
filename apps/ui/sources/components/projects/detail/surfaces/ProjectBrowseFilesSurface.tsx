@@ -16,18 +16,27 @@ import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWor
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 import type { WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import { ManagedWorkspaceFilesBoundary } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 
 /**
  * The Files companion beside a Project's page: the same tree a Session's Files pane draws, addressed by the
  * checkout instead of a Session. Code stays the repository as pages (`ProjectBrowseFilesSurface`).
  */
-export const ProjectFilesPaneSurface = React.memo((props: Readonly<{
+type ProjectFilesPaneSurfaceProps = Readonly<{
     scopeId: string;
     scope: WorkspaceScopeBase;
     workspaceRef: WorkspaceRefV1;
     onOpenFile: (fullPath: string) => void;
     onOpenFilePinned: (fullPath: string) => void;
-}>) => {
+}>;
+
+export const ProjectFilesPaneSurface = React.memo((props: ProjectFilesPaneSurfaceProps) => (
+    <ManagedWorkspaceFilesBoundary scope={props.scope} workspaceName={resolveWorkspaceRefDisplayName(props.workspaceRef)}>
+        <ProjectFilesPaneContent {...props} />
+    </ManagedWorkspaceFilesBoundary>
+));
+
+function ProjectFilesPaneContent(props: ProjectFilesPaneSurfaceProps) {
     const pane = useAppPaneScope(props.scopeId, scope => ({
         files: scope?.right.tabState.files,
         selectedPath: resolveOpenDetailsFilePath(scope ? buildDetailsWorkspaceStateView(scope.details) : null),
@@ -59,7 +68,7 @@ export const ProjectFilesPaneSurface = React.memo((props: Readonly<{
             scrollOverlay={chrome.scrollOverlay}
         />
     );
-});
+}
 
 function useProjectFileLinkTarget(workspaceRef: WorkspaceRefV1, scope: WorkspaceScopeBase): WorkspaceFileTarget {
     return React.useMemo(() => ({
@@ -68,18 +77,21 @@ function useProjectFileLinkTarget(workspaceRef: WorkspaceRefV1, scope: Workspace
     [scope.machineId, scope.rootPath, workspaceRef.id, workspaceRef.serverId]);
 }
 
-export const ProjectBrowseFilesSurface = React.memo((props: Readonly<{
-    scopeId: string;
-    scope: WorkspaceScopeBase;
-    workspaceRef: WorkspaceRefV1;
+type ProjectBrowseFilesSurfaceProps = ProjectFilesPaneSurfaceProps & Readonly<{
     activeWorktreeId?: string | null;
-    onOpenFile: (fullPath: string) => void;
-    onOpenFilePinned: (fullPath: string) => void;
     /** The page route owns back/up and deep-link navigation when mounted as Code. */
     location?: WorkspaceCodeLocation;
     onNavigate?: (location: WorkspaceCodeLocation) => void;
     onOpenHistory?: (location: WorkspaceCodeLocation) => void;
-}>) => {
+}>;
+
+export const ProjectBrowseFilesSurface = React.memo((props: ProjectBrowseFilesSurfaceProps) => (
+    <ManagedWorkspaceFilesBoundary scope={props.scope} workspaceName={resolveWorkspaceRefDisplayName(props.workspaceRef)}>
+        <ProjectBrowseFilesContent {...props} />
+    </ManagedWorkspaceFilesBoundary>
+));
+
+function ProjectBrowseFilesContent(props: ProjectBrowseFilesSurfaceProps) {
     const pane = useAppPaneScope(props.scopeId, scope => ({
         files: scope?.right.tabState.files,
         selectedPath: resolveOpenDetailsFilePath(scope ? buildDetailsWorkspaceStateView(scope.details) : null),
@@ -117,4 +129,4 @@ export const ProjectBrowseFilesSurface = React.memo((props: Readonly<{
             selectedPath={selectedPath}
         />
     );
-});
+}

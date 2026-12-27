@@ -237,15 +237,25 @@ describe('managed configurator uses the exact Home Action front door', () => {
             expect(reachedController).toBe(true);
             expect(hook.getCurrent()?.pending).toBe(true);
             await act(async () => held.resolve());
-            await waitForHomeGovernance(() => expect(hook.getCurrent()?.pending).toBe(false));
-            expect(hook.getCurrent()).toMatchObject({
-                pending: false,
-                start: expect.any(Function),
-                failure: outcome === 'accepted' ? null : {
-                    kind: outcome === 'effect_refused' ? 'refused' : 'failed', code: 'controller_unavailable',
-                    ...(outcome === 'action_refused' ? { message: 'Reconnect the controller.', remediation: { kind: 'retry' } } : {}),
-                },
-            });
+            if (outcome === 'accepted') {
+                await act(async () => {
+                    harness.answer(serverId, '/v1/machines/managed/actions/get', { body: { ...machine,
+                        desired: 'start', intentRevision: 4, observation: { ...machine.observation, observedAt: 2, power: 'running' } } });
+                    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                    publishHomeAccountChange(serverId, [machine.id], { feedPageConsumed: true, changeKinds: ['account'], managedMachineChangedIds: [machine.id] });
+                });
+                await waitForHomeGovernance(() => expect(hook.getCurrent()).toBeNull());
+            } else {
+                await waitForHomeGovernance(() => expect(hook.getCurrent()?.pending).toBe(false));
+                expect(hook.getCurrent()).toMatchObject({
+                    pending: false,
+                    start: expect.any(Function),
+                    failure: {
+                        kind: outcome === 'effect_refused' ? 'refused' : 'failed', code: 'controller_unavailable',
+                        ...(outcome === 'action_refused' ? { message: 'Reconnect the controller.', remediation: { kind: 'retry' } } : {}),
+                    },
+                });
+            }
             await hook.rerender({ installationId: 'replaced-installation' });
             expect(hook.getCurrent()).toBeNull();
             await act(async () => current.start());

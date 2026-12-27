@@ -24,7 +24,7 @@ export function useManagedWorkspaceForget(scope: WorkspaceScopeBase): Readonly<{
 }> | null {
   const { serverId } = scope;
   const { target, binding, profileId } =
-    useManagedWorkspaceControlTarget(scope);
+    useManagedWorkspaceControlTarget(scope.workspace ? scope : null);
   const attached = target?.workspaceAttachment ? target : null;
   const scopeKey = JSON.stringify([
     profileId,

@@ -15,9 +15,15 @@ export function useMountedScopeActionCommand(scope: Parameters<typeof useMounted
         actionId: TAction, input: ScopeActionInputById[TAction], owner: MountedScopeActionOwner,
     ): Promise<boolean> => {
         try {
+            const column = actionId === 'shell.column.set' ? input as ScopeActionInputById['shell.column.set'] : null;
+            const tab = column?.visible ? column.tab : undefined;
+            const onTabPress = tab && owner.kind === 'shell.column' ? owner.read().onTabPress : undefined;
             const result = await execute(actionId, input, { executorOptions: { scopeActionOwner: owner } });
             if (!isCurrent()) return false;
-            if (result.ok) return true;
+            if (result.ok) {
+                if (tab) onTabPress?.(tab);
+                return true;
+            }
             if (isActionApprovalDeclinedErrorCode(result.errorCode) || result.errorCode === 'action_cancelled') return false;
             if (!presentActionTurnedOffNoticeIfOff(result, actionId)) Modal.alert(t('common.error'), t('common.unavailable'));
         } catch {

@@ -40,6 +40,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import { t } from '@/text';
+import { ManagedWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 
 type ProjectCatalogScope = Readonly<{
     scopeId?: string;
@@ -69,6 +71,12 @@ const companionActionId = (item: DetailPageNavigationItem) => item.navigation.ki
 
 /** One addressed Project lifetime supplies the body and desktop chrome; phone mounts the same owner. */
 export function ProjectPageCatalogProvider(props: ProjectCatalogScope & Readonly<{ children: React.ReactNode }>) {
+    return <ManagedWorkspaceStartScope scope={workspaceScopeFromProject(props.workspaceRef, props.activeRootPath)}>
+        <ProjectPageCatalogContent {...props} />
+    </ManagedWorkspaceStartScope>;
+}
+
+function ProjectPageCatalogContent(props: React.ComponentProps<typeof ProjectPageCatalogProvider>) {
     const declarations = useAppShellPluginUiDeclarationSources();
     const deviceType = useDeviceType();
     const phone = deviceType === 'phone';

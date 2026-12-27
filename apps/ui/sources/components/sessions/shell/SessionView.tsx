@@ -1,3 +1,4 @@
+import { SessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -1029,6 +1030,7 @@ export const SessionView = React.memo((props: SessionViewProps) => {
     }
 
     const surface = (
+        <SessionWorkspaceStartScope sessionId={sessionId} serverId={routeAddress.serverId}>
         <SessionViewRetainedSurface
             key={sessionSurfaceKey}
             {...props}
@@ -1036,6 +1038,7 @@ export const SessionView = React.memo((props: SessionViewProps) => {
             sessionId={sessionId}
             sessionSurfaceKey={sessionSurfaceKey}
         />
+        </SessionWorkspaceStartScope>
     );
     const embeddedPresentation = props.presentation?.kind === 'embedded';
     // Focus and visibility reach this surface's readers through the presence context, not as props:

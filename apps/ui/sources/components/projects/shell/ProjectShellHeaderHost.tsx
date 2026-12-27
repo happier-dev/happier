@@ -23,6 +23,7 @@ import { resolveNavigationPlacements } from '@/sync/domains/settings/navigationP
 import { useNavigationSurfacePlacement, useNavigationSurfacePlacementActionWriter } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { Modal } from '@/modal';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
+import { useWorkspaceStartPresentation } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useWorkspaceRefs, useActiveMachineFacts } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -230,7 +231,9 @@ export function useProjectShellCheckout(
   const managedProviderPluginId = managedIdentity.providerPluginId;
   // Changes owns its measured read. Its header observes the same branch, worktrees and full counts.
   const changesPresented = props.selection?.kind === 'builtin' && props.selection.page === 'changes';
-  const { snapshot } = useWorkspaceScmSnapshotController(scope, { refreshOnMount: props.selection?.kind !== 'plugin' && !changesPresented, detail: 'summary' });
+  const power = useWorkspaceStartPresentation(scope);
+  const { snapshot } = useWorkspaceScmSnapshotController(power?.stopped ? null : scope,
+    { refreshOnMount: props.selection?.kind !== 'plugin' && !changesPresented, detail: 'summary' });
   // The Projects tree's naming: a Machine whose name is still resolving has none yet, never its id or a placeholder.
   const machineDisplays = useProjectMachineDisplays(machines);
   const names = React.useMemo(() => ({
