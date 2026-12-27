@@ -142,7 +142,6 @@ function createFillHarness(params: Readonly<{
         autoPinDelayMs: 1000,
         closeEntryViewportOwnership: vi.fn(),
         committedMessagesCount: 5,
-        composerInsetHeightRef: { current: 0 },
         currentSessionIdRef: { current: 's1' },
         decomposedItems: items,
         displayItemsLength: 1,

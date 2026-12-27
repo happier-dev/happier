@@ -144,7 +144,6 @@ type TranscriptEntryHostDeps = Readonly<{
     autoPinDelayMs: number;
     closeEntryViewportOwnership(outcome: TranscriptViewportTransactionOutcome): void;
     committedMessagesCount: number;
-    composerInsetHeightRef: MutableRef<number>;
     currentSessionIdRef: MutableRef<string>;
     decomposedItems: readonly ChatTranscriptListItem[];
     displayItemsLength: number;
@@ -323,7 +322,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         if (!deps.hasNativeContentMeasurementForCurrentSession()) {
             return { contentHeight: 0, layoutHeight: deps.listLayoutHeightRef.current };
         }
-        const contentHeight = Math.max(0, Math.trunc(deps.listContentHeightRef.current - deps.composerInsetHeightRef.current));
+        const contentHeight = deps.listContentHeightRef.current;
         return { contentHeight, layoutHeight: deps.listLayoutHeightRef.current };
     }, [deps.hasNativeContentMeasurementForCurrentSession, deps.resolveWebScrollMetrics]);
 

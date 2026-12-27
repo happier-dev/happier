@@ -3165,7 +3165,7 @@ describe('ChatList (FlashList v2)', () => {
             await primeFlashListMetrics(682, 2128, { turns: 2 });
 
             // The one-shot distance target is computed on the canonical scroll-event content
-            // basis (A6): the composer inset added into the measured ref is subtracted again.
+            // basis (A6), which already includes the composer inset.
             expect(scrollToOffset).toHaveBeenCalledWith({
                 offset: 391,
                 animated: false,

@@ -77,7 +77,6 @@ function createStableMembers() {
         applySessionOpenLatchEffectsRef: { current: () => {} },
         attemptEntryRestoreRef: { current: () => {} },
         closeEntryViewportOwnership: vi.fn(),
-        composerInsetHeightRef: { current: 0 },
         currentSessionIdRef: { current: 's1' },
         decomposedItems: items,
         disposeEntryRestoreTransactionForExitRef: { current: () => {} },

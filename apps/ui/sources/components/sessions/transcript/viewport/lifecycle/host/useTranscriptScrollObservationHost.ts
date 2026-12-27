@@ -285,7 +285,6 @@ export type TranscriptScrollObservationHostDeps = Readonly<{
     usesNativeFlashListBottomMaintenance: boolean;
     viewportCommandController: Readonly<{ activeOwner(): TranscriptViewportOwner }>;
     wantsPinnedRef: MutableRef<boolean>;
-    composerInsetHeightRef: MutableRef<number>;
     routeJumpSeq: number | null;
     requestAutomaticLiveTailPin(
         previousWebMetrics: WebTranscriptScrollMetrics | null,
@@ -2081,7 +2080,6 @@ export function useTranscriptScrollObservationHost(
     ]);
     const onContentSizeChange = React.useCallback((_: number, h: number) => {
         const contentSizeObservation = deps.measurementHost.observeContentSizeChange({
-            composerInsetHeight: deps.composerInsetHeightRef.current,
             latestCommittedActivityKey: deps.latestCommittedActivityKey ?? null,
             platform: deps.platformOS === 'web' ? 'web' : 'native',
             previousMeasuredContentHeight: deps.listContentHeightRef.current,
@@ -2097,7 +2095,6 @@ export function useTranscriptScrollObservationHost(
             shouldRestoreNativeEntry: deps.sessionEntryViewportRef.current?.shouldFollowBottom === false,
         }, contentSizeObservationApplierEffects);
     }, [
-        deps.composerInsetHeightRef,
         continuousFollowOwner,
         deps.latestCommittedActivityKey,
         deps.listContentHeightRef,

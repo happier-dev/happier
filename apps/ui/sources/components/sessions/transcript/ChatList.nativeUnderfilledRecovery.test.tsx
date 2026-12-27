@@ -114,7 +114,7 @@ describe('ChatList native transcript that shrinks below one viewport after openi
         const hasEarlierMessagesAction = () => (
             screen.findAllByTestId('transcript-older-load-continue').length > 0
         );
-        return { hasEarlierMessagesAction, publishContentHeight, publishViewportHeight };
+        return { screen, hasEarlierMessagesAction, publishContentHeight, publishViewportHeight };
     }
 
     it('loads older history and offers it explicitly once the measured rows no longer fill the viewport', async () => {
@@ -123,6 +123,20 @@ describe('ChatList native transcript that shrinks below one viewport after openi
         expect(list.hasEarlierMessagesAction()).toBe(false);
 
         await list.publishContentHeight(500);
+
+        await vi.waitFor(() => {
+            expect(loadOlderMessagesSpy).toHaveBeenCalled();
+            expect(list.hasEarlierMessagesAction()).toBe(true);
+        });
+    });
+
+    it('counts the composer only once when Legend pads a collapsed group to the viewport', async () => {
+        const list = await openNativeChatList(1_200);
+        const inset = list.screen.findByTestId('transcript-composer-keyboard-inset');
+        await act(async () => {
+            inset.props.onHeightChange(181);
+        });
+        await list.publishContentHeight(VIEWPORT_HEIGHT_PX);
 
         await vi.waitFor(() => {
             expect(loadOlderMessagesSpy).toHaveBeenCalled();
