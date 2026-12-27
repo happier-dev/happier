@@ -4,6 +4,8 @@ import { AccountSettingsV2UpdateRequestSchema, type AccountSettingsStoredContent
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createNativeVoiceActionHarness } from '../../../../../ui/sources/dev/testkit/harness/nativeVoiceActionHarness';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { ActionSpecSearchResultSchema } from '@happier-dev/protocol/actions/specs/catalog';
 import { createRootLayoutFeaturesResponse } from '../../../../../ui/sources/dev/testkit/fixtures/featureFixtures';
 import { loadSyncSingletonForTests } from '../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
 import { installVitestRnShim } from '../../../../../ui/sources/dev/vitestRnShim';
@@ -156,15 +158,19 @@ describe('native Voice Actions through the canonical client owner', () => {
       await voice.native.waitForInputs(1);
       const tool = voice.native.opens[0]?.functionTools?.find(candidate => candidate.name === 'happier_voice_action');
       if (!tool) throw new Error('Missing native Voice Action function');
-      for (const [index, input] of [{ t: 'file.view.get', args: {} },
-        { t: 'action_execute', args: { actionId: 'file.view.get', input: {} } }].entries()) {
-        const result = await Promise.resolve().then(() => tool.call(input, { callId: 'native-file-view-' + index }))
-          .catch((error: unknown) => ({ thrown: String(error) }));
-        expect(result).toMatchObject({ ok: true, result: { mode: 'changes', blame: true } });
-      }
+      const search = await tool.call({ t: 'searchActionSpecs', args: { query: FILE_VIEW_GET_ACTION_ID_V1, limit: 1 } },
+        { callId: 'native-file-search' });
+      expect(search).toMatchObject({ ok: true });
+      const discovered = ActionSpecSearchResultSchema.parse(search && typeof search === 'object' && 'result' in search ? search.result : undefined)
+        .actionSpecs.find(spec => spec.id === FILE_VIEW_GET_ACTION_ID_V1);
+      if (!discovered) throw new Error('Expected the File view Action in Voice search');
+      expect(discovered.bindings?.voiceClientToolName).toBeUndefined();
+      expect(await tool.call({ t: discovered.id, args: {} }, { callId: 'native-file-view' }))
+        .toMatchObject({ ok: true, result: { mode: 'changes', blame: true } });
       voice.native.complete('The Changes view is open.');
       await expect(turn).resolves.toMatchObject({ assistantText: 'The Changes view is open.' });
       expect(voice.boundaryFailures).toEqual([]);
+      expect(voice.native.inputs[0]?.input.text).toMatch(/bindings\.voiceClientToolName or, if absent, its exact id in t/);
     } finally { unregister(); account.dispose(); await voice.dispose(); }
   });
 
