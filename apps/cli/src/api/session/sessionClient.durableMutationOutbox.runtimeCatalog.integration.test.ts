@@ -512,7 +512,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
         return openSessionMessageContent({ ...client.getStoredContentEncryptionContext(), content });
       });
       expect(opened).toContainEqual(expect.objectContaining({ role: 'agent', content: expect.objectContaining({
-        type: 'acp', data: expect.objectContaining({ type: 'message', message: 'Codex turn failed: stage=exec errno=EACCES: cannot open [REDACTED_PATH]' }),
+        type: 'acp', data: expect.objectContaining({ type: 'message', message: "Codex couldn't start: stage=exec errno=EACCES: cannot open [REDACTED_PATH]" }),
       }), meta: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ code: issue.code, failureCause: expect.objectContaining({ phase: 'client_start', providerErrorCode: -32603 }) }) }) }));
       const failed = mutations.find(mutation => mutation.action === 'fail');
       expect(failed?.action).toBe('fail');
