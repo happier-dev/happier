@@ -1324,6 +1324,10 @@ describe('production workflow coordinator', () => {
       }));
       const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
       const restart = new Error('test daemon stopped after Sandbox admission');
+      const clone = { kind: 'git_clone', source: {
+        provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'fixture/chosen-project' }, protocol: 'https',
+      }, branch: 'refs/heads/chosen-branch' } as const;
       const managedId = 'sandbox-on-controller';
       const workspaces: string[] = [];
       const installations: string[] = [];
@@ -1346,6 +1350,13 @@ describe('production workflow coordinator', () => {
           workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
           openRunSandbox: async request => {
             expect(request.managedCreationId).toBe(linked);
+            if (event === 'restart') {
+              if (linked) expect(request.settledProjectFiles).toEqual(clone);
+              else {
+                expect(request.settledProjectFiles).toBeUndefined();
+                await request.retainProjectFiles(clone);
+              }
+            }
             if (!request.managedCreationId) {
               installations.push(request.runId);
               if (event === 'refusal') throw new ManagedMachineControllerError('native_provider_refused');

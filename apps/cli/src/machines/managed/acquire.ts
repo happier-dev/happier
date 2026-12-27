@@ -233,7 +233,7 @@ async function withManagedPresetPolicy(input: ManagedMachineAcquisitionDriverInp
             }
             const placement = preparedPlacement?.placement ?? readMachineProvisionerSessionPlacementV1(provisioner, opened.launch.choices);
             if (placement?.kind !== 'controller-local') throw new ManagedMachineControllerError('provider_unavailable');
-            options.onLocalSessionPlacement?.(placement, opened.projectFiles);
+            await options.onLocalSessionPlacement?.(placement, opened.projectFiles);
         }
         const prepared = await prepareManagedOpaquePresetAcquireV1({ content: preset.content,
             override: acquisition.presetContentOverride, provisioner,
@@ -329,7 +329,7 @@ export type ManagedMachineExecutionOptions = Readonly<{
     configuredPreset?: ManagedMachinePresetV1;
     /** The wake's bound controller keeps its local Account custody through guest enrollment. */
     workflowEnrollmentCredentials?: StoredCredentials;
-    onLocalSessionPlacement?: (placement: NonNullable<MachineProvisionerContributionV1['sessionPlacement']>, projectFiles?: SessionProjectFilesV1) => void;
+    onLocalSessionPlacement?: (placement: NonNullable<MachineProvisionerContributionV1['sessionPlacement']>, projectFiles?: SessionProjectFilesV1) => void | Promise<void>;
     context?: ActionExecutorContext;
     signal?: AbortSignal;
     /** A Stop of this Delete that the Home has to learn before the work ends. */

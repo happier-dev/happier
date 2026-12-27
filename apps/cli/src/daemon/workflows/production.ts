@@ -186,6 +186,8 @@ export type OpenWorkflowRunSandboxRequest = Readonly<{
     { kind: 'machine' }>['configuredSandbox']>;
   project: import('@happier-dev/protocol/workflows/workflowWorkspaceV1').WorkflowProjectTargetV1;
   projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+  settledProjectFiles?: WorkflowCheckpointEnvelopeV1['runSandboxProjectFiles'];
+  retainProjectFiles(projectFiles: NonNullable<WorkflowCheckpointEnvelopeV1['runSandboxProjectFiles']>): Promise<void>;
   signal: AbortSignal;
 }>;
 
@@ -2074,6 +2076,18 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
   });
 
+  async retainRunSandboxProjectFiles(projectFiles: NonNullable<WorkflowCheckpointEnvelopeV1['runSandboxProjectFiles']>) {
+    const checkpoint = { ...this.params.checkpoint, runSandboxProjectFiles: projectFiles };
+    const run = WorkflowRunSummaryV1Schema.parse(await this.params.storage.execute({
+      operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
+      accountCurrentness: this.params.encryption.witness, expectedRevision: this.params.revision,
+      state: 'running', checkpointEnvelope: this.serializeCheckpoint(checkpoint),
+    }));
+    this.params.revision = run.revision;
+    this.params.checkpoint = checkpoint;
+    return run;
+  }
+
   get checkpoint() { return this.params.checkpoint; }
   get revision() { return this.params.revision; }
   get hasRunningFrontierReceipt() {
@@ -3524,7 +3538,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (!runCancelCleanup || managedCreationId) {
           runSandbox = await params.openRunSandbox({ runId: claim.runId, managedCreationId,
             selection: placement.configuredSandbox, project: accepted.workspaceTarget.project,
-            projectFiles: placement.projectFiles ?? accepted.workspaceTarget.projectFiles, signal });
+            projectFiles: placement.projectFiles ?? accepted.workspaceTarget.projectFiles,
+            settledProjectFiles: durableStore.checkpoint.runSandboxProjectFiles,
+            retainProjectFiles: async projectFiles => {
+              currentRun = await durableStore.retainRunSandboxProjectFiles(projectFiles);
+            },
+            signal });
           workspaceSource = runSandbox.source;
         }
       } catch (error) {

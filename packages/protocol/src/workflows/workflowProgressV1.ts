@@ -68,6 +68,7 @@ import {
   type WorkflowAcceptedStepExecutionSelectionV1,
 } from './workflowV1.js';
 import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema, type WorkflowWorkspaceDescriptorV1 } from './workflowWorkspaceV1.js';
+import { ResolvedSessionProjectFilesV1Schema } from '../machines/machineIsolationV1.js';
 import { WorkflowDefinitionContentUnavailableReasonV1Schema } from './workflowDefinitionRefV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
@@ -1046,6 +1047,8 @@ export function applyWorkflowInvocationFactV1(
 
 export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-checkpoint.v1'),
+  /** The chosen Project's clone recipe retained before the Run's configured Sandbox is acquired. */
+  runSandboxProjectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
   /** Final panel's agreed reviewed tree, present only on succeeded review Runs. */
   endFingerprint: z.optional(z.string().check(z.minLength(1))),
   /** Committed observation fingerprint from the last accepted handoff (succeeded Run). */

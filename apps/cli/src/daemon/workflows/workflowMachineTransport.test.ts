@@ -21,6 +21,9 @@ import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
+import { registerProjectOpenRpcHandlers } from '@/rpc/handlers/projects/registerProjectOpenRpcHandlers';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { openWorkflowRunSandbox } from './openRunSandbox';
 import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/registerProjectFiniteRpcHandlers';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -252,6 +255,10 @@ describe('Workflow Run native Machine admission', () => {
           },
         },
       });
+      registerProjectOpenRpcHandlers(rpc, { serverId, machineId, runtime: {
+        serverId, machineId, serverHttpBaseUrl: home, accountId: custodianAccountId, registry: scmRegistry,
+        readCredentials: async () => { throw new Error('Project Open used the installed Account'); },
+      } });
       registerProjectFiniteRpcHandlers(rpc, {
         serverId: homeId,
         machineId,
@@ -323,6 +330,32 @@ describe('Workflow Run native Machine admission', () => {
       onTestFinished(async () => {
         await workflowTransport.dispose();
       });
+
+      if (access === 'guest') {
+        const signal = new AbortController().signal;
+        const provision = vi.fn(() => 'sandbox');
+        const failure = await openWorkflowRunSandbox({
+          runId, requesterAccountId: accountId, requesterToken: credentials.token,
+          selection: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'fresh',
+            presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
+          project: { machineId, directory: root },
+          invokeProjectFilesSource: workflowTransport.invokeProjectFilesSource, signal,
+          retainProjectFiles: async () => { throw new Error('retained a forbidden clone'); },
+        }, {
+          serverId: homeId, machineId, installationId, custodianAccountId, signal, activeServerDir: root,
+          readMachineMetadata: () => undefined,
+          holder: { version: 'test', resolveArtifacts: async () => { throw new Error('unexpected holder installation'); } },
+          adapter: {
+            acquireRunSandbox: async ({ prepareProjectFiles }) => {
+              await prepareProjectFiles?.({ kind: 'git_clone' });
+              return provision();
+            },
+            openSessionTarget: async () => { throw new Error('the Sandbox was already provisioned'); },
+          },
+        }).catch(parseActionExecuteFailure);
+        expect(failure).toMatchObject({ ok: false, errorCode: 'workspace_private_checkout_required', effectAttempted: false });
+        expect(provision).not.toHaveBeenCalled();
+      }
 
       const localActionContext = (attempt: number) => ({
         localActionContext: {

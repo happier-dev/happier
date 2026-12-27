@@ -402,6 +402,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
         }) satisfies NonNullable<ActionExecutorDeps['machinePresetPrepare']>,
         acquireRunSandbox: (request: Readonly<{ runId: string; managedCreationId?: string; requesterToken: string; signal?: AbortSignal;
             selection: import('../workflows/production').OpenWorkflowRunSandboxRequest['selection'];
+            prepareProjectFiles?: (presetFiles?: SessionProjectFilesV1) => Promise<void>;
             readMachineMetadata: () => unknown;
         }>) => withBoundDriver(params, request.signal, async (driver, credentials, host) => {
             const workflow = { requestId: request.runId, workflowRequesterToken: request.requesterToken,
@@ -425,7 +426,10 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 selection: { kind: 'preset', homeId: host.homeId, id: configuredPreset.id, revision: configuredPreset.revision }, controller,
                 retention: { kind: 'until-delete' },
                 ...(isolation.choice.lifecycle === 'fresh' ? { creationScopeRetention: { effect: 'delete' } } : {}),
-            }, { ...workflow, expectedProvisioner: isolation.configuredSandbox.provisioner, configuredPreset });
+            }, { ...workflow, expectedProvisioner: isolation.configuredSandbox.provisioner, configuredPreset,
+                ...(request.prepareProjectFiles ? { onLocalSessionPlacement: (_placement, projectFiles) =>
+                    request.prepareProjectFiles!(projectFiles) } : {}),
+            });
             return ManagedAcceptedV1Schema.parse(result).managedId;
         }),
         acquireSessionIsolationSandbox: Object.assign((async request => {

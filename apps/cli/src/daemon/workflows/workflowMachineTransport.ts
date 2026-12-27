@@ -3,6 +3,9 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ScmComparisonCaptureActionInputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { RpcLocalActionContext } from '../../api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -57,6 +60,8 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
   resolveSavedSecretOperationContext(): Promise<import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | null>;
   resolveActionRequesterContext(): Promise<Pick<RpcActionExecutorContext,
     'machineAdmission' | 'requesterSessionBootstrap' | 'verifyMachineAdmissionCurrent'> | null>;
+  invokeProjectFilesSource(child: Parameters<HostReviewedChildPortV1['invoke']>[0], signal: AbortSignal):
+    ReturnType<HostReviewedChildPortV1['invoke']>;
   dispose(): Promise<void>;
 }> {
   const { machineAdmission } = input;
@@ -152,6 +157,33 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
         requesterSessionBootstrap: prepared.admitted,
         verifyMachineAdmissionCurrent: input.isCurrent,
       } : null;
+    },
+    invokeProjectFilesSource: async (child, signal) => {
+      const source = SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source;
+      const parsed = OpenProjectInputV1Schema.safeParse(child.input);
+      if (child.action !== source.action || child.role !== source.role || !parsed.success
+        || !parsed.data.cloneSource || parsed.data.source.kind !== 'folder') {
+        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+      }
+      const prepared = await prepare({ executionRunWorkflowRunId: input.runId,
+        requesterWorkAttributionV1: input.requesterWorkAttributionV1 });
+      if (!prepared || !machineAdmission) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
+        error: WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE };
+      const requester = prepared.admitted;
+      // This exact folder attachment belongs to the claimed Run. Project Open
+      // still decides native folder access and owns the clone-source facts.
+      const result = await input.transport.invoke(RPC_METHODS.PROJECTS_OPEN, parsed.data, {
+        signal, admissionResult: { ok: true },
+        localActionContext: { actionRequestId: input.runId, executionRunWorkflowRunId: input.runId,
+          requesterWorkAttributionV1: requester.attribution },
+        rpcContext: { requesterSessionBootstrap: requester, callerAuthority: 'account_automation',
+          machineAdmission, verifyMachineAdmissionCurrent: input.isCurrent,
+          sessionProjectOpenRows: { credentials: requester.credentials, serverId: parsed.data.serverId,
+            sessionCustody: { serverId: requester.attribution.serverId, accountId: machineAdmission.actorAccountId,
+              serverHttpBaseUrl: requester.serverHttpBaseUrl, isCurrent: () => requester.isCurrent(signal) } },
+        },
+      });
+      return { ok: true, result };
     },
     transport: {
       machineId: input.transport.machineId,

@@ -50,6 +50,8 @@ export async function resolveSessionProjectFiles(input: Readonly<{
   placement?: SessionPlacementSelectionV1;
   /** The folder the start names on this Machine. */
   directory?: SessionDirectoryIntentV1;
+  /** A Run's admitted Project Machine supplies the folder when there is no captured Session placement. */
+  sourceTarget?: SessionExecutionTargetV1;
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ ok: true; projectFiles: ResolvedSessionProjectFilesV1 }> | ActionExecuteFailure> {
@@ -61,7 +63,11 @@ export async function resolveSessionProjectFiles(input: Readonly<{
     || canonicalAbsolutePathsEqual(expandHomeDirPath(input.directory.path), resolveHomeDirFromEnvironment()))) {
     return { ok: true, projectFiles: { kind: 'none' } };
   }
-  const result = await prepareSessionProjectFilesSource({ ...input, cloneSource: true });
+  const { directory, sourceTarget } = input;
+  const placement = input.placement ?? (sourceTarget && directory?.kind === 'path' ? {
+    kind: 'machine' as const, target: sourceTarget, projectFilesSource: { target: sourceTarget, directory: directory.path },
+  } : undefined);
+  const result = await prepareSessionProjectFilesSource({ ...input, placement, cloneSource: true });
   if (!result.ok) return result;
   const repository = choice.source ?? result.cloneSource?.source;
   if (!repository) return { ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' };

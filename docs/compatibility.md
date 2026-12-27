@@ -2403,6 +2403,12 @@ checkpoint contract. Earlier development readers expected a numeric revision.
 The inspected 0.2 frontier at `925f6a1937210baf971b51d886704dd26099d0f9` has
 no Workflow checkpoint contract.
 
+When a Run's configured Sandbox uses Clone without a named repository, its
+checkpoint retains the chosen Project folder's repository and branch before
+Sandbox acquisition. Recovery uses the retained choice. Earlier checkpoints
+remain readable, and earlier 0.3 readers reject checkpoints carrying the new
+field.
+
 Quiet settlements can include an optional `observedAgentTurns` count in
 Workflow root progress and Run summaries. The summary projects the admitted
 root progress through the existing account-scoped read. A count of zero means

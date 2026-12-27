@@ -4097,42 +4097,37 @@ export async function startDaemon(
         holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts },
       });
     const openRunSandbox: NonNullable<Parameters<ReturnType<typeof createProductionDaemonWorkflowRuntime>['createCoordinatorForMachine']>[0]['openRunSandbox']> =
-      async request => {
-        const { ManagedMachineControllerError } = await import('@/machines/managed/controllerErrors');
-        const serverId = resolveWorkflowHomeServerIdentityId();
-        const installationId = readInstallationIdentityIfExistsSync()?.installationId;
-        if (!serverId || !installationId || !machineId) throw new ManagedMachineControllerError('controller_unavailable');
-        const managedId = await managedMachinePolicyAdapter.acquireRunSandbox({ ...request, readMachineMetadata: () => {
+      async request => (await import('./workflows/openRunSandbox')).openWorkflowRunSandbox(request, {
+        serverId: resolveWorkflowHomeServerIdentityId(),
+        installationId: readInstallationIdentityIfExistsSync()?.installationId,
+        machineId,
+        signal: homeTransportCancellation.signal,
+        custodianAccountId: externalActionAccountId,
+        resolveRequesterScmAccounts: async signal => {
+          const operationContext = request.requesterOperationContext;
+          if (!operationContext || operationContext.accountMaterialWithheld) return null;
+          const { createRequesterConnectedAccountPurposeBindingRuntime } =
+            await import('./connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime');
+          const { ApiClient } = await import('@/api/api');
+          const requesterApi = await runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl,
+            () => ApiClient.create(operationContext.credentials));
+          return createRequesterConnectedAccountPurposeBindingRuntime({
+            operationContext, accountId: request.requesterAccountId, machineId,
+            serverId: configuration.activeServerId, reloadController: pluginReloadController,
+            getAccountEncryptionMode: options => runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl,
+              () => requesterApi.getAccountEncryptionMode(options)),
+            isCurrent: operationContext.isCurrent, signal, allowNativeAccountCredentials: false,
+            resolveQualifiedConnectedAccountV4Support: () => resolveQualifiedConnectedAccountAtomicV4Negotiation(serverFeaturesSnapshotStore.getSnapshot()),
+          }).purposes.owner;
+        },
+        adapter: managedMachinePolicyAdapter,
+        holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts },
+        activeServerDir: configuration.activeServerDir,
+        readMachineMetadata: () => {
           const opened = apiMachineForSessions?.getMachineMetadataSnapshot();
           return opened?.status === 'ready' ? opened.metadata : undefined;
-        } });
-        const lifetime = AbortSignal.any([request.signal, homeTransportCancellation.signal]);
-        const target = await managedMachinePolicyAdapter.openSessionTarget({ managedId, sessionId: request.runId,
-          committedRunId: request.runId, requesterAccountId: request.requesterAccountId, lifetime,
-          holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts } });
-        const authoredFiles = request.projectFiles ?? target.projectFiles;
-        const { resolveSessionProjectFiles } = await import('@/session/creation/prepareEnrolledSessionProjectFiles');
-        const files = authoredFiles && await resolveSessionProjectFiles({ projectFiles: authoredFiles,
-          directory: { kind: 'path', path: request.project.directory }, signal: lifetime });
-        if (files && !files.ok) {
-          const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
-          throw createActionExecuteFailureError(files);
-        }
-        const { prepareSessionTargetWorkspace } = await import('./spawn/prepareSessionTargetPlacement');
-        const { targetRoot } = await prepareSessionTargetWorkspace({
-          target, sessionKey: request.runId, workspace: { hostRoot: request.project.directory, targetRoot: target.home },
-          projectFiles: { selection: files?.projectFiles, activeServerDir: configuration.activeServerDir },
-        }, lifetime);
-        const { registerManagedWorkspaceTarget, resolveSessionTargetWorkspace } = await import('./sessions/sessionTargetWorkspaces');
-        const placement = { requesterAccountId: request.requesterAccountId, workspace: {
-          v: 2 as const, kind: 'managed' as const, serverId, workspaceId: request.runId, managedId,
-          controller: { machineId, installationId }, rootPath: targetRoot,
-        } };
-        registerManagedWorkspaceTarget({ ...placement, target });
-        const source = resolveSessionTargetWorkspace(placement);
-        if (!source) throw new ManagedMachineControllerError('workspace_unavailable');
-        return { managedId, rootPath: targetRoot, source };
-      };
+        },
+      });
     const cleanupArchivedManagedCheckout = async (sessionId: string, pass?: ManagedCheckoutAccountUsePass): Promise<void> => {
       const requester = await resolveRequesterSessionRuntimeContext(sessionId);
       if (!requester) return;

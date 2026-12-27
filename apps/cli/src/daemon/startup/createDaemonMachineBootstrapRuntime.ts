@@ -362,6 +362,7 @@ export function createDaemonMachineBootstrapRuntime(
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       runActionOperation?: import('@happier-dev/protocol').ActionExecutorDeps['runActionOperation'];
       resolveActionRequesterContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
+      invokeProjectFilesSource?: ReturnType<typeof createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
       enrolledRunAdmission?: import('../workflows/heldWorkflowAction').EnrolledRunAdmission;
     }>) => ReturnType<typeof createProductionWorkflowRunCoordinator> | Promise<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
     createWorkflowRecoveryForMachine?: (input: Readonly<{
@@ -1019,6 +1020,7 @@ export function createDaemonMachineBootstrapRuntime(
               machineActionDirectTargetTransport: requesterTransport.transport,
               runActionOperation: requesterTransport.runActionOperation,
               resolveActionRequesterContext: requesterTransport.resolveActionRequesterContext,
+              invokeProjectFilesSource: requesterTransport.invokeProjectFilesSource,
             });
             return await coordinate(claim);
           } finally {
