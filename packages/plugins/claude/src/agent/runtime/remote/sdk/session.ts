@@ -83,7 +83,13 @@ import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUs
 import { buildClaudeLiveContextUsageSnapshot } from '../../../usage/liveContextSnapshot.js';
 import { buildClaudeAssistantUsageObservation } from '../../../usage/buildAssistantObservation.js';
 import { readClaudeCompactionMetadata } from '../../../transcripts/compactionMetadata.js';
-import { buildClaudeSdkResultUsageObservation, resolveClaudeSdkResultMainModelId } from '../../../usage/buildSdkResultObservation.js';
+import {
+    buildClaudeSdkResultContextSnapshot,
+    buildClaudeSdkResultUsageObservation,
+    buildClaudeTurnContextSnapshot,
+    resolveClaudeSdkResultMainModelId,
+} from '../../../usage/buildSdkResultObservation.js';
+import { createClaudeCompletedContextUsage, type ClaudeResultContextEvidence } from '../../../usage/completedContextUsage.js';
 import type {
     ClaudeTokenUsage,
     ClaudeUsageObservation,
@@ -1758,13 +1764,13 @@ export function createClaudeAgentSdkTurnOperations(
         for (const listener of usageObservationListeners) listener(observation);
     }
 
-    function publishContextUsage(snapshot: SessionContextUsageSnapshotV1): void {
+    function publishContextUsage(snapshot: SessionContextUsageSnapshotV1, sampleId = String(snapshot.observedAtMs)): void {
         publishRuntimeEvent(ClaudeProviderEventSchema.parse({
             sessionId: readRuntimeEventSessionId(),
             emittedAtMs: snapshot.observedAtMs,
             kind: 'transcript-agent-message-committed',
             agentId: 'claude',
-            localId: `claude-context-usage-${snapshot.observedAtMs}`,
+            localId: `claude-context-usage-${sampleId}`,
             body: {
                 type: 'token_count',
                 source: 'claude-sdk-context-usage',
@@ -1777,6 +1783,19 @@ export function createClaudeAgentSdkTurnOperations(
                 source: 'claude-agent-sdk-context-usage',
             },
         }));
+    }
+
+    function publishMeasuredCompactionContext(event: Pick<
+        Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction'; phase: 'completed' }>,
+        'compactionId' | 'emittedAtMs' | 'tokenCountAfter'
+    >): void {
+        if (params.publishTranscriptMessages !== true || event.tokenCountAfter === undefined) return;
+        publishContextUsage(buildClaudeTurnContextSnapshot({
+            modelId: currentModelId,
+            usedTokens: event.tokenCountAfter,
+            windowTokens: null,
+            observedAtMs: event.emittedAtMs,
+        }), `compaction-${event.compactionId}`);
     }
 
     async function requestAndPublishContextUsage(turnQuery: ClaudeSdkQuery): Promise<boolean> {
@@ -2034,18 +2053,24 @@ export function createClaudeAgentSdkTurnOperations(
         turnQuery: ClaudeSdkQuery;
         turnId: string | null;
         modelId: string | null;
+        contextEvidence: ClaudeResultContextEvidence | null;
     }>;
 
-    function publishResultUsage(message: SDKResultMessage, observedAtMs: number, modelId: string | null): void {
+    function publishResultUsage(turn: ResultTurn, observedAtMs: number): void {
+        const { modelId, message: result, contextEvidence } = turn;
+        const input = { modelId, observedAtMs, result, contextEvidence };
         const observation = buildClaudeSdkResultUsageObservation({
-            modelId,
+            ...input,
             ...(currentProviderModel ? { modelSource: 'provider' } : {}),
-            observedAtMs,
-            result: message,
         });
         publishUsageObservation(observation);
-        if (params.publishTranscriptMessages === true && observation?.contextSnapshot) {
-            publishContextUsage(observation.contextSnapshot);
+        if (params.publishTranscriptMessages === true) {
+            // Context remains useful when the result lacks whole-call accounting.
+            const snapshot = observation === null ? buildClaudeSdkResultContextSnapshot(input) : observation.contextSnapshot;
+            if (snapshot) {
+                const resultId = readString(result.uuid);
+                publishContextUsage(snapshot, resultId ? `result-${resultId}` : undefined);
+            }
         }
     }
 
@@ -2059,7 +2084,7 @@ export function createClaudeAgentSdkTurnOperations(
                 modelId: turn.modelId,
             }));
         }
-        publishResultUsage(turn.message, observedAtMs, turn.modelId);
+        publishResultUsage(turn, observedAtMs);
         if (publishTranscript && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
             && (!turn.publishedTranscriptText || turn.message.structured_output !== undefined)) {
             const resultTranscriptEvent = mapResultTranscriptEvent({
@@ -2379,6 +2404,7 @@ export function createClaudeAgentSdkTurnOperations(
         let sdkResultSubtype: string | null = null;
         let observedMainModelId: string | null = null;
         const streamingResponseModels = new Map<string | undefined, unknown>();
+        const contextUsage = createClaudeCompletedContextUsage();
         let completedMessageCandidate: Readonly<{ uuid: unknown; sessionId: unknown }> | null = null;
         let unpublishedLaunchEffort = launchEffort ?? null;
         const toolCallsById = handover?.toolCallsById ?? new Map<string, SdkToolCall>();
@@ -2574,7 +2600,11 @@ export function createClaudeAgentSdkTurnOperations(
                 messageSequence += 1;
                 const assistantSidechainId = isSdkAssistantMessage(message) ? readSdkSidechainId(message) : undefined;
                 const childModelId = assistantSidechainId ? readClaudeAssistantModelId(message) : null;
-                const assistantModelId = assistantSidechainId ? null : readSdkAssistantModelId(message);
+                const messageSessionId = readClaudeProviderIdentityValue(message.session_id);
+                const isLiveMainMessage = isClaudePrimaryNativeActivity(message)
+                    && (!messageSessionId || !providerSessionId || messageSessionId === providerSessionId);
+                const assistantModelId = isLiveMainMessage ? readSdkAssistantModelId(message) : null;
+                if (isLiveMainMessage && message.type === 'stream_event') contextUsage.observeStream(message.event);
                 if (publishSdkToolEvents && assistantSidechainId && childModelId) {
                     const child = toolCallsById.get(assistantSidechainId);
                     if (child?.observedModelId !== childModelId) {
@@ -2672,17 +2702,21 @@ export function createClaudeAgentSdkTurnOperations(
                     if (warning) await publishSdkSessionNotice(warning, message.subtype);
                 }
                 const isCompaction = systemSubtype === 'compact_boundary' && isSdkSystemMessage(message);
-                if (isCompaction
-                    && !isReplayClaudeAgentSdkMessage(message)) {
+                // Unlike ordinary usage rows, a live compaction can establish a new native identity.
+                if (isCompaction && isClaudePrimaryNativeActivity(message)) {
                     const compactMetadata = isRecord(message.compact_metadata) ? message.compact_metadata : null;
-                    publishRuntimeEvent(ClaudeProviderEventSchema.parse({
+                    const compactionTurnId = readForegroundTurnId();
+                    const event = {
                         kind: 'context-compaction', sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(),
                         compactionId: readString(message.uuid) ?? randomUUID(), phase: 'completed',
                         trigger: compactMetadata?.trigger === 'auto' ? 'automatic'
                             : compactMetadata?.trigger === 'manual' ? 'manual' : 'unknown',
                         ...readClaudeCompactionMetadata(message),
-                        ...(readForegroundTurnId() ? { turnId: readForegroundTurnId() } : {}),
-                    }));
+                        ...(compactionTurnId ? { turnId: compactionTurnId } : {}),
+                    } as const;
+                    contextUsage.resetForCompaction();
+                    publishRuntimeEvent(ClaudeProviderEventSchema.parse(event));
+                    publishMeasuredCompactionContext(event);
                 }
                 if (isClaudeSdkCompactionFailure(message) && !isReplayClaudeAgentSdkMessage(message)
                     && isClaudePrimaryNativeActivity(message)) {
@@ -2788,6 +2822,11 @@ export function createClaudeAgentSdkTurnOperations(
                             ? null : { uuid: message.uuid, sessionId: message.session_id };
                     }
                     const usage = readSdkAssistantUsage(message);
+                    const assistantPayload: Readonly<Record<string, unknown>> = message.message;
+                    if (usage && isLiveMainMessage && message.isSynthetic !== true
+                        && assistantPayload.model !== '<synthetic>' && message.local_command_source === undefined) {
+                        contextUsage.observeAssistant(usage, assistantModelId);
+                    }
                     publishUsageObservation(buildClaudeAssistantUsageObservation({
                         nativeRecordId: readString(message.uuid),
                         inferenceId: readString(message.message.id),
@@ -2895,6 +2934,7 @@ export function createClaudeAgentSdkTurnOperations(
                 if (workflowRuntime) void workflowRuntime.flush().catch(() => undefined);
                 // Query owns native prompt attribution; this ordered consumer owns turn lifecycle.
                 const settlement = turnQuery.settleForegroundResult(message);
+                const contextEvidence = isLiveMainMessage ? contextUsage.finish() : null;
                 const resultTurn = {
                     completion,
                     message,
@@ -2903,6 +2943,7 @@ export function createClaudeAgentSdkTurnOperations(
                     turnQuery,
                     turnId: settlement === 'foreign' ? null : turnId,
                     modelId: resultModelId,
+                    contextEvidence: settlement === 'foreign' ? null : contextEvidence,
                 };
                 answered = true;
                 if (
@@ -2966,7 +3007,7 @@ export function createClaudeAgentSdkTurnOperations(
                     if (hasBackgroundTasks || waitingTurn?.query === turnQuery || (isRetained && shouldContinueForBackgroundTasks)) continue;
                 } else {
                     sawResult = true;
-                    publishResultUsage(message, Date.now(), resultModelId);
+                    publishResultUsage(resultTurn, Date.now());
                     const cancellationReason = cancelledQueries.get(turnQuery);
                     if (cancellationReason === 'user_request') {
                         cancelledQueries.delete(turnQuery);
@@ -3176,6 +3217,7 @@ export function createClaudeAgentSdkTurnOperations(
     const compactionListeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
     const publishCompactionEvent = (event: Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction' }>): void => {
         for (const listener of compactionListeners) listener(event);
+        if (event.phase === 'completed') publishMeasuredCompactionContext(event);
         // The transcript's compaction row presents the status. The Session notice presents Claude's reason.
         if (event.phase === 'failed' && event.diagnostic.message) {
             void publishSdkSessionNotice(event.diagnostic.message, 'context-compaction');

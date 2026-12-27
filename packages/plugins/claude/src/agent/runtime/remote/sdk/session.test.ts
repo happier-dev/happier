@@ -1704,15 +1704,28 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: createSessionHooksFixture().service,
     });
-    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'sdk-compaction' });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'sdk-compaction', publishTranscriptMessages: true,
+    });
     const observed: unknown[] = [];
     operations.subscribeProviderEvents((event) => observed.push(event));
     try {
       operations.beginProviderTurn();
       await operations.sendProviderTurnPrompt('continue work');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
-      await exec.emit({ type: 'system', subtype: 'compact_boundary', uuid: 'sdk-compact-1', compact_metadata: { trigger: 'auto', pre_tokens: 1234 } });
-      await vi.waitFor(() => expect(observed).toContainEqual(expect.objectContaining({ kind: 'context-compaction', compactionId: 'sdk-compact-1', phase: 'completed', trigger: 'automatic' })));
+      await exec.emit({ type: 'system', subtype: 'compact_boundary', uuid: 'sdk-compact-replay', isReplay: true,
+        compact_metadata: { trigger: 'auto', post_tokens: 555 } });
+      await exec.emit({ type: 'system', subtype: 'compact_boundary', uuid: 'sdk-compact-1',
+        compact_metadata: { trigger: 'auto', pre_tokens: 1234, post_tokens: 941 } });
+      await vi.waitFor(() => {
+        expect(observed).toContainEqual(expect.objectContaining({
+          kind: 'context-compaction', compactionId: 'sdk-compact-1', phase: 'completed', trigger: 'automatic', tokenCountAfter: 941,
+        }));
+        expect(observed.filter(event => (event as { body?: { type?: string } }).body?.type === 'token_count'))
+          .toEqual([expect.objectContaining({
+            body: expect.objectContaining({ contextSnapshot: expect.objectContaining({ usedTokens: 941 }) }),
+          })]);
+      });
     } finally { await operations.disposeProviderSession(); }
   });
   it('keeps an active SDK query when preparation makes the default workspace-write policy explicit', async () => {
@@ -4290,7 +4303,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('publishes result context with zero turn-end requests and exactly one request on explicit refresh', async () => {
+  it.each(['result iterations', 'late stream without iterations', 'late stream with iterations'] as const)(
+    'publishes completed context from %s without an automatic refresh', async contextSource => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -4333,6 +4347,23 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       runtime.beginTurnLifecycle();
       await runtime.sendTurnPrompt('measure context');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
+      if (contextSource !== 'result iterations') {
+        const root = { type: 'stream_event', session_id: 'claude-provider-session-1', parent_tool_use_id: null };
+        const start = { type: 'message_start', message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 0 } } };
+        const stop = { type: 'message_stop' };
+        await exec.emit({ ...root, event: start });
+        await exec.emit({ type: 'assistant', session_id: root.session_id, parent_tool_use_id: null,
+          message: { id: 'main', model: 'claude-sonnet-4-6', role: 'assistant',
+            content: [{ type: 'text', text: 'Completed' }], usage: { input_tokens: 0, output_tokens: 0 } } });
+        for (const envelope of [{ ...root, parent_tool_use_id: 'child' }, { ...root, isReplay: true }]) {
+          await exec.emit({ ...envelope, event: start });
+          await exec.emit({ ...envelope, event: { type: 'message_delta', usage: { input_tokens: 700_000 } } });
+          await exec.emit({ ...envelope, event: stop });
+        }
+        await exec.emit({ ...root, event: { type: 'message_delta',
+          usage: { input_tokens: 7_400, cache_read_input_tokens: 28_000, cache_creation_input_tokens: 2_000, output_tokens: 10 } } });
+        await exec.emit({ ...root, event: stop });
+      }
       await exec.emit({
         type: 'result',
         subtype: 'success',
@@ -4344,7 +4375,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         duration_api_ms: 8,
         usage: {
           input_tokens: 999_000,
-          iterations: [
+          iterations: contextSource === 'late stream without iterations' ? [] : [
             { type: 'message', input_tokens: 90_000, output_tokens: 10_000 },
             { type: 'message', input_tokens: 40_000, output_tokens: 2_000,
               cache_read_input_tokens: 5_000, cache_creation_input_tokens: 1_000 },
@@ -4364,7 +4395,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           body: expect.objectContaining({
             type: 'token_count',
             contextSnapshot: expect.objectContaining({
-              usedTokens: 48_000,
+              usedTokens: contextSource === 'result iterations' ? 48_000 : 37_410,
               windowTokens: 200_000,
               source: 'provider_turn',
               categories: null,
