@@ -503,8 +503,16 @@ export async function fetchAndApplyMachines(params: {
             && (machine.daemonStateVersion ?? 0) >= readObservedMachineDaemonStateVersion(existing));
     };
     machines = machines.filter((machine) => {
+        const current = currentMachineSnapshot?.[machine.id];
+        const captured = requestMachineSnapshot?.[machine.id];
         const accepted = rowIsNotOlder(machine) && isRequestMachineContextCurrent?.(machine.id) !== false
-            && (!requestMachineSnapshot || isMachineReadSnapshotCurrent(currentMachineSnapshot?.[machine.id], requestMachineSnapshot[machine.id]));
+            && (!requestMachineSnapshot || isMachineReadSnapshotCurrent(current, captured)
+                // The addressed read still fills the omitted daemon state when the roster opens metadata first.
+                || (params.exactSelection === true && captured?.offlineDaemonStateOmitted === true
+                    && current?.offlineDaemonStateOmitted === true && !captured.metadata && current.metadata
+                    && current.metadataVersion === captured.metadataVersion
+                    && current.daemonStateVersion === captured.daemonStateVersion
+                    && isMachineHydrationSnapshotCurrent(current, captured)));
         if (!accepted) hasOlderRows = true;
         return accepted;
     });
