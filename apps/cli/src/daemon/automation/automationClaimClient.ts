@@ -1,6 +1,7 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
+import { readAxiosResponseErrorCodeForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationV3WorkerClaimRequest,
@@ -334,10 +335,12 @@ export function createAutomationClaimClient(params: {
         const failure = paramsHeartbeat.signal.aborted && axios.isCancel(error) ? paramsHeartbeat.signal.reason : error;
         const classification = classifyDaemonServerWorkError(failure);
         try {
+          const responseError = readAxiosResponseErrorCodeForLog(failure);
           logger.warnLocalFile('[DAEMON AUTOMATION] Lease renewal transport', {
             runId: paramsHeartbeat.runId, machineId: paramsHeartbeat.machineId, attempt: paramsHeartbeat.attempt,
             event: 'failure', ...progress, durationMs: Date.now() - progress.stageStartedAtMs,
             status: classification.statusCode, errorKind: classification.kind,
+            ...(responseError ? { responseError } : {}),
           });
         } catch { /* Local diagnostics cannot change renewal transport. */ }
         throw failure;

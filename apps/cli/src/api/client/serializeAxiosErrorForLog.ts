@@ -57,10 +57,14 @@ function readSafeResponseField(data: unknown, field: 'error' | 'reason'): string
   return /^[A-Za-z0-9_.:-]{1,160}$/u.test(value) ? value : undefined;
 }
 
+export function readAxiosResponseErrorCodeForLog(error: unknown): string | undefined {
+  return axios.isAxiosError(error) ? readSafeResponseField(error.response?.data, 'error') : undefined;
+}
+
 // IMPORTANT: Do not log axios error.config.headers.Authorization or request body, which may contain secrets.
 export function serializeAxiosErrorForLog(error: unknown): Record<string, unknown> {
   if (axios.isAxiosError(error)) {
-    const responseError = readSafeResponseField(error.response?.data, 'error');
+    const responseError = readAxiosResponseErrorCodeForLog(error);
     const responseReason = readSafeResponseField(error.response?.data, 'reason');
     return {
       name: error.name,
