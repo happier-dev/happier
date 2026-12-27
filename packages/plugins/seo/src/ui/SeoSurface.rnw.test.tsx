@@ -119,6 +119,36 @@ function changeResearchField(label: string, value: string) {
 }
 
 describe('the site surface', () => {
+  it.each(['cloud', 'machine'] as const)('shows a failed daily Search Console run on the %s beside the last available data, and clears it after recovery', async placementKind => {
+    const site = { ...SITES[0]!, syncGscDaily: true,
+      workflowTriggers: { daily: { automationId: 'auto-daily', triggerId: 'daily', placementKind } } };
+    const boundary = handlers(false, []);
+    let state: 'failed' | 'succeeded' = 'failed';
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'workflow.run.summaries') {
+        expect(call.input).toEqual({ automationIds: ['auto-daily'] });
+        return json({ automationSummaries: [{ automationId: 'auto-daily', lastRun: {
+          id: 'run-daily', state, startedAt: new Date(NOW).toISOString(),
+        } }], remainingAutomationIds: [] });
+      }
+      const localId = (call.action as { localId?: string }).localId;
+      if (localId === SEO_ACTION_IDS.sitePlacement && placementKind === 'cloud') return json({ placement: { revision: 1, placement: { kind: 'cloud' } } });
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
+      return boundary.executeAction(call);
+    };
+    const open = () => mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    const warning = 'The last daily Search Console sync failed. Check its Google account in Edit site.';
+    mounted = await open();
+    await settle(mounted, warning);
+    expect(mounted.text()).toContain(warning);
+    expect(mounted.text()).toContain('Search Console through');
+    await mounted.dispose();
+    state = 'succeeded';
+    mounted = await open();
+    await settle(mounted, 'Search Console through');
+    expect(mounted.text()).not.toContain(warning);
+  });
+
   it('scrolls the whole Site page inside the frame the App gives it', async () => {
     mounted = await mountSeoSurface(renderSeoSurface, handlers(false, []), { siteId: SITES[0]!.id });
     await settle(mounted, 'Crawl now');

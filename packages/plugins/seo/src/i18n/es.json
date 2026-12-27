@@ -443,6 +443,7 @@
   "plugins.seo.ui.historyOnHappierCloud": "Historial en Happier Cloud",
   "plugins.seo.ui.historyOnOffline": "Historial en {machine} · sin conexión",
   "plugins.seo.ui.searchConsoleThrough": "Search Console hasta el {date}",
+  "plugins.seo.ui.lastDailySyncFailed": "La última sincronización diaria de Search Console falló. Revisa la cuenta de Google en «Editar sitio».",
   "plugins.seo.ui.crawlNow": "Rastrear ahora",
   "plugins.seo.ui.recrawl": "Rastrear de nuevo",
   "plugins.seo.ui.moreSiteActions": "Más acciones del sitio",

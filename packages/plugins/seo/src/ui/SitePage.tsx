@@ -12,6 +12,7 @@ import {
   PageHeader,
   Stack,
   Tabs,
+  Text,
   type MenuItem,
   type PageHeaderMetaFact,
   usePluginTranslation,
@@ -24,6 +25,7 @@ export type SeoSiteTab = 'overview' | 'speed' | 'audit' | 'keywords' | 'growth' 
 
 export type SeoSitePageProps = Readonly<{
   header: SeoSiteHeader;
+  dailySyncFailed?: boolean;
   tab: SeoSiteTab;
   onTabChange: (tab: SeoSiteTab) => void;
   onCrawlNow: () => unknown;
@@ -78,6 +80,11 @@ export function SeoSitePage(props: SeoSitePageProps) {
         title={header.name}
         leading={<SiteMark name={header.name} />}
         meta={headerFacts(header, text)}
+        details={props.dailySyncFailed ? <Text tone="warning" value={text(
+          'plugins.seo.ui.lastDailySyncFailed',
+          'The last daily Search Console sync failed. Check its Google account in Edit site.',
+        )} /> : undefined}
+        detailsPlacement="column"
         actions={
           <>
             {header.machineOnline ? (

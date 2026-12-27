@@ -225,6 +225,14 @@ export function SeoSiteSurface(
     [exec, site?.id, homeRevision],
   );
   const crawlsFromHome = readsFromHome && homeCrawls.kind === 'ready' ? homeCrawls.value : null;
+  const dailyAutomationId = site?.syncGscDaily ? site.workflowTriggers?.daily?.automationId : undefined;
+  const [dailySync] = useSeoRead(
+    dailyAutomationId ? signal => hostApi.executeAction('workflow.run.summaries', { automationIds: [dailyAutomationId] }, { signal }) : null,
+    [hostApi, dailyAutomationId, homeRevision],
+  );
+  const dailySyncFailed = dailyAutomationId !== undefined && dailySync.kind === 'ready'
+    && 'automationSummaries' in dailySync.value && dailySync.value.automationSummaries
+      .find(summary => summary.automationId === dailyAutomationId)?.lastRun?.state === 'failed';
   const { crawls, latest, deploymentCrawlIds } = React.useMemo(() => {
     const crawls = cloud ? crawlsFromHome : crawlsFromHome ?? machineHistory;
     return {
@@ -594,6 +602,7 @@ export function SeoSiteSurface(
       ? <Action.Failure layout="centered" execution={actionError} /> : null}
     <SeoSitePage
       header={header}
+      dailySyncFailed={dailySyncFailed}
       tab={tab}
       onTabChange={setTab}
       menu={[

@@ -443,6 +443,7 @@
   "plugins.seo.ui.historyOnHappierCloud": "Historial a Happier Cloud",
   "plugins.seo.ui.historyOnOffline": "Historial a {machine} · fora de línia",
   "plugins.seo.ui.searchConsoleThrough": "Search Console fins al {date}",
+  "plugins.seo.ui.lastDailySyncFailed": "L'última sincronització diària de Search Console ha fallat. Comprova el compte de Google a «Edita el lloc».",
   "plugins.seo.ui.crawlNow": "Rastreja ara",
   "plugins.seo.ui.recrawl": "Torna a rastrejar",
   "plugins.seo.ui.moreSiteActions": "Més accions del lloc",

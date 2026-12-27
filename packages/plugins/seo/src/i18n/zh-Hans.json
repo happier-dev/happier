@@ -443,6 +443,7 @@
   "plugins.seo.ui.historyOnHappierCloud": "历史记录位于 Happier Cloud",
   "plugins.seo.ui.historyOnOffline": "历史记录位于 {machine} · 离线",
   "plugins.seo.ui.searchConsoleThrough": "Search Console 截至 {date}",
+  "plugins.seo.ui.lastDailySyncFailed": "上次 Search Console 每日同步失败。请在“编辑站点”中检查 Google 账号。",
   "plugins.seo.ui.crawlNow": "立即抓取",
   "plugins.seo.ui.recrawl": "重新抓取",
   "plugins.seo.ui.moreSiteActions": "更多站点操作",
