@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ComputerGrantStatusV1, ComputerSelectedTargetResponseV1, ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerGrantStatusV1, ComputerSelectedTargetResponseV1, ComputerControlStatusResponseV1, ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import type { HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -34,6 +34,8 @@ export type ComputerSessionControl = Readonly<{
     /** The Session's selected target and its owner-resolved display facts (null until read). */
     selection: ComputerSelectedTargetResponseV1 | null;
     presence: BrowserCopresence;
+    recordingStatus?: ComputerControlStatusResponseV1['recording'];
+    recordingFailure?: ComputerControlStatusResponseV1['recordingFailure'];
     /** The agent's action is in flight (not merely allowed to use the window). */
     agentActing: boolean;
     /** The shared window's title or display label, as the computer owner names it. */
