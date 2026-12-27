@@ -683,10 +683,18 @@ export async function registerVoiceVisualFeature(
         for (const listener of computerControlListeners) listener();
     };
     let computerRecording: ComputerRecordingSessionV1 | null = null;
+    let followedRecording: Readonly<{ recording: ComputerRecordingSessionV1; release: () => void }> | null = null;
     const publishComputerRecording: RegisteredVoiceVisualFeature['publishComputerRecording'] = next => {
-        // An older clip settling is no news while another recording runs.
-        if (computerRecording && computerRecording.recordingId !== next.recordingId
-            && isRunningComputerRecording(computerRecording) && !isRunningComputerRecording(next)) return;
+        const running = isRunningComputerRecording(next);
+        if (followedRecording) {
+            const { recording, release } = followedRecording;
+            // A Machine admits only one recording at a time for a source.
+            const sameClip = recording.recordingId === next.recordingId;
+            const sameSource = recording.machineId === next.machineId && recording.sourceId === next.sourceId;
+            if (sameClip ? !running : running && sameSource) release();
+        }
+        // A Stop answer updates only the draft for the clip that stopped.
+        if (!running && computerRecording && computerRecording.recordingId !== next.recordingId) return;
         computerRecording = next;
         for (const listener of computerControlListeners) listener();
     };
@@ -780,18 +788,31 @@ export async function registerVoiceVisualFeature(
         followComputerRecording(selection, answer, durationMs) {
             const recording = readAnsweredComputerRecording(answer);
             if (!recording) return;
-            publishComputerRecording(recording);
-            if (recording.stoppedAtMs !== undefined) return;
+            if (!isRunningComputerRecording(recording)) return publishComputerRecording(recording);
             const stop = () => fireAndForget(stopComputerRecording(selection, recording), { tag: 'VoiceComputer.recording.stop' });
-            if (selection.signal.aborted) stop();
-            else selection.signal.addEventListener('abort', stop, { once: true });
+            const { signal } = selection;
+            if (signal.aborted) {
+                if (!computerRecording) publishComputerRecording(recording);
+                stop();
+                return;
+            }
+            if (followedRecording?.recording.recordingId === recording.recordingId) return;
+            followedRecording?.release();
             // The Machine ends a timed recording itself; Stop at that moment only joins it and answers with the clip.
             // Past the longest delay a client timer can hold, the person's own Stop answers with the clip.
-            if (typeof durationMs !== 'number' || durationMs > 2_147_483_647) return;
-            setTimeout(() => {
-                if (!selection.signal.aborted && computerRecording?.recordingId === recording.recordingId
-                    && isRunningComputerRecording(computerRecording)) stop();
-            }, durationMs);
+            const timer = typeof durationMs === 'number' && durationMs <= 2_147_483_647 ? setTimeout(stop, durationMs) : undefined;
+            const onAbort = () => {
+                release();
+                stop();
+            };
+            const release = () => {
+                signal.removeEventListener('abort', onAbort);
+                clearTimeout(timer);
+                followedRecording = null;
+            };
+            followedRecording = { recording, release };
+            signal.addEventListener('abort', onAbort, { once: true });
+            publishComputerRecording(recording);
         },
         publishComputerRecording,
         readComputerRecording: () => computerRecording,

@@ -24,6 +24,7 @@ import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier
 import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
 import type { RpcHandler } from '../../../../cli/src/api/rpc/types';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -140,6 +141,7 @@ async function startCall({ recordingAsks = false, answerIsLost = false, targetSl
             async discard() {},
         }), { resolveOutputMimeType: async () => 'video/mp4' as const }),
     } });
+    const machineStops: string[] = [];
     let transferId = '';
     const homeId = resolvePortableServerIdentityForRoutingId(serverId)!;
     // The network hop only: the source Machine's real recorder answers, and the caller reads its real prepared transfer.
@@ -157,6 +159,9 @@ async function startCall({ recordingAsks = false, answerIsLost = false, targetSl
         }
         const { actionId, input } = DaemonComputerActionExecuteRequestV1Schema.parse(request.payload);
         const recordingAction = actionId as ComputerRecordingActionIdV1;
+        if (recordingAction === recordingIds.stop) {
+            machineStops.push(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input).recordingId);
+        }
         const result = await recorder.dispatch(recordingAction, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingAction].parse(input), source.sourceIdentity, undefined,
             { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
         const prepared = ComputerRecordingCapturePreparedV1Schema.safeParse(result);
@@ -173,8 +178,16 @@ async function startCall({ recordingAsks = false, answerIsLost = false, targetSl
         await beforeStart;
         return recorder.start(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.start].parse(input), source, undefined, accountId);
     };
-    const stopRecording = (input: unknown, actionRequestId?: string | null) => recorder.dispatch(recordingIds.stop, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input),
-        source.sourceIdentity, undefined, { surface: 'voice', authority: 'account_automation', actionRequestId }, accountId);
+    let heldStopAnswer: Readonly<{ received: () => void; released: Promise<void> }> | undefined;
+    const stopRecording = async (input: unknown, actionRequestId?: string | null) => {
+        const heldAnswer = heldStopAnswer;
+        heldStopAnswer = undefined;
+        const result = await recorder.dispatch(recordingIds.stop, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input),
+            source.sourceIdentity, undefined, { surface: 'voice', authority: 'account_automation', actionRequestId }, accountId);
+        heldAnswer?.received();
+        await heldAnswer?.released;
+        return result;
+    };
     // The Machine runs the real Action executor, which owns the Ask of a recording start and replays it once decided.
     const account = await captureLazyActionAccountContext(serverId);
     const read = (artifactId: string) => account.fetchArtifact(artifactId);
@@ -321,6 +334,13 @@ async function startCall({ recordingAsks = false, answerIsLost = false, targetSl
     const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
         inReply, worksWith, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
+        machineStops,
+        holdStopAnswer() {
+            const received = createDeferred<void>();
+            const release = createDeferred<void>();
+            heldStopAnswer = { received: () => received.resolve(undefined), released: release.promise };
+            return { received: received.promise, release: () => release.resolve(undefined) };
+        },
         /** What the Machine holds: the clip, and whether it still records. */
         recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
@@ -859,10 +879,47 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
 
     it.each(['hangUp', 'stopSharing'] as const)('stops and becomes a clip on %s', async ending => {
         await begin();
-        expect(idOf(await held.startsRecording())).toBeTruthy();
+        const recordingId = idOf(await held.startsRecording());
+        expect(recordingId).toBeTruthy();
         expect(held.recorded()).toEqual([expect.objectContaining({ status: 'recording' })]);
         held[ending]();
         await expectFinishedAndShown();
+        expect(held.machineStops).toEqual([recordingId]);
+    });
+
+    it.each([2, 20])('hangs up without stopping any of %i finished clips again', async count => {
+        await begin();
+        for (let index = 0; index < count; index++) {
+            const recordingId = idOf(await held.startsRecording());
+            expect(idOf(await held.saysStop())).toBe(recordingId);
+            expect(held.shown()).toMatchObject({ recordingId, status: 'finalized' });
+        }
+        const latest = held.shown();
+        held.hangUp();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(held.machineStops).toEqual([]);
+        expect(held.shown()).toBe(latest);
+    });
+
+    it('keeps the newest draft when an older Stop answer arrives late', async () => {
+        await begin();
+        const older = idOf(await held.startsRecording());
+        const answer = held.holdStopAnswer();
+        const stopping = held.saysStop();
+        let latest: ReturnType<typeof held.shown>;
+        try {
+            await answer.received;
+            expect(held.recorded()).toEqual([expect.objectContaining({ recordingId: older, status: 'finalized' })]);
+            const newer = idOf(await held.startsRecording());
+            expect(newer).not.toBe(older);
+            expect(idOf(await held.saysStop())).toBe(newer);
+            latest = held.shown();
+            expect(latest).toMatchObject({ recordingId: newer, status: 'finalized' });
+        } finally {
+            answer.release();
+        }
+        expect(idOf(await stopping)).toBe(older);
+        expect(held.shown()).toBe(latest);
     });
 
     it('stops when the person says so, without asking, and Voice can send the clip', async () => {
@@ -896,6 +953,9 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
             expect(running()).toBeNull();
             // Sharing goes on: only the recording ended.
             expect(card.findByTestId('voice-glance-computer-stop')).not.toBeNull();
+            held.hangUp();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(held.machineStops).toEqual([held.shown()?.recordingId]);
         } finally {
             await card.unmount();
         }
@@ -906,6 +966,9 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(idOf(await held.startsRecording({ durationMs: 300 }))).toBeTruthy();
         expect(held.shown()?.status).toBe('recording');
         await expectFinishedAndShown();
+        held.hangUp();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(held.machineStops).toEqual([held.shown()?.recordingId]);
     });
 
     it('keeps the window shared when Voice turns to a Session', async () => {
@@ -951,7 +1014,7 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(text).toContain(recordingId);
         expect(continues).toBe(true);
         expect(held.shown()).toMatchObject({ recordingId, status: 'recording' });
-        await held.stop(recordingId!);
+        expect(idOf(await held.saysStop())).toBe(recordingId);
         await held.send({ kind: 'recording', recordingId });
         await (await held.card()).approve();
         await vi.waitFor(() => expect(held.told).toHaveLength(2));
