@@ -2,7 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
-import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
+import { artifactReviewOwnerPageQuerySchema, pageQueryShape } from '@/app/share/publicShareReviewPageQuery';
 import { MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema, PublicShareReviewCommentEditV1Schema, PublicShareReviewCommentInputV1Schema,
     PublicShareReviewOwnerCommentTargetV1Schema, PublicShareReviewOwnerModerationV1Schema, PublicShareReviewOwnerReplyV1Schema,
@@ -60,12 +60,7 @@ async function canManageSubject(tx: Tx, subject: { kind: "session" | "artifact";
 }
 
 const consentQuery = z.optional(z.enum(['true', 'false']));
-const pageQueryShape = {
-    beforeSeq: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
-    limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(DISCUSSION_MAX_PAGE_SIZE_V1)), DISCUSSION_DEFAULT_PAGE_SIZE_V1),
-};
-export const artifactReviewOwnerPageQuerySchema = z.object({ ...pageQueryShape, messageSeq: pageQueryShape.beforeSeq })
-    .check(z.refine(input => input.messageSeq === undefined || input.beforeSeq === undefined));
+export { artifactReviewOwnerPageQuerySchema };
 const lookupParams = z.object({ lookupId: z.string().check(z.minLength(1)) });
 const commentId = z.string().check(z.minLength(1));
 const exactArtifact = { artifactId: z.string().check(z.minLength(1)) };
@@ -330,6 +325,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                 select: { id: true, sessionId: true, artifactId: true },
             });
             if (!share) return { type: "missing" as const };
+            if (request.externalActionArtifactPublicShare && !share.artifactId) return { type: "forbidden" as const };
             const subject = share.artifactId
                 ? { kind: "artifact" as const, id: share.artifactId }
                 : { kind: "session" as const, id: share.sessionId! };
@@ -353,6 +349,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         if (!share) return reply.code(404).send({ error: "public_share_unavailable" });
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         if (share.sessionId) {
+            if (request.externalActionArtifactPublicShare) return reply.code(403).send({ error: "public_share_unavailable" });
             const result = await deleteSessionPublicShare({ userId: request.userId, sessionId: share.sessionId, authentication });
             return result.type === "ok" ? reply.send({ success: true }) : reply.code(result.type === "forbidden" ? 403 : 404).send({ error: "public_share_unavailable" });
         }

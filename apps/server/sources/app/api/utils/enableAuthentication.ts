@@ -444,7 +444,8 @@ export function enableAuthentication(app: Fastify) {
                     code: verified.machineNpmProfileAdmission.code, requiredRole: 'manage' });
             }
             // A Restricted computer's call was admitted as exactly this route above; its signed start names no route Action.
-            if (restrictedAdmission === true && !isExternalActionSessionRoutePurposeAllowed(request, verified.effectActionId, verified.binding.approvalDecisionAdmission)) {
+            if (restrictedAdmission === true && !verified.artifactPublicShare
+                && !isExternalActionSessionRoutePurposeAllowed(request, verified.effectActionId, verified.binding.approvalDecisionAdmission)) {
                 return sendAuthenticationForbidden(reply, { error: 'credential_scope_denied' });
             }
             if ('authentication' in verified.principal) {
@@ -482,6 +483,7 @@ export function enableAuthentication(app: Fastify) {
             request.externalActionDeploymentTargetRetentionAdmission = verified.deploymentTargetRetentionAdmission;
             request.externalActionDeploymentChildArtifactRead = verified.deploymentChildArtifactRead;
             request.externalActionApprovalArtifactAuthorized = verified.approvalArtifactAuthorized;
+            request.externalActionArtifactPublicShare = verified.artifactPublicShare;
             request.externalActionAcceptedDeploymentRead = verified.acceptedDeploymentReceipt?.read;
             request.externalActionPlatformMaterialAdmission = verified.acceptedDeploymentReceipt?.platformMaterial;
             request.externalActionActionMaterialAdmission = verified.actionMaterialAdmission;

@@ -53,6 +53,7 @@ import {
 } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db, getActivePrismaRuntime, getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/db";
+import { readSignedInArtifactLinkAdmission } from './externalActionArtifactSignedInLinkPurpose';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -1032,6 +1033,7 @@ class AuthModule {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
         }
+        const signedInArtifactLink = readSignedInArtifactLinkAdmission(input.actionId, context.input);
         // Only this mint decides Full on both sides; a caller never supplies it.
         if (Object.hasOwn(input, 'sealsRequesterSignIn')) throw refuse('requester_sign_in', 'invalid_envelope');
         const admitted = context.managedMachineAdmission;
@@ -1567,7 +1569,7 @@ class AuthModule {
             const workSignInId = startingSignInId === undefined ? undefined
                 : await inTx(tx => ensureOtherComputerSignInInTx(tx, supplied.accountId, supplied.machineId));
             return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
-                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput);
+                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput, signedInArtifactLink);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1645,7 +1647,8 @@ class AuthModule {
                     ...(principal.authenticationEvidence ? { evidence: principal.authenticationEvidence } : {}) },
             }), bindingAdmission.deploymentReadArtifactIds, signInId);
         }
-        return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission }, bindingAdmission.deploymentReadArtifactIds);
+        return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
+            bindingAdmission.deploymentReadArtifactIds, undefined, false, signedInArtifactLink);
     }
 
     private async issueExternalActionExecutionAuthorization(
@@ -1653,6 +1656,7 @@ class AuthModule {
         deploymentReadArtifactIds?: readonly string[],
         requesterSignInId?: string,
         presentOwnMachineSessionInput = false,
+        signedInArtifactLink?: true,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
@@ -1660,6 +1664,7 @@ class AuthModule {
             // Only Home uses the admitted content scope and the sender proof. Older clients still parse the same public binding.
             extras: { externalActionExecutionAuthorizationV1: binding,
                 ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}),
+                ...(signedInArtifactLink ? { signedInArtifactLink } : {}),
                 ...(presentOwnMachineSessionInput ? { presentOwnMachineSessionInput: true } : {}),
                 ...(requesterSignInId ? { sid: requesterSignInId } : {}) },
         });
@@ -1793,6 +1798,7 @@ class AuthModule {
         deploymentReadArtifactIds?: readonly string[];
         requesterSignInId?: string;
         presentOwnMachineSessionInput?: true;
+        signedInArtifactLink?: true;
     }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
@@ -1813,6 +1819,7 @@ class AuthModule {
             const sid = extras?.sid;
             if (sid !== undefined && (typeof sid !== "string" || !sid)) return null;
             return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
+                ...(extras?.signedInArtifactLink === true ? { signedInArtifactLink: true as const } : {}),
                 ...(extras?.presentOwnMachineSessionInput === true ? { presentOwnMachineSessionInput: true as const } : {}),
                 ...(sid ? { requesterSignInId: sid } : {}) };
         } catch {

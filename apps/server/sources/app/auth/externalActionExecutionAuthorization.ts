@@ -303,7 +303,7 @@ import { deriveActionRequestPendingLocalId } from '@happier-dev/protocol/session
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_AGENT_READINESS_CHILDREN_V1,
     MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1,
     isMachineSetupCombinedActionIdV1, isMachineSetupNativeCodecActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { isArtifactSignedInLinkCreateHttpPurpose, readExternalActionArtifactSignedInLinkPurpose } from './externalActionArtifactSignedInLinkPurpose';
+import { isArtifactPublicShareListHttpPurpose, isArtifactSignedInLinkCreateHttpPurpose, readExternalActionArtifactPublicLinkPurpose } from './externalActionArtifactSignedInLinkPurpose';
 import { isExternalActionDeploymentPendingCancelPurpose } from './externalActionDeploymentPendingCancelPurpose';
 import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
@@ -1730,6 +1730,7 @@ export type WorkspaceSyncSeedAdmission = Readonly<{
 export type VerifiedExternalActionExecutionRequest = Readonly<{
     /** The verifier matched this Action's own deterministic approval Artifact. */
     approvalArtifactAuthorized?: true;
+    artifactPublicShare?: true;
     /** Home-private revocation selector verified with the scoped worker proof. */
     requesterSignInId?: string;
     /** This exact installed seed was admitted at Home ingress. */
@@ -2677,6 +2678,7 @@ type VerifiedSignedChildRequest = VerifiedExternalActionExecutionRequest & Reado
         preparationRead: Awaited<ReturnType<typeof readDeploymentPreparationHttpReadPurpose>>;
         requesterOperationRead?: 'machineLookup' | 'verify' | 'pendingDeploymentCancel';
         deploymentReadArtifactIds?: readonly string[];
+        signedInArtifactLink?: true;
         /** The Team credential of the one receipt whose status or logs this root was admitted to read. */
         receiptReadMaterial?: NonNullable<ReturnType<typeof readDeploymentPlatformMaterialHttpPurpose>>;
     }>;
@@ -2866,7 +2868,7 @@ async function verifyCommon(
 
     const claims = await auth.verifyExternalActionExecutionAuthorizationClaims(proof.authorizationToken);
     if (!claims) return refuseExternalActionExecutionRequest('authorization_token', proof);
-    const { binding, deploymentReadArtifactIds, requesterSignInId } = claims;
+    const { binding, deploymentReadArtifactIds, requesterSignInId, signedInArtifactLink } = claims;
     const refuse =(phase: ExternalActionAuthorizationRefusalPhase, reason?: DeploymentChildHttpRefusalReason) => refuseExternalActionExecutionRequest(phase, proof, undefined,
         { rootActionId: binding.actionId, effectActionId: effectActionId.data }, reason);
     let requesterOperationRead: VerifiedSignedChildRequest['signedChildPurpose']['requesterOperationRead'];
@@ -3177,7 +3179,7 @@ async function verifyCommon(
         && await db.deployment.findFirst({ where: { id: receiptRead.deploymentId, environmentId: receiptRead.environmentId,
             actionOperationId: platformMaterial.consumer.operationId }, select: { id: true } }) ? platformMaterial : undefined;
     const signedChildPurpose = { ...childPurpose, preparationRead: acceptedPreparationRead, requesterOperationRead,
-        deploymentReadArtifactIds, ...(receiptReadMaterial ? { receiptReadMaterial } : {}) };
+        deploymentReadArtifactIds, signedInArtifactLink, ...(receiptReadMaterial ? { receiptReadMaterial } : {}) };
     if (isDeploymentMembershipActionIdV1(binding.actionId, binding.deploymentPreparationAdmission)
         && isDeploymentDomainMetadataReadActionIdV1(effectActionId.data)
         && !acceptedPreparationRead) return refuse('deployment_metadata_environment');
@@ -3555,19 +3557,6 @@ function isArtifactGrantsReadHttpPurpose(proof: ExternalActionExecutionRequestPr
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { id: artifactId,
                 ...(parsed.data.requestedAudience === undefined ? {} : { requestedAudience: parsed.data.requestedAudience }) }));
     } catch { return false; }
-}
-
-/** Owner-filtered anonymous-publication roster used by the existing exposure reader. */
-function isArtifactPublicShareListHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
-    if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
-    const url = new URL(proof.path, 'http://home.invalid');
-    if (url.pathname !== '/v1/public-shares') return false;
-    const artifactId = url.searchParams.get('subjectId');
-    return url.hash === '' && url.searchParams.size === 2
-        && url.searchParams.get('subjectKind') === 'artifact'
-        && url.searchParams.getAll('subjectId').length === 1
-        && getActionSpec('artifact.access.grants.list').inputSchema.safeParse({ artifactId }).success
-        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { subjectKind: 'artifact', subjectId: artifactId }));
 }
 
 async function isStoredBotTemplateArtifact(artifactId: string): Promise<boolean> {
@@ -6775,7 +6764,6 @@ export async function verifyExternalActionDomainExecutionRequest(
     const root = SignedRootActionIdSchema.safeParse(verified.binding.actionId);
     const rootSpec = root.success ? getActionSpec(root.data) : null;
     const templateHttpPurpose = await readBotTemplateHttpPurpose(verified, proof);
-    const signedLinkHttpPurpose = readExternalActionArtifactSignedInLinkPurpose(verified.binding.actionId, proof);
     const nativePurpose = rootSpec?.originalExecution?.nativePurpose;
     const widgetBoardPurpose = !('authentication' in verified.binding) && proof.sessionRouteTarget
         && isWidgetSessionBoardRootActionIdV1(verified.binding.actionId);
@@ -6811,6 +6799,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     let managedBoundSessionPurpose: boolean | null;
     let deploymentChildArtifactRead: VerifiedExternalActionExecutionRequest['deploymentChildArtifactRead'];
     let approvalArtifactAuthorized: true | undefined;
+    let artifactPublicLinkPurpose: Awaited<ReturnType<typeof readExternalActionArtifactPublicLinkPurpose>> = null;
     let registryAppUpdateRead: VerifiedExternalActionExecutionRequest['registryAppUpdateRead'];
     let backupHttpPurpose: DeploymentBackupHttpPurpose | undefined;
     const native = verified.binding.deploymentNativeAdmission;
@@ -7513,10 +7502,23 @@ export async function verifyExternalActionDomainExecutionRequest(
             || !isAccountActionHttpOperation(verified.effectActionId, proof)) return refuse('verification_purpose');
     } else if (templateHttpPurpose !== null && !admittedReadRootRequesterGet) {
         if (!templateHttpPurpose) return refuse('verification_purpose');
-    } else if (signedLinkHttpPurpose !== null && !admittedReadRootRequesterGet) {
-        if (verified.effectActionId !== verified.binding.actionId
-            || !(signedLinkHttpPurpose || verified.binding.actionId !== 'artifact.public_link.join'
-                && isReadOnlyArtifactHttpPurpose(proof))) return refuse('verification_purpose');
+    } else if ((artifactPublicLinkPurpose = await readExternalActionArtifactPublicLinkPurpose({
+        actionId: verified.binding.actionId, effectActionId: verified.effectActionId, accountId: verified.binding.accountId,
+        targetRestricted: isTargetRestrictedTokenBinding(verified.binding), proof,
+        signedInArtifactLink: verified.signedChildPurpose.signedInArtifactLink,
+        readsSignedInPreparation: () => isReadOnlyArtifactHttpPurpose(proof),
+        readsArtifactBody: () => readArtifactGetHttpPurpose(proof) !== null,
+        readsArtifactHeaders: () => {
+            const read = readArtifactBatchHttpPurpose(proof);
+            return read !== null && 'projection' in read && read.projection === 'headers' && read.artifactIds.length === 1;
+        },
+        readsEncryptionCurrentness: () => isAccountEncryptionCurrentnessHttpRead(proof),
+    })) !== null) {
+        if (artifactPublicLinkPurpose === 'target_not_granted') {
+            refuseScopedTokenGrant(proof, 'target_not_granted');
+            return null;
+        }
+        if (!artifactPublicLinkPurpose) return refuse('verification_purpose');
     } else if (verified.signedChildPurpose.sibling.artifactCurrentRead
         || verified.binding.actionId === ARTIFACT_UPDATE_ACTION_ID_V1
             && verified.effectActionId === ARTIFACT_UPDATE_ACTION_ID_V1 && isArtifactJsonUpdateHttpPurpose(proof)) {
@@ -7635,7 +7637,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         ...(deploymentChildMachineRead ? { deploymentChildMachineRead } : {}),
         ...(registryAppUpdateRead ? { registryAppUpdateRead } : {}),
         ...(deploymentChildArtifactRead ? { deploymentChildArtifactRead } : {}),
-        ...(approvalArtifactAuthorized ? { approvalArtifactAuthorized } : {}), ...backupHttpPurpose };
+        ...(approvalArtifactAuthorized ? { approvalArtifactAuthorized } : {}),
+        ...(artifactPublicLinkPurpose === 'public_share' ? { artifactPublicShare: true as const } : {}), ...backupHttpPurpose };
     return snapshotBatch ? { ...result, sessionSnapshotBatchAdmitted: true,
         ...(managedGuestActivity ? { managedGuestActivity } : {}) }
         : managedGuestActivity ? { ...result, managedGuestActivity } : result;
