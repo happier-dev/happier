@@ -158,12 +158,17 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
       // Explicit selected evidence still uses the negotiated query delivery.
       const selected = new Set(request.selectedFields);
       const privateDetail = selected.has('parallel') || selected.has('night') || selected.has('coach');
-      const query = normalizeUsageQuery({ ...resolveUsageRecapQuery(request),
+      const recapQuery = resolveUsageRecapQuery(request);
+      const dayCounts = selected.has('activeDays') || selected.has('streak');
+      const executionFiltered = recapQuery.execution !== undefined;
+      const calendar = selected.has('rhythm') || (executionFiltered && dayCounts);
+      const weekdayHour = selected.has('rhythm') || selected.has('night');
+      const query = normalizeUsageQuery({ ...recapQuery,
         includeAccounting: true, includeContributions: false, includeComparison: false,
         includeQuota: false, includeQuotaHistory: false, includeQuotaExactHistory: false,
-        includeInsights: selected.has('activeDays') || selected.has('streak'),
-        includeActivity: selected.has('rhythm') || selected.has('night'),
-        activityResolution: selected.has('night') && !selected.has('rhythm') ? 'weekdayHour' : 'both',
+        includeInsights: dayCounts && !executionFiltered,
+        includeActivity: calendar || weekdayHour,
+        activityResolution: calendar && weekdayHour ? 'both' : calendar ? 'calendar' : weekdayHour ? 'weekdayHour' : undefined,
         includeSeries: selected.has('highlights'), includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
         includeSessionEvidence: privateDetail, includeTranscriptEvidence: privateDetail, includeCoach: selected.has('coach'),
         deferUnconvertedTranscripts: undefined,

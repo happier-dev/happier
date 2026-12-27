@@ -5192,7 +5192,10 @@ witnessed `execution: 'happier'` only for Happier-only output. The accounting
 owner filters execution after reconciliation; a capture-source id cannot prove
 execution. Whole usage includes unknown execution with explicit coverage, while
 Happier-only never promotes unknown turns into witnessed Happier work. Private
-detail follows the same admitted turn membership. A server that cannot admit
+detail follows the same admitted turn membership. Happier-only Active days and
+Streak use filtered calendar days even with Rhythm off. Selecting Night as well
+reads both daily and weekday-hour activity for the same filtered usage.
+A server that cannot admit
 the execution filter refuses it instead of returning broader facts.
 One result supports Daybreak (default), Sigil,
 Editorial, Glass, Holo, Skyline and Terminal, with square, story and
