@@ -55,7 +55,9 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
   const hasLead = Boolean(props.note || handoffCount);
   const actionCount = handoffCount + Number(Boolean(props.primary || props.done));
   // A lone Done keeps the trailing edge beside the note; a commit, or several actions, take the phone's width.
-  const stackPhoneFooter = props.phone && (Boolean(props.primary) || actionCount > 1);
+  // A filled Done is still only closing: it stays beside the note. A commit takes the full width.
+  const commits = Boolean(props.primary) && props.primary !== props.done;
+  const stackPhoneFooter = props.phone && (commits || actionCount > 1);
   const actionStyle = stackPhoneFooter ? styles.phoneAction : styles.action;
   return <View testID={props.testID} style={props.presentation === 'full' ? styles.full : styles.compact}>
     {props.children}
