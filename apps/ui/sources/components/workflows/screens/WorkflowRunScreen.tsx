@@ -1385,6 +1385,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         ? progressByInvocationId
         : EMPTY_PROGRESS_BY_INVOCATION_ID;
     const visibleReplay = contentBelongsToActiveScope ? detail?.replay : undefined;
+    const visibleTestStep = contentBelongsToActiveScope ? detail?.testStep : undefined;
     const visibleResultLabel = React.useMemo(() => {
         // A null output is a settled result with nothing to read; it never prints as "null".
         if (visibleResult === undefined || visibleResult === null) return null;
@@ -2335,8 +2336,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         setRunAgainInputOpen(true);
     }, [runNow, visibleAcceptedContext, visibleDefinition]);
 
-    const canRunAgain = summary !== null && canStartWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
-        hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable });
+    const replayAvailability = {
+        canEdit, cancelRequested, hasAcceptedContext: visibleAcceptedContext !== null,
+        machineReachable: runMachineReachable, testStep: visibleTestStep,
+    };
+    const canRunAgain = summary !== null && canStartWorkflowRunAgain({ run: summary, ...replayAvailability });
     const runAgainIntent = readWorkflowRunAgainIntent(params);
     const openedRunAgainIntent = React.useRef<string | null>(null);
     React.useEffect(() => {
@@ -2389,10 +2393,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 inputs: prepared.inputs ?? {},
                 project: projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
                 executionTarget: visibleAcceptedContext.executionTarget,
+                ...(visibleTestStep === undefined ? {} : { testStep: visibleTestStep }),
             }, exactServerId ? accountLifetime : undefined),
             ...(exactServerId ? { serverId: exactServerId } : {}),
         } } as const;
-    }, [accountLifetime, canOpenDebugEditor, contentIdentity, exactServerId, isContentIdentityCurrent, summary, visibleAcceptedContext, visibleDefinition]);
+    }, [accountLifetime, canOpenDebugEditor, contentIdentity, exactServerId, isContentIdentityCurrent, summary, visibleAcceptedContext, visibleDefinition, visibleTestStep]);
     const debugInEditor = React.useCallback(() => {
         if (selectedInvocationId === null || debugProgress === null) return;
         const href = debugEditorHref(selectedInvocationId, debugProgress);
@@ -2904,7 +2909,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 onRetrySameConversation={whenEvidenceConfirmed(selectedInvocationId && selectedRecovery?.canRetrySameConversation ? () => { void retrySelected('same_conversation'); } : undefined)}
                 onRetryFreshAgent={whenEvidenceConfirmed(selectedInvocationId && selectedRecovery?.canRetryFreshAgent ? () => { void retrySelected('fresh_agent'); } : undefined)}
                 onRunWithAnotherAgent={whenEvidenceConfirmed(selectedRecovery?.canRunWithAnotherAgent
-                    && visibleAcceptedContext !== null
+                    && visibleAcceptedContext !== null && visibleTestStep === undefined
                     ? requestRunWithAnotherAgent : undefined)}
                 // An Action or frame retries with the owner's causal set and its original input; the wire
                 // still names a conversation, and a new one is the only thing it can start.
@@ -2929,14 +2934,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 publicationRequests={publicationRequests}
                 onOpenPublicationRequest={(href) => router.push(href as never)}
                 onRunAgain={canRunAgain ? () => { void requestRunAgain(); } : undefined}
-                onRunAgainFromMenu={canStartRunningWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
-                    hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable })
+                onRunAgainFromMenu={canStartRunningWorkflowRunAgain({ run: summary, ...replayAvailability })
                     ? () => { void requestRunAgain(); }
                     : undefined}
-                onRunAgainAnyway={summary.state === 'skipped' && canStartWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
-                    hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable })
-                    ? requestRunAgainAnyway
-                    : undefined}
+                onRunAgainAnyway={summary.state === 'skipped' && canRunAgain ? requestRunAgainAnyway : undefined}
                 onOpenFailureInSideChat={canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
                     ? async (failureContext) => {
                         if (!accountLifetime.isCurrent()) return;
@@ -2965,8 +2966,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     }) as never);
                 }}
                 // Offered where the definition takes the previous round as context (Debate, Panel, Fresh opinions).
-                onAnotherRound={canStartWorkflowAnotherRound({ run: summary, canEdit, cancelRequested, machineReachable: runMachineReachable,
-                    hasAcceptedContext: visibleAcceptedContext !== null, definition: visibleDefinition })
+                onAnotherRound={canStartWorkflowAnotherRound({ run: summary, ...replayAvailability, definition: visibleDefinition })
                     ? requestAnotherRound
                     : undefined}
                 onSaveAsWorkflow={visibleDefinition === null

@@ -3526,6 +3526,23 @@ describe('WorkflowRunScreen', () => {
         ]);
     });
 
+    it('shows the settled private Test step result without production replay controls', async () => {
+        routeState.runAgain = '1';
+        const definition = { ...DEFINITION, inputs: [
+            { name: 'previousRoundContext', valueType: 'json' as const, required: false, default: null },
+        ] };
+        const acceptedContext = { ...ACCEPTED_CONTEXT, inputs: { previousRoundContext: null } };
+        const screen = await renderRunScreen({ definition, acceptedContext, result: 'Private result',
+            finalOutputInvocationId: '44444444-4444-8444-8444-444444444444',
+            executionSeed: { kind: 'test_step', fromOccurrencePath: { blockId: 'analyze', scope: [] } } });
+        await vi.waitFor(() => expect(readContentProps()?.resultLabel).toBe('Private result'));
+        expect(readContentProps()?.definition?.inputs?.[0]?.name).toBe('previousRoundContext');
+        expect(screen.findByTestId('workflow-run-run-again')).toBeNull();
+        expect(screen.findByTestId('workflow-run-another-round')).toBeNull();
+        expect(screen.findByTestId('workflow-run-inputs-preview')).toBeNull();
+        expect(runStartCalls()).toHaveLength(0);
+    });
+
     it('opens the Run again route intent seeded, and sends the same reviewed request after a lost reply', async () => {
         routeState.runAgain = '1';
         startResponse.mockRejectedValueOnce(new Error('Start response lost'));

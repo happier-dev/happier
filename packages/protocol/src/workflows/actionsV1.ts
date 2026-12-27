@@ -176,6 +176,11 @@ const WorkflowCatalogRefV1Schema = lazyZodSchema(() => WorkflowDefinitionRefV1St
   'Catalog sources must name a built-in or plugin workflow',
 )));
 
+const WorkflowRunTestStepCutV1Schema = lazyZodSchema(() => z.strictObject({
+  fromOccurrencePath: WorkflowInvocationPathV1Schema,
+  seed: z.optional(WorkflowRunSeedAddressV1Schema),
+}));
+
 export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowAcceptedInlineSourceV1Schema, { definition: WorkflowIngressCarrierV1Schema,
     visibleTeamId: zMini.optional(preservedBoundedNfcString(191, 'Team ids')),
@@ -193,8 +198,8 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       /** Another round of a Review with another engine per reviewer id; the Review owner reads the choices. */
       reviewers: z.optional(z.record(z.string().check(z.minLength(1)), StrictJsonValueSchema)),
       agentOverride: zMini.optional(WorkflowReplayAgentOverrideV1Schema) })),
-    testStep: z.optional(z.strictObject({ fromOccurrencePath: WorkflowInvocationPathV1Schema,
-      seed: z.optional(WorkflowRunSeedAddressV1Schema), mockOutputs: z.optional(WorkflowRunMockOutputsV1Schema) })),
+    testStep: z.optional(z.strictObject({ ...WorkflowRunTestStepCutV1Schema.shape,
+      mockOutputs: z.optional(WorkflowRunMockOutputsV1Schema) })),
   })).check(zMini.superRefine((source, context) => {
     if (source.visibleTeamId !== undefined && source.sourceArtifactId === undefined) {
       context.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Team visibility requires an Artifact source binding' });
@@ -673,6 +678,7 @@ export type WorkflowRunReplayV1 = z.infer<typeof WorkflowRunReplayV1Schema>;
 export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     run: typeof WorkflowRunSummaryV1Schema;
     replay: zMini.ZodMiniOptional<typeof WorkflowRunReplayV1Schema>;
+    testStep: zMini.ZodMiniOptional<typeof WorkflowRunTestStepCutV1Schema>;
     callerAccess: typeof WorkflowRunCallerAccessV1Schema;
     definition: typeof WorkflowDefinitionV1Schema;
     acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
@@ -689,6 +695,8 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
   replay: z.optional(WorkflowRunReplayV1Schema),
+  /** The exact cut and original attempt of an admitted private test. */
+  testStep: z.optional(WorkflowRunTestStepCutV1Schema),
   /** Effective caller capabilities from the server's live Run access owner. */
   callerAccess: WorkflowRunCallerAccessV1Schema,
   definition: WorkflowDefinitionV1Schema,

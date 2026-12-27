@@ -3371,10 +3371,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                     title={debugChildSource === undefined
                                         ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
                                         : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel })}
-                                    subtitle={t('workflows.run.debugRun.reuseNote')}
+                                    subtitle={debugRunSeed.testStep !== undefined ? undefined : t('workflows.run.debugRun.reuseNote')}
                                     subtitleLines={0}
                                     showChevron={false}
-                                    rightElement={saved === null ? undefined : (
+                                    rightElement={saved === null || debugRunSeed.testStep !== undefined ? undefined : (
                                         <RoundButton testID="workflow-editor-debug-rerun" size="small"
                                             title={t('workflows.run.debugRun.rerunFromHere')}
                                             loading={rerunPending} disabled={rerunPending}

@@ -5607,6 +5607,10 @@ definition:
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
         if (operation.operation === 'get' && operation.runId === runId) return source;
+        if (operation.operation === 'get' && operation.runId === destinationRunId && admitted) {
+          return { ...source, run: { ...source.run, id: destinationRunId }, acceptedEnvelope: String(admitted.acceptedEnvelope),
+            keyCensus: { ...source.keyCensus, runId: destinationRunId } };
+        }
         if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
         if (operation.operation === 'invocations.list') return { invocations: [root.index, index], parentRevision: 0,
           ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId: { [root.index.id]: root.contentEnvelope, [id]: envelope } } : {}) };
@@ -5647,6 +5651,13 @@ definition:
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: destinationRunId },
       envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted?.acceptedEnvelope)),
     })).toMatchObject({ kind: 'available', content: { origin: { originSessionId: 'source-session' }, workspaceTarget } });
+    const reopened = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get',
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default' },
+      input: WorkflowRunGetRequestV1Schema.parse({ runId: destinationRunId, includeUsage: false }),
+    }));
+    expect(reopened).toMatchObject({
+      testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: id } },
+    });
   });
 
   it('refuses a Test step container or failure handler before admitting a Run', async () => {

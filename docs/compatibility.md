@@ -2451,9 +2451,12 @@ App and CLI versions to consume the field.
 
 `workflow.run.get` optionally projects `replay` from the immutable accepted
 execution seed: its source Run and completed reused occurrence paths. The UI
-links Replayed to that source Run. No replay list is stored or repeatedly
-uploaded in mutable invocation progress. Matching 0.3 Action readers reload
-together; ordinary Runs omit the optional projection.
+links Replayed to that source Run. For a private Test step, the same result
+instead carries `testStep` with its tested occurrence and, when seeded, the
+original source Run and attempt. The editor uses that address to repeat the test
+after reopening. Source facts and previous mock values stay in the accepted
+snapshot. Matching 0.3 Action readers reload together. Ordinary Runs omit both
+projections.
 
 ## Workflow trigger Event references (unreleased 0.3)
 

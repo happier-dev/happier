@@ -1,6 +1,6 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
-import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunAcceptedContextV1, WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import type {
@@ -39,6 +39,7 @@ export type WorkflowDebugRunSeed = WorkflowDebugOccurrence & Readonly<{
     | Readonly<Record<string, JsonValue>>;
   project: WorkflowProjectTargetV1;
   executionTarget: WorkflowRunAcceptedContextV1['executionTarget'];
+  testStep?: WorkflowRunGetResultV1['testStep'];
 }>;
 
 const WORKFLOW_DEBUG_RUN_SEED_KIND =

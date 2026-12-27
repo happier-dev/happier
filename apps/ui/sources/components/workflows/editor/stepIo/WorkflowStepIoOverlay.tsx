@@ -224,7 +224,15 @@ export function WorkflowStepIoOverlay(
       ? !pluginJsonValuesEqual(authoredBlock.document, current.document)
       : authoredBlock.kind === 'code' && current?.kind === 'code' && authoredBlock.code !== current.code;
   });
-  const testedOccurrence = props.testStepSource?.fromOccurrencePath;
+  const selectedDetail = props.runDetail?.run.id === props.runId ? props.runDetail : null;
+  const historicalTest = selectedDetail?.testStep;
+  const historicalProject = historicalTest?.seed === undefined ? undefined : selectedDetail?.acceptedContext.workspaceTarget?.project;
+  const previousSource = props.testStepSource ?? (historicalTest === undefined ? undefined : {
+    ...historicalTest,
+    sourceInputs: selectedDetail?.acceptedContext.inputs,
+    ...(historicalProject === undefined ? {} : { sourceProject: projectAcceptedWorkflowRunTarget(historicalProject) }),
+  });
+  const testedOccurrence = previousSource?.fromOccurrencePath;
   const recordedOccurrence = cut?.fromOccurrencePath ?? found?.path
     ?? (testedOccurrence && workflowEditorBlockIdForRunOccurrence(testedOccurrence) === blockId ? testedOccurrence : undefined);
   const occurrence = recordedOccurrence ?? draftOccurrence;
@@ -235,7 +243,6 @@ export function WorkflowStepIoOverlay(
   );
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
   // A partial Test is a result to inspect. The original admitted cut remains the replay source.
-  const previousSource = props.testStepSource;
   const seedSource = previousSource
     ? sameStrictJsonValue(previousSource.fromOccurrencePath, occurrence) ? previousSource : undefined
     : invocationId && props.runId && props.canSeedRun

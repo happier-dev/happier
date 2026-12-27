@@ -1564,7 +1564,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         });
         return choices;
     }, [latestRunId, props.debugRun?.runId, props.testRunId, sourceRuns?.recent]);
-    const [pickedRunId, setPickedRunId] = React.useState<string | null>(null);
+    const [pickedRun, setPickedRun] = React.useState<Readonly<{ runId: string; testRunId: string | null }> | null>(null);
+    const testRunId = props.testRunId ?? null;
+    const pickedRunId = pickedRun?.testRunId === testRunId ? pickedRun.runId : null;
+    const selectRun = React.useCallback((runId: string) => {
+        setPickedRun({ runId, testRunId });
+    }, [testRunId]);
     const stepIoRunId = runChoices.some(run => run.id === pickedRunId) ? pickedRunId : explicitRunId ?? latestRunId;
     const inspectedRunTitle = runChoices.find(run => run.id === stepIoRunId)?.title
         ?? (stepIoRunId !== null && stepIoRunId === latestRunId ? t('workflows.run.stepIo.lastRun') : undefined);
@@ -1622,7 +1627,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(stepIoValueContext === undefined ? {} : { valueContext: stepIoValueContext })}
             runId={stepIoRunId}
             runChoices={runChoices}
-            onSelectRun={setPickedRunId}
+            onSelectRun={selectRun}
             runDefinition={runDefinition}
             runDetail={inspectedRun.detail ?? null}
             runLifetime={inspectedRun.lifetime}

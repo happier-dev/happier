@@ -4577,8 +4577,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const { stepProgress, stepProgressCurrentness, startWaitReason, observedAgentTurns, skippedSummary } = openRootProgress({ id: args.input.runId, state: snapshot.run.state }, snapshot.rootProgress, enc, accountId);
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
-      const replaySeed = 'executionSeed' in accepted && accepted.executionSeed?.kind === 'replay'
-        ? accepted.executionSeed : undefined;
+      const executionSeed = 'executionSeed' in accepted ? accepted.executionSeed : undefined;
+      const replaySeed = executionSeed?.kind === 'replay' ? executionSeed : undefined;
+      const testStep = executionSeed?.kind === 'test_step' ? executionSeed : undefined;
+      const testSource = testStep?.source;
       const seedRefused = snapshot.run.errorCode === 'workflow_seed_cut_invalid'
         || snapshot.run.errorCode === 'workflow_seed_input_changed';
       const replaySource = seedRefused ? undefined : replaySeed?.source;
@@ -4598,6 +4600,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
         ...(replaySeed === undefined ? {} : { replay: {
           sourceRunId: replaySeed.source.seededFromRunId, reused: reused ?? [],
+        } }),
+        ...(testStep === undefined ? {} : { testStep: {
+          fromOccurrencePath: testStep.fromOccurrencePath,
+          ...(testSource === undefined ? {} : { seed: {
+            seededFromRunId: testSource.seededFromRunId, sourceAttemptId: testSource.sourceAttemptId,
+          } }),
         } }),
         run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, startWaitReason,
           observedAgentTurns: snapshot.run.state === 'skipped' ? observedAgentTurns : undefined,

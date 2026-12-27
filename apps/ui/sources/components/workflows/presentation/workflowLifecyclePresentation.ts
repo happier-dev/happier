@@ -19,6 +19,7 @@ import {
 } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { t } from '@/text';
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
 
@@ -36,6 +37,7 @@ type WorkflowRunReplayAvailability = Readonly<{
     run: WorkflowRunSummaryV1;
     canEdit: boolean;
     hasAcceptedContext: boolean;
+    testStep?: WorkflowRunGetResultV1['testStep'];
     cancelRequested?: boolean;
     /**
      * The Run's Machine contact, when known. Run again repeats this Run on that Machine, so while it is unreachable
@@ -45,7 +47,7 @@ type WorkflowRunReplayAvailability = Readonly<{
 }>;
 
 function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
-    return params.run.machineId !== null && params.machineReachable !== false
+    return params.testStep === undefined && params.run.machineId !== null && params.machineReachable !== false
         && params.canEdit && params.hasAcceptedContext
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
 }
@@ -112,14 +114,9 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
 }
 
 /** Another round adds the authored continuation contract to ordinary replay eligibility. */
-export function canStartWorkflowAnotherRound(params: Readonly<{
-    run: WorkflowRunSummaryV1;
+export function canStartWorkflowAnotherRound(params: WorkflowRunReplayAvailability & Readonly<{
     definition: Pick<WorkflowDefinitionV1, 'inputs'> | null;
-    canEdit: boolean;
-    hasAcceptedContext: boolean;
     supportsAnotherRound?: boolean;
-    cancelRequested?: boolean;
-    machineReachable?: boolean;
 }>): boolean {
     return canStartWorkflowRunAgain(params)
         && (params.definition ? supportsWorkflowAnotherRoundV1(params.definition) : params.supportsAnotherRound === true);
