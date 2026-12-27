@@ -183,6 +183,15 @@ export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
 ]).check(z.refine(value => value.kind !== 'member' || value.phase !== 'cleanup' || value.selectedDeploymentId === value.deploymentId)));
 export type DeploymentChildRpcV1 = z.infer<typeof DeploymentChildRpcV1Schema>;
 
+/** Catalog Create names its first Deploy after the captured Environment key, independently of the Action
+ * request ID; every other Create uses that request ID. Two missing keys never match. */
+export function matchesDeploymentCreateChildRequestKeyV1(root: Readonly<{ requestId?: string;
+    deploymentPreparationAdmission?: DeploymentPreparationAdmissionV1 }>, requestKey: string | undefined): boolean {
+    const admission = root.deploymentPreparationAdmission;
+    const expected = admission?.operation === 'create' && admission.catalogApp ? admission.requestKey : root.requestId;
+    return expected !== undefined && requestKey === expected;
+}
+
 /** Input derivation is separate from admission: Home and the receiver must still
  * prove the current parent receipt, operation, candidate and installed role. */
 export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
@@ -314,15 +323,13 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
             if (input.reviewedChild) return readDeploymentReviewedChildV1(root, input.reviewedChild, child.actionId) !== undefined
                 && input.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(child.actionId, child.input);
             // Read-only preparation precedes the final candidate revision. Home
-            // binds its allocated Environment. Catalog Create uses the captured
-            // Environment key for its first Deploy, independently of the Action request ID.
+            // binds its allocated Environment.
             // A receiver that cannot open the encrypted root consumes its signed binding.
             const original = DeploymentEnvironmentCreateIntentInputV1Schema.safeParse(input.rootInput);
             const serverId = input.rootInput === undefined ? input.rootBinding?.serverIdentityId : original.data?.serverId;
-            const admission = input.rootPreparationAdmission;
-            const requestKey = admission?.operation === 'create' && admission.catalogApp ? admission.requestKey : input.rootRequestId;
             return (child.kind === 'prepare' || child.kind === 'review') && serverId === child.input.serverId
-                && requestKey !== undefined && child.input.requestKey === requestKey;
+                && matchesDeploymentCreateChildRequestKeyV1({ requestId: input.rootRequestId,
+                    deploymentPreparationAdmission: input.rootPreparationAdmission }, child.input.requestKey);
         }
         const reviewed = input.reviewedChild;
         if (!reviewed || child.actionId !== 'deployments.domains.add'

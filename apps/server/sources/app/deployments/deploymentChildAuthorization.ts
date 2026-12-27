@@ -7,7 +7,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { matchesDeploymentCreateChildRequestKeyV1, matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
 import { type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { isDeploymentDomainDnsNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
@@ -501,7 +501,7 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
     if (preparationScope?.environment === 'template'
         && await readTemplateDeploymentEnvironmentIdInTx(tx, binding) !== routing.input.environmentId) return false;
     if (preparationScope?.environment === 'create' && routing.kind === 'review'
-        && routing.input.requestKey !== binding.requestId) return false;
+        && !matchesDeploymentCreateChildRequestKeyV1(binding, routing.input.requestKey)) return false;
     const allocated = preparationScope?.environment === 'create'
         ? await readAdmittedCreateDeploymentEnvironmentCustodyInTx(tx, binding) : null;
     if (preparationScope?.environment === 'create' && allocated?.row.id !== routing.input.environmentId) return false;

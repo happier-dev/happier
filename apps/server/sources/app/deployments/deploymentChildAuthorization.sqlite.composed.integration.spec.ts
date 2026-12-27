@@ -14582,7 +14582,7 @@ describe('deployment children retain their controller Action authority', () => {
         }
         const { environmentId, targetLinkId, expectedRevision, expectedTargetLinkRevision } = placement;
         const input = { serverId, environmentId, targetLinkId };
-        const childRequestKey = actionId === 'deployments.environments.create' ? envelope.requestId : f.templateInput.deploy.requestKey;
+        const childRequestKey = actionId === 'deployments.environments.create' ? requestKey : f.templateInput.deploy.requestKey;
         const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId: 'deployments.deploy',
             input: deployRoot ? input : { ...input, requestKey: childRequestKey },
             machineId: f.builder.id, installationId: f.builder.installationId,
@@ -14601,6 +14601,37 @@ describe('deployment children retain their controller Action authority', () => {
             ...packet, onRefusal: (phase, failure) => { refusals.push(failure ? `${phase}: ${failure.errorCode}` : phase); },
         });
         expect(verified, refusals.join(', ')).not.toBeNull();
+        if (actionId === 'deployments.environments.create') {
+            // The first Deploy is then reviewed on the target, a third computer, under the same captured Create key.
+            expect(f.member.id).not.toBe(f.controller.id);
+            const candidateContent = await f.content('deployment-receipt.v1', createDeploymentReceiptDetailV1().content);
+            const verifyReview = (reviewed: { environmentId: string; requestKey: string }) => {
+                const review = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'review', actionId: 'deployments.deploy',
+                    input: { ...input, ...reviewed, expectedRevision, expectedTargetLinkRevision, ...candidateContent },
+                    machineId: f.member.id, installationId: f.member.installationId });
+                const method = `${f.member.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId = crypto.randomUUID();
+                const deploymentChildRouting = projectDeploymentChildRoutingV1(review);
+                return verifyExternalActionMachineRpcExecution({ v: 1, authorization, effectActionId: 'deployments.deploy',
+                    target: envelope.target, installationId: f.controller.installationId, deploymentChildRouting,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: 'deployments.deploy', target: envelope.target, installationId: f.controller.installationId,
+                        method, requestId, params: review, deploymentChildRouting, privateKey: f.controller.keys.secretKey }) },
+                { method, requestId, params: review, originalActionEnvelope: envelope });
+            };
+            expect(await verifyReview({ environmentId, requestKey })).toMatchObject({ effectActionId: 'deployments.deploy' });
+            // Another person's own Create allocated this key and Environment.
+            const other = await fixture('account', 'account', { readableEnvironment: true, contentMode });
+            expect(other.account.id).not.toBe(f.account.id);
+            const otherKey = crypto.randomUUID();
+            const otherContent = await other.content('deployment-environment.v1');
+            const otherCreated = await inTx(tx => createDeploymentEnvironmentInTx(tx, other.account.id, { ...allocation,
+                requestKey: otherKey, projectSourceId: other.environment.projectSourceId, controllerMachineId: other.controller.id,
+                buildMachineId: other.builder.id, ...otherContent }));
+            if (!otherCreated.ok) throw new Error(otherCreated.error);
+            for (const refused of [{ environmentId, requestKey: otherKey }, { environmentId, requestKey: envelope.requestId },
+                { environmentId: otherCreated.environmentId, requestKey: otherKey }, { environmentId: otherCreated.environmentId, requestKey }])
+                expect(await verifyReview(refused)).toBeNull();
+        }
         if (contentMode === 'e2ee') {
             const sign = (method: string, path: string, signer = f.builder) => signExternalActionMachineRequestV1({
                 authorizationToken: authorization.token, effectActionId: job.actionId, target: envelope.target,
