@@ -1130,6 +1130,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/connect/connectedAccountCatalogUnavailableReasonV1',
     '@happier-dev/protocol/connect/connectedAccountCatalogV1',
     '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1',
+    '@happier-dev/protocol/connect/connectedAccountConfiguredEndpoint',
     '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1',
     '@happier-dev/protocol/connect/connectedAccountInvocationPurposeBinding',
     '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1',

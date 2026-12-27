@@ -2868,7 +2868,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "models",
       "usage",
       "binding",
-      "legacy",
       "defaults"
     ]
   },

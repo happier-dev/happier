@@ -1854,6 +1854,12 @@ export const WORKFLOW_STARTER_MAPS = {
  ],
  "fix-an-incident": [
   {
+   "nodeId": "read-environment",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Read the deployment Environment"
+  },
+  {
    "nodeId": "read-task",
    "kind": "action",
    "parentNodeId": null,

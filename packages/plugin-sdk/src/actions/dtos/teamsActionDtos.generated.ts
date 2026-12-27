@@ -826,6 +826,7 @@ export type TeamsActionResultById = {
         sessionKeyUnprovenCount: number;
         recipientUnavailableReason: 'encryption_inconsistent' | 'encryption_setup_required' | 'plain_account' | null;
         exceptions: null | ActionDtoShape_65b00d84962d4f55;
+        missingTeamShareStatementCount?: number | undefined;
     };
     readonly "teams.list": {
         items: ActionDtoShape_61e9d33ceee3a76f[];

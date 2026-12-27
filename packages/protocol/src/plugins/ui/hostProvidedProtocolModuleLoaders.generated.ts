@@ -1131,6 +1131,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/connect/connectedAccountCatalogUnavailableReasonV1': () => require('@happier-dev/protocol/connect/connectedAccountCatalogUnavailableReasonV1'),
     '@happier-dev/protocol/connect/connectedAccountCatalogV1': () => require('@happier-dev/protocol/connect/connectedAccountCatalogV1'),
     '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1': () => require('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1'),
+    '@happier-dev/protocol/connect/connectedAccountConfiguredEndpoint': () => require('@happier-dev/protocol/connect/connectedAccountConfiguredEndpoint'),
     '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1': () => require('@happier-dev/protocol/connect/connectedAccountDaemonRpcV1'),
     '@happier-dev/protocol/connect/connectedAccountInvocationPurposeBinding': () => require('@happier-dev/protocol/connect/connectedAccountInvocationPurposeBinding'),
     '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1': () => require('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1'),

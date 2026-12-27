@@ -2348,6 +2348,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.unavailable'
     | 'plugins.database.catalogue.connections'
     | 'plugins.database.catalogue.description'
+    | 'plugins.database.catalogue.discoveryUnavailable'
     | 'plugins.database.catalogue.empty'
     | 'plugins.database.catalogue.emptyDetail'
     | 'plugins.database.catalogue.emptyDetailTeams'
@@ -4723,6 +4724,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.socialDraftFacts'
     | 'plugins.design.ui.socialFormats'
     | 'plugins.design.ui.socialFormats2'
+    | 'plugins.design.ui.socialImagesNeedAMachine'
     | 'plugins.design.ui.socialIsUnavailable'
     | 'plugins.design.ui.soft'
     | 'plugins.design.ui.softLight'
@@ -8622,8 +8624,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.failure.gsc_unavailable'
     | 'plugins.seo.failure.homepage_redirect_unresolved'
     | 'plugins.seo.failure.inconclusive'
+    | 'plugins.seo.failure.insufficient_balance'
     | 'plugins.seo.failure.invalid_provider_response'
     | 'plugins.seo.failure.placement_conflict'
+    | 'plugins.seo.failure.provider_unavailable'
     | 'plugins.seo.failure.psi_unavailable'
     | 'plugins.seo.failure.rate_limited'
     | 'plugins.seo.failure.reconnect_required'
@@ -8725,6 +8729,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.afterADeploy'
     | 'plugins.seo.ui.afterDeploy'
     | 'plugins.seo.ui.agent'
+    | 'plugins.seo.ui.aiMentions'
     | 'plugins.seo.ui.aiReferrals'
     | 'plugins.seo.ui.aiSearch'
     | 'plugins.seo.ui.all'
@@ -8740,7 +8745,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.alwaysOnOn'
     | 'plugins.seo.ui.alwaysOnOnYourHome'
     | 'plugins.seo.ui.anEarlierDeploy'
-    | 'plugins.seo.ui.andMore'
     | 'plugins.seo.ui.anySiteWorksItsHistory'
     | 'plugins.seo.ui.assignOnePrimaryPagePer'
     | 'plugins.seo.ui.atLeastOnePeriodContains'
@@ -8994,9 +8998,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.lookUpMetrics'
     | 'plugins.seo.ui.low'
     | 'plugins.seo.ui.manyImpressionsCtrWellUnder'
+    | 'plugins.seo.ui.measureAiMentions'
     | 'plugins.seo.ui.measuresOnePageTheSame'
     | 'plugins.seo.ui.measuringLcpBlockingTimeAnd'
     | 'plugins.seo.ui.medium'
+    | 'plugins.seo.ui.mentionedForMeasuredQuestions'
+    | 'plugins.seo.ui.mentionsCount'
     | 'plugins.seo.ui.metric'
     | 'plugins.seo.ui.missing'
     | 'plugins.seo.ui.mo'
@@ -9039,6 +9046,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.noPlaybooksMatch'
     | 'plugins.seo.ui.noPublicPagesChangedIn'
     | 'plugins.seo.ui.noQueryMatchesTheseFilters'
+    | 'plugins.seo.ui.noQuestionCouldBeMeasured'
     | 'plugins.seo.ui.noRegistryListsPlaybooksYet'
     | 'plugins.seo.ui.noRunYet'
     | 'plugins.seo.ui.noSearchConsole'
@@ -9069,13 +9077,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.onGoogleWithProblems'
     | 'plugins.seo.ui.oneKeywordPerLine'
     | 'plugins.seo.ui.oneLibraryOfTheWords'
+    | 'plugins.seo.ui.oneQuestionPerLine'
     | 'plugins.seo.ui.oneRunPerPageAnd'
     | 'plugins.seo.ui.open'
     | 'plugins.seo.ui.open2'
     | 'plugins.seo.ui.openAudit'
     | 'plugins.seo.ui.openDeployDiff'
     | 'plugins.seo.ui.openInLibrary'
-    | 'plugins.seo.ui.openInSeo'
     | 'plugins.seo.ui.openPost'
     | 'plugins.seo.ui.opportunities'
     | 'plugins.seo.ui.optimizeFor'
@@ -9110,6 +9118,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.performance'
     | 'plugins.seo.ui.performanceScoreNotReported'
     | 'plugins.seo.ui.period'
+    | 'plugins.seo.ui.platform'
     | 'plugins.seo.ui.playbook'
     | 'plugins.seo.ui.playbooks'
     | 'plugins.seo.ui.plotted'
@@ -9128,6 +9137,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.published'
     | 'plugins.seo.ui.queries'
     | 'plugins.seo.ui.query'
+    | 'plugins.seo.ui.questions'
     | 'plugins.seo.ui.queue'
     | 'plugins.seo.ui.quoteYourPagesInAi'
     | 'plugins.seo.ui.rankedByTheTimeEach'
@@ -9179,6 +9189,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.runsOn'
     | 'plugins.seo.ui.saveChanges'
     | 'plugins.seo.ui.saveList'
+    | 'plugins.seo.ui.savedAsAnArtifact'
     | 'plugins.seo.ui.savedToAsAgentSourced'
     | 'plugins.seo.ui.scheduleDeployReviews'
     | 'plugins.seo.ui.scheduledCrawl'
@@ -9250,6 +9261,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.tellsBingAndOthersWhich'
     | 'plugins.seo.ui.tellsBingAndOthersWhichPages'
     | 'plugins.seo.ui.thatDeployHasNoFinished'
+    | 'plugins.seo.ui.theAiMentionResultCould'
     | 'plugins.seo.ui.theBacklinkResearchResultCould'
     | 'plugins.seo.ui.theCrawlBefore'
     | 'plugins.seo.ui.theElementThePagePainted'
@@ -9261,6 +9273,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.thePlaybookWasAddedBut'
     | 'plugins.seo.ui.thePublishedIndexnowKeyDoes'
     | 'plugins.seo.ui.theReadFailed'
+    | 'plugins.seo.ui.theResultWasNotSaved'
     | 'plugins.seo.ui.theSamePostFromLinking'
     | 'plugins.seo.ui.theSamePostLinkingA'
     | 'plugins.seo.ui.theSiteCouldNotBeMoved'
@@ -14097,6 +14110,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.unavailable",
   "plugins.database.catalogue.connections",
   "plugins.database.catalogue.description",
+  "plugins.database.catalogue.discoveryUnavailable",
   "plugins.database.catalogue.empty",
   "plugins.database.catalogue.emptyDetail",
   "plugins.database.catalogue.emptyDetailTeams",
@@ -16472,6 +16486,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.socialDraftFacts",
   "plugins.design.ui.socialFormats",
   "plugins.design.ui.socialFormats2",
+  "plugins.design.ui.socialImagesNeedAMachine",
   "plugins.design.ui.socialIsUnavailable",
   "plugins.design.ui.soft",
   "plugins.design.ui.softLight",
@@ -20371,8 +20386,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.failure.gsc_unavailable",
   "plugins.seo.failure.homepage_redirect_unresolved",
   "plugins.seo.failure.inconclusive",
+  "plugins.seo.failure.insufficient_balance",
   "plugins.seo.failure.invalid_provider_response",
   "plugins.seo.failure.placement_conflict",
+  "plugins.seo.failure.provider_unavailable",
   "plugins.seo.failure.psi_unavailable",
   "plugins.seo.failure.rate_limited",
   "plugins.seo.failure.reconnect_required",
@@ -20474,6 +20491,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.afterADeploy",
   "plugins.seo.ui.afterDeploy",
   "plugins.seo.ui.agent",
+  "plugins.seo.ui.aiMentions",
   "plugins.seo.ui.aiReferrals",
   "plugins.seo.ui.aiSearch",
   "plugins.seo.ui.all",
@@ -20489,7 +20507,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.alwaysOnOn",
   "plugins.seo.ui.alwaysOnOnYourHome",
   "plugins.seo.ui.anEarlierDeploy",
-  "plugins.seo.ui.andMore",
   "plugins.seo.ui.anySiteWorksItsHistory",
   "plugins.seo.ui.assignOnePrimaryPagePer",
   "plugins.seo.ui.atLeastOnePeriodContains",
@@ -20743,9 +20760,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.lookUpMetrics",
   "plugins.seo.ui.low",
   "plugins.seo.ui.manyImpressionsCtrWellUnder",
+  "plugins.seo.ui.measureAiMentions",
   "plugins.seo.ui.measuresOnePageTheSame",
   "plugins.seo.ui.measuringLcpBlockingTimeAnd",
   "plugins.seo.ui.medium",
+  "plugins.seo.ui.mentionedForMeasuredQuestions",
+  "plugins.seo.ui.mentionsCount",
   "plugins.seo.ui.metric",
   "plugins.seo.ui.missing",
   "plugins.seo.ui.mo",
@@ -20788,6 +20808,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.noPlaybooksMatch",
   "plugins.seo.ui.noPublicPagesChangedIn",
   "plugins.seo.ui.noQueryMatchesTheseFilters",
+  "plugins.seo.ui.noQuestionCouldBeMeasured",
   "plugins.seo.ui.noRegistryListsPlaybooksYet",
   "plugins.seo.ui.noRunYet",
   "plugins.seo.ui.noSearchConsole",
@@ -20818,13 +20839,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.onGoogleWithProblems",
   "plugins.seo.ui.oneKeywordPerLine",
   "plugins.seo.ui.oneLibraryOfTheWords",
+  "plugins.seo.ui.oneQuestionPerLine",
   "plugins.seo.ui.oneRunPerPageAnd",
   "plugins.seo.ui.open",
   "plugins.seo.ui.open2",
   "plugins.seo.ui.openAudit",
   "plugins.seo.ui.openDeployDiff",
   "plugins.seo.ui.openInLibrary",
-  "plugins.seo.ui.openInSeo",
   "plugins.seo.ui.openPost",
   "plugins.seo.ui.opportunities",
   "plugins.seo.ui.optimizeFor",
@@ -20859,6 +20880,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.performance",
   "plugins.seo.ui.performanceScoreNotReported",
   "plugins.seo.ui.period",
+  "plugins.seo.ui.platform",
   "plugins.seo.ui.playbook",
   "plugins.seo.ui.playbooks",
   "plugins.seo.ui.plotted",
@@ -20877,6 +20899,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.published",
   "plugins.seo.ui.queries",
   "plugins.seo.ui.query",
+  "plugins.seo.ui.questions",
   "plugins.seo.ui.queue",
   "plugins.seo.ui.quoteYourPagesInAi",
   "plugins.seo.ui.rankedByTheTimeEach",
@@ -20928,6 +20951,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.runsOn",
   "plugins.seo.ui.saveChanges",
   "plugins.seo.ui.saveList",
+  "plugins.seo.ui.savedAsAnArtifact",
   "plugins.seo.ui.savedToAsAgentSourced",
   "plugins.seo.ui.scheduleDeployReviews",
   "plugins.seo.ui.scheduledCrawl",
@@ -20999,6 +21023,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.tellsBingAndOthersWhich",
   "plugins.seo.ui.tellsBingAndOthersWhichPages",
   "plugins.seo.ui.thatDeployHasNoFinished",
+  "plugins.seo.ui.theAiMentionResultCould",
   "plugins.seo.ui.theBacklinkResearchResultCould",
   "plugins.seo.ui.theCrawlBefore",
   "plugins.seo.ui.theElementThePagePainted",
@@ -21010,6 +21035,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.thePlaybookWasAddedBut",
   "plugins.seo.ui.thePublishedIndexnowKeyDoes",
   "plugins.seo.ui.theReadFailed",
+  "plugins.seo.ui.theResultWasNotSaved",
   "plugins.seo.ui.theSamePostFromLinking",
   "plugins.seo.ui.theSamePostLinkingA",
   "plugins.seo.ui.theSiteCouldNotBeMoved",

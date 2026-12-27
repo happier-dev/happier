@@ -692,7 +692,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "providers.connections.start_local",
   "providers.connections.update",
   "providers.defaults.set",
-  "providers.legacy.prepare",
   "providers.models.cancel_load",
   "providers.models.load",
   "providers.models.manual.add",
@@ -3329,9 +3328,6 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly gateways: Readonly<{
       readonly choose: (input: PublicActionInputById["providers.gateways.choose"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.gateways.choose">>;
-    }> ;
-    readonly legacy: Readonly<{
-      readonly prepare: (input: PublicActionInputById["providers.legacy.prepare"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.legacy.prepare">>;
     }> ;
     readonly models: Readonly<{
       readonly cancelLoad: (input: PublicActionInputById["providers.models.cancel_load"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.cancel_load">>;
@@ -7075,9 +7071,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         gateways: {
           choose: (input: PublicActionInputById["providers.gateways.choose"], options?: ActionExecutionOptions) => execute("providers.gateways.choose", input, options),
-        },
-        legacy: {
-          prepare: (input: PublicActionInputById["providers.legacy.prepare"], options?: ActionExecutionOptions) => execute("providers.legacy.prepare", input, options),
         },
         models: {
           cancelLoad: (input: PublicActionInputById["providers.models.cancel_load"], options?: ActionExecutionOptions) => execute("providers.models.cancel_load", input, options),

@@ -334,7 +334,6 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["providers.probe",{"rpcMethod":"providers.probe","mcpToolName":"providers_probe"}],
     ["providers.usage.refresh",{"rpcMethod":"providers.usage.refresh","mcpToolName":"providers_usage_refresh"}],
     ["providers.binding.status",{"rpcMethod":"providers.binding.status","mcpToolName":"providers_binding_status"}],
-    ["providers.legacy.prepare",{"rpcMethod":"providers.legacy.prepare","mcpToolName":"providers_legacy_prepare"}],
     ["providers.defaults.set",{"rpcMethod":"providers.defaults.set","mcpToolName":"providers_defaults_set"}],
     ["remote_hosts.list",{"mcpToolName":"remote_hosts_list","rpcMethod":"remote_hosts.list"}],
     ["remote_hosts.read",{"mcpToolName":"remote_hosts_read","rpcMethod":"remote_hosts.read"}],

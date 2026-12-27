@@ -1132,6 +1132,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/connect/connectedAccountCatalogUnavailableReasonV1': () => import('../../connect/connectedAccountCatalogUnavailableReasonV1.js'),
     '@happier-dev/protocol/connect/connectedAccountCatalogV1': () => import('../../connect/connectedAccountCatalogV1.js'),
     '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1': () => import('../../connect/connectedAccountConfigurationRowsV1.js'),
+    '@happier-dev/protocol/connect/connectedAccountConfiguredEndpoint': () => import('../../connect/connectedAccountConfiguredEndpoint.js'),
     '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1': () => import('../../connect/connectedAccountDaemonRpcV1.js'),
     '@happier-dev/protocol/connect/connectedAccountInvocationPurposeBinding': () => import('../../connect/connectedAccountInvocationPurposeBinding.js'),
     '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1': () => import('../../connect/connectedAccountPresentationRowsV1.js'),

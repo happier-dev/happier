@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_051f738882fee3e4, ActionDtoShape_09e79a0f94252a13, ActionDtoShape_0ce78390180e9987, ActionDtoShape_11c18c7f98848e9b, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_13f20e94d5ae45bd, ActionDtoShape_1eeb698fecfc4d89, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_57ada586006d3fc9, ActionDtoShape_58923060484088e1, ActionDtoShape_7329bd0273040256, ActionDtoShape_7a01037e0c550cce, ActionDtoShape_968a7793d24a089b, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_dc67e04299ec1e40, ActionDtoShape_e5d95acfd767330c, ActionDtoShape_e860364efd96095d, ActionDtoShape_e914feb3ca85c660, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_09e79a0f94252a13, ActionDtoShape_0ce78390180e9987, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_13f20e94d5ae45bd, ActionDtoShape_1eeb698fecfc4d89, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_6878cbfce6d27fe7, ActionDtoShape_7329bd0273040256, ActionDtoShape_7a01037e0c550cce, ActionDtoShape_968a7793d24a089b, ActionDtoShape_ae233fc3fee67f17, ActionDtoShape_c0b43a33aa20f87d, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_dc67e04299ec1e40, ActionDtoShape_e5d95acfd767330c, ActionDtoShape_e860364efd96095d, ActionDtoShape_e914feb3ca85c660, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
 
 export type ArtifactsActionInputById = {
     readonly "artifact.create": {
@@ -102,7 +102,7 @@ export type ArtifactsActionInputById = {
         title?: string | undefined;
         mime?: string | undefined;
         kind?: string | undefined;
-        requestedCapabilities?: ActionDtoShape_11c18c7f98848e9b;
+        requestedCapabilities?: ActionDtoShape_c0b43a33aa20f87d;
         expectedSha256?: string | undefined;
     };
     readonly "artifact.revisions.list": {
@@ -193,7 +193,7 @@ export type ArtifactsActionInputById = {
             localId: string;
             content: ActionDtoShape_58923060484088e1 | {
                 t: 'plain';
-                v: ActionDtoShape_051f738882fee3e4;
+                v: ActionDtoShape_6878cbfce6d27fe7;
             };
             replyTo: string;
         };
@@ -342,7 +342,7 @@ export type ArtifactsActionResultById = {
             createdAt: number;
             hidden: boolean;
             author: 'guest' | 'owner';
-            content: null | ActionDtoShape_57ada586006d3fc9;
+            content: null | ActionDtoShape_ae233fc3fee67f17;
             replyTo?: string | undefined;
             guestActorId?: string | undefined;
             email?: string | undefined;
