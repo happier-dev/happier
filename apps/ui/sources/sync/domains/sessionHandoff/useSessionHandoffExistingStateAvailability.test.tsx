@@ -130,6 +130,28 @@ describe('useSessionHandoffExistingStateAvailability count contracts (W4-LOCAL-5
         await hookB.unmount();
     });
 
+    it('rechecks a failed source probe on reselection and preserves confirmed lack of support', async () => {
+        const serverId = 'srv-handoff-reconnect';
+        seedMachines(serverId, { m_src: 1, m_t1: 1, m_t2: 1 });
+        let sourceReachable = false;
+        const rpc = vi.spyOn(serverScopedMachineRpc, 'machineRpcWithServerScope').mockImplementation(async ({ machineId }) => {
+            if (machineId === 'm_src' && !sourceReachable) throw new Error('Connection lost');
+            return { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: machineId !== 'm_t2' };
+        });
+        const sheet = await renderHook(({ targetMachineId }) => useSessionHandoffExistingStateAvailability({
+            serverId, sourceMachineId: 'm_src', targetMachineId,
+        }), { initialProps: { targetMachineId: 'm_t2' } });
+        await vi.waitFor(() => expect(sheet.getCurrent()).toBe('unavailable'));
+
+        sourceReachable = true;
+        await sheet.rerender({ targetMachineId: 'm_t1' });
+        await vi.waitFor(() => expect(sheet.getCurrent()).toBe('available'));
+        await sheet.rerender({ targetMachineId: 'm_t2' });
+        expect(sheet.getCurrent()).toBe('unavailable');
+        expect(rpc.mock.calls.filter(([input]) => input.machineId === 'm_t2')).toHaveLength(1);
+        await sheet.unmount();
+    });
+
     it('invalidates cached capability when daemonStateVersion advances', async () => {
         const serverId = 'srv-handoff-3';
         seedMachines(serverId, { m_src: 1, m_t1: 1 });
