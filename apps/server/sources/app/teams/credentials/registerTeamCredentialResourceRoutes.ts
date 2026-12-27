@@ -1526,7 +1526,15 @@ export function registerTeamCredentialResourceRoutes(
             request.userId,
             body.data,
             readTeamOperationAuthenticationFromRequest(request),
-        );
+            () => reply.raw.destroyed,
+        ).catch((error: unknown) => {
+            if (!reply.raw.destroyed) throw error;
+            return null;
+        });
+        if (result === null) {
+            reply.hijack();
+            return;
+        }
         if ("ok" in result && !result.ok) return fail(reply, result.error);
         return reply.send(result);
     });

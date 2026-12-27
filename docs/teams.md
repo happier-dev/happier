@@ -741,6 +741,11 @@ without a raw total, `tokens.measured` carries the derived total while
 and client readers reload together; older strict development readers reject
 the optional analytics field.
 
+The shared credential reader pages recorded events and yields between pages and
+accounting slices. It includes earlier Session observations when they are needed
+to resolve running totals for the requested period. A disconnected request stops
+at the next page or accounting slice.
+
 In 0.3 development source, brokered, credential-test, and external API request
 admission read recorded spend under ReadCommitted isolation. Each applicable
 resource/member/Group limit and UTC period has one counter in the existing

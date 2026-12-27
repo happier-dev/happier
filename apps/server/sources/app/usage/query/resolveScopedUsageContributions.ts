@@ -15,7 +15,7 @@ import type { joinedUsageContributions, JoinedUsageContributions } from '@happie
 import type { ScopedUsageAccountingEvidence, ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 
 import type { UsageSessionMembership } from './usageQueryFilters';
-import { applyReleasedUsageCarryovers, foldReleasedUsageContributions, foldScopedUsageContributions, type ReleasedUsageCarryover } from "./scopedUsageContributionFold";
+import { applyReleasedUsageCarryovers, foldReleasedUsageContributions, foldScopedUsageContributions, foldScopedUsageContributionsSteps, type ReleasedUsageCarryover } from "./scopedUsageContributionFold";
 import { usageRowCountedRecords } from '../usageSum';
 import { canMatchUsageFilters } from './usageQueryFilters';
 import { isScopedUsageTurnDelta } from './scopedUsageEventRow';
@@ -576,7 +576,12 @@ export function* resolveScopedUsageContributionsSteps(
         }
         eligibleRows = hydrated;
     } else {
-        eligibleRows = rows.map(admitRow);
+        const admitted: ScopedUsageEventRow[] = [];
+        for (const row of rows) {
+            admitted.push(admitRow(row));
+            if (shouldYield()) yield;
+        }
+        eligibleRows = admitted;
         ranks = rankRuntimeObservations(eligibleRows);
     }
     const groups = new Map<string, ScopedUsageEventRow[]>();
@@ -619,7 +624,7 @@ export function* resolveScopedUsageContributionsSteps(
         const isReleased = (row: ScopedUsageEventRow) => row.source === 'legacy_usage_report' && row.sessionId !== null;
         const report = group.find(isReleased);
         const others = report ? group.filter(row => !isReleased(row)) : group;
-        const modern = others.length ? foldScopedUsageContributions(others, ranks, sessionMembership) : undefined;
+        const modern = others.length ? yield* foldScopedUsageContributionsSteps(others, ranks, shouldYield, sessionMembership) : undefined;
         if (modern?.reconciledEvidenceIds) {
             reconciledEvidenceIds ??= new Set();
             for (const id of modern.reconciledEvidenceIds) reconciledEvidenceIds.add(id);

@@ -21,7 +21,6 @@ const portionRows = 1_000;
 
 const usageReplayIdentitySelect = { id: true, sessionId: true, observedAt: true, agentId: true, machineId: true, metadata: true } as const;
 type ReplayIdentity = Prisma.UsageEventGetPayload<{ select: typeof usageReplayIdentitySelect }>;
-type EventCursor = Pick<ReplayIdentity, 'id' | 'observedAt'>;
 
 type Span = Readonly<{ startMs: number; endMs: number }>;
 /** Runs one read. Each one has its own short transaction, unless the caller holds one. */
@@ -162,13 +161,13 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
         const peerSubjects = new Set<string>();
         const timeScope: Prisma.UsageEventWhereInput = Number.isFinite(endMs)
             ? { OR: [{ observedAt: { lt: new Date(endMs) } }, { scope: usageRetentionBoundaryScope }] } : {};
-        const readIdentities = (where: Prisma.UsageEventWhereInput) => reads(tx => tx.usageEvent.findMany({
+        const readIdentities = (where: Prisma.UsageEventWhereInput, take = portionRows) => reads(tx => tx.usageEvent.findMany({
             where: { AND: [base, timeScope, where] }, select: usageReplayIdentitySelect,
-            orderBy: [{ observedAt: 'asc' }, { id: 'asc' }], take: portionRows,
+            orderBy: [{ observedAt: 'asc' }, { id: 'asc' }], take,
         }));
-        const readIdentityPages = (where: Prisma.UsageEventWhereInput) => cursorPages(cursor => readIdentities({
+        const readIdentityPages = (where: Prisma.UsageEventWhereInput) => readUsageCursorPages<ReplayIdentity>((cursor, take) => readIdentities({
             AND: [where, cursor ? { OR: [{ observedAt: { gt: cursor.observedAt } }, { observedAt: cursor.observedAt, id: { gt: cursor.id } }] } : {}],
-        }));
+        }, take), isReaderClosed);
         if (sessionChunks.length === 1) {
             const where = { sessionId: { in: [...sessions] } };
             const hasPeers = await seedLinkedSessions([where]);
@@ -193,7 +192,6 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
                 }
             } else {
                 for await (const identities of readIdentityPages({})) {
-                    await pause();
                     yield readByIds(identities.filter(admits).map(({ id }) => id));
                 }
             }
@@ -212,7 +210,6 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
         async function seedLinkedSessions(scopes: readonly Prisma.UsageEventWhereInput[]): Promise<boolean> {
             for (const sessionId of sessions!) conversations.sessions.add(sessionId);
             for (const scope of scopes) for await (const identities of readIdentityPages(scope)) {
-                await pause();
                 for (const stored of identities) {
                     const row = normalizeIdentity(stored);
                     if (readKeyedUsageThread(row) || !conversations.addPeer(row)) continue;
@@ -313,10 +310,15 @@ function eventIdChunks(ids: readonly string[]): readonly (readonly string[])[] {
     return portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 12 + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length });
 }
 
-async function* cursorPages<Row extends EventCursor>(read: (cursor: EventCursor | undefined) => Promise<Row[]>): AsyncGenerator<Row[]> {
-    let cursor: EventCursor | undefined;
+/** Readers choose a cursor order. Usage owns the read size and yields before handing each page to accounting. */
+export async function* readUsageCursorPages<Row>(read: (cursor: Row | undefined, take: number) => Promise<Row[]>,
+    isReaderClosed?: () => boolean): AsyncGenerator<Row[]> {
+    let cursor: Row | undefined;
     while (true) {
-        const page = await read(cursor);
+        assertUsageReaderOpen(isReaderClosed);
+        const page = await read(cursor, portionRows);
+        await setImmediate();
+        assertUsageReaderOpen(isReaderClosed);
         if (page.length) yield page;
         if (page.length < portionRows) return;
         cursor = page.at(-1)!;
