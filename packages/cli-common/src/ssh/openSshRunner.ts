@@ -64,6 +64,8 @@ export async function runOpenSshCommand(params: Readonly<{
   includeStdoutInError?: boolean;
   input?: string;
   maxInputBytes?: number;
+  /** The command prints this line before its own output; what comes before it is left out. */
+  outputStartLine?: string;
 }>): Promise<OpenSshCommandResult> {
   const timeoutMs = params.timeoutMs === null
     ? null
@@ -88,7 +90,8 @@ export async function runOpenSshCommand(params: Readonly<{
     let timeout: ReturnType<typeof setTimeout> | null = null;
     let stdoutBytes = 0;
     let stderrBytes = 0;
-    const stdoutChunks: Buffer[] = [];
+    let awaitingOutputStart = params.outputStartLine !== undefined;
+    let stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
     let child: ReturnType<typeof spawn>;
@@ -141,7 +144,18 @@ export async function runOpenSshCommand(params: Readonly<{
           return;
         }
         stdoutChunks.push(bytes);
-        params.onStdoutChunk?.(bytes.toString('utf8'));
+        if (!awaitingOutputStart) {
+          params.onStdoutChunk?.(bytes.toString('utf8'));
+          return;
+        }
+        const startLine = `${params.outputStartLine}\n`;
+        const captured = Buffer.concat(stdoutChunks);
+        const start = captured.indexOf(startLine);
+        if (start < 0) return;
+        awaitingOutputStart = false;
+        const output = captured.subarray(start + startLine.length);
+        stdoutChunks = [output];
+        if (output.length > 0) params.onStdoutChunk?.(output.toString('utf8'));
         return;
       }
       stderrBytes += bytes.length;
@@ -185,6 +199,8 @@ export async function runOpenSshCommand(params: Readonly<{
       }
       const status = code;
       const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      // The command never started, so what the login printed is all there is to report.
+      if (awaitingOutputStart && stdout) params.onStdoutChunk?.(stdout);
       const stderr = Buffer.concat(stderrChunks).toString('utf8');
       if (status !== 0 && params.rejectOnNonZero !== false) {
         const detail = stderr.trim() || (params.includeStdoutInError === false ? '' : stdout.trim());
@@ -225,6 +241,8 @@ export async function runOpenSshCommand(params: Readonly<{
   });
 }
 
+const REMOTE_OUTPUT_START_LINE = 'happier_command_output';
+
 export async function runOpenSshRemoteCommand(params: Readonly<{
   sshBin?: string;
   target: string;
@@ -250,10 +268,16 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   input?: string;
   maxInputBytes?: number;
 }>): Promise<OpenSshCommandResult> {
+  // `bash -lc` reads the person's login profile first, and that may print a welcome of its own.
+  const [shell, shellOption, shellCommand] = params.remoteCommand;
+  const readsLoginProfile = shell === 'bash' && shellOption === '-lc' && shellCommand !== undefined;
   const invocation = buildOpenSshCommand({
     sshBin: params.sshBin ?? 'ssh',
     target: params.target,
-    remoteCommand: params.remoteCommand,
+    // Two quoted words side by side reach bash as one command.
+    remoteCommand: readsLoginProfile
+      ? [shell, shellOption, `'echo ${REMOTE_OUTPUT_START_LINE}; '${shellCommand}`, ...params.remoteCommand.slice(3)]
+      : params.remoteCommand,
     sshConfigFile: params.sshConfigFile,
     knownHostsPath: params.knownHostsPath,
     knownHostsMode: params.knownHostsMode,
@@ -280,6 +304,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
     includeStdoutInError: params.includeStdoutInError,
     input: params.input,
     maxInputBytes: params.maxInputBytes,
+    ...(readsLoginProfile ? { outputStartLine: REMOTE_OUTPUT_START_LINE } : {}),
   });
 }
 
