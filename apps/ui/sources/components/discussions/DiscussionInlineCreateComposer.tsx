@@ -126,7 +126,7 @@ export function DiscussionInlineCreateComposer(
           focusOnOpen={props.focusOnOpen === true}
           {...props.presentation}
           note={props.presentation?.externalComment || !create.commentStorageNotice ? props.presentation?.note
-            : <Text variant="meta" style={styles.needsPersonText}>{create.commentStorageNotice}</Text>}
+            : <Text variant="meta" style={styles.storageNotice}>{create.commentStorageNotice}</Text>}
         />
       ) : null}
     </>
@@ -136,4 +136,5 @@ export function DiscussionInlineCreateComposer(
 const styles = StyleSheet.create((theme) => ({
   needsPerson: { gap: theme.space.s8, alignItems: 'flex-start' },
   needsPersonText: { color: theme.colors.text.secondary },
+  storageNotice: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16 },
 }));

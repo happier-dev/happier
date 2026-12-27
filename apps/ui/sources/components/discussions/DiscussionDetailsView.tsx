@@ -238,6 +238,7 @@ const styles = StyleSheet.create((theme) => ({
     retry: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
     retryText: { color: theme.colors.accent.blue, fontWeight: '600' },
     fieldHint: { color: theme.colors.text.destructive },
+    composerNote: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s20 },
     outcomeFailed: { color: theme.colors.text.destructive },
     quotedAnswer: { borderLeftWidth: 2, borderLeftColor: theme.colors.border.default, paddingHorizontal: theme.space.s8, gap: theme.space.s2, minWidth: 0 },
     outcomeLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: theme.space.s8 },
@@ -599,7 +600,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
             isSending: mutation?.status === 'sending' || mutation?.status === 'checking',
             onSend: (content, attachments) => void submit(content, attachments),
             draftAddress, invited: composerInvited, contextItems,
-            note: props.create.commentStorageNotice ? <Text style={styles.fieldHint}>{props.create.commentStorageNotice}</Text> : undefined },
+            note: props.create.commentStorageNotice ? <Text variant="meta" style={styles.composerNote}>{props.create.commentStorageNotice}</Text> : undefined },
         // What each rail tab holds before the first message: who is invited, that agents join when
         // mentioned, and that the Discussion's own actions come once it starts.
         panels: {
