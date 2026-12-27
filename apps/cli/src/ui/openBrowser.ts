@@ -86,12 +86,13 @@ export async function openBrowser(url: string): Promise<boolean> {
             return false;
         }
 
-        logger.debug(`[browser] Attempting to open URL: ${url}`);
+        // The address can carry a sign-in secret, and so can the opener's error.
+        logger.debug('[browser] Opening a link in the browser');
         await open(url);
         logger.debug('[browser] Browser opened successfully');
         return true;
     } catch (error) {
-        logger.debug('[browser] Failed to open browser:', error);
+        logger.debug('[browser] Failed to open browser', { code: (error as NodeJS.ErrnoException | null)?.code });
         return false;
     }
 }
