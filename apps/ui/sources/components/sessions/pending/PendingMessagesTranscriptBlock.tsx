@@ -904,15 +904,25 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
 	            } else if (isServerDeliveryInProgress) {
 	                if (canSendAsNew && !isHostOnboarding) items.push({ id: 'sendAsNew', testID: `pendingMessages.sendAsNew:${message.id}`, title: t('session.pendingMessages.actions.sendAsNew'), icon: 'paper-plane', disabled: deliveryActionBusy });
-	            } else if (isUncertainDelivery) {
-	                items.push({ id: 'continueWaiting', testID: `pendingMessages.continueWaiting:${message.id}`, title: t('session.pendingMessages.actions.continueWaiting'), icon: 'clock', menuOnly: true });
-	                items.push({ id: 'markDeliveryHandled', testID: `pendingMessages.markDeliveryHandled:${message.id}`, title: t('session.pendingMessages.actions.markHandled'), icon: 'checks', disabled: deliveryActionBusy });
-	                items.push({ id: 'dismissDelivery', testID: `pendingMessages.dismissDelivery:${message.id}`, title: t('session.pendingMessages.actions.dismiss'), icon: 'archive', disabled: deliveryActionBusy });
-	                if (canSendAsNew && !isHostOnboarding) items.push({ id: 'sendAsNew', testID: `pendingMessages.sendAsNew:${message.id}`, title: t('session.pendingMessages.actions.sendAsNew'), icon: 'paper-plane', disabled: deliveryActionBusy });
-	            } else if (usesDeliveryResolutionActions) {
-	                if (editMode === 'withdraw') items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
-	                items.push({ id: 'markDeliveryHandled', title: t('session.pendingMessages.actions.markHandled'), icon: 'checks', disabled: deliveryActionBusy });
-	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
+	            } else if (isUncertainDelivery || usesDeliveryResolutionActions) {
+	                if (isUncertainDelivery) {
+	                    items.push({ id: 'continueWaiting', testID: `pendingMessages.continueWaiting:${message.id}`, title: t('session.pendingMessages.actions.continueWaiting'), icon: 'clock', menuOnly: true });
+	                } else if (editMode === 'withdraw') {
+	                    items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
+	                }
+	                if (!message.recipient) {
+	                    items.push({
+	                        id: 'markDeliveryHandled',
+	                        ...(isUncertainDelivery ? { testID: `pendingMessages.markDeliveryHandled:${message.id}` } : {}),
+	                        title: t('session.pendingMessages.actions.markHandled'), icon: 'checks', disabled: deliveryActionBusy,
+	                    });
+	                }
+	                if (isUncertainDelivery) {
+	                    items.push({ id: 'dismissDelivery', testID: `pendingMessages.dismissDelivery:${message.id}`, title: t('session.pendingMessages.actions.dismiss'), icon: 'archive', disabled: deliveryActionBusy });
+	                    if (canSendAsNew && !isHostOnboarding) items.push({ id: 'sendAsNew', testID: `pendingMessages.sendAsNew:${message.id}`, title: t('session.pendingMessages.actions.sendAsNew'), icon: 'paper-plane', disabled: deliveryActionBusy });
+	                } else {
+	                    items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
+	                }
                 } else if (canUsePendingQueueActions) {
 		                if (editMode) items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
 		                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash' });

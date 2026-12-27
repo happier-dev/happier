@@ -2119,6 +2119,30 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(menuItems.some(item => item.props.testID === 'pendingMessages.dismissDelivery:reply-custody')).toBe(true);
     });
 
+    it.each([
+        ['delivery_outcome_uncertain', undefined],
+        ['delivery_outcome_uncertain', { kind: 'execution_run', runId: 'run-a' }],
+        ['provider_unavailable_before_acceptance', undefined],
+        ['provider_unavailable_before_acceptance', { kind: 'execution_run', runId: 'run-a' }],
+    ] satisfies [PendingMessage['pendingDeliveryBlockedReason'], PendingMessage['recipient']][])(
+        'offers Mark handled on the Session delivery only (%s, %j)', async (pendingDeliveryBlockedReason, recipient) => {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            const pendingMessage: PendingMessage = {
+                id: 'p1', localId: 'p1', recipient, text: 'blocked delivery', createdAt: 0, updatedAt: 0,
+                rawRecord: {}, source: 'server_pending', pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason,
+            };
+            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', serverId: homeA, recipient, pendingMessages: [pendingMessage], discardedMessages: [],
+            }));
+
+            await hoverPendingMessageRow(screen, pendingMessage.id);
+            expect.soft(Boolean(screen.findByTestId('pendingMessages.markDeliveryHandled:p1'))).toBe(recipient === undefined);
+            await screen.pressByTestIdAsync('pendingMessages.message:p1');
+            const menuLabels = screen.findAllByType('DropdownMenuItem').map(item => item.props.accessibilityLabel);
+            expect(menuLabels.includes('Mark handled')).toBe(recipient === undefined);
+        },
+    );
+
     it.each([undefined, { kind: 'execution_run' as const, runId: 'run-a' }])('dismisses or sends an uncertain delivery as a new identity without retrying the original (%j)', async recipient => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const pendingMessage: PendingMessage = {
