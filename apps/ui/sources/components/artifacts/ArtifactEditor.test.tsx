@@ -468,7 +468,25 @@ describe('ArtifactEditor', () => {
         expect(body()).toBe('Intro\nNew line\nAnd more');
         expect(screen.findHostByTestId('side-chat-agent-edit-undo')).not.toBeNull();
 
-        // The person types after the agent: Undo would overwrite them, so it refuses visibly and keeps their text.
+        // A later edit from the same Session is undone by the mounted command, leaving the same text.
+        // The Redo notice from the first edit must still refuse that different edit.
+        await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+        const earlierRedo = notices.readPresentationNotice()?.action;
+        expect(earlierRedo?.label).toBe(t('sideChat.agentEdit.redo'));
+        await act(async () => expect(await edit('side-chat-a', 'Intro\nOther line', 'Intro\nDifferent edit')).toMatchObject({ ok: true }));
+        const undoId = current.readCurrentUiContext(record)?.commands.find(item => item.title === 'common.undo')?.id;
+        if (!undoId) throw new Error('Missing editor Undo command');
+        await act(async () => {
+            await expect(port.invokeCurrentUiCommand!({ commandId: undoId, recordPin: record, input: {},
+                context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'side-chat-a', starterDepth: 0, turnDepth: 0 } },
+            })).resolves.toMatchObject({ ok: true });
+        });
+        expect(body()).toBe('Intro\nOther line');
+        await act(async () => { earlierRedo?.run(); });
+        expect(body()).toBe('Intro\nOther line');
+
+        // Undo must also preserve typing since the latest applied edit.
+        await act(async () => expect(await edit('side-chat-a', 'Intro\nOther line', 'Intro\nNew line\nAnd more')).toMatchObject({ ok: true }));
         editorBoundary.pendingValue = 'Intro\nNew line\nAnd more\nMy own line';
         await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
         expect(body()).toBe('Intro\nNew line\nAnd more\nMy own line');
