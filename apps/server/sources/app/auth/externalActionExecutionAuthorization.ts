@@ -2677,6 +2677,8 @@ type VerifiedSignedChildRequest = VerifiedExternalActionExecutionRequest & Reado
         preparationRead: Awaited<ReturnType<typeof readDeploymentPreparationHttpReadPurpose>>;
         requesterOperationRead?: 'machineLookup' | 'verify' | 'pendingDeploymentCancel';
         deploymentReadArtifactIds?: readonly string[];
+        /** The Team credential of the one receipt whose status or logs this root was admitted to read. */
+        receiptReadMaterial?: NonNullable<ReturnType<typeof readDeploymentPlatformMaterialHttpPurpose>>;
     }>;
 }>;
 
@@ -3162,12 +3164,21 @@ async function verifyCommon(
     const acceptedPreparationRead = observingRead
         ?? (declaredPreparationRead
             ? await readDeploymentPreparationHttpReadPurpose(db, binding, declaredPreparationRead, acceptedDeployment || undefined) : null);
+    // Reading a platform's status or logs starts no job. Its root names one receipt, which may have finished.
+    const receiptRead = binding.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
+        ? { environmentId: binding.environmentId, deploymentId: binding.deploymentObservationReceiptId }
+        : binding.deploymentReadAdmission?.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? binding.deploymentReadAdmission : undefined;
+    const receiptReadMaterial = platformMaterial && receiptRead?.deploymentId !== undefined && verifyBoundMachineKey()
+        && platformMaterial.consumer.deploymentId === receiptRead.deploymentId
+        && platformMaterial.consumer.environmentId === receiptRead.environmentId
+        && await db.deployment.findFirst({ where: { id: receiptRead.deploymentId, environmentId: receiptRead.environmentId,
+            actionOperationId: platformMaterial.consumer.operationId }, select: { id: true } }) ? platformMaterial : undefined;
     const signedChildPurpose = { ...childPurpose, preparationRead: acceptedPreparationRead, requesterOperationRead,
-        deploymentReadArtifactIds };
+        deploymentReadArtifactIds, ...(receiptReadMaterial ? { receiptReadMaterial } : {}) };
     if (isDeploymentMembershipActionIdV1(binding.actionId, binding.deploymentPreparationAdmission)
         && isDeploymentDomainMetadataReadActionIdV1(effectActionId.data)
         && !acceptedPreparationRead) return refuse('deployment_metadata_environment');
-    if (platformMaterial && !acceptedDeployment) return refuse('deployment_child_http', 'platform_material_receipt');
+    if (platformMaterial && !acceptedDeployment && !receiptReadMaterial) return refuse('deployment_child_http', 'platform_material_receipt');
     if (domainContinuation?.kind === 'secret-facts') {
         const input = domainContinuation.input;
         const materialization = domainContinuation.materialization;
@@ -4801,6 +4812,8 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
         authenticationAuthority: verified.effectiveAuthority, authenticationEvidence: verified.principal.authenticationEvidence,
     }) : null;
     if ((current && !current.ok) || (openLogs && !current)) return false;
+    const { receiptReadMaterial } = verified.signedChildPurpose;
+    if (receiptReadMaterial) return { acceptedDeploymentReceipt: { platformMaterial: receiptReadMaterial } };
     if (exactTransportPurpose && (admission.actionId !== 'deployments.health.current'
         || verified.effectActionId === verified.binding.actionId)) return {};
     const access = openLogs ? readDeploymentEnvironmentAccessPurpose(verified, proof) : null;
@@ -6930,6 +6943,9 @@ export async function verifyExternalActionDomainExecutionRequest(
         || verified.signedChildPurpose.deploymentReferenceRead
         || verified.actionMaterialAdmission || verified.actionBrokerAdmission || verified.quotaBrokerAdmission) {
         // verifyCommon already consumed the one purpose + admitted-job result.
+    } else if (verified.signedChildPurpose.receiptReadMaterial && verified.binding.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1) {
+        // Mint admitted this Environment's reader; the credential route still checks the requester's own grant.
+        backupHttpPurpose = { acceptedDeploymentReceipt: { platformMaterial: verified.signedChildPurpose.receiptReadMaterial } };
     } else if (domainPreparation === true) {
         // The existing owner matched this exact private candidate or prepared
         // Domain operand, including its reviewed child's root Environment.

@@ -230,6 +230,66 @@ describe('Team platform Home operation binding', () => {
             await expectUnavailable('unknown-platform-operation');
             await expectUnavailable(foreignOperationId, foreign.id);
             await expectUnavailable(receipt.actionOperationId, 'unknown-deployment');
+            // Reading a platform's status or logs opens the same Team credential for this exact receipt, also once it finished.
+            const readActions = ['deployments.logs.read', 'deployments.receipts.observe'] as const;
+            const mintRead = (actionId: typeof readActions[number], bearer: string) => app.inject({ method: 'POST',
+                url: `/v1/actions/${actionId}/execution-authorization`, headers: { authorization: `Bearer ${bearer}` },
+                payload: { v: 1, machineId: 'controller', envelope: { v: 1, requestId: `read-${actionId}`,
+                    target: { kind: 'machine', machineId: 'controller' }, input: { serverId: homeIdentity,
+                        environmentId: stored.environmentId, deploymentId: stored.id,
+                        ...(actionId === 'deployments.logs.read' ? { kind: 'build' } : {}) } } } });
+            const stranger = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
+            const strangerMember = await db.teamMembership.create({ data: { teamId: team.id, accountId: stranger.id, role: 'member' } });
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+                memberGrants: { create: { teamMembershipId: strangerMember.id, deliveryMode: 'direct' } } } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: 'controller',
+                principal: { kind: 'account', accountId: stranger.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+            const strangerToken = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+            for (const actionId of readActions) {
+                const mintedRead = await mintRead(actionId, token);
+                expect(mintedRead.statusCode, mintedRead.body).toBe(200);
+                const readRoot = ExternalActionExecutionAuthorizationV1Schema.parse(mintedRead.json());
+                const signedRead = (requestPath: string, requestBody: unknown, effectActionId: string = actionId,
+                    privateKey = identityPair.secretKey) => createExternalActionAuthorizedRequestHeaders({
+                    authorization: readRoot, effectActionId, target: readRoot.binding.target,
+                    installationId: 'installation-controller', privateKey, method: 'POST', path: requestPath, body: requestBody });
+                const openRead = (consumer: Readonly<Record<string, string>> = {}, effectActionId?: string, privateKey?: Uint8Array) => {
+                    const payload = { resourceId: resource.id, consumer: { kind: 'platform_operation', deploymentId: stored.id,
+                        environmentId: stored.environmentId, operationId: receipt.actionOperationId, ...consumer },
+                        slot: { kind: 'connected_service_purpose', purpose: principal.purpose }, disclosedMember: account };
+                    return app.inject({ method: 'POST', url: materialPath, payload,
+                        headers: signedRead(materialPath, payload, effectActionId, privateKey) });
+                };
+                for (const state of ['running', 'succeeded', 'failed'] as const) {
+                    await db.deployment.update({ where: { id: stored.id }, data: { state } });
+                    const opened = await openRead();
+                    expect(opened.statusCode, `${actionId} ${state} ${opened.body}`).toBe(200);
+                    const read = TeamCredentialDirectMaterialMineResponseV1Schema.parse(opened.json());
+                    expect(read.status).toBe(actor === 'ungranted-source-owner' ? 'unavailable' : 'ready');
+                    if (read.status === 'unavailable') expect(read.reason).toBe('access_removed');
+                }
+                // Another receipt, Environment or operation, another Action and another computer's key stay refused.
+                for (const refused of [
+                    await openRead({ deploymentId: foreign.id, operationId: foreignOperationId }),
+                    await openRead({ deploymentId: foreign.id }), await openRead({ operationId: foreignOperationId }),
+                    await openRead({ environmentId: otherEnvironment.id }),
+                    await openRead({}, 'deployments.deploy'), await openRead({}, 'deployments.rollback'),
+                    await openRead({}, undefined, nacl.sign.keyPair().secretKey),
+                ]) expect(refused.statusCode, refused.body).toBe(401);
+                // The read root starts no deployment or rollback.
+                for (const operation of ['deploy', 'rollback'] as const) {
+                    const effectPath = `/v1/deployments/environments/${stored.environmentId}/${operation}`;
+                    for (const effect of [actionId, `deployments.${operation}`]) {
+                        const spent = await app.inject({ method: 'POST', url: effectPath, payload: body,
+                            headers: signedRead(effectPath, body, effect) });
+                        expect(spent.statusCode, spent.body).toBe(401);
+                    }
+                }
+                // A grant to the Team credential alone doesn't read somebody's Environment.
+                const strangerRead = await mintRead(actionId, strangerToken);
+                expect(strangerRead.statusCode, strangerRead.body).toBe(403);
+            }
+            await db.deployment.update({ where: { id: stored.id }, data: { state: 'queued' } });
             await db.deployment.update({ where: { id: stored.id }, data: { cancelRequestedAt: new Date() } });
             await expectUnavailable(receipt.actionOperationId);
             await db.deployment.update({ where: { id: stored.id }, data: { cancelRequestedAt: null } });
