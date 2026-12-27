@@ -274,6 +274,24 @@ describe('useNewSessionServerTargetState', () => {
         expect(latest.showServerPickerChip).toBe(false);
     });
 
+    it.each([undefined, 'server-a'])('uses the available Home when the selected Home is signed out (%s)', async (persistedTargetServerId) => {
+        await credentialWrites.pop()!.rollback();
+        await vi.waitFor(() => expect(readUsableHomeServerIds()).toEqual(['server-a', 'server-c']));
+        const hook = await renderHook(() => useNewSessionServerTargetState({
+            settings: buildSettings({
+                serverSelectionActiveTargetKind: 'server',
+                serverSelectionActiveTargetId: 'server-b',
+            }),
+            activeServerId: 'server-a',
+            request: { persistedTargetServerId },
+        }));
+
+        expect(hook.getCurrent().allowedTargetServerIds).toEqual(['server-a', 'server-c']);
+        expect(hook.getCurrent().targetServerId).toBe('server-a');
+        expect(hook.getCurrent().rejectedRequestedServerId).toBeNull();
+        await hook.unmount();
+    });
+
     it('fails closed when device-global settings explicitly target a missing Home', async () => {
         serverProfilesState.value = [
             { id: 'server-a', name: 'Server A', serverUrl: 'https://a.example.test', lastUsedAt: 1000 },
