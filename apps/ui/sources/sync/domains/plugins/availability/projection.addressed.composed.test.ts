@@ -46,13 +46,15 @@ vi.mock('./generatedBundledPluginUiArtifacts', async importOriginal => {
 });
 
 const pluginIds = [DATABASE_PLUGIN_ID_V1];
+const otherPluginId = 'acme.other';
 const focusedUrl = 'https://availability-focused.test';
 const addressedUrl = 'https://availability-addressed.test';
 
 async function restoreTwoHomes(initialAddressedEnabled: boolean) {
     const bridge = await loadSyncSingletonForTests();
     const { clearPluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded,
-        replacePluginAccountAvailabilityProjection, usePluginSettingsAvailability } = await import('./projection');
+        readPluginAccountAvailability, replacePluginAccountAvailabilityProjection, usePluginAccountUiProjectionInputs,
+        usePluginSettingsAvailability } = await import('./projection');
     await ensureBundledPluginUiDeclarationsLoaded();
     const { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
     const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -63,9 +65,9 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
     let addressedEnabled = initialAddressedEnabled;
     let cursor = 1;
     const namedReads: Array<{ origin: string; pluginIds: string[]; addressedCredential: boolean }> = [];
-    const readIntent = (enabled: boolean) => ({
+    const readIntent = (enabled: boolean, pluginId: string = DATABASE_PLUGIN_ID_V1) => ({
         availabilityCursor: cursor, hostingCapability: { enabled: false },
-        intent: { pluginId: DATABASE_PLUGIN_ID_V1, enabled, desiredVersion: null, offlineUiHosting: 'disabled' as const,
+        intent: { pluginId, enabled, desiredVersion: null, offlineUiHosting: 'disabled' as const,
             writableCollections: [], revision: String(cursor) },
         release: null, packageAssets: [], uiArtifacts: [],
     });
@@ -92,9 +94,11 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
         const addressedCredential = new Headers(init?.headers).get('authorization') === `Bearer ${addressedToken}`;
         if (requested.pluginIds && addressedToken) namedReads.push({ origin, pluginIds: requested.pluginIds, addressedCredential });
         if (isAddressed && addressedToken && !addressedCredential) return new Response(null, { status: 401 });
+        const listed = requested.pluginIds ?? [otherPluginId, DATABASE_PLUGIN_ID_V1];
         return Response.json({
-            availabilityCursor: cursor, pluginIds, failedPluginIds: [], nextCursor: null,
-            intentReads: [{ pluginId: DATABASE_PLUGIN_ID_V1, response: readIntent(isAddressed ? addressedEnabled : !initialAddressedEnabled) }],
+            availabilityCursor: cursor, pluginIds: listed, failedPluginIds: [], nextCursor: null,
+            intentReads: listed.map(pluginId => ({ pluginId,
+                response: readIntent(isAddressed ? addressedEnabled : !initialAddressedEnabled, pluginId) })),
         });
     };
     const addressed = await restoreServerAccountForTest({
@@ -126,7 +130,7 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
     } });
     expect(lifetime.isCurrent()).toBe(true);
     return {
-        lifetime, focusedScope, namedReads, usePluginSettingsAvailability, getHomeAccountChangeDemandedServerIds,
+        lifetime, focusedScope, namedReads, readPluginAccountAvailability, usePluginAccountUiProjectionInputs, usePluginSettingsAvailability, getHomeAccountChangeDemandedServerIds,
         setAddressedEnabled(enabled: boolean, push = false) {
             addressedEnabled = enabled;
             cursor++;
@@ -195,5 +199,28 @@ describe('Availability outside the focused Home', () => {
         }
         await flushHookEffects();
         expect(fixture.getHomeAccountChangeDemandedServerIds()).not.toContain(fixture.lifetime.scope.serverId);
+    });
+
+    it('reads again what changed while no page observed a kept complete list', async () => {
+        const fixture = await restoreTwoHomes(true);
+        const { scope } = fixture.lifetime;
+        const enabled = (pluginId: string) => fixture.readPluginAccountAvailability(scope).readCurrentAccountEnablement(pluginId);
+        const openSearch = () => renderHook(() => fixture.usePluginAccountUiProjectionInputs(scope, { addressedCensus: true }));
+        const openSettings = () => renderHook(() => fixture.usePluginSettingsAvailability(scope, pluginIds, true));
+        const search = await openSearch();
+        await expect.poll(() => enabled(otherPluginId)).toBe(true);
+        await search.unmount();
+
+        fixture.setAddressedEnabled(false);
+        const settings = await openSettings();
+        await expect.poll(() => settings.getCurrent()[1]).toBe(false);
+        await settings.unmount();
+
+        // The closed Settings page leaves only its own plugin pending.
+        const reopened = await openSearch();
+        try {
+            await expect.poll(() => enabled(DATABASE_PLUGIN_ID_V1)).toBe(false);
+            await expect.poll(() => enabled(otherPluginId)).toBe(false);
+        } finally { await reopened.unmount(); }
     });
 });

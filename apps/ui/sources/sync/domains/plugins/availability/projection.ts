@@ -103,15 +103,14 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
     let stopChanges: (() => void) | null = null;
     const isPresented = (pluginId: string) => [...presentations].some(reader =>
         reader.pluginIds === undefined || reader.pluginIds.includes(pluginId));
-    function ensure(pluginIds?: readonly string[], imperative = false) {
+    function ensure(pluginIds?: readonly string[], unobserved = false) {
+        // Only a mounted reader receives AccountChange. What nobody observed
+        // may have changed meanwhile and is read again, even from a kept census.
+        const stalePluginIds = unobserved ? pluginIds?.filter(pluginId => !isPresented(pluginId)) : undefined;
         const attempt = tail.then(async () => {
             if (!lifetime.isCurrent()) return;
-            if (imperative && pluginIds) {
-                // A mounted reader receives AccountChange. An unobserved name
-                // must be read again before an imperative destination uses it.
-                const unobserved = pluginIds.filter(pluginId => !isPresented(pluginId));
-                if (unobserved.length > 0) hydrator.requestPlugins(unobserved);
-            }
+            if (stalePluginIds?.length) hydrator.requestPlugins(stalePluginIds);
+            else if (unobserved && !pluginIds) hydrator.requireFullRefresh();
             await refreshPluginAccountAvailabilityProjection(hydrator, pluginIds ? { pluginIds } : {}, {
                 canMerge: (scope) => hasCompletePluginAccountAvailabilityProjection(store.getSnapshot(), scope),
                 apply: (projection) => {
@@ -127,8 +126,8 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
     function present(pluginIds?: readonly string[]) {
         const hadCensus = censusPresented();
         const presentation = { pluginIds };
+        if (!hadCensus) void ensure(pluginIds, true).catch(() => undefined);
         presentations.add(presentation);
-        if (!hadCensus) void ensure(pluginIds).catch(() => undefined);
         stopChanges ??= subscribeHomeAccountChange(event => {
             if (event.source === 'connected' && event.changesCatchUp) return;
             if (event.changeKinds?.includes(MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1)) {
