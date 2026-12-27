@@ -629,8 +629,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
         if (prepare || actionId !== 'connectedServices.pools.members.add' || !result
           || typeof result !== 'object' || !('group' in result)) return result;
 
-        const { group, connectedAccountId } = CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-        if (!connectedAccountId) return result;
+        const added = CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        if (!('connectedAccountId' in added) || !added.connectedAccountId) return result;
+        const { group, connectedAccountId } = added;
         const renew = async () => {
           if (context.surface !== 'cli' || !isPresentUserHostInvocation(context)) return false;
           const snapshot = await params.readServerFeaturesSnapshot?.();
