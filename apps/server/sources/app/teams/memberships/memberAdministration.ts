@@ -19,6 +19,7 @@ import { readTeamArtifactCustodyLossInTx, readTeamArtifactCustodyRefusalInTx, ty
 import type { TeamArtifactCustodyLossV1 } from "@happier-dev/protocol/artifacts/artifactOwnerV1";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Tx } from "@/storage/inTx";
+import type { Prisma } from "@prisma/client";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
 import { withTeamSessionAccessEffectsInTx } from "./sessionAccessEffects";
@@ -302,6 +303,12 @@ async function wouldStrandTeamInTx(
     return survivors === 0;
 }
 
+/** The directory people a membership can be handed over to; the directory would end the membership of a deleted one. */
+const MANAGEMENT_TRANSFER_IDENTITY_WHERE = {
+    teamMembershipId: null,
+    state: { not: "deleted" },
+} satisfies Prisma.TeamProvisionedIdentityWhereInput;
+
 /**
  * Which of these Accounts a directory source of this Team could actually take
  * over: exactly the ones holding an unbound provisioned identity in one.
@@ -320,7 +327,7 @@ async function readManagementTransferTargetsInTx(
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
         const identities = await tx.teamProvisionedIdentity.findMany({
             where: {
-                teamMembershipId: null,
+                ...MANAGEMENT_TRANSFER_IDENTITY_WHERE,
                 boundAccountId: { in: [...chunk] },
                 source: {
                     teamId: input.teamId,
@@ -1035,7 +1042,7 @@ export async function setTeamMemberManagementForActorInTx(
                 where: {
                     directorySourceId,
                     boundAccountId: target.accountId,
-                    teamMembershipId: null,
+                    ...MANAGEMENT_TRANSFER_IDENTITY_WHERE,
                 },
                 select: { id: true },
             });
