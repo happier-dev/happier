@@ -112,6 +112,7 @@ type ProductCopy = Readonly<{
     deleteConfirm: (p: Name) => string;
   }>;
   retention: Readonly<{
+    identityCoverage: string;
     title: string;
     scope: string;
     dau: string;
@@ -607,6 +608,7 @@ const en: Copy = {
       deleteConfirm: ({ name }) => `Delete ${name}?`,
     },
     retention: {
+      identityCoverage: 'Visitors are counted by ID. IDs that stay the same can show return visits across days. Anonymous browser IDs change daily, so the same browser may count again on a different day.',
       title: 'Retention',
       scope: 'Last 30 days',
       dau: 'DAU',

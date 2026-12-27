@@ -493,6 +493,7 @@ const it: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `Eliminare ${name}?`,
     },
     retention: {
+      identityCoverage: 'I visitatori vengono contati per identificativo. Gli identificativi stabili permettono di riconoscere le visite in giorni diversi. Gli identificativi anonimi del browser cambiano ogni giorno, quindi lo stesso browser può essere contato di nuovo un altro giorno.',
       title: 'Fidelizzazione',
       scope: 'Ultimi 30 giorni',
       dau: 'DAU',

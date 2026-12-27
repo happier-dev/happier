@@ -517,6 +517,7 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `Supprimer ${name} ?`,
     },
     retention: {
+      identityCoverage: 'Les visiteurs sont comptés par identifiant. Les identifiants stables permettent de repérer les visites récurrentes sur plusieurs jours. Les identifiants anonymes changent chaque jour, et un même navigateur peut être compté de nouveau un autre jour.',
       title: 'Rétention',
       scope: '30 derniers jours',
       dau: 'DAU',

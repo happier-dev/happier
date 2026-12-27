@@ -493,6 +493,7 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `Excluir ${name}?`,
     },
     retention: {
+      identityCoverage: 'Os visitantes são contados por identificador. Os identificadores estáveis permitem identificar visitas recorrentes em dias diferentes. Os identificadores anónimos do navegador mudam diariamente, pelo que o mesmo navegador pode voltar a ser contado noutro dia.',
       title: 'Retenção',
       scope: 'Últimos 30 dias',
       dau: 'DAU',

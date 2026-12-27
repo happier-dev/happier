@@ -517,6 +517,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `要刪除 ${name} 嗎？`,
     },
     retention: {
+      identityCoverage: '訪客按 ID 統計。使用固定 ID 才能辨識跨日回訪。匿名瀏覽器 ID 每天更換，因此同一瀏覽器可能在另一天被再次計入。',
       title: '留存',
       scope: '最近 30 天',
       dau: 'DAU',

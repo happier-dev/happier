@@ -493,6 +493,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `Vols eliminar ${name}?`,
     },
     retention: {
+      identityCoverage: 'Els visitants es compten per identificador. Els identificadors estables permeten veure les visites recurrents en dies diferents. Els identificadors anònims del navegador canvien cada dia i un mateix navegador es pot tornar a comptar un altre dia.',
       title: 'Retenció',
       scope: 'Darrers 30 dies',
       dau: 'DAU',

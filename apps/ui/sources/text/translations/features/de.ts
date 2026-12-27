@@ -487,6 +487,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `${name} löschen?`,
     },
     retention: {
+      identityCoverage: 'Besucher werden anhand ihrer ID gezählt. Gleichbleibende IDs machen wiederkehrende Besuche an verschiedenen Tagen sichtbar. Anonyme Browser-IDs ändern sich täglich, sodass derselbe Browser an einem anderen Tag erneut gezählt werden kann.',
       title: 'Nutzerbindung',
       scope: 'Letzte 30 Tage',
       dau: 'DAU',

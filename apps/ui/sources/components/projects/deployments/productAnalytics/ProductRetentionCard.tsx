@@ -141,6 +141,11 @@ export function ProductRetentionCard(
           </View>
         ) : null}
       </View>
+      {ready && ready.mau > 0 ? (
+        <Text variant="meta" style={styles.quiet}>
+          {t('deploymentTelemetry.product.retention.identityCoverage')}
+        </Text>
+      ) : null}
       {body}
     </View>
   );

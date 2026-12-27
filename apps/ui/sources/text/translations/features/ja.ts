@@ -493,6 +493,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `${name} を削除しますか？`,
     },
     retention: {
+      identityCoverage: '訪問者は ID ごとに集計されます。同じ ID を使う訪問者は、日をまたいだ再訪を確認できます。匿名ブラウザーの ID は毎日変わるため、同じブラウザーが別の日に再度カウントされることがあります。',
       title: 'リテンション',
       scope: '過去30日間',
       dau: 'DAU',

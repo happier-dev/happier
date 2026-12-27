@@ -493,6 +493,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
       deleteConfirm: ({ name }) => `Usunąć ${name}?`,
     },
     retention: {
+      identityCoverage: 'Odwiedzający są liczeni według identyfikatora. Stałe identyfikatory pozwalają rozpoznać powroty w kolejnych dniach. Anonimowe identyfikatory przeglądarki zmieniają się codziennie, więc ta sama przeglądarka może zostać policzona ponownie innego dnia.',
       title: 'Retencja',
       scope: 'Ostatnie 30 dni',
       dau: 'DAU',
