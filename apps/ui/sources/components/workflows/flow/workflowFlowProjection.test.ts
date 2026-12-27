@@ -6,6 +6,10 @@ import { t } from '@/text';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
+import { buildWorkflowActivityRows } from '@/components/sessions/workState/sessionWorkflowActivityPresentation';
+import { createClaudeWorkflowJournalWrapper } from '../../../../../../packages/plugins/claude/src/agent/workflowRecords/correlation';
+import { createClaudeWorkflowActivityTracker } from '../../../../../../packages/plugins/claude/src/agent/workflowRecords/tracker';
+
 import {
   indexWorkflowFlowRunStates,
   listWorkflowFlowNotTakenNodeIds,
@@ -397,6 +401,52 @@ describe('definition flow projection', () => {
 });
 
 describe('observed activity flow projection', () => {
+  it('places a journal agent only in its current phase after a stage change', () => {
+    const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
+    const workflowToolUseId = 'workflow-1';
+    const agentId = 'agent-1';
+    tracker.observe({
+      type: 'assistant',
+      session_id: 'claude-session-1',
+      message: { content: [{
+        type: 'tool_use',
+        id: workflowToolUseId,
+        name: 'Workflow',
+        input: { script: `
+export const meta = { name: 'Review changes', phases: [{ title: 'Investigate' }, { title: 'Review' }] }
+phase('Investigate')
+await agent('Check the changes', { label: 'reviewer', phase: 'Investigate' })
+` },
+      }] },
+    }, { updatedAt: 1000 });
+
+    function observeJournal(entry: { type: 'started' | 'result'; result?: { stage?: string; message: string } }, updatedAt: number) {
+      tracker.observe(createClaudeWorkflowJournalWrapper({
+        workflowToolUseId,
+        sourceSessionId: 'claude-session-1',
+        entry: { ...entry, key: 'reviewer', agentId },
+      }), { updatedAt });
+      const observed = tracker.getRunSnapshot(workflowToolUseId);
+      if (!observed) throw new Error('Workflow observation did not produce a snapshot');
+      return observed;
+    }
+
+    function expectPlacement(observed: SessionWorkflowRunSnapshotV1, title: string) {
+      const phase = observed.phases.find((entry) => entry.title === title);
+      if (!phase) throw new Error(`Missing Workflow phase ${title}`);
+      expect.soft(observed.agents.map((agent) => agent.id)).toEqual([agentId]);
+      expect.soft(observed.phases.flatMap((entry) => entry.agentIds.map(() => entry.title))).toEqual([title]);
+      expect.soft(buildWorkflowActivityRows(observed).flatMap((row) => row.kind === 'agent' ? [row.phaseId] : [])).toEqual([phase.id]);
+      expect.soft(projectObservedWorkflowFlow(observed).nodes
+        .filter((node) => node.kind === 'observedAgent')
+        .map((node) => [node.nodeId, node.parentNodeId])).toEqual([[`agent:${agentId}`, `phase:${phase.id}`]]);
+    }
+
+    expectPlacement(observeJournal({ type: 'started' }, 1100), 'Investigate');
+    expectPlacement(observeJournal({ type: 'result', result: { stage: 'Review', message: 'Reviewed' } }, 1200), 'Review');
+    expectPlacement(observeJournal({ type: 'result', result: { message: 'Finished' } }, 1300), 'Review');
+  });
+
   const snapshot: SessionWorkflowRunSnapshotV1 = {
     v: 1,
     projectionVersion: 1,
