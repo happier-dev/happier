@@ -14,12 +14,17 @@ type SessionRowMoveActionDependencies = Readonly<{
     readSectionMoveMenuItems: (sourceRowId: string, iconColor: string) => DropdownMenuItem[] | null;
     moveTreeRowToSection: (sourceRowId: string, sourceLabel: string, choice: SessionSectionMoveChoice) => void;
     readSpaceMembershipMenu: (sourceRowId: string, iconColor: string) => SessionRowSpaceMembershipMenu | null;
+    isProjectListedForTreeRow: (sourceRowId: string) => boolean;
+    goToProjectOfTreeRow: (sourceRowId: string) => void;
 }>;
 
 export type SessionRowSpaceMembershipMenu = SessionSpaceMembershipMenu & Readonly<{
     choose: (choice: SessionSpaceMembershipMenuChoice) => void;
 }>;
 export type SessionRowSpaceMembership = Readonly<{ readMenu: (iconColor: string) => SessionRowSpaceMembershipMenu | null }>;
+
+/** Go to project for one row: whether the list shows its project's heading is read when the row menu opens. */
+export type SessionRowGoToProject = Readonly<{ isAvailable: () => boolean; go: () => void }>;
 
 /** Move to section for one row: its menu reads the choices at open and files through the list's owner. */
 export type SessionRowSectionMove = Readonly<{
@@ -36,6 +41,7 @@ type SessionRowMoveActionEntry = {
     onMoveDown: () => void;
     sectionMove: SessionRowSectionMove;
     spaceMembership: SessionRowSpaceMembership;
+    goToProject: SessionRowGoToProject;
 };
 
 type SessionRowMoveActionRequest = Readonly<{
@@ -50,6 +56,7 @@ export type SessionRowMoveActionHandlers = Readonly<{
     onMoveDown: () => void;
     sectionMove: SessionRowSectionMove;
     spaceMembership: SessionRowSpaceMembership;
+    goToProject: SessionRowGoToProject;
 }>;
 
 export function useSessionListRowMoveActionHandlers(
@@ -96,6 +103,10 @@ export function useSessionListRowMoveActionHandlers(
                     },
                 },
                 spaceMembership: { readMenu: (iconColor) => dependenciesRef.current.readSpaceMembershipMenu(rowId, iconColor) },
+                goToProject: {
+                    isAvailable: () => dependenciesRef.current.isProjectListedForTreeRow(rowId),
+                    go: () => dependenciesRef.current.goToProjectOfTreeRow(rowId),
+                },
             };
             cache.set(rowId, entry);
         } else {
@@ -109,6 +120,7 @@ export function useSessionListRowMoveActionHandlers(
             onMoveDown: entry.onMoveDown,
             sectionMove: entry.sectionMove,
             spaceMembership: entry.spaceMembership,
+            goToProject: entry.goToProject,
         };
     }, []);
 }

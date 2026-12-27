@@ -9,6 +9,7 @@ export const SESSION_ROW_ACTION_SELECT_ID = 'selection.select';
 /** Opens the row's Session: the first row of the Bots roster's compact menu. */
 export const SESSION_ROW_ACTION_OPEN_ID = 'row.open';
 export const SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID = 'row.open-in-side-chat';
+export const SESSION_ROW_ACTION_GO_TO_PROJECT_ID = 'row.go-to-project';
 
 export type SessionRowMoreMenuBuildParams = Readonly<{
     archivePending?: boolean;
@@ -19,6 +20,8 @@ export type SessionRowMoreMenuBuildParams = Readonly<{
     sideChatAvailable?: boolean;
     /** The bound ⌥↵ that opens the highlighted row in Side Chat, beside its menu item. */
     sideChatShortcut?: string;
+    /** The list shows this row's project heading, so the row can take you to it. */
+    canGoToProject?: boolean;
     leadingItems?: readonly DropdownMenuItem[];
     trailingItems?: readonly DropdownMenuItem[];
     canMoveToFolder?: boolean;

@@ -11403,6 +11403,7 @@ export const zhHans: TranslationStructure = {
     clearFolderFocus: '清除文件夹焦点',
     folderViewTree: '文件夹视图',
     folderViewOff: '隐藏文件夹',
+    goToProject: "转到项目",
     moveToFolder: "移到分区",
     moveToWorkspaceRoot: "放回项目",
     sectionsMenuTitle: "分区",

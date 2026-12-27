@@ -268,6 +268,46 @@ it.each(['section', 'project'] as const)('gives the sidebar Bot cells one sectio
     }
 });
 
+it('rings only the heading line, never the gap above it, wherever the project stands', async () => {
+    const { createSessionListHeaderHighlight } = await import('./sessionListHeaderHighlight');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const positions = [
+        { groupKey: 'opens-list', first: true },
+        { groupKey: 'opens-section', firstInSection: true },
+        { groupKey: 'follows-project' },
+    ];
+    try {
+        for (const { groupKey, ...position } of positions) {
+            const highlight = createSessionListHeaderHighlight();
+            highlight.show(groupKey);
+            await act(async () => root.render(
+                <div style={{ display: 'flex', width: 368, flexDirection: 'column' }}>
+                    <CollectionShellColumnScope>
+                        <ProjectGroupHeader key={groupKey} highlight={highlight} {...position}
+                            item={{ type: 'header', headerKind: 'project', title: groupKey, groupKey }}
+                            displayTitle={groupKey} hasCustomLabel={false} canOpenProject={false} newSessionEnabled={false}
+                            onOpenProject={ignore} onCreateSession={ignore} onAddFolder={ignore} onRename={ignore} onReset={ignore}
+                            collapsed={false} onToggleCollapse={ignore} />
+                    </CollectionShellColumnScope>
+                </div>,
+            ));
+            const layout = await measureWebLayout(container, { viewport, texts: [groupKey] });
+            const ring = layout.rect(`session-list-project-header:${groupKey}:highlight`);
+            const label = layout.rect(`session-list-project-header:${groupKey}`);
+            const [line] = layout.textRects(groupKey);
+            expect.soft(ring.top, groupKey).toBeCloseTo(label.top, 0);
+            expect.soft(ring.bottom, groupKey).toBeCloseTo(label.bottom, 0);
+            expect.soft(ring.left, groupKey).toBeLessThan(line!.left);
+            expect.soft(ring.left, groupKey).toBeGreaterThan(0);
+        }
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 it('gives the single-line Session its full desktop and touch hit target', async () => {
     const { SessionRowLayoutBody } = await import('./row/SessionRowLayoutBody');
     const { resolveSessionRowLayout } = await import('@/components/ui/lists/collection/collectionDisplaySettings');

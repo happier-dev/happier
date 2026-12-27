@@ -83,6 +83,7 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     onMoveToFolder?: () => void;
     sectionMove?: SessionItemProps['sectionMove'];
     spaceMembership?: SessionItemProps['spaceMembership'];
+    goToProject?: SessionItemProps['goToProject'];
     onSetSessionAppearance?: SessionItemProps['onSetSessionAppearance'];
     onMoveToWorkspaceRoot?: () => void;
     onMoveUp?: () => void;
@@ -322,6 +323,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             onMoveToFolder={props.onMoveToFolder}
             sectionMove={props.sectionMove}
             spaceMembership={props.spaceMembership}
+            goToProject={props.goToProject}
             onSetSessionAppearance={props.onSetSessionAppearance}
             onMoveToWorkspaceRoot={props.onMoveToWorkspaceRoot}
             onMoveUp={props.onMoveUp}

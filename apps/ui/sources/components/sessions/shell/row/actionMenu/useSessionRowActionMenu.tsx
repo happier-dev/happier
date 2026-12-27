@@ -59,7 +59,7 @@ import {
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import { SESSION_ACTION_SET_APPEARANCE_COLOR_ID } from '@/components/sessions/actions/sessionActionIds';
 import { readSessionSectionMoveMenuChoice } from '@/components/sessions/organization/sessionSectionMoveMenu';
-import type { SessionRowSectionMove, SessionRowSpaceMembership } from '../../useSessionListRowMoveActionHandlers';
+import type { SessionRowGoToProject, SessionRowSectionMove, SessionRowSpaceMembership } from '../../useSessionListRowMoveActionHandlers';
 import { Icon } from '@/components/ui/icons/Icon';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -70,6 +70,7 @@ const SETTLE_MENU_ID = 'row-settle';
 import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
 import {
     SESSION_ROW_ACTION_OPEN_ID,
+    SESSION_ROW_ACTION_GO_TO_PROJECT_ID,
     SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID,
     SESSION_ROW_ACTION_SELECT_ID,
     type SessionRowActionMenuState,
@@ -151,6 +152,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     /** Move to section's choices and chooser; the choices are read only while a menu is open. */
     sectionMove?: SessionRowSectionMove;
     spaceMembership?: SessionRowSpaceMembership;
+    goToProject?: SessionRowGoToProject;
     menuOpen?: boolean;
     showTriageShortcuts?: boolean;
     selectionModeAvailable?: boolean;
@@ -368,6 +370,7 @@ export function useSessionRowActionMenu(params: Readonly<{
             canMoveToFolder: typeof params.onMoveToFolder === 'function',
             sectionMoveItems: params.menuOpen ? params.sectionMove?.readMenuItems(params.iconColor) ?? null : null,
             spaceMembershipMenu,
+            canGoToProject: params.menuOpen === true && params.goToProject?.isAvailable() === true,
             reminderPresets,
             reminder: params.reminder,
             reminderNowMs: Date.now(),
@@ -386,6 +389,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.onEnterSelectionMode,
         params.onMoveToFolder,
         params.sectionMove,
+        params.goToProject,
         params.menuOpen,
         params.selectionModeActive,
         params.selectionModeAvailable,
@@ -403,6 +407,10 @@ export function useSessionRowActionMenu(params: Readonly<{
             const selectedAddress = normalizeSessionAddress(reminderTarget.serverId, reminderTarget.sessionId);
             const opened = selectedAddress ? await openSideChatFromUi(executeRowAction, selectedAddress) : undefined;
             if (presentSideChatOpenResult(opened)) params.onOpenedInSideChat?.();
+            return;
+        }
+        if (itemId === SESSION_ROW_ACTION_GO_TO_PROJECT_ID) {
+            params.goToProject?.go();
             return;
         }
         const membershipChoice = spaceMembershipMenu?.choices.get(itemId);
@@ -533,6 +541,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
     }, [
         spaceMembershipMenu,
+        params.goToProject,
         params.appearance,
         confirmArchiveSession,
         pluginActions.select,

@@ -95,6 +95,11 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
     groupHeaderMarkFrame: {
         position: 'relative' as const,
     },
+    groupHeaderHighlight: {
+        left: HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+        right: HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+        borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
+    },
     groupHeaderColorDot: {
         position: 'absolute' as const,
         right: -3,

@@ -65,6 +65,8 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimary
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import type { SessionListProjectHeaderMachineDetail } from './sessionListProjectHeaderViewModels';
+import { JumpAttentionRing } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
+import { useSessionListHeaderHighlightToken, type SessionListHeaderHighlight } from './sessionListHeaderHighlight';
 
 
 /**
@@ -396,6 +398,8 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     appearanceServerId?: string | null;
     /** The canonical writer for this project's colour; absent hides Set color. */
     onSetColor?: (color: SessionAppearanceColor | null) => void;
+    /** Marks this heading for a moment when Go to project arrives at it. */
+    highlight?: SessionListHeaderHighlight;
 }>) {
     const inShellColumn = React.useContext(CollectionShellColumnSurfaceContext) === 'plane';
     const styles = sessionListStyles;
@@ -572,15 +576,30 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
             ) : null}
         </>
     );
+    const highlightToken = useSessionListHeaderHighlightToken(props.highlight, item.groupKey);
+    const opensColumn = inShellColumn && props.first === true;
+    const tight = props.first || props.firstInSection;
+    // The label's own gap above its line stays outside the ring.
+    const ringTop = opensColumn ? HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop
+        : tight ? 0 : HAPPIER_COLLECTION_LIST_METRICS.subgroupLabelPaddingTop;
     return (
         <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}>
+            {highlightToken !== null && props.highlight ? (
+                <JumpAttentionRing
+                    key={highlightToken}
+                    token={highlightToken}
+                    style={[styles.groupHeaderHighlight, { top: ringTop }]}
+                    testID={`${headerTestId}:highlight`}
+                    onPainted={props.highlight.markPainted}
+                />
+            ) : null}
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
-                level={inShellColumn && props.first ? undefined : 'subgroup'}
+                level={opensColumn ? undefined : 'subgroup'}
                 {...(props.machineDetail?.name ? { detail: props.machineDetail.name } : {})}
                 {...(props.machineDetail?.end ? { detailEnd: props.machineDetail.end } : {})}
-                first={props.first || props.firstInSection}
+                first={tight}
                 rollup={<WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />}
                 mark={markWithColor}
                 disclosure={{ expanded: !collapsed, onToggle: onToggleCollapse }}

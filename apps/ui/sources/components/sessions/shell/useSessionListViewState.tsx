@@ -94,6 +94,9 @@ import { buildSessionSpaceMembershipMenu, type SessionSpaceMembershipMenuChoice 
 import type { SessionSpaceDrop } from './search/SessionSpaceTabDropZone';
 import { useSessionListOrganizationWriters } from './useSessionListOrganizationWriters';
 import { useSessionListRowMoveActionHandlers } from './useSessionListRowMoveActionHandlers';
+import { createSessionListHeaderHighlight } from './sessionListHeaderHighlight';
+import { readSessionAppearanceWorkspaceKey } from '@/sync/domains/session/organization/appearanceWorkspaceKey';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useSessionListWorkspaceHeaderActions } from './useSessionListWorkspaceHeaderActions';
 import { useSessionListWorkspaceLabelMigration } from './useSessionListWorkspaceLabelMigration';
 import { useFrozenSessionListItemsDuringDrag } from './drag/useFrozenSessionListItemsDuringDrag';
@@ -1902,6 +1905,22 @@ export function useSessionListViewStateFromPaneState(
             result: move.result,
         });
     }, [resolveDropResultDestinationLabel, rowInteractions.applyKeyboardMove, sessionListA11y]);
+    const [projectHighlight] = React.useState(createSessionListHeaderHighlight);
+    const reducedMotion = useReducedMotionPreference();
+    const findProjectHeaderIndexForTreeRow = React.useCallback((sourceRowId: string): number => {
+        const item = findSessionItemForTreeRow(sourceRowId);
+        const workspaceKey = item ? readSessionAppearanceWorkspaceKey(item) : null;
+        return workspaceKey === null ? -1 : virtualizedNodesRef.current.findIndex(({ headerItem }) => (
+            headerItem?.headerKind === 'project' && headerItem.workspaceKey === workspaceKey));
+    }, [findSessionItemForTreeRow]);
+    const isProjectListedForTreeRow = (sourceRowId: string) => findProjectHeaderIndexForTreeRow(sourceRowId) >= 0;
+    const goToProjectOfTreeRow = (sourceRowId: string) => {
+        const index = findProjectHeaderIndexForTreeRow(sourceRowId);
+        const groupKey = virtualizedNodesRef.current[index]?.headerItem?.groupKey;
+        if (!groupKey) return;
+        projectHighlight.show(groupKey);
+        void virtualizedListRef.current?.scrollToIndex({ index, animated: !reducedMotion, viewPosition: 0 });
+    };
     const getRowMoveActionHandlers = useSessionListRowMoveActionHandlers({
         openMoveSheetForTreeRow,
         moveTreeRowToWorkspaceRoot,
@@ -1909,6 +1928,8 @@ export function useSessionListViewStateFromPaneState(
         readSectionMoveMenuItems,
         moveTreeRowToSection,
         readSpaceMembershipMenu,
+        isProjectListedForTreeRow,
+        goToProjectOfTreeRow,
     });
 
     useKeyboardShortcutHandlers(React.useMemo(() => (
@@ -2238,6 +2259,7 @@ export function useSessionListViewStateFromPaneState(
             onResetWorkspaceName={handleResetWorkspaceName}
             onToggleCollapse={handleToggleCollapse}
             getRowMoveActionHandlers={getRowMoveActionHandlers}
+            projectHighlight={projectHighlight}
             sectionFactsByGroupKey={sectionFactsByGroupKey}
             onCreateSessionInSection={handleCreateSessionInSection}
             onRenameSection={handleRenameSection}
@@ -2355,6 +2377,7 @@ export function useSessionListViewStateFromPaneState(
                 onMoveToFolder={canUseSessionFolders ? moveActionHandlers.onMoveToFolder : undefined}
                 sectionMove={canUseSessionFolders ? moveActionHandlers.sectionMove : undefined}
                 spaceMembership={moveActionHandlers.spaceMembership}
+                goToProject={moveActionHandlers.goToProject}
                 onSetSessionAppearance={setSessionAppearance}
                 onMoveToWorkspaceRoot={canUseSessionFolders ? moveActionHandlers.onMoveToWorkspaceRoot : undefined}
                 onMoveUp={canUseSessionFolders && rowDragPolicy.canReorderSiblings ? moveActionHandlers.onMoveUp : undefined}

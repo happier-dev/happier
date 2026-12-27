@@ -9789,6 +9789,7 @@ export const ru: TranslationStructure = {
     clearFolderFocus: 'Сбросить фокус папки',
     folderViewTree: 'Вид папок',
     folderViewOff: 'Скрыть папки',
+    goToProject: "Перейти к проекту",
     moveToFolder: "Переместить в раздел",
     moveToWorkspaceRoot: "Вернуть в проект",
     sectionsMenuTitle: "Разделы",

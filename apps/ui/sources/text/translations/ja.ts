@@ -12033,6 +12033,7 @@ localTailscale: {
     clearFolderFocus: 'フォルダーのフォーカスを解除',
     folderViewTree: 'フォルダー表示',
     folderViewOff: 'フォルダーを非表示',
+    goToProject: "プロジェクトへ移動",
     moveToFolder: "セクションへ移動",
     moveToWorkspaceRoot: "プロジェクトに戻す",
     sectionsMenuTitle: "セクション",

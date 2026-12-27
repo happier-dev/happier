@@ -9812,6 +9812,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         clearFolderFocus: '清除資料夾焦點',
         folderViewTree: '資料夾檢視',
         folderViewOff: '隱藏資料夾',
+        goToProject: '前往專案',
         moveToFolder: '移到分區',
         moveToWorkspaceRoot: '放回專案',
         sectionsMenuTitle: "分區",

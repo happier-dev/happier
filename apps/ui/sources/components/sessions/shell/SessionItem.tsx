@@ -133,7 +133,7 @@ import { SessionListSelectionCheckbox } from './selection/SessionListSelectionCh
 import { useOptionalSessionListJumpActive, useOptionalSessionListSelectionRow } from './selection/SessionListSelectionContext';
 import { resolveSessionListSelectionPointerAction } from './selection/sessionListSelectionPointer';
 import { useSessionRowActionMenu } from './row/actionMenu/useSessionRowActionMenu';
-import type { SessionRowSectionMove, SessionRowSpaceMembership } from './useSessionListRowMoveActionHandlers';
+import type { SessionRowGoToProject, SessionRowSectionMove, SessionRowSpaceMembership } from './useSessionListRowMoveActionHandlers';
 import { formatSessionAttentionReminderDateTime } from './row/actionMenu/sessionAttentionReminderAction';
 import {
     buildSessionDebugInformationForSession,
@@ -258,6 +258,7 @@ export type SessionItemBaseProps = Readonly<{
     /** Move to section as the row menu's submenu (lab `clsections:menu`). */
     sectionMove?: SessionRowSectionMove;
     spaceMembership?: SessionRowSpaceMembership;
+    goToProject?: SessionRowGoToProject;
     onMoveToWorkspaceRoot?: () => void;
     onMoveUp?: () => void;
     onMoveDown?: () => void;
@@ -605,6 +606,7 @@ const SessionItemContent = React.memo(
         onMoveToFolder,
         sectionMove,
         spaceMembership,
+        goToProject,
         onMoveToWorkspaceRoot,
         onMoveUp,
         onMoveDown,
@@ -1210,6 +1212,7 @@ const SessionItemContent = React.memo(
             onMoveToFolder,
             sectionMove,
             spaceMembership,
+            goToProject,
             menuOpen: moreMenuOpen || contextMenuOpen || snoozeOpen,
             selectionModeAvailable: Boolean(resolvedSelectionKey),
             selectionModeActive: rowSelection.isSelectionMode,

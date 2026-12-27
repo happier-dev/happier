@@ -71,7 +71,8 @@ export function TranscriptJumpAttention(props: Readonly<{
                     accessibilityLabel={readAloud === 'preparing' ? t('voicePresence.readAloud.preparing') : t('voicePresence.readAloud.speaking')}
                     style={ringStyle}
                     testID="transcript-read-aloud-highlight" />
-            ) : token != null ? <TranscriptJumpAttentionRing key={token} token={token} style={ringStyle} />
+            ) : token != null ? <JumpAttentionRing key={token} token={token} style={ringStyle}
+                testID={TRANSCRIPT_JUMP_HIGHLIGHT_TEST_ID} onPainted={markTranscriptJumpHighlightPainted} />
                 : cursorFocused ? <View pointerEvents="none" style={ringStyle}
                     testID={TRANSCRIPT_MESSAGE_CURSOR_TEST_ID} /> : null}
             {props.children}
@@ -117,13 +118,20 @@ function useMessageCursorFocus(focused: boolean, forwardedRef: React.Ref<View> |
     return ref;
 }
 
-const TranscriptJumpAttentionRing = React.memo(function TranscriptJumpAttentionRing(props: Readonly<{ token: number; style: StyleProp<ViewStyle> }>) {
+/** The ring that marks where a jump landed. Its host places it and ends it; `onPainted` starts that time. */
+export const JumpAttentionRing = React.memo(function JumpAttentionRing(props: Readonly<{
+    token: number;
+    style: StyleProp<ViewStyle>;
+    testID: string;
+    onPainted: (token: number) => void;
+}>) {
+    const { onPainted } = props;
     const reducedMotion = useReducedMotionPreference();
     // The cue's duration starts once this row has painted it, never at the jump's report.
     React.useEffect(() => {
-        const frame = requestAnimationFrame(() => markTranscriptJumpHighlightPainted(props.token));
+        const frame = requestAnimationFrame(() => onPainted(props.token));
         return () => cancelAnimationFrame(frame);
-    }, [props.token]);
+    }, [onPainted, props.token]);
     const opacityRef = React.useRef<Animated.Value | null>(null);
     const scaleRef = React.useRef<Animated.Value | null>(null);
     if (opacityRef.current == null) {
@@ -175,8 +183,8 @@ const TranscriptJumpAttentionRing = React.memo(function TranscriptJumpAttentionR
     return (
         <Animated.View
             pointerEvents="none"
-            style={[props.style, { opacity, transform: [{ scale }] }]}
-            testID={TRANSCRIPT_JUMP_HIGHLIGHT_TEST_ID}
+            style={[styles.ring, props.style, { opacity, transform: [{ scale }] }]}
+            testID={props.testID}
         />
     );
 });

@@ -24,6 +24,7 @@ import {
     type UnregisterSessionListTreeRowBounds,
 } from './SessionListHeaderFrame';
 import { resolveSessionListHeaderCollapseKey, resolveSessionListHeaderViewState } from './resolveSessionListHeaderViewState';
+import type { SessionListHeaderHighlight } from './sessionListHeaderHighlight';
 import { isSessionListPrimaryHeaderKind } from './sessionListPrimaryHeader';
 import {
     resolveSessionListHeaderActionHandlers,
@@ -77,6 +78,7 @@ type SessionListHeaderItemProps = Readonly<{
     onRemoveSection?: (item: Extract<SessionListIndexItem, { type: 'header' }>) => void | Promise<void>;
     onArchiveSection?: (item: Extract<SessionListIndexItem, { type: 'header' }>) => void | Promise<void>;
     getRowMoveActionHandlers?: ReturnType<typeof useSessionListRowMoveActionHandlers>;
+    projectHighlight?: SessionListHeaderHighlight;
     onRegisterSessionFolderDropTarget?: RegisterSessionFolderDropTarget;
     workspaceFaviconsEnabled?: boolean;
     /** False in a Runs-only list, where no group is a place to start a Session. */
@@ -260,6 +262,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                     : undefined}
                 onMoveUp={moveActionHandlers?.onMoveUp}
                 onMoveDown={moveActionHandlers?.onMoveDown}
+                highlight={props.projectHighlight}
                 first={props.first}
                 firstInSection={props.firstInSection}
                 collapsed={headerViewState.collapsed}

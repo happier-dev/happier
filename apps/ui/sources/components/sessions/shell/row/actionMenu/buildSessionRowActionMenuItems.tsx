@@ -21,7 +21,7 @@ import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessi
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
 import { t } from '@/text';
 
-import { SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID, SESSION_ROW_ACTION_SELECT_ID, type SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
+import { SESSION_ROW_ACTION_GO_TO_PROJECT_ID, SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID, SESSION_ROW_ACTION_SELECT_ID, type SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
     SESSION_ATTENTION_REMINDER_CUSTOM_ID,
@@ -199,6 +199,11 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
     return [
         ...selectItems,
         ...sideChatItems,
+        ...(params.canGoToProject ? [{
+            id: SESSION_ROW_ACTION_GO_TO_PROJECT_ID,
+            title: t('sessionsList.goToProject'),
+            icon: <Icon name="folder-open" size={16} color={params.iconColor} />,
+        }] : []),
         ...primaryItems,
         ...(appearanceItem ? [appearanceItem] : []),
         ...reminderItems,

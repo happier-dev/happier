@@ -12586,6 +12586,7 @@ const enSessionsList = {
   clearFolderFocus: 'Clear folder focus',
   folderViewTree: 'Folder view',
   folderViewOff: 'Hide folders',
+  goToProject: "Go to project",
   moveToFolder: "Move to section",
   moveToWorkspaceRoot: "Back to project",
   sectionsMenuTitle: "Sections",

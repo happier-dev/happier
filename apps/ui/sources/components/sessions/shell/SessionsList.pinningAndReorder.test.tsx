@@ -892,6 +892,42 @@ describe('SessionsList pinning + per-group ordering', () => {
         expect(row1.props.rowViewModel.subtitleOverride ?? null).toBe(null);
     });
 
+    it('takes a pinned Session to the heading of its own project and marks that heading', async () => {
+        const project = (key: string) => ({ projectKey: { serverId: 'srv_server_a', projectKey: key } });
+        const { projectGroupIdentityKey } = await import('@/sync/domains/workspaces/projectGroupDisplay');
+        const heading = (key: string) => {
+            const projectGroup = projectGroupIdentityKey(project(key).projectKey);
+            return { type: 'header', title: key, headerKind: 'project', groupKey: projectGroup, workspaceKey: projectGroup,
+                ...project(key), serverId: 'srv_server_a', serverName: 'Server A' };
+        };
+        const row = (id: string, groupKind: string, group: string, key?: string) => ({ type: 'session', session: { ...sessionA, id },
+            groupKind, groupKey: group, ...(key ? project(key) : {}), serverId: 'srv_server_a', serverName: 'Server A' });
+        const [one, two] = [heading('one'), heading('two')];
+        mockVisibleSessionListViewData = [
+            { type: 'header', title: 'Pinned', headerKind: 'pinned', groupKey: 'pinned', serverId: 'srv_server_a', serverName: 'Server A' },
+            row('sess_pinned', 'pinned', 'pinned', 'two'),
+            row('sess_elsewhere', 'pinned', 'pinned', 'not-listed'),
+            one, row('sess_one', 'project', one.groupKey, 'one'),
+            two, row('sess_two', 'project', two.groupKey, 'two'),
+        ];
+        const screen = await renderSessionsList();
+        const goToProject = (id: string) => expectPresent(findSessionItem(screen, id), id).props.goToProject;
+
+        expect(goToProject('sess_elsewhere').isAvailable()).toBe(false);
+        expect(goToProject('sess_pinned').isAvailable()).toBe(true);
+
+        const list = expectPresent(legendListState.current, 'virtualized list');
+        list.refHandle.scrollToIndex.mockClear();
+        await act(async () => goToProject('sess_pinned').go());
+
+        const target = list.props.data.findIndex((node: { headerItem?: { groupKey?: string } }) => node.headerItem?.groupKey === two.groupKey);
+        expect(list.refHandle.scrollToIndex).toHaveBeenCalledOnce();
+        expect(list.refHandle.scrollToIndex.mock.calls[0]![0]).toMatchObject({ index: target, viewPosition: 0 });
+        const mark = (key: string) => screen.findByTestId(`session-list-project-header:${key}:highlight`);
+        expect(mark(two.groupKey)).toBeTruthy();
+        expect(mark(one.groupKey)).toBeNull();
+    });
+
     it('derives row subtitles from reachable machine targets when session metadata is stale after handoff', async () => {
         mockMachinesState.current = [
             { id: 'machine-live-1', metadata: { displayName: 'Rebound workstation' } },
