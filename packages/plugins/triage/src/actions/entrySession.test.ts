@@ -46,6 +46,7 @@ import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan
 import { startTriageEntrySession } from './entrySession.js';
 import {
     TESTKIT_LINK_DISPLAY,
+    TESTKIT_PULL_REQUEST_INVENTORY,
     TESTKIT_REVIEW_WORKFLOW_RECEIPT,
     TESTKIT_SPAWN_REQUEST,
     TESTKIT_OBSERVED_REVISION,
@@ -426,7 +427,7 @@ const REVIEW_COMPARISON = {
     repository: { rootPath: formalReviewInput().review.repositoryPath },
     endpoints: { before: 'c'.repeat(40), after: TESTKIT_OBSERVED_REVISION.headSha },
     pullRequest: { baseOid: TESTKIT_OBSERVED_REVISION.baseSha },
-    inventory: { state: 'complete', files: [], reasons: [] },
+    inventory: TESTKIT_PULL_REQUEST_INVENTORY,
 };
 
 describe('workflow selected-PR preparation without Session creation', () => {

@@ -1,5 +1,5 @@
 import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import type { ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
+import type { ScmComparison, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
 import {
     TriageConfiguredSourceInstanceV1Schema,
     TriageSourceInstanceDraftV1Schema,
@@ -257,6 +257,15 @@ export function testkitSourceInstanceDraft(instance = testkitConfiguredInstance(
         locator: { v: 1, displayLabel: scope.localInstanceKey },
     });
 }
+
+export const TESTKIT_PULL_REQUEST_INVENTORY = {
+    state: 'complete',
+    files: [{
+        path: 'src/widget.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+        evidence: { state: 'deferred', reason: 'index_projection' }, occurrences: [],
+    }],
+    reasons: [],
+} satisfies ScmComparison['inventory'];
 
 /** The provider revision the pass observed, target-stamped for this one start. */
 export const TESTKIT_OBSERVED_REVISION: TriageReviewWorkspaceObservedRevisionV1 = Object.freeze({
@@ -572,10 +581,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                     capturedComparison = { id: 'c'.repeat(64), source,
                         repository: { rootPath: preparedWorkspace.repositoryPath },
                         endpoints: { before: 'c'.repeat(40), after: revision.headSha },
-                        pullRequest: { baseOid: revision.baseSha }, inventory: { state: 'complete', reasons: [], files: [{
-                            path: 'src/widget.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
-                            evidence: { state: 'deferred', reason: 'index_projection' }, occurrences: [],
-                        }] } };
+                        pullRequest: { baseOid: revision.baseSha }, inventory: TESTKIT_PULL_REQUEST_INVENTORY };
                     return { success: true, comparison: capturedComparison };
                 }
                 if (actionId === 'scm.file.read') {
