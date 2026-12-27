@@ -59,12 +59,14 @@ export function readActionDispatchGraph(root: string, sources: readonly Source[]
   const mounts = 'apps/ui/sources/components/appShell/runtime/AuthenticatedAppRuntimeMounts.tsx';
   const mcp = 'apps/cli/src/mcp/createExternalMcpServer.ts';
   const sessionMcp = 'apps/cli/src/mcp/createHappierMcpServer.ts';
+  const standaloneAssembly = 'apps/cli/src/mcp/createExternalPatMcpServer.ts';
   const voice = 'apps/ui/sources/voice/tools/handlers.ts';
   const voiceExecution = 'apps/ui/sources/voice/tools/voiceActionExecution.ts';
   const frontDoor = 'apps/ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor.ts';
   const spoken = 'apps/ui/sources/voice/tools/executeSpokenAction.ts';
   const cliCommand = 'apps/cli/src/cli/commands/actions.ts';
   const cliCompiled = 'apps/cli/src/cli/actions/executeCommand.ts';
+  const cliCompiledRuntime = 'apps/cli/src/cli/actions/executeCommandRuntime.ts';
   const toolBridge = 'apps/cli/src/agent/tools/happierTools/createActionToolExecutorBridge.ts';
   const toolRegistrar = 'apps/cli/src/mcp/server/registerHappierMcpBuiltInTools.ts';
   const toolDispatch = 'apps/cli/src/agent/tools/happierTools/dispatchBuiltInHappierTool.ts';
@@ -367,7 +369,7 @@ export function readActionDispatchGraph(root: string, sources: readonly Source[]
     [cliCommand, 'handleActionsCommand'], [cliCompiled, 'runCompiledActionCliCommand'], [daemon, 'createDaemonExternalActionExecution']];
   const appOwnerPaths = new Set([...appRoots.map(([path]) => path),
     'apps/cli/src/mcp/runtime/createSessionAccountActionExecutor.ts', voiceExecution, frontDoor, spoken,
-    toolBridge, toolRegistrar, toolDispatch, hostReverse]);
+    toolBridge, toolRegistrar, toolDispatch, hostReverse, standaloneAssembly]);
   const appInstalled = installedFunctions(appRoots.flatMap(([path, name]) =>
     program.getSourceFile(resolve(root, path))?.statements.filter(node => ts.isFunctionDeclaration(node) && node.name?.text === name) ?? []),
     path => appOwnerPaths.has(path));
@@ -555,31 +557,45 @@ export function readActionDispatchGraph(root: string, sources: readonly Source[]
     return owner !== undefined && visit(owner);
   }
   const compiledFactory = ownedFunction(cliCompiled, 'runCompiledActionCliCommand');
+  const compiledRuntime = ownedFunction(cliCompiledRuntime, 'runParsedActionCliCommand');
   const invokeFactory = ownedFunction(cliCommand, 'execute');
-  const compiledDefaults = variable(program.getSourceFile(resolve(root, cliCompiled)), 'DEFAULT_DEPS');
+  const compiledDefaults = variable(program.getSourceFile(resolve(root, cliCompiledRuntime)), 'DEFAULT_DEPS');
   const invokeDefaults = variable(program.getSourceFile(resolve(root, cliCommand)), 'DEFAULT_DEPS');
   const usesActualHost = (defaults: ts.VariableDeclaration | undefined) =>
     callsOwned(field(defaults?.initializer, 'createExecutorFn'), 'createCliActionExecutorFromCredentials', cliIngress);
-  const compiledExecutor = variable(compiledFactory, 'executor');
-  const compiledDeps = variable(compiledFactory, 'deps');
-  const invocationExecutor = variable(invokeFactory, 'executor');
+  const compiledExecutor = variable(compiledRuntime, 'executor');
+  const compiledDeps = variable(compiledRuntime, 'deps');
+  const ensureInvocationExecutor = variable(invokeFactory, 'ensureExecutor');
   const invocationExecute = variable(invokeFactory, 'executeAction');
+  const invocationHandler = invocationExecute?.initializer;
+  const invocationExecutor = variable(invocationHandler, 'resolvedExecutor');
   const carriesDefaults = (node: ts.Expression | undefined, defaults: ts.Node | undefined) => refersTo(node, defaults)
     || node !== undefined && ts.isObjectLiteralExpression(node) && node.properties.some(property =>
       ts.isSpreadAssignment(property) && refersTo(property.expression, defaults));
-  const cliDispatch = compiledFactory && invokeFactory ? Boolean(appInstalled.has(compiledFactory) && appInstalled.has(invokeFactory)
+  const cliDispatch = compiledFactory && compiledRuntime && invokeFactory ? Boolean(
+    appInstalled.has(compiledFactory) && appInstalled.has(invokeFactory)
+    && callsOwned(compiledFactory, 'runParsedActionCliCommand', cliCompiledRuntime, appInstalled, call => {
+      const command = field(call.arguments[0], 'command');
+      const declaration = command && symbol(command)?.valueDeclaration;
+      return declaration !== undefined && ts.isBindingElement(declaration) && ts.isObjectBindingPattern(declaration.parent)
+        && (declaration.propertyName ?? declaration.name).getText() === 'command'
+        && ts.isVariableDeclaration(declaration.parent.parent)
+        && refersTo(declaration.parent.parent.initializer, compiledFactory.parameters[0]);
+    })
     && usesActualHost(compiledDefaults) && usesActualHost(invokeDefaults)
     && carriesDefaults(compiledDeps?.initializer, compiledDefaults)
     && memberCall(compiledExecutor?.initializer, compiledDeps, ['createExecutorFn'])
-    && memberCall(invocationExecutor?.initializer, invokeFactory.parameters[1], ['createExecutorFn'])
     && callsOwned(ownedFunction(cliCommand, 'handleActionsCommand'), 'execute', cliCommand, appInstalled,
       call => carriesDefaults(call.arguments[1], invokeDefaults))
-    && some(invocationExecute?.initializer, node => ts.isPropertyAccessExpression(node) && node.name.text === 'execute'
-      && refersTo(node.expression, invocationExecutor))
-    && memberCall(compiledFactory, compiledExecutor, ['execute'], call => call.arguments[0] !== undefined
+    && invocationHandler && ts.isArrowFunction(invocationHandler) && appInstalled.has(invocationHandler)
+    && memberCall(ensureInvocationExecutor?.initializer, invokeFactory.parameters[1], ['createExecutorFn'])
+    && memberCall(invocationExecutor?.initializer, ensureInvocationExecutor, [])
+    && memberCall(invocationHandler, invocationExecutor, ['execute'],
+      call => refersTo(call.arguments[0], invocationHandler.parameters[0]))
+    && memberCall(compiledRuntime, compiledExecutor, ['execute'], call => call.arguments[0] !== undefined
       && ts.isPropertyAccessExpression(call.arguments[0]) && call.arguments[0].name.text === 'actionId')
-    && some(invokeFactory, node => ts.isCallExpression(node) && refersTo(node.expression, invocationExecute)
-      && node.arguments[0] !== undefined && ts.isPropertyAccessExpression(node.arguments[0]) && node.arguments[0].name.text === 'actionId')) : false;
+    && memberCall(invokeFactory, invocationExecute, [], call => call.arguments[0] !== undefined
+      && ts.isPropertyAccessExpression(call.arguments[0]) && call.arguments[0].name.text === 'actionId')) : false;
   const registrar = ownedFunction(toolRegistrar, 'registerHappierMcpBuiltInTools');
   const dispatcher = ownedFunction(toolDispatch, 'dispatchBuiltInHappierTool');
   const bridge = ownedFunction(toolBridge, 'createActionToolExecutorBridge');
@@ -613,22 +629,31 @@ export function readActionDispatchGraph(root: string, sources: readonly Source[]
       call.arguments[0] !== undefined && ts.isPropertyAccessExpression(call.arguments[0]) && call.arguments[0].name.text === 'toolName')
     && memberCall(bridge, bridge.parameters[0], ['executor', 'execute'], call =>
       call.arguments[0] !== undefined && ts.isIdentifier(unwrap(call.arguments[0]))));
-  function toolIngress(path: string, name: string): boolean {
-    const factory = ownedFunction(path, name);
-    if (!factory) return false;
-    const executor = variable(factory, 'executor');
-    const actionToolBridge = variable(factory, 'actionToolBridge');
-    return toolRegistration
-      && callsOwned(actionToolBridge?.initializer, 'createActionToolExecutorBridge', toolBridge, appInstalled,
-        call => refersTo(field(call.arguments[0], 'executor'), executor))
-      && callsOwned(factory, 'registerHappierMcpBuiltInTools', toolRegistrar, appInstalled, call => {
-        const execute = field(field(call.arguments[1], 'deps'), 'executeActionByToolName');
-        return execute !== undefined && ts.isPropertyAccessExpression(execute) && execute.name.text === 'executeActionByToolName'
-          && refersTo(execute.expression, actionToolBridge);
-      });
+  function registersToolBridge(factory: ts.FunctionDeclaration | undefined, actionToolBridge: ts.VariableDeclaration | undefined): boolean {
+    return callsOwned(factory, 'registerHappierMcpBuiltInTools', toolRegistrar, appInstalled, call => {
+      const execute = field(field(call.arguments[1], 'deps'), 'executeActionByToolName');
+      return execute !== undefined && ts.isPropertyAccessExpression(execute) && execute.name.text === 'executeActionByToolName'
+        && refersTo(execute.expression, actionToolBridge);
+    });
   }
-  const sessionToolDispatch = toolIngress(sessionMcp, 'createHappierMcpServer');
-  const standaloneToolDispatch = toolIngress(mcp, 'createExternalMcpServer');
+  const sessionToolRuntime = ownedFunction(sessionMcp, 'createHappierMcpToolRuntime');
+  const sessionToolBridge = variable(sessionToolRuntime, 'actionToolBridge');
+  const sessionToolDispatch = toolRegistration
+    && callsOwned(sessionToolBridge?.initializer, 'createActionToolExecutorBridge', toolBridge, appInstalled,
+      call => refersTo(field(call.arguments[0], 'executor'), variable(sessionToolRuntime, 'executor')))
+    && registersToolBridge(ownedFunction(sessionMcp, 'createHappierMcpServer'), sessionToolBridge);
+  const externalMcpFactory = ownedFunction(mcp, 'createExternalMcpServer');
+  const assembleExternal = ownedFunction(standaloneAssembly, 'assembleExternalMcpServer');
+  const standaloneToolBridge = variable(assembleExternal, 'actionToolBridge');
+  const standaloneToolDispatch = toolRegistration
+    && callsOwned(externalMcpFactory, 'assembleExternalMcpServer', standaloneAssembly, appInstalled,
+      call => refersTo(field(call.arguments[0], 'executor'), variable(externalMcpFactory, 'executor')))
+    && callsOwned(standaloneToolBridge?.initializer, 'createActionToolExecutorBridge', toolBridge, appInstalled, call => {
+      const executor = field(call.arguments[0], 'executor');
+      return executor !== undefined && ts.isPropertyAccessExpression(executor) && executor.name.text === 'executor'
+        && refersTo(executor.expression, assembleExternal?.parameters[0]);
+    })
+    && registersToolBridge(assembleExternal, standaloneToolBridge);
   function clientPlacementRoute(path: string): boolean {
     return [...appInstalled].some(owner => relative(root, owner.getSourceFile().fileName).replaceAll('\\', '/') === path
       && some(owner, node => ts.isBinaryExpression(node)

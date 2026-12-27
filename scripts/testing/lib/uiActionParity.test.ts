@@ -280,26 +280,33 @@ test('declared surfaces require actual callable composition and receiver registr
         import { hasDeclaredActionDaemonIngress } from '@happier-dev/protocol/actions/originalExecution';
         import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
         import { requestDaemonSignedRootActionExecution } from '@/daemon/controlClient';
-        import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
-        import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+        import { assembleExternalMcpServer } from './createExternalPatMcpServer';
         export function createExternalMcpServer() {
-          const executor = { execute: () => null };
-          const actionToolBridge = createActionToolExecutorBridge({ executor });
-          registerHappierMcpBuiltInTools({}, { deps: { executeActionByToolName: actionToolBridge.executeActionByToolName } });
+          const executor = { execute: () => hasDeclaredActionDaemonIngress({}, 'cli') ? requestDaemonSignedRootActionExecution() : null };
           const executionPlacement = resolveActionExecutionPlacementForInput({}, {});
           if (executionPlacement !== 'client') return requestDaemonSignedRootActionExecution();
-          return () => hasDeclaredActionDaemonIngress({}, 'cli') ? requestDaemonSignedRootActionExecution() : null;
+          return assembleExternalMcpServer({ executor });
+        }` },
+      { filePath: 'apps/cli/src/mcp/createExternalPatMcpServer.ts', content: `
+        import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+        import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+        export function assembleExternalMcpServer(params) {
+          const actionToolBridge = createActionToolExecutorBridge({ executor: params.executor });
+          return registerHappierMcpBuiltInTools({}, { deps: { executeActionByToolName: actionToolBridge.executeActionByToolName } });
         }` },
       { filePath: 'apps/cli/src/mcp/createHappierMcpServer.ts', content: `
         import { createSessionAccountActionExecutor } from './runtime/createSessionAccountActionExecutor';
         import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
         import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
-        export function createHappierMcpServer() {
+        function createHappierMcpToolRuntime() {
           const executor = createSessionAccountActionExecutor();
           const actionToolBridge = createActionToolExecutorBridge({ executor });
           const toolDeps = { executeActionByToolName: actionToolBridge.executeActionByToolName };
-          registerHappierMcpBuiltInTools({}, { deps: toolDeps });
-          return executor;
+          return { toolDeps };
+        }
+        export function createHappierMcpServer() {
+          const runtime = createHappierMcpToolRuntime();
+          return registerHappierMcpBuiltInTools({}, { deps: runtime.toolDeps });
         }` },
       { filePath: 'apps/cli/src/agent/tools/happierTools/createActionToolExecutorBridge.ts', content: `
         export function createActionToolExecutorBridge(params) {
@@ -327,17 +334,29 @@ test('declared surfaces require actual callable composition and receiver registr
         import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
         const DEFAULT_DEPS = { createExecutorFn: params => createCliActionExecutorFromCredentials(params) };
         async function execute(invocation, deps) {
-          const executor = deps.createExecutorFn({});
-          const executeAction = executor.execute;
+          const ensureExecutor = () => deps.createExecutorFn({});
+          const executeAction = async (actionId, input) => {
+            const resolvedExecutor = await ensureExecutor();
+            return resolvedExecutor.execute(actionId, input);
+          };
           return executeAction(invocation.actionId, {});
         }
         export function handleActionsCommand(args) { return execute(args, DEFAULT_DEPS); }` },
       { filePath: 'apps/cli/src/cli/actions/executeCommand.ts', content: `
-        import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-        const DEFAULT_DEPS = { createExecutorFn: params => createCliActionExecutorFromCredentials(params) };
-        export function runCompiledActionCliCommand(command) {
+        export async function runCompiledActionCliCommand(params) {
+          const { command } = params;
+          const { runParsedActionCliCommand } = await import('./executeCommandRuntime');
+          return runParsedActionCliCommand({ command });
+        }` },
+      { filePath: 'apps/cli/src/cli/actions/executeCommandRuntime.ts', content: `
+        const DEFAULT_DEPS = {
+          createExecutorFn: async params => (
+            await import('@/session/actions/createCliActionExecutorFromCredentials')
+          ).createCliActionExecutorFromCredentials(params),
+        };
+        export async function runParsedActionCliCommand({ command }) {
           const deps = { ...DEFAULT_DEPS };
-          const executor = deps.createExecutorFn({});
+          const executor = await deps.createExecutorFn({});
           return executor.execute(command.actionId, {});
         }` },
       { filePath: 'apps/cli/src/mcp/runtime/createSessionAccountActionExecutor.ts', content: `
@@ -440,19 +459,25 @@ test('declared surfaces require actual callable composition and receiver registr
       ? { ...file, content: file.content.replace('clientActionExecute: createClientActionReverseDispatcher(() => ({}))',
         'clientActionExecute: () => ({ errorCode: "client_action_unavailable" })') } : file));
     assert.equal(unavailableClient.hostClientDispatch, false);
-    const disconnectedCli = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/cli/actions/executeCommand.ts')
+    const disconnectedCli = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/cli/actions/executeCommandRuntime.ts')
       ? { ...file, content: file.content.replace('return executor.execute(command.actionId, {});', 'return null;') } : file));
     assert.equal(disconnectedCli.cliDispatch, false);
+    const disconnectedEntry = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/cli/actions/executeCommand.ts')
+      ? { ...file, content: file.content.replace('return runParsedActionCliCommand({ command });', 'return null;') } : file));
+    assert.equal(disconnectedEntry.cliDispatch, false);
+    const disconnectedInvoke = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/cli/commands/actions.ts')
+      ? { ...file, content: file.content.replace('return resolvedExecutor.execute(actionId, input);', 'return null;') } : file));
+    assert.equal(disconnectedInvoke.cliDispatch, false);
     const disconnectedRegistrar = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/registerHappierMcpBuiltInTools.ts')
       ? { ...file, content: file.content.replace('registerSingleTool(registration);', 'void registration;') } : file));
     assert.equal(disconnectedRegistrar.sessionToolDispatch, false);
     assert.equal(disconnectedRegistrar.standaloneToolDispatch, false);
     const disconnectedTools = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/mcp/createHappierMcpServer.ts')
-      ? { ...file, content: file.content.replace('registerHappierMcpBuiltInTools({}, { deps: toolDeps });', 'void actionToolBridge;') } : file));
+      ? { ...file, content: file.content.replace('deps: runtime.toolDeps', 'deps: {}') } : file));
     assert.equal(disconnectedTools.sessionToolDispatch, false);
     assert.equal(disconnectedTools.standaloneToolDispatch, true);
     const disconnectedStandalone = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/mcp/createExternalMcpServer.ts')
-      ? { ...file, content: file.content.replace('registerHappierMcpBuiltInTools({}, { deps: { executeActionByToolName: actionToolBridge.executeActionByToolName } });', 'void actionToolBridge;') } : file));
+      ? { ...file, content: file.content.replace('return assembleExternalMcpServer({ executor });', 'return null;') } : file));
     assert.equal(disconnectedStandalone.standaloneToolDispatch, false);
     assert.equal(disconnectedStandalone.sessionToolDispatch, true);
     assert.ok(collectActionDispatchParity({ ...complete, cliDispatch: disconnectedCli.cliDispatch,
