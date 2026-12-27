@@ -2042,7 +2042,9 @@ describe('ExecutionRunManager (review intent)', () => {
       input: { findingIds: ['f1'], messageMarkdown: 'What should we do about it?' },
     }, { effectiveCallerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
     if (!second.ok) throw new Error(JSON.stringify(second));
-    await manager.waitForTerminal(String(second.result?.runId));
+    const secondRunId = (second.result as { runId: string }).runId;
+    await manager.waitForTerminal(secondRunId);
+    expect(manager.get(secondRunId)?.status, JSON.stringify(manager.get(secondRunId)?.error)).toBe('succeeded');
     expect(prompts.at(-1)).toContain('What should we do about it?');
     expect(prompts.at(-1)).toContain('"summary": "Updated summary."');
     expect(prompts.at(-1)).toContain('"status": "answered"');

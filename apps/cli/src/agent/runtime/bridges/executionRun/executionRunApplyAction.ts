@@ -40,6 +40,7 @@ import type {
 } from './executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
 import { resolveRetainedExecutionRunStartOptions } from './resolveExecutionRunResumeBackendOptions';
@@ -263,7 +264,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid follow-up input' };
     }
 
-    const existingPayload = readRetainedReviewFindings(run);
+    const existingPayload = readEffectiveReviewFindings(run, args.runs);
     if (!existingPayload) {
       return { ok: false, errorCode: 'execution_run_action_not_supported', error: 'Not a review run' };
     }
