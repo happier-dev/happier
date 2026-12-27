@@ -34,7 +34,7 @@ import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
   type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
-import { listWorkflowAcceptedLeafSelectionsV1 } from '../../workflows/workflowStepSelectionV1.js';
+import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
@@ -2401,6 +2401,30 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const locate = createWorkflowAuthoredOccurrenceLocatorV1(materialized.snapshot.authoredDefinition, materialized.snapshot.frozenChildren);
         if (!resolveWorkflowExecutionSeedTargetV1(locate, executionSeed.fromOccurrencePath, executionSeed.kind)) {
           throw workflowError('invalid_input');
+        }
+      }
+      // Changed Role choices for this Run can't reuse an answer that a Role gave with its earlier choices.
+      if (occurrenceReplay && openedSeed && seededSource
+        && !sameStrictJsonValue(roleOverrides ?? [], seededSource.accepted.roleOverrides ?? [])) {
+        const { snapshot } = materialized;
+        const rows = new Map(openedSeed.facts.map(({ index, progress }) => [index.id, { index, progress: { ...progress,
+          kind: 'happier.workflow-progress.v1' as const, logicalInvocationRecordId: index.id } }]));
+        for (const invocation of rows.values()) {
+          if (invocation.progress.result === undefined) continue;
+          const structure = await resolveWorkflowInvocationStructureV1({ definition: openedSeed.definition,
+            frozenChildren: openedSeed.frozenChildren, inputs: openedSeed.inputs, invocation,
+            readInvocation: async id => rows.get(id), keyOfInvocation: row => row.index.id });
+          if (!structure) throw workflowError('workflow_seed_cut_invalid');
+          const [earlier, next] = [seededSource.accepted, snapshot].map(accepted => {
+            const leaf = accepted.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id);
+            const role = leaf && resolveWorkflowAcceptedStepSelectionV1(leaf, structure.frame.item?.value,
+              structure.sourceKey === '$root' ? accepted.inputs : structure.inputs).role;
+            return role && { ...role, changedAt: undefined };
+          });
+          if (!sameStrictJsonValue(earlier, next, { omitUndefinedObjectMembers: true })) {
+            throw workflowError('workflow_seed_cut_invalid', undefined,
+              'The changed Role choices apply to a step before this one. Start again from that step or from the beginning.');
+          }
         }
       }
       const reviewedFiles = await Promise.all(repositoryFiles.values());

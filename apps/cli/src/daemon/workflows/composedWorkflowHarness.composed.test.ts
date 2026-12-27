@@ -5261,6 +5261,23 @@ it('preserves an omitted Run Role override when replaying an edited Workflow', a
     } });
     await expect(start(input, destination)).resolves.toMatchObject({ run: { id: runId } });
   }
+
+  const replayWith = (roleOverrides: unknown, storage: WorkflowRunStorageTestkit, runId: string) => start({
+    runId, source: { kind: 'inline', sourceArtifactId, definition: revised, replay: { intent: 'from_occurrence', runId: sourceRunId,
+      sourceAttemptId: rowFor(source, 'second')!.id, fromOccurrencePath: { blockId: 'second', scope: [] } } }, roleOverrides,
+  }, storage);
+  const sameChoiceId = randomUUID();
+  const sameChoice = createWorkflowRunStorageTestkit({ runId: sameChoiceId, machineId, origin: { kind: 'direct' } });
+  await replayWith([{ roleId, secondOpinion: 'encouraged', workspaceWrites: 'allow' }], sameChoice, sameChoiceId);
+  const sameChoiceInputs = sessionInputBoundary();
+  await expect(execute(sameChoice, sameChoiceInputs)).resolves.toMatchObject({ state: 'succeeded' });
+  expect(sameChoiceInputs.enqueue).toHaveBeenCalledOnce();
+  expect(sameChoiceInputs.enqueue.mock.calls[0]?.[0].text).toContain('answer from the source Run');
+
+  const changedId = randomUUID();
+  const changed = createWorkflowRunStorageTestkit({ runId: changedId, machineId, origin: { kind: 'direct' } });
+  await expect(replayWith([{ roleId, secondOpinion: 'off' }], changed, changedId)).rejects.toMatchObject({ code: 'workflow_seed_cut_invalid' });
+  expect(changed.acceptedEnvelope()).toBeFalsy();
 });
 
 it('replays a parallel item with only the finished sibling carried forward', async () => {
