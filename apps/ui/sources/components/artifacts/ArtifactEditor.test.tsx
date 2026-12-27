@@ -394,7 +394,7 @@ describe('ArtifactEditor', () => {
         await restoreEditorHome('https://artifact-editor-placeholder.test');
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         const placeholderId = 'artifact-editor:body:placeholder';
-        expect(screen.findByTestId(placeholderId)?.props.accessibilityLabel).toBe('artifacts.bodyLabel');
+        expect(screen.findByTestId(placeholderId)?.props.accessibilityLabel).toBe('artifacts.untitled');
         expect(screen.getTextContent()).toContain('artifacts.bodyPlaceholder');
         expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('');
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'My document'); });
