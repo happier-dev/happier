@@ -10,7 +10,7 @@ import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDeriva
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
   parseAccountStoredContentCompatibilityHttpHeadersV1, parseAccountStoredContentCompatibilitySocketAuthV1,
-  RPC_METHODS, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0, wrapApiTokenEncryptionAccessV1,
+  RPC_METHODS, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle, wrapApiTokenEncryptionAccessV1,
   SessionSharedMetadataV1Schema, type SessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { ActionIdSchema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, getActionSpec } from '@happier-dev/protocol/actions';
 import { SessionMessageV1Schema } from '@happier-dev/protocol';
@@ -122,7 +122,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   const wireRow = async (entry: ReturnType<typeof row>) => {
     if (storedFailure === 'corrupt') return { ...entry, content: { t: 'encrypted', c: encodeBase64(new Uint8Array(32), 'base64') } };
     if (storedFailure === 'mode_mismatch') return contentCredential ? entry : { ...entry, content: { t: 'encrypted', c: 'opaque-wrong-mode' } };
-    return contentCredential ? { ...entry, content: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(entry.content.v, dataKey), 'base64') } } : entry;
+    return contentCredential ? { ...entry, content: { t: 'encrypted', c: encodeBase64(await sealSessionMessageDataKeyBundle(entry.content.v, dataKey), 'base64') } } : entry;
   };
   const server: HttpServer = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://test');
@@ -332,7 +332,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
       io.emit('ephemeral', { type: baseLength === undefined ? 'transcript-stream-segment' : 'transcript-stream-segment-delta', sessionId: 'session-1',
         message: { localId: 'segment', createdAt: 1_000, updatedAt: 1_000 + tick, tick,
           ...(baseLength === undefined ? {} : { baseLength }),
-          content: contentCredential ? { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(payload, dataKey), 'base64') }
+          content: contentCredential ? { t: 'encrypted', c: encodeBase64(await sealSessionMessageDataKeyBundle(payload, dataKey), 'base64') }
             : { t: 'plain', v: payload } } });
     },
     setOffline(value: boolean) { offline = value; if (value) for (const wake of waitingActions) wake(); },

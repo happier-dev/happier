@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
-import { openSessionDataKey } from './openSessionDataKey.js';
+import sessionMessageContent from '../../../protocol/src/crypto/fixtures/sessionMessageContentV1.json';
+import { createSessionContentEncryption, openSessionDataKey } from './openSessionDataKey.js';
 
 describe('openSessionDataKey', () => {
   it('opens a remote OTHER share only with the admitted recipient content root and Session purpose', async () => {
@@ -27,4 +28,10 @@ describe('openSessionDataKey', () => {
     await expect(openSessionDataKey(makeEnvelope('machine'), { machineKey, contentRoot }))
       .rejects.toMatchObject({ code: 'session_content_locked' });
   });
+});
+
+// The CLI and the App hold these same vectors against their own writers.
+it.each(sessionMessageContent.vectors.filter(vector => vector.variant === 'dataKey'))('opens a stored Session message ($name)', async vector => {
+  const encryption = createSessionContentEncryption(decodeBase64(sessionMessageContent.keyBase64));
+  await expect(encryption.decryptRaw(vector.ciphertextBase64)).resolves.toEqual(vector.value);
 });

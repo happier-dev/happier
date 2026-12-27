@@ -1,4 +1,5 @@
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { decodeContentValueWeb } from '@happier-dev/protocol/crypto/contentByteCodecWeb';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
@@ -129,7 +130,6 @@ export function createSessionContentEncryption(key: Uint8Array): SessionContentE
     },
     decryptRaw: async (value) => {
       const bundle = decodeBase64(value, 'base64');
-      if (bundle[0] !== 0) return null;
       const parts = readSessionDataKeyBundle(bundle);
       if (parts.status !== 'ready' || key.length !== SESSION_DATA_KEY_BYTES) return null;
       if (parts.payload.byteLength < SESSION_DATA_KEY_NONCE_BYTES) return null;
@@ -144,7 +144,9 @@ export function createSessionContentEncryption(key: Uint8Array): SessionContentE
       } catch {
         return null;
       }
-      const result = parseSessionDataKeyValue(utf8Decoder.decode(plaintext));
+      const result = parts.version === 1
+        ? await decodeContentValueWeb(plaintext)
+        : parseSessionDataKeyValue(utf8Decoder.decode(plaintext));
       return result.status === 'authenticated' ? result.value : null;
     },
   };
