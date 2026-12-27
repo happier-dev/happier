@@ -309,6 +309,7 @@ describe("W84 CLI Approvals, Actions & MCP P3 cost contracts", () => {
             ok: true,
             result: { screenshots },
           }),
+          callWatch: async () => { throw new Error('Watch is not exercised by this test'); },
         },
       },
     );

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import fs from 'node:fs/promises';
-import { createServer, request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
 import https from 'node:https';
 import { once } from 'node:events';
 import { Writable } from 'node:stream';
@@ -74,7 +74,7 @@ const COMMUNITY_NPM_MARKETPLACE_SOURCE=communityMarketplaceSourceFixture();
 beforeEach(()=>{publishAccountRegistrySourcesFixture();vi.stubGlobal('fetch',undici.fetch);});
 
 vi.mock('node:fs/promises', async (original) => {
-  const fs = await original<typeof import('node:fs/promises')>();
+  const fs = await original<typeof import('node:fs/promises') & { default: typeof import('node:fs/promises') }>();
   const open = vi.fn(fs.open);
   return { ...fs, open, default: { ...fs.default, open } };
 });
@@ -114,10 +114,8 @@ describe('plugin download request lifetime', () => {
       await once(upstream, 'listening');
       const port = (upstream.address() as AddressInfo).port;
       // Use a real local socket at the registry client's native HTTP boundary.
-      vi.spyOn(https, 'request').mockImplementation((options, callback) => {
-        if (typeof options !== 'object' || options instanceof URL) throw new Error('Expected registry options');
-        return httpRequest({ hostname: '127.0.0.1', port, path: options.path, method: options.method }, callback);
-      });
+      vi.spyOn(https, 'request').mockImplementation(((options: https.RequestOptions, callback?: (response: IncomingMessage) => void) =>
+        httpRequest({ hostname: '127.0.0.1', port, path: options.path, method: options.method }, callback)) as typeof https.request);
       let unhandledDiskError = false;
       const diskWriteStarted = Promise.withResolvers<void>();
       if (kind === 'disk') {
@@ -669,13 +667,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     });
     const allowed = createDaemonPluginChangeService({
       organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({ schemaVersion: 4, organization: 'Example' })),
-      prepare,
+      prepare: (change, signal) => prepare(change, { signal }),
     });
     const blocked = createDaemonPluginChangeService({
       organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
         schemaVersion: 4, organization: 'Example', plugins: { blocked: [pluginId] },
       })),
-      prepare,
+      prepare: (change, signal) => prepare(change, { signal }),
     });
     const request = { kind: 'installMarketplace' as const, sourceId: source.id, pluginId };
     const catalogFetch = vi.mocked(undici.fetch);
