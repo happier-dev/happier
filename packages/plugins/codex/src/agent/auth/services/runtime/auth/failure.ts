@@ -173,13 +173,13 @@ function containsTemporaryThrottleMessage(text: string): boolean {
 }
 
 function containsStableUsageLimitMessage(text: string): boolean {
-  return /\byou(?:'ve|\s+have)\s+hit\s+your\s+usage\s+limit\b/iu.test(text)
+  return /\byou(?:['\u2019]ve|\s+have)\s+hit\s+your\s+usage\s+limit\b/iu.test(text)
     && /\btry\s+again\s+at\b/iu.test(text);
 }
 
-// Codex's unqualified reset notice is tied to the selected ChatGPT account.
+// An unqualified limit is for the ChatGPT account. The next sentence varies by plan.
 function readAccountUsageLimitScope(text: string): 'account' | undefined {
-  return /\byou(?:['\u2019]ve|\s+have)\s+hit\s+your\s+usage\s+limit\.\s+try\s+again\s+at\b/iu.test(text)
+  return /\byou(?:['\u2019]ve|\s+have)\s+hit\s+your\s+usage\s+limit\./iu.test(text)
     ? 'account'
     : undefined;
 }
@@ -225,19 +225,6 @@ function readRetryAfterMs(record: Record<string, unknown> | null): number | null
 function readProviderResetAtMs(record: Record<string, unknown> | null): number | null {
   return readDurationMs(record?.resetsAtMs)
     ?? readResetAtMs(record?.resetsAt ?? record?.resets_at);
-}
-
-function readStableRetryTimeResetAtMs(text: string, nowMs: number): number | null {
-  const fullDateMatch = /\btry\s+again\s+at\s+([A-Z][a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,\s+(\d{4})\s+(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b/iu.exec(text);
-  if (fullDateMatch) {
-    void nowMs;
-    return null;
-  }
-
-  const match = /\btry\s+again\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b/iu.exec(text);
-  if (!match) return null;
-  void nowMs;
-  return null;
 }
 
 function buildClassification(
@@ -340,15 +327,35 @@ export function classifyCodexConnectedServiceAuthFailure(
   const record = readErrorRecord(input.error);
   const codexErrorInfo = readString(record?.codexErrorInfo ?? record?.codex_error_info);
   const structuredCode = readString(record?.code ?? record?.type ?? record?.reason) ?? readNativeAuthErrorCode(record?.message);
-  if (isStructuredUsageLimitCode(codexErrorInfo) || isStructuredUsageLimitCode(structuredCode)) {
-    const text = readErrorText(input.error);
+  const text = readErrorText(input.error);
+  if (input.providerErrorPath && containsTemporaryThrottleMessage(text)) {
+    return buildClassification(input, {
+      kind: 'temporary_throttle',
+      limitCategory: 'rate_limit',
+      retryAfterMs: readRetryAfterMs(record),
+      source: record ? 'structured_provider_error' : 'stable_provider_message',
+    });
+  }
+
+  // The native enum also carries a plan admission refusal. Keep its explanation
+  // on the failed turn instead of scheduling a quota reset that cannot occur.
+  if (codexErrorInfo === 'usageLimitExceeded'
+    && readString(record?.message)?.startsWith('To use Codex with your ChatGPT plan, upgrade to Plus:')) return null;
+
+  // Native spend enums and stream rate-limit errors refer to the installed credential.
+  const nativeCredentialLimit = codexErrorInfo === 'apiKeySpendLimitExceeded'
+    || codexErrorInfo === 'projectSpendLimitExceeded'
+    || codexErrorInfo === 'organizationSpendLimitExceeded'
+    || (codexErrorInfo === 'rateLimitExceeded' && !/\busage\s+limit\s+for\b/iu.test(text))
+    || (codexErrorInfo === 'usageLimitExceeded'
+      && readString(record?.message) === 'Quota exceeded. Check your plan and billing details.');
+  if (nativeCredentialLimit || isStructuredUsageLimitCode(codexErrorInfo) || isStructuredUsageLimitCode(structuredCode)) {
     return buildClassification(input, {
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
-      quotaScope: readAccountUsageLimitScope(text),
+      quotaScope: nativeCredentialLimit ? 'account' : readAccountUsageLimitScope(text),
       resetsAtMs:
         readProviderResetAtMs(record)
-        ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now())
         ?? readCodexUsageLimitRecoveryEvidence(input.turnRateLimits, input.nowMs ?? Date.now())?.resetAtMs,
       retryAfterMs: readRetryAfterMs(record),
       planType: readString(record?.planType ?? record?.plan_type),
@@ -378,7 +385,6 @@ export function classifyCodexConnectedServiceAuthFailure(
     });
   }
 
-  const text = readErrorText(input.error);
   const unsupportedModel = readAccountUnavailableModel(text);
   if (input.providerErrorPath && unsupportedModel) {
     return buildClassification(input, {
@@ -386,15 +392,6 @@ export function classifyCodexConnectedServiceAuthFailure(
       limitCategory: 'plan_invalid',
       quotaScope: 'model',
       providerLimitId: unsupportedModel,
-      source: record ? 'structured_provider_error' : 'stable_provider_message',
-    });
-  }
-
-  if (input.providerErrorPath && containsTemporaryThrottleMessage(text)) {
-    return buildClassification(input, {
-      kind: 'temporary_throttle',
-      limitCategory: 'rate_limit',
-      retryAfterMs: readRetryAfterMs(record),
       source: record ? 'structured_provider_error' : 'stable_provider_message',
     });
   }
@@ -423,8 +420,7 @@ export function classifyCodexConnectedServiceAuthFailure(
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
       quotaScope: readAccountUsageLimitScope(text),
-      resetsAtMs: readProviderResetAtMs(record)
-        ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now()),
+      resetsAtMs: readProviderResetAtMs(record),
       retryAfterMs: readRetryAfterMs(record),
       source: 'stable_provider_message',
       recoveryAction: codexUsageLimitRecoveryAction,
@@ -467,8 +463,7 @@ export function classifyCodexConnectedServiceAuthFailure(
     return buildClassification(input, {
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
-      resetsAtMs: readProviderResetAtMs(record)
-        ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now()),
+      resetsAtMs: readProviderResetAtMs(record),
       retryAfterMs: readRetryAfterMs(record),
       source: 'stable_provider_message',
       recoveryAction: codexUsageLimitRecoveryAction,
