@@ -48,12 +48,16 @@ describe('AE.P02.F4-shell-check: command input through the real Machine', () => 
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1' },
       launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
       args: ['--server-url', fixture!.server.baseUrl, ...args] });
+    // A typed command is the person's yes; their saved Ask still asks.
+    const asks = await account.executeAsPerson('actions.policy.set', {
+      actionId: 'machines.command.run', audience: 'cli', mode: 'ask_first' });
+    expect(asks, JSON.stringify(asks)).toMatchObject({ ok: true, result: { mode: 'ask_first' } });
     // The noninteractive CLI hands this deferred request to the app. The
     // deciding person executes it; the original CLI returns its durable receipt.
     const pending = await cli('shell-failure-request', ['actions', 'invoke', 'machines.command.run',
       '--machine-id', machine.target.machineId, '--project-directory', machine.workspaceDir,
       '--input-json', JSON.stringify(failedInput), '--json']);
-    expect(pending).toMatchObject({ ok: true });
+    expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true });
     const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(pending.data);
     expect(await account.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }))
       .toMatchObject({ ok: true });

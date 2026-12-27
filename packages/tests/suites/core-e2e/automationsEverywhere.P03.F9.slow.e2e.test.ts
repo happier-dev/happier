@@ -75,8 +75,8 @@ describe('AE.P03.F9-profile-subject direct recipients', () => {
       });
       expect(granted.ok, JSON.stringify(granted)).toBe(true);
     }
-    const session = await fixture.assertKnownGoodSessionControl(actor, machine);
-    const missingSession = await fixture.assertKnownGoodSessionControl(withoutWorkflow, missingMachine);
+    const session = await fixture.assertKnownGoodSessionControl(actor, machine, { permissionMode: 'default' });
+    const missingSession = await fixture.assertKnownGoodSessionControl(withoutWorkflow, missingMachine, { permissionMode: 'default' });
     const madeWorkflow = await author.executeAsPerson('workflow.definition.create', { definitionId: randomUUID(),
       metadata: { title: 'Direct profile review' }, definition: { version: 1,
         defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
