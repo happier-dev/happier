@@ -3185,9 +3185,11 @@ describe('DocumentShareSheet', () => {
         expect(host.publicShare).toBeNull();
         expect(modal.alert).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkUnavailable'));
+        expect(screen.getTextContent()).not.toContain(t('session.collaboration.pane.linkUnavailableSetup'));
         await screen.pressByTestIdAsync('session-public-link-mutation-error-details-toggle');
         const detail = screen.findByTestId('session-public-link-mutation-error-details-code')?.props.children;
         expect(detail).toContain(`${t('browserDiagnostics.host.devtools.fields.requestId')}: `);
+        expect(detail).toContain(t('session.collaboration.pane.linkUnavailableSetup'));
 
         // A fresh open owns no remembered refusal: once the Home is set up, Create works again.
         host.publicCreateError = null;

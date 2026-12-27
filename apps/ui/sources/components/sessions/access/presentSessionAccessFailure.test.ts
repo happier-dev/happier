@@ -184,7 +184,9 @@ describe('session access failure presentation', () => {
 
     it('treats missing public-link isolation as a Home prerequisite rather than a transient 503', () => {
         const unavailable = presentSessionAccessFailure(createSessionAccessApiErrorFromResponse({ error: 'public_share_isolation_unavailable' }, 503));
-        expect(unavailable).toMatchObject({ code: 'public_share_isolation_unavailable', retryable: false });
+        // The person reads one sentence; what the Home's owner sets up is a technical detail.
+        expect(unavailable).toMatchObject({ code: 'public_share_isolation_unavailable', retryable: false,
+            message: t('session.collaboration.pane.linkUnavailable'), diagnosticDetail: t('session.collaboration.pane.linkUnavailableSetup') });
         expect(unavailable.message).not.toBe(
             presentSessionAccessFailure(new SessionAccessApiError('session_access_request_failed', 503)).message,
         );

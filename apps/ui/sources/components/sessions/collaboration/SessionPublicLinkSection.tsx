@@ -190,7 +190,7 @@ export function SessionPublicLinkSection(props: Readonly<{
  * controller. `readOnly` withdraws every mutation while the authority behind it is not current,
  * without hiding a link that was already issued.
  */
-type PublicLinkCardFailure = ReturnType<typeof presentSessionAccessFailure> & Readonly<{ diagnosticDetail?: string }>;
+type PublicLinkCardFailure = ReturnType<typeof presentSessionAccessFailure>;
 
 export function SessionPublicLinkCard(props: Readonly<{
     testID: string;

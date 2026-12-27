@@ -121,7 +121,7 @@ export function presentSessionAccessChangeFailure(
 export function presentSessionAccessFailure(
     error: unknown,
     options?: Readonly<{ outcomeUnknown?: boolean }>,
-): SessionAccessUiError {
+): SessionAccessUiError & Readonly<{ diagnosticDetail?: string }> {
     if (options?.outcomeUnknown && !(error instanceof SessionAccessApiError) && !(error instanceof HappyError)) {
         return { code: 'outcome_unknown', message: t('session.access.outcomeUnknown'), retryable: true };
     }
@@ -147,7 +147,10 @@ export function presentSessionAccessFailure(
             || (error.status !== undefined && error.status >= 400 && error.status < 500)
             || error.code === 'public_share_isolation_unavailable'
             || error.code === 'unsupported_action';
-        return { code: error.code, message, retryable: !terminal };
+        return { code: error.code, message, retryable: !terminal,
+            // What the Home's owner sets up is not the reader's to act on, so it stays with the technical details.
+            ...(error.code === 'public_share_isolation_unavailable'
+                ? { diagnosticDetail: t('session.collaboration.pane.linkUnavailableSetup') } : {}) };
     }
     if (error instanceof HappyError) {
         return { code: error.code ?? 'session_access_failed', message: error.message, retryable: error.canTryAgain };

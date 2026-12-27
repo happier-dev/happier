@@ -373,7 +373,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     }, [isCurrent, request]);
     const presentFailure = React.useCallback((error: unknown,
         detailsAudience: FailurePresentationOptions['detailsAudience'] = 'recipient',
-    ): ReturnType<typeof presentSessionAccessFailure> & Readonly<{ diagnosticDetail?: string }> => {
+    ): ReturnType<typeof presentSessionAccessFailure> => {
         const failure = parseActionExecuteFailure(error);
         if (!failure) return presentSessionAccessFailure(error);
         const presentation = presentActionExecutionFailure(failure, t('session.collaboration.pane.linkLoadFailed'),
@@ -385,7 +385,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 return { code: failure.errorCode, message: `${t('setupOnboarding.relayCloudTitle')} · ${t('common.unavailable')}`,
                     retryable: true, diagnosticDetail };
             }
-            return { ...presentSessionAccessFailure(new SessionAccessApiError(failure.errorCode)), diagnosticDetail };
+            const unavailable = presentSessionAccessFailure(new SessionAccessApiError(failure.errorCode));
+            return { ...unavailable, diagnosticDetail: [unavailable.diagnosticDetail, diagnosticDetail].filter(Boolean).join('\n') };
         }
         return { code: failure.errorCode, message: presentation.reason, retryable: !isPublicLinkGone(error), diagnosticDetail };
     }, [cloudHosted]);
