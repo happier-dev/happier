@@ -256,6 +256,7 @@ export function MachineSecuritySection(
         machineId={props.machineId}
         machineName={props.machineName}
         online={props.online}
+        refreshKey={props.refreshKey}
         metadataVersion={props.metadataVersion}
         metadataReadable={props.metadataReadable}
         canManage={props.canManage}

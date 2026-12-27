@@ -14,6 +14,7 @@ import {
   SegmentedChoiceItem,
   type SegmentedChoiceOption,
 } from '@/components/ui/lists/SegmentedChoiceItem';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { InlineCode } from '@/components/ui/text/InlineCode';
@@ -85,6 +86,7 @@ export function MachineAdminPowerSection(
     machineId: string;
     machineName: string;
     online: boolean | null;
+    refreshKey?: number;
     metadataVersion: number;
     /** The machine's metadata is readable here, so a missing saved policy is the canonical default (None). */
     metadataReadable: boolean;
@@ -132,7 +134,14 @@ export function MachineAdminPowerSection(
     machineId: props.machineId,
     enabled: needsAdminAccessPreauthorizationSteps(noticeInput),
   });
-  const { adopt } = inspect;
+  const { adopt, check } = inspect;
+  const presented = useLayoutPresentationActive();
+  const lastRefreshKey = React.useRef(props.refreshKey);
+  React.useEffect(() => {
+    if (lastRefreshKey.current === props.refreshKey) return;
+    lastRefreshKey.current = props.refreshKey;
+    if (presented && props.online === true) void check();
+  }, [check, presented, props.online, props.refreshKey]);
   React.useEffect(() => {
     if (savedIssue) adopt(savedIssue);
   }, [savedIssue, adopt]);
@@ -199,7 +208,7 @@ export function MachineAdminPowerSection(
       canManage={props.canManage}
       controls={controls}
       preauthorization={preauthorizationNotice
-        ? { notice: preauthorizationNotice, onCheckAgain: () => void inspect.check() }
+        ? { notice: preauthorizationNotice, onCheckAgain: () => void check() }
         : null}
       separateUsers={separateUsers}
       {...(props.onOpenRunAs ? { onOpenRunAs: props.onOpenRunAs } : {})}

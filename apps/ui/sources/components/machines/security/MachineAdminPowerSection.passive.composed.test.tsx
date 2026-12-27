@@ -54,16 +54,21 @@ it('reads Preauthorized steps only when the person asks: opening Security runs n
                 passwordlessSudoToRoot: 'denied', managedDropIn: 'absent', tailscaledOperator: { authorization: 'unknown' } } },
             access: { role: 'manage', custodian: { accountId, displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
         })]);
-        screen = await renderScreen(<ModalProvider><MachineAdminPowerSection serverId={serverId} machineId={machineId}
+        const panel = (refreshKey: number) => <ModalProvider><MachineAdminPowerSection serverId={serverId} machineId={machineId}
             machineName="Owned QA Machine" online={true} metadataVersion={1} metadataReadable={true} canManage={true}
-            shared={false} onOpenApproval={vi.fn()} /></ModalProvider>);
+            shared={false} onOpenApproval={vi.fn()} refreshKey={refreshKey} /></ModalProvider>;
+        screen = await renderScreen(panel(0));
         const mounted = screen;
         await vi.waitFor(() => expect(mounted.findByTestId('machine-security-admin-preauthorization')).not.toBeNull());
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
         expect(rpc.machine).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('machine-security-admin-preauthorization-check');
+        await screen.update(panel(1));
         await vi.waitFor(() => expect(rpc.machine).toHaveBeenCalledOnce());
         expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({ machineId, method: 'machines.setup.adminAccess.inspect' }));
+        await screen.update(panel(1));
+        expect(rpc.machine).toHaveBeenCalledOnce();
+        await screen.pressByTestIdAsync('machine-security-admin-preauthorization-check');
+        await vi.waitFor(() => expect(rpc.machine).toHaveBeenCalledTimes(2));
     } finally {
         await screen?.unmount();
         await connection.dispose();
