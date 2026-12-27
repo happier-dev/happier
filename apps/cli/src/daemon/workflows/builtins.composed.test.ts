@@ -25,6 +25,11 @@ import {
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
@@ -88,7 +93,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
-import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { readWorkflowTriggerActorConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -149,6 +154,7 @@ type AcceptanceOptions = Pick<Parameters<typeof materializeWorkflowAcceptedSnaps
   source?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
   effects?: Partial<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']>;
   observeSessionAccess?: () => boolean;
+  contributedActions?: readonly ActionDefinitionV1[];
 };
 async function accepted(definition: WorkflowDefinitionV1, evidence: Record<string, WorkflowJsonValue> = {}, origin = true, discussion = false,
   options?: AcceptanceOptions) {
@@ -169,7 +175,10 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
     resolveTargetAvailability: async () => true, // native installed-engine inventory boundary
     readActionContract: async (id) => {
       const parsed = ActionIdSchema.safeParse(id);
-      if (!parsed.success) return null;
+      if (!parsed.success) {
+        const definition = options?.contributedActions?.find(action => action.id === id);
+        return definition ? freezeWorkflowActionContractV1(definition) : null;
+      }
       const spec = getActionSpec(parsed.data);
       return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
     },
@@ -225,6 +234,7 @@ type Fixtures = {
   readApprovalProfile?: ActionExecutorDeps['readApprovalProfile'];
   approvalsGet?: ActionExecutorDeps['approvalsGet'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
+  deploymentAction?: ActionExecutorDeps['deploymentAction'];
   internalTaskAction?: ActionExecutorDeps['internalTaskAction'];
   sessionTranscriptGet?: ActionExecutorDeps['sessionTranscriptGet'];
   originalCommittedRevision?: string;
@@ -404,6 +414,8 @@ function harness(fixtures: Fixtures = {}) {
   const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
+    ...(fixtures.deploymentAction ? { deploymentAction: fixtures.deploymentAction,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(fixtures.deploymentAction) } : {}),
     internalTaskAction: fixtures.internalTaskAction,
     sessionTranscriptGet: fixtures.sessionTranscriptGet,
     ...(fixtures.invokeContributedAction ? {
@@ -779,9 +791,12 @@ function harness(fixtures: Fixtures = {}) {
         await goalControl('set', { objective: 'Finish the objective' });
         goalInitialized = true;
       }
-      const snapshot = await accepted(definition, evidence, origin, fixtures.discussionRead !== undefined, fixtures.reviewSessionAccess
-        ? { admission: { kind: 'user' }, observeSessionAccess: () => fixtures.reviewSessionAccess!(++sessionAccessObservations) }
-        : undefined);
+      const snapshot = await accepted(definition, evidence, origin, fixtures.discussionRead !== undefined, {
+        contributedActions: fixtures.contributedActions,
+        ...(fixtures.reviewSessionAccess
+          ? { admission: { kind: 'user' }, observeSessionAccess: () => fixtures.reviewSessionAccess!(++sessionAccessObservations) }
+          : {}),
+      });
       retainSnapshot(runId, snapshot);
       const outcome = await coordinator().run({ ...snapshot, runId, ...(origin ? { originSessionId: 'origin' } : {}) });
       if (outcome.state === 'failed') throw new Error(JSON.stringify({ outcome,
@@ -793,11 +808,18 @@ function harness(fixtures: Fixtures = {}) {
 }
 
 describe('built-ins through accepted materialization and native leaf adapters', () => {
-  it.each([false, true])('settles an incident Task when the builder reports ready=%s', async ready => {
+  it.each([{ ready: false, linked: true }, { ready: true, linked: false }, { ready: true, linked: true }])(
+    'settles an incident Task with ready=$ready and linked issue=$linked', async ({ ready, linked }) => {
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-an-incident');
     if (!starter) throw new Error('Expected the incident starter');
     const transitions: ReturnType<typeof InternalTaskTransitionInputSchema.parse>[] = [];
     const scope = { serverId: 'home', accountId: 'owner' };
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: scope.serverId, projectSourceId: 'source' });
+    const taskEntry = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
+      collisionScope: 'account:owner', entryId: 'incident' };
+    const declaration = TRIAGE_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1);
+    if (!declaration) throw new Error('Expected the Task origin Action');
+    const originAction = projectDaemonContributedActionDefinition(TRIAGE_MANIFEST, declaration);
     const task = (version: number, state: 'unstarted' | 'started' | 'ready_for_review') =>
       InternalTaskSnapshotSchema.parse({ id: 'incident', title: 'The incident Task',
         done: false, createdAt: 1, updatedAt: 1, version, state });
@@ -808,6 +830,21 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       } }),
       originalCommittedRevision: 'a'.repeat(40),
       checks: ['Findings'],
+      deploymentAction: async (id, input) => {
+        expect(id).toBe(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1);
+        expect(input).toMatchObject({ serverId: scope.serverId, environmentId: environment.id });
+        return { ok: true, environment, targetLinks: [] };
+      },
+      contributedActions: [originAction],
+      invokeContributedAction: async ({ action, input }) => {
+        expect(action).toEqual({ pluginId: TRIAGE_MANIFEST.id, localId: declaration.id });
+        expect(input).toEqual({ v: 1, entryRef: taskEntry });
+        return { ok: true, result: { v: 1, originError: linked ? {
+          entryRef: { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+            collisionScope: 'fixture', entryId: 'sentry-issue' },
+          display: { title: 'Broken build', scopeLabel: 'Application' },
+        } : null } };
+      },
       workspaceScm: {
         realizeWorktree: async () => ({ directory: '/worktrees/fix', checkoutRootPath: '/worktrees/fix', branchName: 'feature' }),
         verifyRecordedWorkspace: async () => 'available',
@@ -831,16 +868,16 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       },
     });
 
-    const result = await h.run(starter.definition, { taskId: 'incident', ownerAccountId: 'owner',
-      sentryIssueId: 'sentry-issue', environmentId: 'environment', projectSourceId: 'source',
-      sourceSession: { serverId: 'home', sessionId: 'origin' }, watchCiDeadlineMs: Date.now() + 60_000,
+    const result = await h.run(starter.definition, { taskId: 'incident', ownerAccountId: 'owner', taskEntry,
+      environment: { serverId: scope.serverId, environmentId: environment.id },
+      sourceSession: { serverId: 'home', sessionId: 'origin' },
       base: 'main', reviewEngine: engine });
     expect(h.sessionInputs.map(({ stepId }) => stepId), JSON.stringify({ result, transitions,
       invocations: h.store.list().map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })),
     })).toContain('fix');
     expect(transitions.map(({ claim }) => claim)).toEqual([{ kind: 'take' }, ready ? {
       kind: 'result', finish: { kind: 'leave_in_review', prRef: { url: 'https://example.test/pr/1' },
-        sentryIssueId: 'sentry-issue', deployTo: { environmentId: 'environment', projectSourceId: 'source' } },
+        ...(linked ? { sentryIssueId: 'sentry-issue', deployTo: { environmentId: environment.id, projectSourceId: environment.projectSourceId } } : {}) },
     } : { kind: 'release' }]);
     expect(result).toMatchObject(ready
       ? { state: 'succeeded', finalOutput: 'https://example.test/pr/1' }

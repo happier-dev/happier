@@ -489,16 +489,17 @@ and a reviewer. Enable the Workflow when you are ready for it to claim matching
 Tasks, subject to your Action approval settings. Each Run uses a new worktree
 and reviews the committed fix before pushing the branch and opening a pull request.
 
-**Fix an incident** takes the Task ID, its owning Account ID, and the linked
-error issue ID. Choose a project, base branch, and deployment Environment. The
-Environment supplies the Project Source. Choose a reviewer that supports
-repository reviews with transcripts, and choose the Session whose transcript to
-include. The Run investigates the Task, reviews the findings alongside the chosen
-transcript, and opens a pull request from a new worktree. The Task handoff records
-the linked issue and deployment destination alongside the pull request.
-For supported pull requests, **Watch CI** follows up in the chosen Session when
-a check fails or the deadline arrives. Enter the deadline at Run start as a Unix
-timestamp in milliseconds.
+Save **Fix an incident** from the Workflow starters, then open the incident Task
+and select the saved Workflow from **Run a workflow**. The Task supplies its ID
+and owning Account. Choose a project, base branch, deployment Environment,
+reviewer, and the Session whose transcript to include. The Environment supplies
+the Project Source. The Run investigates in the same work Session it uses for
+the fix and gives the reviewer its findings alongside the selected transcript.
+The handoff records the pull request and, when the Task has a supported linked
+error, the issue and deployment destination.
+For supported pull requests, **Watch CI** follows up in the selected Session
+when a check fails or the deadline arrives. Leave the deadline blank for an
+open-ended watch, or enter a Unix timestamp in milliseconds.
 
 After either workflow opens a pull request, the Run links it to the Task and
 leaves the Task **Ready for review**. The Run releases the claim if work finishes

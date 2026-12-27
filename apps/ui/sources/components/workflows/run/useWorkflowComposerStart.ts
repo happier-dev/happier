@@ -3,6 +3,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowStartSelection } from '@/components/workflows/run/WorkflowStartPicker';
@@ -22,6 +23,8 @@ type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
     subject?: WorkflowRunNowRequest['subject'];
+    taskInputs?: Readonly<Record<string, JsonValue>>;
+    reviewedInputs: WorkflowPluginSourceV1['definition']['inputs'];
     project?: WorkflowTriggerProjectV1;
     placementRecovered?: true;
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
@@ -69,13 +72,14 @@ export function useWorkflowComposerStart(params: Readonly<{
 
     const admit = React.useCallback(async (
         selected: PendingStart,
-        inputs: Readonly<Record<string, JsonValue>> | undefined,
+        reviewedInputs: Readonly<Record<string, JsonValue>> | undefined,
         roleOverrides?: readonly RoleOverrideV1[],
         visibleTeamId?: string,
     ) => {
         const isCurrent = () => mounted.current && selected.lifetime.isCurrent() && pendingRef.current === selected;
         if (!isCurrent() || params.project === null) return;
         const { entry } = selected;
+        const inputs = selected.taskInputs === undefined ? reviewedInputs : { ...reviewedInputs, ...selected.taskInputs };
         const runId = params.intentKey === undefined ? pendingRunIdRef.current ?? randomUUID() : undefined;
         if (runId !== undefined) pendingRunIdRef.current = runId;
         const submittedDraft = selected.mainInputName === null ? null : inputs?.[selected.mainInputName];
@@ -137,16 +141,27 @@ export function useWorkflowComposerStart(params: Readonly<{
         }
         if (params.intentKey === undefined) pendingRunIdRef.current = null;
         if (existingRunId === null || !runNow.hasUnsettledAdmission(existingRunId)) clearRefusal();
+        const entryRef = params.subject?.entryRef;
+        const address = entryRef && internalTaskAddressFromRefV1(entryRef, lifetime.scope.accountId);
+        const declarations = entry.definition.inputs;
+        const taskInputs = address && entryRef
+            && declarations.some(({ name, valueType }) => name === 'taskEntry' && valueType === 'json')
+            && declarations.some(({ name, valueType }) => name === 'taskId' && valueType === 'string')
+            && declarations.some(({ name, valueType }) => name === 'ownerAccountId' && valueType === 'string')
+            ? { ...address, taskEntry: entryRef } : undefined;
+        const reviewedInputs = taskInputs === undefined ? declarations
+            : declarations.filter(({ name }) => !Object.hasOwn(taskInputs, name));
         // The composer's retained draft is the question: it prefills the first text input, as New does.
         const text = options?.retainedDraft ?? '';
-        const main = findWorkflowMainInput(entry.definition.inputs);
+        const main = findWorkflowMainInput(reviewedInputs);
         const draft = main && text.trim() ? { [main.name]: text } : {};
         const dismissed = runNow.reviewedSetup();
         const retained = dismissed?.retainedDraft === text
             && (options?.reuseInputs || sameStrictJsonValue(dismissed.source, entry.source, { omitUndefinedObjectMembers: true })) ? dismissed : null;
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: params.project,
-            subject: params.subject, origin: { current: params.origin }, originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
+            subject: params.subject, taskInputs, reviewedInputs, origin: { current: params.origin },
+            originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
             retainedDraft: text, mainInputName: main?.name ?? null, prepareOrigin: params.prepareOrigin };
         pendingRef.current = next;
         runNow.retainReviewedSetup({ source: entry.source, retainedDraft: text, values: next.values, rawTextValues: next.rawTextValues,
@@ -196,7 +211,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         ? runNow.retainedRequest : null;
     const modalProps = React.useMemo(() => pending === null ? null : {
         // The composer asks only for person inputs; host-bound ones keep their defaults in the submission.
-        inputs: (retainedRequest?.reviewedDefinition ?? pending.entry.definition).inputs,
+        inputs: pending.reviewedInputs,
         definition: retainedRequest?.reviewedDefinition ?? pending.entry.definition,
         sourceArtifactId: pending.entry.source.kind === 'saved' ? pending.entry.source.definitionId
             : pending.entry.source.kind === 'inline' ? pending.entry.source.sourceArtifactId : undefined,

@@ -3,12 +3,15 @@ import {
   SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
   SCM_REMOTE_PUSH_ACTION_ID_V1,
 } from '../../actions/actionIds.js';
+import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/internalTaskActionIdsV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1 } from '../../inputs/inputTypes.js';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import type { PluginUiOpenAutomationEventRequestV1 } from '../../plugins/ui/hostApiRequests.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../../tasks/entryRefV1.js';
 import type { WorkflowCondition, WorkflowReferenceScope, WorkflowValueReference } from '../workflowReferenceV1.js';
 import type { WorkflowActionLeafV1, WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
 import { agent, input, literal, result } from './definitionParts.js';
@@ -36,6 +39,7 @@ const taskWasRead: WorkflowCondition = { kind: 'exists', value: readVersion };
 const deploymentProjectSource = (scope?: WorkflowReferenceScope) => result('read-environment', ['environment', 'projectSourceId'], scope);
 
 type TaskAddress = Readonly<{ taskId: WorkflowValueReference; ownerAccountId: WorkflowValueReference }>;
+type TaskIssueLink = Readonly<{ read: WorkflowActionLeafV1; issueId: WorkflowValueReference; exists: WorkflowCondition }>;
 
 function actionValueToken(index: number, label: string) {
   const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
@@ -59,9 +63,19 @@ function claimResult(sentryIssueId?: WorkflowValueReference): WorkflowActionLeaf
     deploymentProjectSource(settlementScope)] };
 }
 
-function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: WorkflowValueReference): Pick<WorkflowDefinitionV1, 'blocks' | 'alwaysAtEnd'> {
+function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: TaskIssueLink): Pick<WorkflowDefinitionV1, 'blocks' | 'alwaysAtEnd'> {
   const expectedVersion = result('take-task', ['todo', 'version'], settlementScope);
   const claimConversation = { kind: 'from_step', producer: { ...acquiredWorkSession, scope: settlementScope } } as const;
+  const finish: WorkflowActionLeafV1 = {
+    kind: 'action', id: 'finish-task', name: 'Leave the Task for review', actionId: 'tasks.internal.transition',
+    execution: { conversation: claimConversation },
+    input: { ...address, expectedVersion, state: literal('ready_for_review'), claim: claimResult() },
+  };
+  const handoff: WorkflowActionLeafV1[] = issueLink === undefined ? [finish] : [
+    issueLink.read,
+    { ...finish, onlyWhen: issueLink.exists, input: { ...finish.input, claim: claimResult(issueLink.issueId) } },
+    { ...finish, id: 'finish-task-without-issue', onlyWhen: { kind: 'not', condition: issueLink.exists } },
+  ];
   const blocks: WorkflowBlock[] = [
     { kind: 'action', id: 'read-task', name: 'Read the Task', actionId: 'tasks.internal.read', input: address },
     { ...agent(acquiredWorkSession.blockId, 'Start a work Session', 'builder', ''), inputMode: 'none', onlyWhen: taskWasRead,
@@ -76,13 +90,11 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: 
       when: { kind: 'all', conditions: [
         { kind: 'exists', value: takeVersion },
         { kind: 'exists', value: result(acquiredWorkSession.blockId) },
-        ...(sentryIssueId === undefined ? [] : [{ kind: 'exists' as const, value: deploymentProjectSource() }]),
+        ...(issueLink === undefined ? [] : [{ kind: 'exists' as const, value: deploymentProjectSource() }]),
       ] },
       then: [{ kind: 'if', id: 'check-pr', name: 'Check whether the Run opened a pull request',
         when: { kind: 'exists', value: scopedPr(workScope) },
-        then: [{ kind: 'action', id: 'finish-task', name: 'Leave the Task for review', actionId: 'tasks.internal.transition',
-          execution: { conversation: claimConversation },
-          input: { ...address, expectedVersion, state: literal('ready_for_review'), claim: claimResult(sentryIssueId) } }],
+        then: handoff,
         otherwise: [
           { kind: 'action', id: 'release-task', name: 'Release the Task claim', actionId: 'tasks.internal.transition',
             execution: { conversation: claimConversation },
@@ -157,24 +169,26 @@ const incidentCiFollowUp = {
     input: [{ kind: 'input', name: 'prUrl' }], result: { kind: 'text' } }],
 } satisfies WorkflowDefinitionV1;
 
-const watchIncidentCi: WorkflowActionLeafV1 = {
-  kind: 'action', id: 'watch-ci', name: 'Watch CI', actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID,
+const watchDeadlineProvided: WorkflowCondition = { kind: 'exists', value: input('watchCiDeadlineMs') };
+const watchIncidentCi = (withDeadline: boolean): WorkflowActionLeafV1 => ({
+  kind: 'action', id: withDeadline ? 'watch-ci' : 'watch-ci-without-deadline', name: 'Watch CI', actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID,
   onlyWhen: { kind: 'all', conditions: [
     { kind: 'exists', value: openedPrRepository },
     { kind: 'exists', value: openedPrNumber },
     { kind: 'compare', operator: 'neq', left: openedPrNumber, right: literal(null) },
     { kind: 'compare', operator: 'eq', left: result('open-pr', ['pullRequest', 'provider', 'kind']), right: literal('github') },
+    withDeadline ? watchDeadlineProvided : { kind: 'not', condition: watchDeadlineProvided },
   ] },
   input: {
     lifetimeSession: { kind: 'object', fields: { sessionId: input('sourceSession', ['sessionId']) } },
     target: literal({ kind: 'inline', definition: incidentCiFollowUp }),
     inputs: { kind: 'object', fields: { prUrl: result('open-pr', ['pullRequest', 'url']) } },
     trigger: { kind: 'text', document: {
-      text: `{"kind":"ciFailed","enabled":true,"pullRequest":{"repository":${watchRepository.token},"number":${watchNumber.token}},"deadline":{"kind":"once","scheduledAt":${watchDeadline.token}}}`,
-      references: [watchRepository, watchNumber, watchDeadline],
-    }, input: [openedPrRepository, openedPrNumber, input('watchCiDeadlineMs')] },
+      text: `{"kind":"ciFailed","enabled":true,"pullRequest":{"repository":${watchRepository.token},"number":${watchNumber.token}}${withDeadline ? `,"deadline":{"kind":"once","scheduledAt":${watchDeadline.token}}` : ''}}`,
+      references: withDeadline ? [watchRepository, watchNumber, watchDeadline] : [watchRepository, watchNumber],
+    }, input: withDeadline ? [openedPrRepository, openedPrNumber, input('watchCiDeadlineMs')] : [openedPrRepository, openedPrNumber] },
   },
-};
+});
 
 const reviewFeedback = result('review', ['perEngineOutcome', 0, 'materialization', 'kind']);
 const reviewCompleted: WorkflowCondition = { kind: 'all', conditions: [
@@ -223,30 +237,50 @@ export const WORK_A_LABELLED_QUEUE_EXAMPLE_V1: WorkflowDefinitionV1 = {
   finalOutput: scopedPr(),
 };
 
+const taskOrigin: WorkflowActionLeafV1 = {
+  kind: 'action', id: 'read-task-origin', name: 'Read the Task',
+  actionId: formatQualifiedPluginActionId({ pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 }),
+  onlyWhen: { kind: 'exists', value: input('taskEntry') },
+  input: { v: literal(1), entryRef: input('taskEntry') },
+};
+const taskOriginField = (...path: string[]) => result(taskOrigin.id, ['originError', 'entryRef', ...path]);
+const linkedIssueId = taskOriginField('entryId');
+const incidentIssue: TaskIssueLink = {
+  read: taskOrigin,
+  issueId: linkedIssueId,
+  exists: { kind: 'all', conditions: [
+    { kind: 'exists', value: linkedIssueId },
+    { kind: 'compare', operator: 'eq', left: taskOriginField('source', 'pluginId'), right: literal('happier.sentry') },
+    { kind: 'compare', operator: 'eq', left: taskOriginField('kindId'), right: literal('error-issue') },
+  ] },
+};
+
 const incidentTaskWork = taskWork({ taskId: input('taskId'), ownerAccountId: input('ownerAccountId') }, [
-  { ...agent('investigate', 'Investigate', 'scout',
-    'Read the Task and investigate the linked incident. Report the observed impact, likely cause, way to reproduce it, and what evidence a fix must establish.',
-    [task], true) },
+  { ...agent('investigate', 'Investigate', 'builder',
+    'Read the Task and investigate the incident. Report the observed impact, likely cause, way to reproduce it, and what evidence a fix must establish.',
+    [task], true),
+    execution: { ...fix.execution, permissionMode: 'read-only' } },
   { ...incidentReview, onlyWhen: { kind: 'exists', value: result('investigate') },
     input: { ...incidentReview.input, scope: literal('repository'), sourceSession: input('sourceSession') } },
   { ...fix, input: [task, result('investigate'), result('review')], onlyWhen: reviewCompleted },
   publish,
   openPr,
-  watchIncidentCi,
-], input('sentryIssueId'));
+  watchIncidentCi(true),
+  watchIncidentCi(false),
+], incidentIssue);
 
 export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: { conversation: { kind: 'fresh' } },
   inputs: [
     { name: 'taskId', valueType: 'string', required: true, description: 'The incident Task ID.' },
     { name: 'ownerAccountId', valueType: 'string', required: true, description: 'The Account that owns the incident Task.' },
-    { name: 'sentryIssueId', valueType: 'string', required: true, description: 'The Sentry issue ID linked to the incident.' },
+    { name: 'taskEntry', valueType: 'json', required: false },
     { name: 'environment', valueType: 'json', multiple: false, required: true,
       optionsSourceId: DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1,
       presentation: { title: { key: 'plugins.telemetry.text.environment', fallback: 'Environment' } } },
     { name: 'sourceSession', valueType: 'json', required: true, inputType: { hostType: 'session' },
       defaultFrom: 'origin_session', description: 'The Session whose transcript the reviewer checks and where CI follows up.' },
-    { name: 'watchCiDeadlineMs', valueType: 'number', required: true,
+    { name: 'watchCiDeadlineMs', valueType: 'number', required: false,
       description: 'The CI watch deadline in Unix milliseconds.' },
     ...reviewInputs(REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1),
   ],

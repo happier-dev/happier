@@ -1596,6 +1596,32 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(requestClose).not.toHaveBeenCalled();
     expect(starts()).toEqual([]);
   });
+  it.each([['account:task-owner', 'task-owner'], ['personal', 'workflow-picker-account']])(
+    'starts a saved incident Workflow from a %s Task row with its existing subject address', async (collisionScope, ownerAccountId) => {
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const saved = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'fix-an-incident')!;
+    const entryRef = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
+      collisionScope, entryId: 'incident-task' };
+    const subject = { entryRef, sourceInstanceId: '18654e46-f115-440e-a37f-95febf6b6f3a' };
+    const definitionId = '00000000-0000-4000-8000-000000000093';
+    const stored = await createWorkflowDefinition({ definitionId, definition: saved.definition, metadata: { title: 'Incident' } });
+    const hook = await renderHook(() => useWorkflowComposerStart({
+      project: { machineId: 'machine-1', directory: '/repo' }, subject, onStarted: vi.fn(),
+    }), { wrapper: withPanes });
+    await act(async () => { hook.getCurrent().start({ id: definitionId, name: 'Incident', description: '',
+      definition: saved.definition,
+      source: { kind: 'saved', definitionId, revision: stored.revision } }); });
+    const composer = hook.getCurrent().composerProps!;
+    expect(composer.inputs.map(input => input.name)).not.toContain('taskId');
+    expect(composer.inputs.map(input => input.name)).not.toContain('ownerAccountId');
+    await act(async () => {
+      composer.onRun({ base: 'main', environment: { serverId: 'home', environmentId: 'production' },
+        sourceSession: { serverId: 'home', sessionId: 'review-session' }, reviewEngine: 'reviewer' });
+      await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    });
+    expect(starts()[0]?.input).toMatchObject({ subject,
+      inputs: { base: 'main', taskId: 'incident-task', ownerAccountId, taskEntry: entryRef } });
+  });
   it('retains edited setup values and raw input when the same workflow is dismissed and selected again', async () => {
     const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
     const hook = await renderHook(() => useWorkflowComposerStart({

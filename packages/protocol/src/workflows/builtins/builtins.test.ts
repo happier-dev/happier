@@ -18,6 +18,14 @@ import { WorkflowTriggerAddRequestV1Schema } from '../triggers/workflowTriggerAc
 import { result as resultReference } from './definitionParts.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '../../inputs/inputTypes.js';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { resolveWorkflowRunStartInputsV1 } from '../workflowStartPreparationV1.js';
+
+const incidentInputs = {
+  taskId: 'incident', ownerAccountId: 'task-owner',
+  environment: { serverId: 'home', environmentId: 'production' },
+  sourceSession: { serverId: 'home', sessionId: 'follow-up' },
+  base: 'main', reviewEngine: 'review-engine',
+};
 
 function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
   return blocks.flatMap((block) => {
@@ -241,7 +249,8 @@ describe('built-in workflow catalog', () => {
     if (!example) throw new Error('missing_incident_repair');
     const leaves = listBlocks(example.definition.blocks);
     expect(leaves.find(block => block.id === 'investigate')).toMatchObject({
-      kind: 'step', execution: { permissionMode: 'read-only' },
+      kind: 'step', execution: { permissionMode: 'read-only',
+        conversation: { kind: 'from_step', producer: { blockId: 'acquire-work-session', scope: { kind: 'outer', levels: 1 } } } },
     });
     const review = leaves.find(block => block.kind === 'action' && block.actionId === 'review.start');
     if (review?.kind !== 'action' || review.input.reviewers?.kind !== 'text') throw new Error('missing_incident_review');
@@ -275,26 +284,30 @@ describe('built-in workflow catalog', () => {
     });
   });
 
-  it('arms one CI follow-up for the incident pull request in the chosen Session', () => {
+  it.each([undefined, Date.UTC(2027, 0, 15, 12)])('arms the incident CI follow-up with deadline %s', scheduledAt => {
     const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'fix-an-incident');
     if (!example) throw new Error('missing_incident_repair');
     const resolved = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(example));
     if (resolved.status !== 'ready') throw new Error('incident_starter_not_resolved');
     const leaves = listBlocks(resolved.example.definition.blocks);
-    const watch = leaves.find(block => block.kind === 'action' && block.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID);
+    const watch = leaves.find(block => block.id === (scheduledAt === undefined ? 'watch-ci-without-deadline' : 'watch-ci'));
     if (watch?.kind !== 'action' || watch.input.target?.kind !== 'literal' || watch.input.trigger?.kind !== 'text') {
       throw new Error('missing_incident_ci_follow_up');
     }
-    expect(example.definition.inputs).toContainEqual(expect.objectContaining({ name: 'watchCiDeadlineMs', required: true }));
+    const launchInputs = resolveWorkflowRunStartInputsV1(example.definition,
+      scheduledAt === undefined ? incidentInputs : { ...incidentInputs, watchCiDeadlineMs: scheduledAt });
+    expect(launchInputs.watchCiDeadlineMs).toBe(scheduledAt);
+    const deadlineProvided = { kind: 'exists', value: { kind: 'input', name: 'watchCiDeadlineMs', path: [] } };
+    expect(watch.onlyWhen?.kind === 'all' && watch.onlyWhen.conditions).toContainEqual(
+      scheduledAt === undefined ? { kind: 'not', condition: deadlineProvided } : deadlineProvided);
     expect(watch.input).toMatchObject({
       lifetimeSession: { kind: 'object', fields: { sessionId: { kind: 'input', name: 'sourceSession', path: ['sessionId'] } } },
     });
     expect(watch.input.trigger.input).toEqual([
       resultReference('open-pr', ['pullRequest', 'provider', 'nameWithOwner']),
       resultReference('open-pr', ['pullRequest', 'number']),
-      { kind: 'input', name: 'watchCiDeadlineMs', path: [] },
+      ...(scheduledAt === undefined ? [] : [{ kind: 'input', name: 'watchCiDeadlineMs', path: [] }]),
     ]);
-    const scheduledAt = Date.UTC(2027, 0, 15, 12);
     const schema = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(WORKFLOW_TRIGGER_ADD_ACTION_ID)))!.inputSchema;
     const trigger = renderWorkflowActionTextV1(watch.input.trigger.document, readWorkflowActionFieldTextEncodingV1(schema, 'trigger'),
       index => ['acme/app', 42, scheduledAt][index]);
@@ -302,11 +315,25 @@ describe('built-in workflow catalog', () => {
     const armed = WorkflowTriggerAddRequestV1Schema.parse({ target: watch.input.target.value,
       lifetimeSession: { sessionId: 'incident-session' }, inputs: { prUrl: 'https://github.com/acme/app/pull/42' },
       trigger: trigger.value });
+    expect(armed.trigger).toEqual({ kind: 'ciFailed', enabled: true, pullRequest: { repository: 'acme/app', number: 42 },
+      ...(scheduledAt === undefined ? {} : { deadline: { kind: 'once', scheduledAt } }) });
     expect(armed).toMatchObject({
-      trigger: { kind: 'ciFailed', enabled: true, pullRequest: { repository: 'acme/app', number: 42 }, deadline: { kind: 'once', scheduledAt } },
       target: { kind: 'inline', definition: {
         defaults: { conversation: { kind: 'origin_session' } }, blocks: [{ kind: 'step', input: [{ kind: 'input', name: 'prUrl' }] }],
       } },
+    });
+  });
+
+  it('accepts a real Task without requiring an issue ID at launch', () => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'fix-an-incident')!;
+    const taskEntry = { source: { pluginId: 'happier.triage', localId: 'internal' },
+      entryId: 'incident', kindId: 'task', collisionScope: 'account:task-owner' };
+    expect(resolveWorkflowRunStartInputsV1(example.definition, {
+      ...incidentInputs, taskEntry,
+    })).toMatchObject({ taskEntry });
+    expect(listBlocks(example.definition.alwaysAtEnd ?? []).find(block => block.id === 'read-task-origin')).toMatchObject({
+      actionId: 'happier.triage/actions/tasks/read-origin-error-v1',
+      input: { entryRef: { kind: 'input', name: 'taskEntry' } },
     });
   });
 
@@ -337,12 +364,6 @@ describe('built-in workflow catalog', () => {
           ...(key === 'fix-an-incident' ? [{ kind: 'exists', value: resultReference('read-environment', ['environment', 'projectSourceId']) }] : []),
         ] }, then: [{
         kind: 'if', when: { kind: 'exists', value: resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 1 }) },
-        then: [{ id: 'finish-task', execution: { conversation: {
-          kind: 'from_step', producer: { ...producer, scope: { kind: 'outer', levels: 2 } },
-        } }, input: {
-          expectedVersion: resultReference('take-task', ['todo', 'version'], { kind: 'outer', levels: 2 }),
-          state: { kind: 'literal', value: 'ready_for_review' },
-        } }],
         otherwise: [{ id: 'release-task', input: {
           expectedVersion: expect.objectContaining({ producer: { blockId: 'take-task', scope: { kind: 'outer', levels: 2 } }, path: ['todo', 'version'] }),
           claim: { kind: 'literal', value: { kind: 'release' } },
@@ -354,13 +375,20 @@ describe('built-in workflow catalog', () => {
       }] }]);
       const finish = leaves.find(block => block.id === 'finish-task');
       if (finish?.kind !== 'action' || finish.input.claim?.kind !== 'text') throw new Error('missing_task_finish_claim');
+      expect(finish).toMatchObject({ execution: { conversation: {
+        kind: 'from_step', producer: { ...producer, scope: { kind: 'outer', levels: 2 } },
+      } }, input: {
+        expectedVersion: resultReference('take-task', ['todo', 'version'], { kind: 'outer', levels: 2 }),
+        state: { kind: 'literal', value: 'ready_for_review' },
+      } });
       const schema = zodSchemaToJsonSchemaObject(InternalTaskTransitionInputSchema, { target: 'draft-7', reused: 'ref' });
       const url = 'https://github.com/example/repository/pull/42';
       const issueId = 'sentry-issue-55';
       const incident = key === 'fix-an-incident';
       const pr = resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 2 });
       const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
-      expect(finish.input.claim.input).toEqual(incident ? [pr, { kind: 'input', name: 'sentryIssueId' },
+      expect(finish.input.claim.input).toEqual(incident ? [pr,
+        resultReference('read-task-origin', ['originError', 'entryRef', 'entryId']),
         { kind: 'input', name: 'environment', path: ['environmentId'] },
         resultReference('read-environment', ['environment', 'projectSourceId'], { kind: 'outer', levels: 2 })] : [pr]);
       const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
@@ -368,6 +396,15 @@ describe('built-in workflow catalog', () => {
       expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {
         kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueId: issueId, deployTo } : {}),
       } } });
+      if (incident) {
+        const withoutIssue = leaves.find(block => block.id === 'finish-task-without-issue');
+        if (withoutIssue?.kind !== 'action' || withoutIssue.input.claim?.kind !== 'text') throw new Error('missing_unlinked_handoff');
+        expect(withoutIssue.onlyWhen).toEqual({ kind: 'not', condition: finish.onlyWhen });
+        expect(renderWorkflowActionTextV1(withoutIssue.input.claim.document,
+          readWorkflowActionFieldTextEncodingV1(schema, 'claim'), () => url)).toEqual({
+          ok: true, value: { kind: 'result', finish: { kind: 'leave_in_review', prRef: { url } } },
+        });
+      }
     },
   );
 
