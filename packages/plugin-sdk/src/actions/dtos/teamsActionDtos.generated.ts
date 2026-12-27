@@ -1036,6 +1036,8 @@ export type TeamsActionResultById = {
         outcome: 'joined';
         teamId: string;
     } | {
+        outcome: 'membership_suspended';
+    } | {
         outcome: 'not_found';
     } | {
         outcome: 'revoked';

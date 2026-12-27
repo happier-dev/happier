@@ -537,7 +537,10 @@ export type ConnectedServicesConfigurationActionResultById = {
         applied: true;
         metadataCleanup?: ActionDtoShape_6140e23dec298983;
     };
-    readonly "connectedServices.pools.members.add": ActionDtoShape_9df5f662c887737e;
+    readonly "connectedServices.pools.members.add": {
+        group: ActionDtoShape_164e875163231ffa;
+        shareRenewalWarning?: 'If this Pool is shared with a Team, the new account isn\'t part of that share yet. Use ‘Share this again’ to add it.' | undefined;
+    };
     readonly "connectedServices.pools.members.patch": ActionDtoShape_9df5f662c887737e;
     readonly "connectedServices.pools.members.remove": ActionDtoShape_9df5f662c887737e;
     readonly "connectedServices.accounts.rename": {
