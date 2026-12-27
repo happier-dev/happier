@@ -10,7 +10,7 @@ vi.mock('react-native', async () =>
 );
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
-const { useMainScreenSearch } = await import('./MainScreenHeader');
+const { MainScreenHeader, useMainScreenSearch } = await import('./MainScreenHeader');
 const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
 
 function SessionsSearch() {
@@ -35,6 +35,22 @@ function typeInto(input: HTMLInputElement, text: string) {
 }
 
 describe('a main screen search on web', () => {
+    it.each([[true, true], [false, false]])('puts the cursor in a field that stands open (%s) when / is pressed', async (open, focused) => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(<MainScreenHeader title="Discover"
+                search={{ value: '', onChangeText: () => {}, placeholder: 'Search the Store', testID: 'store-search', open }} />));
+            const press = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+            await act(async () => { document.body.dispatchEvent(press); });
+            expect(press.defaultPrevented).toBe(focused);
+            expect(document.activeElement === container.querySelector('input')).toBe(focused);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
     it('Escape in the field with a query clears it and folds the field away', async () => {
         const container = document.createElement('div');
         document.body.appendChild(container);

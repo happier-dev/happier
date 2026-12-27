@@ -11,6 +11,8 @@ export { beginThemeSurfaceInspection, createThemeSurfaceInspectionBinding } from
 export { findFirstWebFocusableElement } from './interaction/webFocusableElements.js';
 // Host-only: the one "is the person typing here" decision, shared by the app keyboard owners.
 export { isHappierTextEntryTarget, readHappierTextEntryKind } from './interaction/textEntryTarget.js';
+// Host-only: `/` reaches a page's standing-open search through the lists' own key owner.
+export { SEARCH_FOCUS_KEY, useCollectionShortcut } from '../components/collectionShortcut.js';
 // Host-only: whether the enclosing field is read-only, for host controls drawn inside a HappierField (R4-2).
 export { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, useHappierFieldReadOnly } from './form/fieldReadOnly.js';
 // Host-only: the tray that shares its room between approval cards scrolls to a focused field by the cards' own rule,

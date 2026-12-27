@@ -11,6 +11,8 @@ import {
   type HappierPageCountLineTextRender,
   type HappierPageCountPart,
   type HappierSearchDisclosure,
+  SEARCH_FOCUS_KEY,
+  useCollectionShortcut,
   useHappierSearchDisclosure,
 } from '@happier-dev/plugin-ui/presentation';
 
@@ -22,7 +24,7 @@ import { COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX, CompactSearchField } from '@
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
-import { Text } from '@/components/ui/text/Text';
+import { Text, type TextInput } from '@/components/ui/text/Text';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -145,6 +147,12 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   const standingOpen = search?.open === true;
   const searchOpen = standingOpen || searchState.open;
   const headRef = React.useRef<View>(null);
+  const searchInputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
+  // A search-first page puts the cursor in its field on `/` (DESIGN.md Catalogs §2).
+  useCollectionShortcut(SEARCH_FOCUS_KEY, standingOpen, () => searchInputRef.current, () => {
+    searchInputRef.current?.focus();
+    return searchInputRef.current !== null;
+  });
   const revealSearch = searchState.reveal;
   const foldedSearch = React.useMemo(() => ({ listRef: headRef, reveal: revealSearch }), [revealSearch]);
   // The funnel that ends the field draws the list's one filter menu, so it stays mounted behind closed search: Filter in
@@ -189,6 +197,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   const searchField = search && (searchOpen || retainSearchField) ? (
     <CompactSearchField
       testID={search.testID}
+      inputRef={searchInputRef}
       value={search.value}
       onChangeText={search.onChangeText}
       placeholder={search.placeholder}
