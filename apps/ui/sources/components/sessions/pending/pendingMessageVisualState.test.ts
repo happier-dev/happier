@@ -18,7 +18,7 @@ import {
     resolveSessionDeliveryFailure,
     type PendingMessageVisualStateKind,
 } from './pendingMessageVisualState';
-import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, PENDING_DELIVERY_BLOCKED_REASONS } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions';
 import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isHostAuthoredInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -397,20 +397,18 @@ describe('getPendingMessageVisualState', () => {
             labelKey: 'session.pendingMessages.deliveryBlockedReasons.authorMustResend',
             isUnknown: false,
         });
-
-        expect(getPendingMessageVisualState(pendingMessage({
-            pendingDeliveryStatus: 'blocked',
-            pendingDeliveryBlockedReason: 'conditional_steer_unavailable',
-        }))).toEqual({
-            kind: 'blocked',
-            showSpinner: false,
-            iconName: 'warning-circle',
-            deliveryBlockedPresentation: {
-                labelKey: 'session.pendingMessages.deliveryBlockedReasons.unknown',
-                isUnknown: false,
-            },
-        });
     });
+
+    it.each(PENDING_DELIVERY_BLOCKED_REASONS.filter(reason => reason !== 'unknown'))(
+        'gives %s a known blocked delivery reason',
+        (pendingDeliveryBlockedReason) => {
+            const fallback = getPendingDeliveryBlockedReasonPresentation(pendingMessage({ pendingDeliveryBlockedReason: 'unknown' }));
+            const presentation = getPendingDeliveryBlockedReasonPresentation(pendingMessage({ pendingDeliveryBlockedReason }));
+
+            expect(presentation.isUnknown).toBe(false);
+            expect(presentation.message ?? t(presentation.labelKey)).not.toBe(fallback.message ?? t(fallback.labelKey));
+        },
+    );
 
     it('says why a refused "Steer now" was not sent', () => {
         const { deliveryBlockedPresentation } = getPendingMessageVisualState(pendingMessage({

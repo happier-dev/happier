@@ -299,10 +299,10 @@ const blockedReasonLabelKeys = {
     ambiguous_terminal_delivery: 'session.pendingMessages.deliveryBlockedReasons.ambiguousTerminalDelivery',
     // An effect may already have started: this row must not read like the "nothing was sent" case.
     delivery_outcome_uncertain: 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
-    team_access_removed: 'errors.permissionDenied',
+    team_access_removed: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
     terminal_host_unreachable: 'session.pendingMessages.deliveryBlockedReasons.terminalHostUnreachable',
     runtime_disposed_before_delivery: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
-    host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
+    host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch',
     session_input_target_unavailable: 'session.pendingMessages.deliveryBlockedReasons.targetUnavailable',
     author_must_resend: 'session.pendingMessages.deliveryBlockedReasons.authorMustResend',
     runtime_config_blocked: 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked',
@@ -311,8 +311,8 @@ const blockedReasonLabelKeys = {
     attempt_expired_before_write: 'session.pendingMessages.deliveryBlockedReasons.attemptExpiredBeforeWrite',
     provider_rejected_before_acceptance: 'session.pendingMessages.deliveryBlockedReasons.providerRejectedBeforeAcceptance',
     steering_unavailable: 'session.pendingMessages.deliveryBlockedReasons.steeringUnavailable',
-    conditional_steer_unavailable: 'session.pendingMessages.deliveryBlockedReasons.unknown',
-    unsupported_action: 'session.pendingMessages.deliveryBlockedReasons.unknown',
+    conditional_steer_unavailable: 'session.pendingMessages.deliveryBlockedReasons.conditionalSteerUnavailable',
+    unsupported_action: 'session.pendingMessages.deliveryBlockedReasons.unsupportedAction',
     payload_too_large: 'session.pendingMessages.deliveryBlockedReasons.payloadTooLarge',
     unknown: 'session.pendingMessages.deliveryBlockedReasons.unknown',
 } satisfies Record<NonNullable<PendingMessage['pendingDeliveryBlockedReason']>, TranslationKeyNoParams>;
