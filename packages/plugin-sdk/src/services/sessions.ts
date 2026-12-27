@@ -312,7 +312,7 @@ export type SessionStateCapabilitiesV1 = Readonly<{
 export type SessionCapabilityNoticeV1 = {
     v: 1;
     items: {
-        kind: 'mcp_server' | 'skill' | 'prompt_library';
+        kind: 'mcp_server' | 'skill' | 'prompt_library' | 'git_identity' | 'project_setup';
         name: string;
         itemId?: string;
         code: string;
