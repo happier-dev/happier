@@ -1174,7 +1174,7 @@ function createReadRetainedRunInteraction(capabilities: AgentSessionCapabilities
     // When the provider reports native Steer support at open, both hosts
     // narrow the declaration in the same way. Older providers omit it.
     const declared = Object.freeze({ kind: 'retained_agent_session.v1' as const, capabilities });
-    const withoutSteer = Object.freeze({
+    const withoutSteer: typeof declared = Object.freeze({
         ...declared,
         capabilities: Object.freeze({ ...capabilities, delivery: capabilities.delivery.filter(mode => mode !== 'steer') }),
     });
