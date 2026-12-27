@@ -317,11 +317,13 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     const tabId = input.tabId;
     const named = tabId ? owners.filter(owner => matchesFileActionAddress(owner, tabId)) : owners;
     // One file can be mounted twice. Two different files under one older pane id are ambiguous.
-    if (tabId && new Set(named.map(owner => owner.tabId)).size > 1) return { status: 'unavailable' };
+    if (tabId && new Set(named.map(owner => owner.tabId)).size > 1) return unavailable('client_surface_unavailable');
     const owner = named.filter(owner => owner.editing !== false).at(-1);
-    if (!owner) return { status: 'unavailable' };
-    return actionId === 'file.editor.save' ? owner.save()
-      : owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
+    if (!owner) return unavailable('client_surface_unavailable');
+    const result = actionId === 'file.editor.save' ? await owner.save()
+      : await owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
+    // Nothing was written: an approval of it must not read as done.
+    return result.status === 'unavailable' ? unavailable('client_control_unavailable') : result;
   }
   if (actionId === FILE_VIEW_GET_ACTION_ID_V1 || actionId === FILE_VIEW_SET_ACTION_ID_V1) {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);

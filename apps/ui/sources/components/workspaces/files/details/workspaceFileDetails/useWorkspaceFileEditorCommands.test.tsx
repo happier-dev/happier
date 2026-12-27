@@ -139,7 +139,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
             expect(readWorkspaceFileEditorHolder(second, 'account-a', path)?.file?.read().text).toBe('second draft');
             await act(async () => {
                 expect(await invokeScopeAction('file.editor.save', { tabId: `file:${path}` }, context))
-                    .toEqual({ status: 'unavailable' });
+                    .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
             });
             actionBoundary.read.mockResolvedValueOnce({ success: true, hash: 'saved-a' });
             await act(async () => {
@@ -156,7 +156,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
             expect(editorFor('a').readSnapshot().isEditingFile).toBe(false);
             await act(async () => {
                 expect(await invokeScopeAction('file.editor.resolve', { tabId: `file:${path}`, resolution: 'discardDraft' }, context))
-                    .toEqual({ status: 'unavailable' });
+                    .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
             });
             expect(drafts.get('b')?.editorText).toBe('second draft');
         } finally { await screen.unmount(); }
@@ -194,7 +194,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
                 flushPendingChange: async () => { throw new Error('editor_document_snapshot_unconfirmed'); } };
             await act(async () => {
                 await expect(invokeScopeAction('file.editor.save', { tabId: 'file:src/a.ts' },
-                    { serverId: scope.serverId, runtimeAccountId: 'account-a' })).resolves.toEqual({ status: 'unavailable' });
+                    { serverId: scope.serverId, runtimeAccountId: 'account-a' })).resolves.toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
             });
             expect(writtenRequests()).toEqual([]);
             expect(editorFor('a').getEditorText()).toBe('pending draft');
@@ -283,7 +283,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
         await act(async () => { storage.setState({ profileScope: { serverId: scope.serverId, accountId: 'account-b' } }); });
         await act(async () => {
             pendingResponse.resolve({ success: true, hash: 'late-alice-result' });
-            expect(await pendingAction).toEqual({ status: 'unavailable' });
+            expect(await pendingAction).toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
         });
         expect(editorFor('a').readSnapshot()).toMatchObject({ isEditingFile: false, dirty: false, hash: 'base-a' });
         expect(readWorkspaceFileEditorHolder(scope, 'account-a', 'src/a.ts')).toBeNull();
@@ -294,7 +294,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
         await act(async () => {
             previousSaveControl();
             expect(await invokeScopeAction('file.editor.save', { tabId: 'file:src/a.ts' },
-                { serverId: scope.serverId, runtimeAccountId: 'account-a' })).toEqual({ status: 'unavailable' });
+                { serverId: scope.serverId, runtimeAccountId: 'account-a' })).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
         });
         expect(writtenRequests()).toEqual(writesBeforeStaleCalls);
         expect(editorFor('a').getEditorText()).toBe('Bob private draft');

@@ -149,7 +149,7 @@ describe('client scope Actions through canonical mounted owners', () => {
     // Exercise the approved execution path; the protocol suite separately proves Ask-first defaults.
     const approvedContext = { surface: 'ui', authority: 'present_user', bypassApprovals: true } as const;
     const executeSave = (tabId?: string) => executor.execute('file.editor.save', tabId ? { tabId } : {}, approvedContext);
-    expect(await executeSave()).toEqual({ ok: true, result: { status: 'unavailable' } });
+    expect(await executeSave()).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
     let selectedResolution: string | null = null;
     const cleanFirst = registerFileEditorActionOwner(() => ({ tabId: 'first', serverId: 'home-a', accountId: 'account-a', save: async () => ({ status: 'clean', hash: 'base' }),
       resolve: async () => ({ status: 'unavailable' }) }));
@@ -158,13 +158,16 @@ describe('client scope Actions through canonical mounted owners', () => {
     try {
       expect(await executeSave()).toEqual({ ok: true, result: { status: 'conflict' } });
       expect(await executeSave('first')).toEqual({ ok: true, result: { status: 'clean', hash: 'base' } });
-      expect(await executeSave('missing')).toEqual({ ok: true, result: { status: 'unavailable' } });
+      // The editor is there but declines: nothing was resolved, so this is no success either.
+      expect(await executor.execute('file.editor.resolve', { resolution: 'useMine', tabId: 'first' }, approvedContext))
+        .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+      expect(await executeSave('missing')).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
       expect(await invokeScopeAction('file.editor.save', {}, { serverId: 'home-a', runtimeAccountId: 'account-a' }))
         .toEqual({ status: 'clean', hash: 'base' });
       expect(await invokeScopeAction('file.editor.save', { tabId: 'second' }, { serverId: 'home-a', runtimeAccountId: 'account-a' }))
-        .toEqual({ status: 'unavailable' });
+        .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
       expect(await invokeScopeAction('file.editor.resolve', { tabId: 'first', resolution: 'discardDraft' }, { runtimeAccountId: 'account-b' }))
-        .toEqual({ status: 'unavailable' });
+        .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
       const cleanSameTabInAnotherScope = registerFileEditorActionOwner(() => ({ tabId: 'first', serverId: 'home-b', accountId: 'account-b',
         save: async () => ({ status: 'saved', hash: 'other-account' }), resolve: async () => ({ status: 'unavailable' }) }));
       try {
@@ -183,10 +186,10 @@ describe('client scope Actions through canonical mounted owners', () => {
         cleanSecond();
         expect(await executeSave('second')).toEqual({ ok: true, result: { status: 'saved', hash: 'written' } });
       } finally { cleanReplacement(); }
-      expect(await executeSave('second')).toEqual({ ok: true, result: { status: 'unavailable' } });
+      expect(await executeSave('second')).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
       expect(await executeSave()).toEqual({ ok: true, result: { status: 'clean', hash: 'base' } });
     } finally { cleanFirst(); cleanSecond(); }
-    expect(await executeSave()).toEqual({ ok: true, result: { status: 'unavailable' } });
+    expect(await executeSave()).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
   });
   it('reaches the open editor and File page of a Home named by its other id, and no other Home', async () => {
     const profile = await upsertServerProfile({ serverUrl: 'https://editor-home.example.test', source: 'manual' });
@@ -201,7 +204,7 @@ describe('client scope Actions through canonical mounted owners', () => {
     try {
       const own = { serverId: profile.id, runtimeAccountId: 'account-a' };
       const foreign = { serverId: other.id, runtimeAccountId: 'account-a' };
-      expect(await invokeScopeAction('file.editor.save', {}, foreign)).toEqual({ status: 'unavailable' });
+      expect(await invokeScopeAction('file.editor.save', {}, foreign)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
       expect(save).not.toHaveBeenCalled();
       expect(await invokeScopeAction('file.editor.save', {}, own)).toEqual({ status: 'saved', hash: 'written' });
       expect(await invokeScopeAction('file.view.get', {}, foreign)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
