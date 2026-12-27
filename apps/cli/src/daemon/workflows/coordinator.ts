@@ -630,6 +630,7 @@ export function doesWorkflowImmediateEligibleStepTargetSession(input: Readonly<{
   executionTarget: WorkflowRunExecutionTargetV1;
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
   inputs?: Readonly<Record<string, WorkflowJsonValue>>;
+  originSessionId?: string;
   sessionId: string;
 }>): boolean {
   if (input.checkpoint?.frontier.paused) return false;
@@ -638,7 +639,8 @@ export function doesWorkflowImmediateEligibleStepTargetSession(input: Readonly<{
   const leaf = effectiveLeaf({ ...input, authoredDefinition: input.definition }, block);
   if (!leaf || leaf.executionTarget.kind !== 'session') return false;
   const conversation = leaf.selection.conversation;
-  return conversation?.kind === 'existing_session' && conversation.sessionId === input.sessionId;
+  return conversation?.kind === 'origin_session' ? input.originSessionId === input.sessionId
+    : conversation?.kind === 'existing_session' && conversation.sessionId === input.sessionId;
 }
 
 async function resolveWorkflowReviewVerification(

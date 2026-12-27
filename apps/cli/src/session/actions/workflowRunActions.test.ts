@@ -2282,7 +2282,12 @@ describe('workflow Run Actions', () => {
       ],
     });
   });
-  it.each(['session', 'detached_run'] as const)('rejects an agent wait before rows exist when the frozen immediate Session step targets the caller under a %s default', async (defaultTarget) => {
+  it.each([
+    { defaultTarget: 'session', conversationKind: 'existing_session', caller: 'calling-session', refuses: true },
+    { defaultTarget: 'detached_run', conversationKind: 'existing_session', caller: 'calling-session', refuses: true },
+    { defaultTarget: 'detached_run', conversationKind: 'origin_session', caller: 'calling-session', refuses: true },
+    { defaultTarget: 'detached_run', conversationKind: 'origin_session', caller: 'other-agent-session', refuses: false },
+  ] as const)('checks a $conversationKind wait before rows exist from $caller under a $defaultTarget default', async ({ defaultTarget, conversationKind, caller, refuses }) => {
     const runId = '11111111-1111-4111-8111-111111111111';
     const normalizedDefinition = validateWorkflowDefinition({
       ...definition,
@@ -2294,7 +2299,8 @@ describe('workflow Run Actions', () => {
         },
         {
           kind: 'step', id: 'work', document: { text: 'work', references: [], attachments: [] },
-          execution: { conversation: { kind: 'existing_session', sessionId: 'calling-session', machineId: 'machine-1' } },
+          execution: { conversation: conversationKind === 'origin_session' ? { kind: 'origin_session' }
+            : { kind: 'existing_session', sessionId: 'calling-session', machineId: 'machine-1' } },
           input: [], result: { kind: 'text' },
         },
       ],
@@ -2317,17 +2323,17 @@ describe('workflow Run Actions', () => {
     }));
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
       if (operation.operation === 'invocations.list') return { invocations: [], parentRevision: 0 };
-      if (operation.operation === 'get') return {
-        run: { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+      const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
           attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
           id: runId, origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: 'machine-1',
           workflowCustodyState: 'pending', originDeliveryAckRevision: null,
           availability: { pause: true, resumeBoundary: false,
               restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
           createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-        },
-        acceptedEnvelope, checkpointEnvelope: checkpointEnvelope(runId, 'root-record', '1'), resultEnvelope: null,
       };
+      if (operation.operation === 'get') return { run, acceptedEnvelope,
+        checkpointEnvelope: checkpointEnvelope(runId, 'root-record', '1'), resultEnvelope: null };
+      if (operation.operation === 'wait') return { observation: 'timeout', run };
       throw new Error(`unexpected:${String(operation.operation)}`);
     });
     const owner = createWorkflowRunActionOwner({
@@ -2339,10 +2345,10 @@ describe('workflow Run Actions', () => {
 
     const outcome: unknown = await owner.execute({
       actionId: 'workflow.run.wait', input: { runId, timeoutSeconds: 1 },
-      context: { surface: 'agent', defaultSessionId: 'calling-session' },
+      context: { surface: 'agent', defaultSessionId: caller },
     }).catch((error: unknown) => error);
-    expect(execute.mock.calls.some(([operation]) => operation.operation === 'wait')).toBe(false);
-    expect(outcome).toMatchObject({ code: 'workflow_wait_self_dependency' });
+    if (refuses) expect(outcome).toMatchObject({ code: 'workflow_wait_self_dependency' });
+    else expect(outcome).toMatchObject({ observation: 'timeout', run: { id: runId } });
   });
 
   it('refuses a narrower controller before mutation and preserves typed storage codes', async () => {

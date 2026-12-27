@@ -831,6 +831,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
     executionTarget: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>['executionTarget'];
     materializedLeaves: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>['materializedLeaves'];
     inputs: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>['inputs'];
+    originSessionId?: string;
     sessionId: string;
   }>) => boolean;
   isAcceptedAuthorizationCurrent?: WorkflowAcceptedAuthorizationCurrentness;
@@ -1430,6 +1431,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget: opened.accepted.executionTarget,
         materializedLeaves: opened.accepted.materializedLeaves,
         inputs: opened.accepted.inputs,
+        ...(opened.accepted.origin?.originSessionId ? { originSessionId: opened.accepted.origin.originSessionId } : {}),
         sessionId,
       })) {
         throw workflowError('workflow_wait_self_dependency', { runId: args.input.runId });
