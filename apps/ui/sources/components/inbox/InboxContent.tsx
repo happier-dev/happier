@@ -630,8 +630,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 )
             ) : sessionUpdatesIncomplete ? (
                 <FreshnessSlot page={page}>
-                    <SurfaceFreshnessLine testID="inbox.sessions_incomplete" reason={t('inbox.work.stale.sources')}
-                        glyph="warning" />
+                    <SurfaceFreshnessLine testID="inbox.sessions_incomplete" reason={t('inbox.work.stale.moreUnread')}
+                        glyph="info" />
                 </FreshnessSlot>
             ) : loading || !model.isLoading ? null : (
                 // Rows already read stay put while the rest arrives; one quiet line says the list is not whole yet.

@@ -11526,7 +11526,7 @@ const ja: typeof en = {
         title: '更新はありません',
         description: '完了したセッションとフレンドリクエストがここに届きます。',
     },
-    stale: { reason: 'ワークフロー実行を更新できませんでした', sources: '一部の項目が表示されていない可能性があります。', sourcesTitle: 'すべてを読み込めませんでした', retry: '再試行' },
+    stale: { reason: 'ワークフロー実行を更新できませんでした', sources: '一部の項目が表示されていない可能性があります。', moreUnread: 'ほかの未読セッションはセッションリストにあります。', sourcesTitle: 'すべてを読み込めませんでした', retry: '再試行' },
     loadingRest: '残りを読み込み中です。',
     settleFailed: 'このセッションを完了にできませんでした',
     detail: {

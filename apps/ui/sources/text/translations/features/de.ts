@@ -11580,7 +11580,7 @@ const de: typeof en = {
         title: 'Keine Neuigkeiten',
         description: 'Fertige Sessions und Freundschaftsanfragen landen hier.',
     },
-    stale: { reason: 'Workflow-Ausführungen konnten nicht aktualisiert werden', sources: 'Einige Einträge fehlen möglicherweise.', sourcesTitle: 'Nicht alles konnte geladen werden', retry: 'Erneut versuchen' },
+    stale: { reason: 'Workflow-Ausführungen konnten nicht aktualisiert werden', sources: 'Einige Einträge fehlen möglicherweise.', moreUnread: 'Weitere ungelesene Sessions stehen in deiner Session-Liste.', sourcesTitle: 'Nicht alles konnte geladen werden', retry: 'Erneut versuchen' },
     loadingRest: 'Der Rest wird noch geladen.',
     settleFailed: 'Diese Session konnte nicht abgeschlossen werden',
     detail: {

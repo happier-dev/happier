@@ -11466,7 +11466,7 @@ const es: typeof en = {
         title: 'Sin novedades',
         description: 'Aquí llegan las sesiones terminadas y las solicitudes de amistad.',
     },
-    stale: { reason: 'No se pudieron actualizar las ejecuciones de flujos de trabajo', sources: 'Puede que falten algunos elementos.', sourcesTitle: 'No se pudo cargar todo', retry: 'Reintentar' },
+    stale: { reason: 'No se pudieron actualizar las ejecuciones de flujos de trabajo', sources: 'Puede que falten algunos elementos.', moreUnread: 'Hay más sesiones sin leer en tu lista de sesiones.', sourcesTitle: 'No se pudo cargar todo', retry: 'Reintentar' },
     loadingRest: 'Aún se carga el resto.',
     settleFailed: 'No se pudo cerrar esta sesión',
     detail: {

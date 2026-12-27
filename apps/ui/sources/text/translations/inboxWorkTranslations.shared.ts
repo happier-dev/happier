@@ -63,6 +63,7 @@ export const en = {
     stale: {
         reason: "Couldn't refresh workflow runs",
         sources: 'Some items may be missing.',
+        moreUnread: 'More unread Sessions are in your Session list.',
         sourcesTitle: "Couldn't load everything",
         retry: 'Try again',
     },

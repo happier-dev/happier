@@ -11606,7 +11606,7 @@ const pl: typeof en = {
         title: 'Brak nowości',
         description: 'Tu trafiają zakończone sesje i zaproszenia do znajomych.',
     },
-    stale: { reason: 'Nie udało się odświeżyć uruchomień przepływów pracy', sources: 'Niektórych elementów może brakować.', sourcesTitle: 'Nie udało się wczytać wszystkiego', retry: 'Spróbuj ponownie' },
+    stale: { reason: 'Nie udało się odświeżyć uruchomień przepływów pracy', sources: 'Niektórych elementów może brakować.', moreUnread: 'Więcej nieprzeczytanych sesji znajdziesz na liście sesji.', sourcesTitle: 'Nie udało się wczytać wszystkiego', retry: 'Spróbuj ponownie' },
     loadingRest: 'Reszta wciąż się wczytuje.',
     settleFailed: 'Nie udało się zamknąć tej sesji',
     detail: {

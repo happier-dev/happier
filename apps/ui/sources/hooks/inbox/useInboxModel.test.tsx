@@ -3441,6 +3441,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect(answered && model?.isLoading === false).toBe(true));
             expect(model?.sessionPresentation.markAllReadTargets).toEqual([]);
             expect(screen.findByTestId('inbox.sessions_incomplete') !== null).toBe(incomplete);
+            expect(screen.getTextContent().includes(t('inbox.work.stale.moreUnread'))).toBe(incomplete);
             expect(screen.findByTestId('inbox.empty') === null).toBe(incomplete);
             expect(model?.isComplete).toBe(!incomplete);
         } finally {
