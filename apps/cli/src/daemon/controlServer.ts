@@ -4029,15 +4029,13 @@ export function createDaemonControlApp({
       };
     }
     const admission = { ...request.body, machineId };
-    if (!admission.sessionBirth) return await foregroundAgentRuntimeAdmission.admit(admission);
-
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     const cancelBirth = () => {
       void foregroundAgentRuntimeAdmission.release(admission.attemptId, admission.sessionId).catch(error => {
         logger.debug('[CONTROL SERVER] Failed to release interrupted foreground admission', error);
       });
     };
-    lifetime.signal.addEventListener('abort', cancelBirth, { once: true });
+    if (admission.sessionBirth) lifetime.signal.addEventListener('abort', cancelBirth, { once: true });
     try {
       lifetime.signal.throwIfAborted();
       return await foregroundAgentRuntimeAdmission.admit(admission, lifetime.signal);
@@ -4048,7 +4046,7 @@ export function createDaemonControlApp({
         reply.raw.removeListener('finish', disposeLifetime);
         reply.raw.removeListener('close', disposeLifetime);
       };
-      if (reply.raw.writableFinished || reply.raw.destroyed) disposeLifetime();
+      if (!admission.sessionBirth || reply.raw.writableFinished || reply.raw.destroyed) disposeLifetime();
       else {
         reply.raw.once('finish', disposeLifetime);
         reply.raw.once('close', disposeLifetime);

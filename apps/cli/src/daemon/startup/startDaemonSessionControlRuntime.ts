@@ -7637,7 +7637,7 @@ export async function startDaemonSessionControlRuntime(
           const accountSessionId =
             request.existingSessionId ?? request.sessionId;
           const capturedRequesterSession: { snapshot?: AuthorizedRequesterSessionSnapshot } = {};
-          context = await resolveSessionAccountContext(accountSessionId, undefined, undefined, undefined,
+          context = await resolveSessionAccountContext(accountSessionId, undefined, signal, undefined,
             request.existingSessionId ? snapshot => { capturedRequesterSession.snapshot = snapshot; } : undefined);
           const requester = context;
           let capturedOrdinarySession: Awaited<ReturnType<typeof fetchForegroundSessionById>> = null;
@@ -7654,7 +7654,7 @@ export async function startDaemonSessionControlRuntime(
                     params.serverId &&
                   requester.bootstrap.attribution.machineId ===
                     params.machineId &&
-                  (await requester.isCurrent())
+                  (await requester.isCurrent(signal))
                 );
               return await runWithServerHttpBaseUrl(
                 params.serverBaseUrl,
@@ -7662,6 +7662,7 @@ export async function startDaemonSessionControlRuntime(
                   const profile = await fetchAccountProfile({
                     token: params.credentials.token,
                     projection: 'self',
+                    signal,
                   });
                   if (
                     params.externalActionAccountId &&
@@ -7685,6 +7686,7 @@ export async function startDaemonSessionControlRuntime(
                     token: params.credentials.token,
                     serverUrl: params.serverBaseUrl,
                     sessionId: publishedSessionId,
+                    signal,
                   });
                   if (session?.id === publishedSessionId && readForegroundSessionAccessRole(session) === 'owner') {
                     capturedOrdinarySession = session;

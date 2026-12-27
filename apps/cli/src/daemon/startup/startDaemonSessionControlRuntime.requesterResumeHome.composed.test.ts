@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { configuration } from '@/configuration';
-import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { createDaemonControlApp, type startDaemonControlServer } from '@/daemon/controlServer';
+import { admitDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCredentials';
 import { createOnChildExited } from '../sessions/onChildExited';
@@ -147,6 +148,57 @@ it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as con
     environmentVariables: { 'INVALID=KEY': 'fixture' } }))
     .resolves.toMatchObject({ type: 'error', errorCode: signIn === 'other-account' || signIn === 'other-daemon-account'
       ? 'DAEMON_RPC_UNAVAILABLE' : 'INVALID_ENVIRONMENT_VARIABLES' });
+});
+
+it('aborts a disconnected foreground Resume Home read and admits the next attempt', async () => {
+  const home = 'srv_foreground_resume_abort';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+  });
+  h.trackedSessionsByKey.clear();
+  const control = boundary.control!;
+  const app = createDaemonControlApp({ ...control, controlToken: 'foreground-test-control' });
+  const disconnect = new AbortController();
+  const entered = createDeferred();
+  const released = createDeferred();
+  let firstRead = true;
+  let homeReadAborted = false;
+  const read = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (...args) => {
+    if (firstRead && String(args[0]).endsWith('/v1/account/profile') && args[1]?.params?.projection === 'self') {
+      firstRead = false;
+      const signal = args[1]?.signal;
+      const abort = () => { homeReadAborted = true; released.resolve(); };
+      signal?.addEventListener?.('abort', abort);
+      entered.resolve();
+      await released.promise;
+      signal?.removeEventListener?.('abort', abort);
+      if (homeReadAborted) throw new DOMException('Aborted', 'AbortError');
+    }
+    return read(...args);
+  });
+  try {
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const target = { pid: process.pid, httpPort: Number(new URL(url).port), controlToken: 'foreground-test-control' };
+    const request = {
+      v: 1 as const, attemptId: 'foreground-first', sessionId: h.sessionId, existingSessionId: h.sessionId,
+      foregroundPid: process.pid, directory: h.cwd, agentId: 'acme.project-launch/agent',
+      backendTarget: { kind: 'backend' as const, backendId: 'acme.project-launch/agent' },
+    };
+    const first = admitDaemonForegroundAgentRuntime(request, { target, signal: disconnect.signal });
+    expect(await Promise.race([entered.promise.then(() => 'reading Home'), first])).toBe('reading Home');
+    disconnect.abort();
+    await first;
+    await vi.waitFor(() => expect(homeReadAborted).toBe(true));
+    await expect(admitDaemonForegroundAgentRuntime({ ...request, attemptId: 'foreground-second' }, { target }))
+      .resolves.toMatchObject({ ok: true });
+    await control.foregroundAgentRuntimeAdmission?.release('foreground-second', h.sessionId);
+  } finally {
+    disconnect.abort();
+    released.resolve();
+    await app.close();
+  }
 });
 
 it('qualifies pool birth under its Account before any Session exists', async () => {

@@ -310,6 +310,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       reservedAttemptIds.add(request.attemptId);
       attemptIdBySessionId.set(request.sessionId, request.attemptId);
       pendingByAttemptId.set(request.attemptId, pending);
+      const cancelPending = () => pending.cancellation.abort(callerSignal?.reason);
+      callerSignal?.addEventListener('abort', cancelPending, { once: true });
       let promoted = false;
       try {
         const result = await dependencies.prepare(request, pending.cancellation.signal);
@@ -421,6 +423,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           },
         };
       } finally {
+        callerSignal?.removeEventListener('abort', cancelPending);
         pendingByAttemptId.delete(request.attemptId);
         if (!promoted) releaseReservation(request);
         pending.settle();
