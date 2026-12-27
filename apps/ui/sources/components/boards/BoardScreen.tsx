@@ -4,6 +4,7 @@ import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createWorkBoardV1, buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { isAnalyticsViewWidgetV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeWidgetSizeForSurfaceV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
@@ -392,13 +393,19 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [captureSlots]);
     const sendDigest = () => {
         if (!binding?.isCurrent()) return;
-        showBoardDigestSheet({ boardId: board.id, boardName: board.name, widgets: widgets.map((placement, index) => ({
-            id: placement.ref.instanceId,
-            title: resolveWidgetInstanceTitle(placement.instance, widgetDescriptors[index]),
-            reach: readBoardDigestWidgetReach({ instance: placement.instance,
-                bodyKind: widgetCandidateBodyKind(widgetDescriptors[index]),
-                capture: captureSlots.get(placement.ref.instanceId) }),
-        })) });
+        showBoardDigestSheet({ boardId: board.id, boardName: board.name, widgets: widgets.map((placement, index) => {
+            const descriptor = widgetDescriptors[index];
+            const definition = placement.instance.definition;
+            const installed = definition.kind === 'installed' ? definition : descriptor?.sourceDefinition;
+            return {
+                id: placement.ref.instanceId,
+                title: resolveWidgetInstanceTitle(placement.instance, descriptor),
+                canEstimate: installed !== undefined && isAnalyticsViewWidgetV1(installed.surface),
+                reach: readBoardDigestWidgetReach({ instance: placement.instance,
+                    bodyKind: widgetCandidateBodyKind(descriptor),
+                    capture: captureSlots.get(placement.ref.instanceId) }),
+            };
+        }) });
     };
     const { download: saveReportPdf, waitingFor: pdfWaitingFor, giveUp: giveUpPdf } = useBoardReportPdf();
     React.useEffect(() => { if (!settingsOpen) giveUpPdf(); }, [giveUpPdf, settingsOpen]);

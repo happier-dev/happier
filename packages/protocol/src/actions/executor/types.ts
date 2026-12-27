@@ -141,7 +141,7 @@ import type {
   NotificationsNotifyMeInputV1,
   NotificationsNotifyMeResultV1,
 } from '../../account/notifications/notifyMeV1.js';
-import type { ReportsBoardDigestInputV1, ReportsBoardDigestPreparedV1, ReportsBoardDigestSourceEstimatesV1 } from '../../reports/reportDigestActionV1.js';
+import type { ReportsBoardDigestInputV1, ReportsBoardDigestPreparedV1, ReportsBoardDigestEstimateResultV1, ReportsBoardDigestSourceEstimatesV1 } from '../../reports/reportDigestActionV1.js';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure, ActionExecuteResult, ActionOperationAcceptedResult } from '../actionExecutionResult.js';
 import type { PrivateSecretContinuationV1 } from '../../approvals/privateSecretContinuationV1.js';
 import type { SecretFillSettlementV1 } from '../../computer/v1.js';
@@ -2999,7 +2999,7 @@ export type ActionExecutorDeps = Readonly<{
   ) => Promise<NotificationsNotifyMeResultV1 | ActionExecuteFailure>;
   /** Machine-owned capture/render preparation; delivery stays at notificationsNotifyMe. */
   reportsBoardDigest?: ((input: ReportsBoardDigestInputV1, context: ActionExecutorContext) =>
-    Promise<ReportsBoardDigestPreparedV1 | ActionExecuteFailure>) & Readonly<{
+    Promise<ReportsBoardDigestPreparedV1 | ReportsBoardDigestEstimateResultV1 | ActionExecuteFailure>) & Readonly<{
       quote?: (input: ReportsBoardDigestInputV1, context: ActionExecutorContext, budget: Readonly<{ maximumUsd?: number }>) =>
         Promise<ReportsBoardDigestSourceEstimatesV1 | ActionExecuteFailure>;
     }>;

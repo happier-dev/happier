@@ -9655,6 +9655,13 @@ destination with its selected recipients. `message` is the text sent with the
 report; omitted or blank sends `boardDigestDefaultMessageV1`, the Board's name
 followed by "digest is ready."
 
+For an interactive estimate, pass `pricing: { kind: 'estimate' }` and the
+chosen Machine. The Action quotes the selected data sources under the caller’s
+Board access and returns `{ kind: 'estimate', estimate }` with an USD amount,
+an upper bound, a free result or an unavailable result. The estimate uses
+provider dry runs and needs no report rendering disclosure. Stored Workflow
+steps accept the delivery input only.
+
 A Board's **Send a digest** sheet writes exactly one Account inline trigger set
 whose one step is this Action, with a schedule trigger, the chosen Machine and
 `actionApproval: 'automatic'`. It always lists `widgets`, so a Widget added to

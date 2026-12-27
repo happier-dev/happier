@@ -1,5 +1,5 @@
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { ReportsBoardDigestInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
@@ -3019,7 +3019,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             const quoted = new Map<string, Map<string, CappedStatement>>();
             const rootQuotes = new Map<string, CappedStatement>();
             quoted.set('$root', rootQuotes);
-            const boards = new Map<string, NonNullable<ReturnType<typeof ReportsBoardDigestInputV1Schema.parse>['admittedSources']>>();
+            const boards = new Map<string, NonNullable<ReturnType<typeof ReportsBoardDigestDeliveryInputV1Schema.parse>['admittedSources']>>();
             let finalQuote: Readonly<{ blockId: string; input: CappedStatement }> | undefined;
             const acceptedSnapshot = created.snapshot;
             // A frozen root Action outside repetition can consume its quote once, including
@@ -3040,7 +3040,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               if (paid.kind === 'unresolved') return decisionRequired(leaf.blockId);
               const remaining = remainingUsd === undefined || remainingUsd.units <= 0n ? undefined : usageMoneyToNumber(remainingUsd);
               if (paid.kind === 'board') {
-                const operand = ReportsBoardDigestInputV1Schema.safeParse(paid.input);
+                const operand = ReportsBoardDigestDeliveryInputV1Schema.safeParse(paid.input);
                 const quoteBoard = params.execution.detachedRun.actionExecutor.quoteBoardDigest;
                 if (!operand.success || !quoteBoard || !isOneShotAction(leaf)) return decisionRequired(leaf.blockId);
                 const result = await quoteBoard(operand.data, { ...quoteContext, executionRunTargetMachineId: params.machineId },

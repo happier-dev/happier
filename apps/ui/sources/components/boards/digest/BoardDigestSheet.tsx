@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestResultV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestEstimateResultV1Schema, ReportsBoardDigestResultV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -18,6 +18,7 @@ import { Text } from '@/components/ui/text/Text';
 import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
 import { createDefaultWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
+import { ScheduledQueryEstimateRow } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
@@ -28,6 +29,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
 import { addWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { sync } from '@/sync/sync';
@@ -192,6 +194,9 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
         const sendable = new Set(props.widgets.filter(widget => widget.reach !== 'unsendable').map(widget => widget.id));
         return { ...value, widgets: value.widgets.filter(id => sendable.has(id)) };
     }, [value, props.widgets]);
+    const machineId = chosen.project?.machineId;
+    const showEstimate = props.widgets.some(widget => widget.canEstimate && chosen.widgets.includes(widget.id));
+    const accountLifetime = useActiveServerAccountScopeLifetime(showEstimate);
     const built = React.useMemo(() => buildBoardDigestWrite(boardId, chosen, e2ee), [boardId, chosen, e2ee]);
     const write = built.ready ? built.write : null;
     const blockedReason = built.ready ? undefined : t(MISSING_REASON[built.missing]);
@@ -288,6 +293,16 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     onPress={() => change({ attachPdf: !value.attachPdf })} />
                 <TriggerRunsOnRow testID="board-digest.runs-on" target={value.project} onChange={next => change({ project: next })}
                     description={t('boards.digest.runsOnDescription')} />
+                {showEstimate ? <ScheduledQueryEstimateRow key={JSON.stringify([machineId, chosen.widgets])}
+                    testID="board-digest.query-estimate" accountLifetime={accountLifetime}
+                    estimate={machineId ? async (accountLifetime, signal) => (await callWorkflowAction({
+                        actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+                        input: { boardId, machineId, widgets: chosen.widgets.map(widgetId => ({ widgetId })), pricing: { kind: 'estimate' } },
+                        parseResult: value => ReportsBoardDigestEstimateResultV1Schema.parse(value),
+                        context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
+                        accountLifetime,
+                        signal,
+                    })).estimate : undefined} /> : null}
             </FieldCardRowsContext.Provider>
             {props.widgets.length > 0 || removed.length > 0 ? <ItemGroup title={t('boards.widgets.group')}>
                 {props.widgets.map(widget => {

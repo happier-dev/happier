@@ -3,6 +3,7 @@ import { AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInp
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { ReportsBoardDigestEstimateResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowActionFieldBindingV1';
 import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
@@ -20,14 +21,33 @@ import { t } from '@/text';
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 
-type KnownInput = Readonly<Record<string, unknown>>;
-/** What the source answers: a View reports its own estimate, a saved question answers as a run that did not run. */
-function parseEstimateResult(value: unknown) {
+type ScheduledEstimate = ReportsBoardDigestEstimateResultV1['estimate'] | Readonly<{ kind: 'refused'; reason: string }>;
+
+function readCostEstimate(cost: Readonly<{ estimatedUsd?: number; estimatedBytesAccuracy?: string }> | undefined): ScheduledEstimate {
+    if (cost === undefined) return { kind: 'free' };
+    if (cost.estimatedUsd === undefined) return { kind: 'unavailable' };
+    return { kind: cost.estimatedBytesAccuracy === 'upper_bound' ? 'upper_bound' : 'amount', amountUsd: cost.estimatedUsd };
+}
+
+/** A View returns its estimate directly. A saved query returns the cost of a read that did not run. */
+function parseEstimateResult(value: unknown): ScheduledEstimate {
     const view = AnalyticsViewSourceEstimateV1Schema.safeParse(value);
-    if (view.success) return { ok: true as const, cost: view.data.cost };
+    if (view.success) return readCostEstimate(view.data.cost);
     const result = DatabaseOperationResultV1Schema.parse(value);
-    if (!result.ok) return { ok: false as const, reason: 'reason' in result && result.reason ? result.reason : result.code };
-    return result.operation === 'statement.run' ? { ok: true as const, cost: result.cost } : { ok: false as const, reason: null };
+    if (!result.ok) return { kind: 'refused', reason: 'reason' in result && result.reason ? result.reason : result.code };
+    return result.operation === 'statement.run' ? readCostEstimate(result.cost) : { kind: 'unavailable' };
+}
+
+function formatEstimate(estimate: ScheduledEstimate): string {
+    switch (estimate.kind) {
+        case 'free': return t('workflows.triggers.editor.queryEstimateFree');
+        case 'unavailable': return t('workflows.triggers.editor.queryEstimateUnavailable');
+        case 'refused': return estimate.reason;
+        case 'upper_bound':
+        case 'amount': return t(estimate.kind === 'upper_bound'
+            ? 'workflows.triggers.editor.queryEstimateUpperBound' : 'workflows.triggers.editor.queryEstimateAmount',
+        { amount: formatUsageCost(estimate.amountUsd, 'USD') });
+    }
 }
 const subscribeToNoDefinition = () => () => {};
 
@@ -55,7 +75,6 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
         const fields = Object.entries(block.input).map(([field, binding]) => [field, readKnownValue(binding, () =>
             listWorkflowMetricSeriesSeasonalities(definition!.blocks, block.id))] as const);
         const paid = readWorkflowPaidWorkAction(block.actionId, Object.fromEntries(fields));
-        // A Board digest reads several sources; only its own Machine can add them up, when it runs.
         if (!paid || paid.kind === 'unresolved' || paid.kind === 'board' || !isRecord(paid.input)) return [];
         if (paid.kind === 'statement' && !('savedQuery' in paid.input)) return [];
         const known = fields.every(([, value]) => value !== undefined) && (paid.kind !== 'statement'
@@ -65,25 +84,32 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
     if (queries.length === 0) return null;
     return (
         <ItemGroup header="none" surface="none">
-            {queries.map(query => (
-                <ScheduledQueryEstimateRow key={JSON.stringify([query.id, props.machineId, query.authored])}
+            {queries.map(query => {
+                const { machineId } = props;
+                const { action, input } = query;
+                return <ScheduledQueryEstimateRow key={JSON.stringify([query.id, machineId, query.authored])}
                     testID={`${props.testIDPrefix}-trigger-query-estimate${queries.length === 1 ? '' : ':' + query.id}`}
-                    action={query.action} input={query.input} machineId={props.machineId} name={query.name}
-                    accountLifetime={accountLifetime} />
-            ))}
+                    name={query.name} accountLifetime={accountLifetime}
+                    estimate={machineId && action && input ? (accountLifetime, signal) => callWorkflowAction({
+                        actionId: ACTION_INVOKE_ACTION_ID_V1,
+                        input: { action, input: { ...input, pricing: { kind: 'estimate' } } },
+                        parseResult: parseEstimateResult,
+                        context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
+                        accountLifetime,
+                        signal,
+                    }) : undefined} />;
+            })}
         </ItemGroup>
     );
 }
 
-function ScheduledQueryEstimateRow(props: Readonly<{
+export function ScheduledQueryEstimateRow(props: Readonly<{
     testID: string;
-    action: ReturnType<typeof parseQualifiedPluginActionId>;
-    input: KnownInput | null;
-    machineId: string | null;
     name?: string;
     accountLifetime: ServerAccountScopeLifetime | null;
+    estimate?: (lifetime: ServerAccountScopeLifetime, signal: AbortSignal) => Promise<ScheduledEstimate>;
 }>) {
-    const { accountLifetime, action, input, machineId } = props;
+    const { accountLifetime, estimate } = props;
     const request = React.useRef<AbortController | null>(null);
     const [status, setStatus] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime;
@@ -91,34 +117,18 @@ function ScheduledQueryEstimateRow(props: Readonly<{
     }> | null>(null);
     React.useEffect(() => () => request.current?.abort(), [accountLifetime]);
 
-    const canEstimate = Boolean(accountLifetime && machineId && input && action);
+    const canEstimate = Boolean(accountLifetime && estimate);
     const currentValue = status?.lifetime === accountLifetime ? status?.value : undefined;
-    const estimate = async () => {
-        if (!accountLifetime?.isCurrent() || !input || !action || !machineId || request.current) return;
+    const requestEstimate = async () => {
+        if (!accountLifetime?.isCurrent() || !estimate || request.current) return;
         const controller = new AbortController();
         request.current = controller;
         const retirement = accountLifetime.onRetire(() => controller.abort());
         setStatus({ lifetime: accountLifetime, value: 'loading' });
         try {
-            const result = await callWorkflowAction({
-                actionId: ACTION_INVOKE_ACTION_ID_V1,
-                input: { action, input: { ...input, pricing: { kind: 'estimate' } } },
-                parseResult: parseEstimateResult,
-                context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
-                accountLifetime,
-                signal: controller.signal,
-            });
+            const result = await estimate(accountLifetime, controller.signal);
             if (controller.signal.aborted) return;
-            let value = t('workflows.triggers.editor.queryEstimateUnavailable');
-            if (result.ok) {
-                if (result.cost === undefined) value = t('workflows.triggers.editor.queryEstimateFree');
-                else if (result.cost.estimatedUsd !== undefined) {
-                    const amount = formatUsageCost(result.cost.estimatedUsd, 'USD');
-                    value = t(result.cost.estimatedBytesAccuracy === 'upper_bound'
-                        ? 'workflows.triggers.editor.queryEstimateUpperBound' : 'workflows.triggers.editor.queryEstimateAmount', { amount });
-                }
-            } else if (typeof result.reason === 'string') value = result.reason;
-            setStatus({ lifetime: accountLifetime, value });
+            setStatus({ lifetime: accountLifetime, value: formatEstimate(result) });
         } catch (error) {
             if (!controller.signal.aborted) {
                 setStatus({ lifetime: accountLifetime, value: resolveWorkflowProblemPresentation(error).message });
@@ -134,6 +144,6 @@ function ScheduledQueryEstimateRow(props: Readonly<{
             : t('workflows.triggers.editor.queryEstimate')}
             subtitle={!canEstimate ? t('workflows.triggers.editor.queryEstimateUnavailable')
                 : currentValue === 'loading' ? undefined : currentValue}
-            disabled={!canEstimate} loading={currentValue === 'loading'} onPress={() => { void estimate(); }} />
+            disabled={!canEstimate} loading={currentValue === 'loading'} onPress={() => { void requestEstimate(); }} />
     );
 }

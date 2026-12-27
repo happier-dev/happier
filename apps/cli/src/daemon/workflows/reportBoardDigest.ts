@@ -1,3 +1,4 @@
+import { isAnalyticsViewWidgetV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { NotificationsNotifyMeInputV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -31,6 +32,7 @@ export type BoardDigestPreparationRequest = Readonly<{
   widgets?: ReportsBoardDigestInputV1['widgets'];
   asOf: string;
   inspectSourcesOnly?: boolean;
+  requireViewEstimates?: boolean;
   readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
   readWidgetDefinition(artifactId: string): Promise<WidgetDefinitionV1 | null>;
   readInstalledWidget?(input: Readonly<{ ref: WidgetInstanceRefV1; surface: PluginContributionIdentityV1 }>):
@@ -124,20 +126,23 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
     return pending;
   };
 
-  const widgets: BoardReportSnapshotV1['widgets'] = await Promise.all(
-    placements.map(async (placement): Promise<BoardReportSnapshotV1['widgets'][number]> => {
+  const widgets = await Promise.all(
+    placements.map(async (placement): Promise<(BoardReportSnapshotV1['widgets'][number] & { estimateUnavailable?: true }) | null> => {
       const definition = await readDefinition(placement.instance, readArtifactDefinition);
       const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
         : definition?.body.kind === 'installed' ? definition.body.surface : null;
+      // A quote can only read installed View sources. A declarative preview is delivery work.
+      if (request.requireViewEstimates && !installedSurface) return null;
+      const estimatingView = request.requireViewEstimates && installedSurface && isAnalyticsViewWidgetV1(installedSurface);
       const installed = installedSurface ? await readInstalledWidget(placement.ref, installedSurface) : null;
       const availableInstalled = installed && !('ok' in installed) ? installed : null;
       const title = placement.instance.displayName ?? definition?.name ?? availableInstalled?.title ?? 'Widget';
       if (installed && 'ok' in installed && installed.ok === false) {
-        return { kind: 'failure', ref: placement.ref, title, errorCode: installed.errorCode };
+        return { kind: 'failure', ref: placement.ref, title, errorCode: installed.errorCode, ...(estimatingView ? { estimateUnavailable: true } : {}) };
       }
       if (installedSurface && (!availableInstalled || availableInstalled.availability !== 'available' || !availableInstalled.documentSource)
         || !installedSurface && !definition) {
-        return { kind: 'failure', ref: placement.ref, title, errorCode: 'widget_definition_unavailable' };
+        return { kind: 'failure', ref: placement.ref, title, errorCode: 'widget_definition_unavailable', ...(estimatingView ? { estimateUnavailable: true } : {}) };
       }
       const captureDefinition = installedSurface && availableInstalled ? {
         body: { kind: 'installed' as const, surface: installedSurface },
@@ -151,14 +156,19 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
         groupBindings: access.board.context, asOf: request.asOf, provenance: [], readResource: request.readResource });
       return captured.kind === 'snapshot'
         ? { kind: 'snapshot', ref: placement.ref, title, preview: captured.preview }
-        : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode };
+        : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode,
+          ...(estimatingView && captured.errorCode !== 'widget_resource_not_inspected' ? { estimateUnavailable: true } : {}) };
     }),
   );
-  if (request.inspectSourcesOnly) return { kind: 'inspected' };
+  if (request.inspectSourcesOnly) {
+    const unavailable = widgets.find(widget => widget?.estimateUnavailable);
+    if (unavailable?.kind === 'failure') return { kind: 'failure', errorCode: unavailable.errorCode };
+    return { kind: 'inspected' };
+  }
   const removedRows = removed.map((instanceId): BoardReportSnapshotV1['widgets'][number] => ({ kind: 'failure',
     ref: { surface: placements[0]!.ref.surface, instanceId }, title: 'Widget', errorCode: 'report_widget_unavailable' }));
   const snapshot = BoardReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision },
-    asOf: request.asOf, widgets: [...widgets, ...removedRows] });
+    asOf: request.asOf, widgets: [...widgets.filter(widget => widget !== null), ...removedRows] });
   const persisted = await request.persistSnapshot(snapshot);
   if (persisted.kind === 'failure') return persisted;
   const rendered = await request.renderArtifact(persisted.artifactId, snapshot);

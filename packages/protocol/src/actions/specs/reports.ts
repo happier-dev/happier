@@ -1,6 +1,8 @@
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
-import { ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema, REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../../reports/reportDigestActionV1.js';
+import { ReportsBoardDigestEstimateResultV1Schema, ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema, REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../../reports/reportDigestActionV1.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
@@ -27,6 +29,8 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
       { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
       { path: 'widgets', title: 'Widgets and excluded fields', widget: 'json',
         description: 'Select Board Widget instances by widgetId and provide optional excludeFields as lists of displayed field paths.' },
+      { path: 'pricing', title: 'Cost estimate', widget: 'json',
+        description: 'Use {"kind":"estimate"} to quote selected data sources without sending a digest.' },
       { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
       { path: 'channelDestinations', title: 'Channel destinations', widget: 'json',
         description: 'Saved Channels selections. When supplied, these replace the channel list.' },
@@ -36,6 +40,6 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
         description: 'Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.' },
     ] },
     inputSchema: ReportsBoardDigestInputV1Schema,
-    outputSchema: ReportsBoardDigestResultV1Schema,
+    outputSchema: lazyZodSchema(() => z.union([ReportsBoardDigestResultV1Schema, ReportsBoardDigestEstimateResultV1Schema])),
   } satisfies PreNormalizedActionSpec,
 ] as const));

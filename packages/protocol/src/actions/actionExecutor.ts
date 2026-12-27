@@ -374,7 +374,7 @@ import { MachineAgentIsolationActionIdSchema } from './specs/machine/agentIsolat
 import { MachineAdminAccessActionIdSchema, MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS } from './specs/machine/adminAccess.js';
 import { MachineGuardActionIdSchema, MACHINE_GUARD_ACTION_INPUT_SCHEMAS } from './specs/machineGuard.js';
 import { NotificationsNotifyMeInputV1Schema } from '../account/notifications/notifyMeV1.js';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema } from '../reports/reportDigestActionV1.js';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, ReportsBoardDigestEstimateResultV1Schema, ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema } from '../reports/reportDigestActionV1.js';
 import { WorkflowWebhookInputV1Schema, WorkflowMachineCommandInputV1Schema } from '../workflows/stepActionsV1.js';
 import { MachinesAgentsSignInStartInputSchema, MachinesAgentsSignInStatusInputSchema, MachinesAgentsSignInCancelInputSchema } from '../daemon/agentSignIn.js';
 import { CREW_UPDATE_ACTION_ID_V1, isCrewActionIdV1 } from '../sessions/crews/crewActionIdsV1.js';
@@ -4251,6 +4251,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? classifyExecutionRunStartFailure(invalid, 'noRunCreated')
         : invalid;
     }
+    const estimatingBoardDigest = actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
+      && readRecord(readRecord(parsed.data).pricing).kind === 'estimate';
     if (!existingAdmission) {
       const asked = actionId === 'approval.request.create' ? readRecord(parsed.data) : undefined;
       const askedId = asked ? ActionIdSchema.safeParse(asked.actionId).data : actionId;
@@ -5468,12 +5470,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const rootActionId = ctx.externalActionExecutionAuthorization?.binding.actionId;
     const isSameExternalActionContinuation = ctx.externalActionContinuation === true && rootActionId !== undefined
       && (rootActionId === actionId || isExecutionRunStartActionPurpose(rootActionId, actionId));
+    const hookableEffect = !estimatingBoardDigest && isActionEffectHookableV1(spec.sideEffectClass);
     const requiresExternalActionAutomationAdmission = !existingAdmission
       && !isSameExternalActionContinuation
       && !options?.reviewOnly
       && actionId !== 'action.invoke'
       && !isApprovalActionId(actionId)
-      && isActionEffectHookableV1(spec.sideEffectClass)
+      && hookableEffect
       && !(sessionTarget && ctx.sessionTargetsV1 && !ctx.sessionTargetsV1.operands && !options?.sessionTargetLeaf)
       && (ctx.externalActionExecutionAuthorization !== undefined || ctx.externalActionCredential !== undefined);
     // An externally admitted effect must settle its before-Action checks before
@@ -5486,7 +5489,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (deps.actionAutomations) {
       ctx = { ...ctx, actionAutomationPort: deps.actionAutomations };
       if (!isSameExternalActionContinuation && actionId !== 'action.invoke' && !isApprovalActionId(actionId)
-        && isActionEffectHookableV1(spec.sideEffectClass)
+        && hookableEffect
         && !(sessionTarget && ctx.sessionTargetsV1 && !ctx.sessionTargetsV1.operands && !options?.sessionTargetLeaf)
         && ctx.actionAutomationAdmission?.actionId !== actionId && !options?.reviewOnly) {
         const originTargetSessionId = ctx.sessionTargetsV1
@@ -6936,11 +6939,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
 
       if ((actionId as string) === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
-        if (!deps.reportsBoardDigest || !deps.notificationsNotifyMe) {
+        const input = parsed.data as z.infer<typeof ReportsBoardDigestInputV1Schema>;
+        if (!deps.reportsBoardDigest || (!estimatingBoardDigest && !deps.notificationsNotifyMe)) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
-        const prepared = await deps.reportsBoardDigest(parsed.data as z.infer<typeof ReportsBoardDigestInputV1Schema>, ctx);
+        const prepared = await deps.reportsBoardDigest(input, ctx);
         if ('ok' in prepared) return prepared;
+        if (estimatingBoardDigest) return { ok: true, result: ReportsBoardDigestEstimateResultV1Schema.parse(prepared) };
+        if ('kind' in prepared || !deps.notificationsNotifyMe) return invalidActionOutputFailure();
         const { artifactId, unavailableWidgets } = prepared;
         const report = { artifactId, ...(unavailableWidgets === undefined ? {} : { unavailableWidgets }) };
         if ((prepared.notification.channelDestinations ?? prepared.notification.channels)?.length === 0) {

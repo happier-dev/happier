@@ -150,7 +150,7 @@ export function readBoardDigests(sets: readonly WorkflowTriggerSetV1[], boardId:
  * - `unsendable`: the digest Action has no document to freeze for it (a built-in or HTML widget).
  */
 export type BoardDigestWidgetReach = 'sends' | 'text' | 'unknown' | 'unsendable';
-export type BoardDigestWidget = Readonly<{ id: string; title: string; reach: BoardDigestWidgetReach }>;
+export type BoardDigestWidget = Readonly<{ id: string; title: string; reach: BoardDigestWidgetReach; canEstimate?: boolean }>;
 
 export function readBoardDigestWidgetReach(params: Readonly<{
     instance: WidgetInstanceV1;

@@ -12,6 +12,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { withReopenedWorkbenchEngineQuery } from '@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support';
 import { createCliNotificationActionDeps } from '@/session/actions/cliActionDeps/notifications';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -380,6 +381,101 @@ describe('createCliReportBoardDigestAction', () => {
     expect(JSON.stringify(snapshot)).toContain('database_engine_error');
     expect(JSON.stringify(snapshot)).not.toContain('private-bound-value');
     expect(JSON.stringify(snapshot)).not.toContain('original-private-cursor');
+  });
+
+  it('estimates mixed paid and free Views on the requester Machine without a digest send', async () => {
+    const { ANALYTICS_VIEW_DOCUMENT_ID } = await import('@happier-dev/plugin-sdk/resources');
+    const installedBoard = WorkBoardV1Schema.parse({ ...board, widgets: ['paid', 'free', 'also-paid'].map(id => ({
+      kind: 'widget', ref: { ...board.widgets![0]!.ref, instanceId: id },
+      instance: { v: 1, id, definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view' } },
+        bindings: { artifactId: { kind: 'value', value: id } } }, size: 'medium',
+    })) });
+    const readBoardAccess = vi.fn<WorkBoardArtifactPortV1['readBoardAccess']>().mockResolvedValue(workBoardAccessFixture(installedBoard, true));
+    const readInstalledWidget = async () => ({ title: 'Analytics view', availability: 'available' as const,
+      inputs: { fields: [{ path: 'artifactId', title: 'Saved view', widget: 'text' as const, required: true }] },
+      inputSchema: { type: 'object' as const, properties: { artifactId: { type: 'string' as const } }, required: ['artifactId'], additionalProperties: false },
+      documentSource: { kind: 'resource' as const, resourceId: ANALYTICS_VIEW_DOCUMENT_ID } });
+    const create = vi.fn(async () => ({ artifactId: 'should-not-be-created' }));
+    const notify = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
+    const post = vi.mocked(axios.post);
+    post.mockClear();
+    const providerDryRuns: string[] = [];
+    const billableJobs: unknown[] = [];
+    const sql = 'SELECT 42 AS value';
+    const engine = await import('../../../../../packages/plugins/database-bigquery/src/index');
+    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+      if (url.hostname === 'bigqueryreservation.googleapis.com') return Response.json({ assignments: [] });
+      expect(url.hostname).toBe('bigquery.googleapis.com');
+      expect(url.pathname.endsWith('/jobs')).toBe(true);
+      const { configuration } = JSON.parse(String(init.body));
+      if (!configuration.dryRun) {
+        billableJobs.push(configuration);
+        throw new Error('An estimate started a billable job');
+      }
+      const statement = configuration.query.query;
+      if (statement === sql) {
+        expect(configuration.query.maximumBytesBilled).toBeUndefined();
+        providerDryRuns.push(statement);
+      } else {
+        expect(statement).toBe('SELECT 1');
+      }
+      return Response.json({ statistics: { query: { statementType: 'SELECT',
+        totalBytesProcessed: statement === sql ? '17179869184' : '0',
+        totalBytesProcessedAccuracy: providerDryRuns.length === 2 ? 'UPPER_BOUND' : 'PRECISE',
+      } } });
+    });
+    try {
+      await withReopenedWorkbenchEngineQuery(engine, {
+        connectionString: 'bigquery://fixture@fixture-project?location=EU', sql,
+      }, async query => {
+        const readUiResource = vi.fn(async ({ requesterAccountId, context }: {
+          requesterAccountId: string; context: { launchInput: { artifactId: string; pricing?: { kind: string } } };
+        }) => {
+          expect(requesterAccountId).toBe('member');
+          const { artifactId, pricing } = context.launchInput;
+          expect(pricing).toEqual({ kind: 'estimate' });
+          const result = artifactId === 'free' ? null : await query.invokeStatement({ pricing: { kind: 'estimate' } });
+          if (result && (!result.ok || result.operation !== 'statement.run')) throw new Error(JSON.stringify(result));
+          return { kind: 'json', contentType: 'application/json', digest: 'quote',
+            bytes: new TextEncoder().encode(JSON.stringify({ kind: 'source-estimate', cost: result?.cost })) };
+        });
+        const requesterHost = { accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
+          boardArtifacts: { readBoardAccess }, widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget,
+          artifactStore: { readCreateMode: async () => 'e2ee' as const, create },
+          resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
+          acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource },
+            release: async () => {} })) as never };
+        const reportsBoardDigest = createCliReportBoardDigestAction({ ...requesterHost, accountId: 'installed-owner',
+          boardArtifacts: { readBoardAccess: async () => { throw new Error('Requester authority was lost'); } },
+          resolveRequesterHost: () => requesterHost });
+        const executor = createActionExecutor({ reportsBoardDigest, notificationsNotifyMe: notify } as ActionExecutorDeps);
+        const target = { kind: 'machine', machineId: 'chosen-machine' } as const;
+        const context: ActionExecutorContext = {
+          surface: 'ui', authority: 'present_user', actionRequestId: 'board-estimate', serverIdentityId: 'member-home',
+          externalActionTarget: target, externalActionContinuation: true,
+          externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', binding: {
+            serverIdentityId: 'member-home', accountId: 'member', custodianAccountId: 'installed-owner',
+            authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+            machineId: target.machineId, installationId: 'digest-installation', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+            requestId: 'board-estimate', requestEnvelopeDigest: 'A'.repeat(43), target,
+          } }),
+        };
+        const input = { boardId: 'revenue', machineId: target.machineId, pricing: { kind: 'estimate' } };
+        const estimate = await executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, input, context);
+        expect(estimate, JSON.stringify(estimate)).toMatchObject({
+          ok: true, result: { kind: 'estimate', estimate: { kind: 'upper_bound', amountUsd: 0.1953125 } },
+        });
+        readBoardAccess.mockResolvedValueOnce(null);
+        await expect(executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, input, context)).resolves.toMatchObject({
+          ok: false, errorCode: 'board_not_found',
+        });
+        expect(providerDryRuns).toEqual([sql, sql]);
+        expect(billableJobs).toHaveLength(0);
+        expect(create).not.toHaveBeenCalled();
+        expect(post).not.toHaveBeenCalled();
+        expect(notify).not.toHaveBeenCalled();
+      });
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('captures once from the authoritative Plugin runtime, persists one snapshot, and requests the authenticated HTML renderer', async () => {

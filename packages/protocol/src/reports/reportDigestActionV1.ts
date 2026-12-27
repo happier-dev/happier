@@ -8,7 +8,7 @@ import { WidgetInstanceRefV1Schema } from '../widgets/widgetInstanceV1.js';
 
 export { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 
-export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReportsBoardDigestDeliveryInputV1Schema = lazyZodSchema(() => z.strictObject({
   boardId: z.string().check(z.trim(), z.minLength(1)),
   /** Standalone callers address the same Machine that a Workflow chooses for its Run. */
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -38,6 +38,9 @@ export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObjec
     context.addIssue({ code: 'custom', path: ['widgets'], message: 'Widget ids must be unique' });
   }
 })));
+export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.safeExtend(ReportsBoardDigestDeliveryInputV1Schema, {
+  pricing: z.optional(z.strictObject({ kind: z.literal('estimate') })),
+}));
 export type ReportsBoardDigestInputV1 = z.infer<typeof ReportsBoardDigestInputV1Schema>;
 
 /** What a digest says when no message was written: the sender's fallback and the sheet's placeholder. */
@@ -55,7 +58,18 @@ export const ReportsBoardDigestResultV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type ReportsBoardDigestResultV1 = z.infer<typeof ReportsBoardDigestResultV1Schema>;
 
-/** Internal Action-executor handoff: capture owns the immutable Artifact; notification owns delivery. */
+export const ReportsBoardDigestEstimateResultV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('estimate'),
+  estimate: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('amount'), amountUsd: z.number().check(z.nonnegative()) }),
+    z.strictObject({ kind: z.literal('upper_bound'), amountUsd: z.number().check(z.nonnegative()) }),
+    z.strictObject({ kind: z.literal('free') }),
+    z.strictObject({ kind: z.literal('unavailable') }),
+  ]),
+}));
+export type ReportsBoardDigestEstimateResultV1 = z.infer<typeof ReportsBoardDigestEstimateResultV1Schema>;
+
+/** Internal quote for the exact source operands used by unattended spending admission. */
 export const ReportsBoardDigestSourceEstimatesV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('board-source-estimates'),
   sources: z.array(z.strictObject({ slot: z.string().check(z.minLength(1)),
@@ -63,6 +77,7 @@ export const ReportsBoardDigestSourceEstimatesV1Schema = lazyZodSchema(() => z.s
 }));
 export type ReportsBoardDigestSourceEstimatesV1 = z.infer<typeof ReportsBoardDigestSourceEstimatesV1Schema>;
 
+/** Capture owns the immutable Artifact; notification owns delivery. */
 export type ReportsBoardDigestPreparedV1 = Readonly<{
   artifactId: string;
   unavailableWidgets?: ReportsBoardDigestResultV1['unavailableWidgets'];

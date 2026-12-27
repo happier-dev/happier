@@ -1,5 +1,6 @@
 import type { AutomationSubjectKindV1 } from '../automations/automationSubjectV1.js';
-import { SECRET_REQUEST_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ReportsBoardDigestDeliveryInputV1Schema, ReportsBoardDigestResultV1Schema } from '../reports/reportDigestActionV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1 } from '../pagination/keysetCursorV1.js';
@@ -322,6 +323,10 @@ export function actionSpecToActionDefinitionV1(
 export function resolveWorkflowActionInputV1(spec: ActionSpec): Readonly<Pick<ActionSpec, 'inputSchema' | 'inputHints'> & {
   initialInput?: Readonly<Record<string, JsonValue>>;
 }> {
+  if (spec.id === REPORTS_BOARD_DIGEST_ACTION_ID_V1) return {
+    inputSchema: ReportsBoardDigestDeliveryInputV1Schema,
+    inputHints: spec.inputHints && { ...spec.inputHints, fields: spec.inputHints.fields.filter(field => field.path !== 'pricing') },
+  };
   if (spec.id !== SECRET_REQUEST_ACTION_ID_V1) return spec;
   const { inputSchema, inputHints } = resolveActionCatalogSurfaceProjection(spec, 'agent');
   return {
@@ -336,15 +341,18 @@ export function freezeWorkflowActionContractV1(
   definition: Readonly<{ id?: string; inputSchema?: unknown; outputSchema?: unknown; completion?: unknown;
     inputHints?: InputHintsDescriptor<unknown> | null; retrySafe?: boolean }>,
 ): WorkflowActionAdmissionContractV1 | null {
-  const inputSchema = definition.id === SECRET_REQUEST_ACTION_ID_V1
-    ? zodSchemaToJsonSchemaObject(resolveWorkflowActionInputV1(getActionSpec(SECRET_REQUEST_ACTION_ID_V1)).inputSchema, { target: 'draft-7', reused: 'ref' })
+  const inputSchema = definition.id === SECRET_REQUEST_ACTION_ID_V1 || definition.id === REPORTS_BOARD_DIGEST_ACTION_ID_V1
+    ? zodSchemaToJsonSchemaObject(resolveWorkflowActionInputV1(getActionSpec(definition.id)).inputSchema, { target: 'draft-7', reused: 'ref' })
     : definition.inputSchema ?? {};
   const input = StrictJsonValueSchema.safeParse(inputSchema);
   const completion = definition.completion === undefined ? undefined
     : ActionCompletionContractV1Schema.safeParse(definition.completion);
   if (!input.success || completion && !completion.success) return null;
   const output = StrictJsonValueSchema.safeParse(completion?.success
-    ? { $ref: '#/completion/terminalOutputSchema' } : definition.outputSchema);
+    ? { $ref: '#/completion/terminalOutputSchema' }
+    : definition.id === REPORTS_BOARD_DIGEST_ACTION_ID_V1
+      ? zodSchemaToJsonSchemaObject(ReportsBoardDigestResultV1Schema, { target: 'draft-7', reused: 'ref' })
+      : definition.outputSchema);
   if (!output.success) return null;
   const retrySafe = definition.id === undefined ? definition.retrySafe
     : findActionSpec(definition.id)?.retrySafe ?? definition.retrySafe;

@@ -14,6 +14,13 @@ import { BUNDLED_ACTION_CLI_COMMAND_PATHS } from '@/plugins/projection/registry/
 import { createCodeModeBroker, runCodeModeInProcess } from '@/codeMode/runCodeModeBroker';
 import { Console } from 'node:console';
 import { Writable } from 'node:stream';
+import { compileActionCliCommands } from '@/cli/actions/compileSingleCommand';
+import { parseActionCliCommandInput } from '@/cli/actions/parseCommandInput';
+import { toMcpToolInputSchema, toMcpToolObjectSchema } from '@/mcp/server/toolSchemas';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
+import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocolComposableSchema';
 
 describe('Cross-Surface Action Parity (CLI × Code Mode × Internal Session MCP)', () => {
   const cliPathByActionId = new Map(
@@ -91,6 +98,30 @@ describe('Cross-Surface Action Parity (CLI × Code Mode × Internal Session MCP)
     const directNames = new Set(agentInventory.tools.map((t) => t.name));
     expect(directNames.has('action_spec_search')).toBe(true);
     expect(directNames.has('action_execute')).toBe(true);
+  });
+
+  it('keeps existing digest input valid in CLI, MCP and Workflows, and reserves estimates for interactive calls', () => {
+    const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+    const spec = getActionSpec(actionId);
+    const plain = { boardId: 'revenue', machineId: 'chosen-machine' };
+    const estimate = { ...plain, pricing: { kind: 'estimate' } };
+    const [command] = compileActionCliCommands([{ spec, binding: spec.cli!.commands[0]! }]);
+    const flags = [...command!.path, '--board-id', plain.boardId, '--machine-id', plain.machineId];
+    expect(parseActionCliCommandInput(command!, flags)).toMatchObject({ ok: true, callerOverlay: plain });
+    expect(parseActionCliCommandInput(command!, [...flags, '--pricing-json', '{"kind":"estimate"}']))
+      .toMatchObject({ ok: true, callerOverlay: estimate });
+    const tool = builtInToolByActionId.get(actionId)!;
+    const mcp = toMcpToolInputSchema({ actionId, inputSchema: tool.inputSchema, contextualDefaults: tool.contextualDefaults });
+    const advertised = compilePluginJsonSchema(zodSchemaToJsonSchemaObject(mcp, { target: 'draft-7', reused: 'ref' }));
+    expect(isValidPluginJsonSchemaValue(advertised, plain)).toBe(true);
+    expect(isValidPluginJsonSchemaValue(advertised, estimate)).toBe(true);
+    const mcpOutput = toMcpToolObjectSchema(tool.outputSchema, 'outputSchema')!;
+    expect(mcpOutput.safeParse({ artifactId: 'snapshot', attemptedChannels: 1, deliveredChannels: 1 }).success).toBe(true);
+    expect(mcpOutput.safeParse({ kind: 'estimate', estimate: { kind: 'free' } }).success).toBe(true);
+    const contract = freezeWorkflowActionContractV1({ id: actionId });
+    const workflow = compilePluginJsonSchema(contract!.inputSchema as object);
+    expect(isValidPluginJsonSchemaValue(workflow, plain)).toBe(true);
+    expect(isValidPluginJsonSchemaValue(workflow, estimate)).toBe(false);
   });
 
   it('asks before an Agent submits a Store appeal and refuses a disabled Agent surface', async () => {

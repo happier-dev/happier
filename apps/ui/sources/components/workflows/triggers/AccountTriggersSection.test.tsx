@@ -3694,6 +3694,48 @@ describe('Board digest sheet over the Account trigger owner', () => {
     const schedule = { kind: 'schedule' as const, schedule: { repeat: 'weekly' as const, hour: 9, minute: 0, day: 1 },
         expression: '0 9 * * 1', timezone: 'UTC' };
 
+    it('quotes the selected data widgets and forgets the price when widgets or computer change', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { formatUsageCost } = await import('@/utils/format/usageNumbers');
+        const execute = vi.fn((_input: unknown) => ({ kind: 'estimate', estimate: { kind: 'upper_bound', amountUsd: 1.25 } }));
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId,
+            actionId: 'reports.board.digest', tokenEpoch: 0, execute });
+        const screen = await openSheet([{ ...widgets[0]!, canEstimate: true }, ...widgets.slice(1)]);
+        const row = 'board-digest.query-estimate';
+        const price = t('workflows.triggers.editor.queryEstimateUpperBound', { amount: formatUsageCost(1.25, 'USD') });
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(row)?.props.disabled).toBe(true));
+            expect(screen.getTextContent()).toContain(t('workflows.triggers.editor.queryEstimateUnavailable'));
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+            expect(execute).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(row);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(price));
+            expect(execute.mock.calls[0]?.[0]).toEqual({
+                boardId: 'board-1', machineId: project.machineId, pricing: { kind: 'estimate' }, widgets: [{ widgetId: 'mrr' }],
+            });
+            await screen.pressByTestIdAsync('board-digest.widget.teams');
+            expect(screen.getTextContent()).not.toContain(price);
+            await screen.pressByTestIdAsync(row);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(price));
+            expect(execute.mock.calls[1]?.[0]).toMatchObject({ widgets: [{ widgetId: 'mrr' }, { widgetId: 'teams' }] });
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange({ ...project, machineId: 'another-machine' }));
+            expect(screen.getTextContent()).not.toContain(price);
+            await screen.pressByTestIdAsync('board-digest.widget.mrr');
+            expect(screen.findByTestId(row)).toBeNull();
+            expect(rows).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('omits the digest estimate on a Board without data widgets', async () => {
+        const screen = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.runs-on')).not.toBeNull());
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+            expect(screen.findByTestId('board-digest.query-estimate')).toBeNull();
+            expect(screen.findByTestId('board-digest.submit')?.props.disabled).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
     it('dismisses the draft from the sheet header without saving it', async () => {
         const screen = await openSheet(widgets);
         try {

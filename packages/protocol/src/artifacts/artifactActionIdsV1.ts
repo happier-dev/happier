@@ -50,6 +50,15 @@ export const ARTIFACT_ACTION_IDS_V1 = [
 /** The Analytics Views Action owns each structured definition write. */
 export const ANALYTICS_VIEWS_PLUGIN_ID = 'happier.analytics-views';
 export const ANALYTICS_VIEW_DOCUMENT_ID = 'view-document';
+export const ANALYTICS_VIEW_WIDGET_ID = 'saved-view';
+
+export function isAnalyticsViewWidgetV1(surface: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return surface.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && surface.localId === ANALYTICS_VIEW_WIDGET_ID;
+}
+
+export function isAnalyticsViewDocumentResourceV1(resource: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return resource.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && resource.localId === ANALYTICS_VIEW_DOCUMENT_ID;
+}
 export const ANALYTICS_VIEW_ACTION_IDS = {
   create: 'create',
   list: 'list',
