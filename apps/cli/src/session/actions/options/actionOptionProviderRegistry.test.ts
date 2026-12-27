@@ -31,6 +31,31 @@ describe('createCliActionOptionProviderRegistry', () => {
     expect(result.items.map((item) => item.id)).toEqual(['spaced']);
   });
 
+  it('only offers managed OpenCode reasoning effort after a model is selected', async () => {
+    const registry = createCliActionOptionProviderRegistry({
+      probeConfigOptions: vi.fn(async () => ({ provider: 'opencode' as const, configOptions: [], source: 'dynamic' as const })),
+      probeModels: vi.fn(async () => ({
+        provider: 'opencode' as const,
+        availableModels: [{
+          id: 'openai/example',
+          name: 'Example',
+          modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high' }],
+        }],
+        supportsFreeform: false,
+        source: 'dynamic' as const,
+      })),
+      cwd: '/repo',
+      credentials: null,
+      accountSettings: null,
+    });
+    const target = { agentId: 'opencode', backendTargetKey: 'agent:opencode' };
+    const automatic = await registry.agentsConfigOptionsList({ ...target, modelId: 'default' });
+    const selected = await registry.agentsConfigOptionsList({ ...target, modelId: 'openai/example' });
+
+    expect(automatic.items.map((item) => item.id)).not.toContain('reasoning_effort');
+    expect(selected.items.map((item) => item.id)).toContain('reasoning_effort');
+  });
+
   it('lists models through the backend-aware model probe', async () => {
     const probeModels = vi.fn(async () => ({
       provider: 'claude' as const,

@@ -2,7 +2,7 @@ import {
   parseBackendTargetKey,
   type BackendTargetRefV1,
 } from '@happier-dev/protocol';
-import { AGENT_IDS, type AgentId } from '@happier-dev/agents';
+import { AGENT_IDS, normalizeOpenCodeBackendMode, type AgentId } from '@happier-dev/agents';
 
 import type { Credentials } from '@/persistence';
 import {
@@ -238,6 +238,12 @@ export function createCliActionOptionProviderRegistry(
 
     agentsConfigOptionsList: async (args) => {
       const context = buildProbeContext(args);
+      const modelId = args.modelId?.trim();
+      const hidesUnscopedOpenCodeEffort = context.agentId === 'opencode'
+        && context.backendTarget?.kind !== 'configuredAcpBackend'
+        && normalizeOpenCodeBackendMode(context.accountSettings?.opencodeBackendMode) === 'server'
+        && (!modelId || modelId === 'default');
+      const isOffered = (option: ConfigOptionItem) => !hidesUnscopedOpenCodeEffort || option.id !== 'reasoning_effort';
       const probed = await probeConfigOptions({
         agentId: context.agentId,
         ...(context.backendTarget ? { backendTarget: context.backendTarget } : {}),
@@ -279,7 +285,7 @@ export function createCliActionOptionProviderRegistry(
           return {
             agentId: context.agentId,
             ...(context.backendTargetKey ? { backendTargetKey: context.backendTargetKey } : {}),
-            items: withLimit(modelScopedItems, args.limit),
+            items: withLimit(modelScopedItems.filter(isOffered), args.limit),
             source: modelProbe.source,
           };
         }
@@ -287,7 +293,7 @@ export function createCliActionOptionProviderRegistry(
       return {
         agentId: context.agentId,
         ...(context.backendTargetKey ? { backendTargetKey: context.backendTargetKey } : {}),
-        items: withLimit(items, args.limit),
+        items: withLimit(items.filter(isOffered), args.limit),
         source: probed.source,
       };
     },

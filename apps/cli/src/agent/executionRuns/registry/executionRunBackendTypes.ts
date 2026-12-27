@@ -1,5 +1,6 @@
 import type { AgentBackend, McpServerConfig } from '@/agent/core/AgentBackend';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
+import type { SessionEventMessage } from '@/api/session/sessionMessageTypes';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
 
 export type ExecutionRunBackendStartContext = Readonly<{
@@ -28,6 +29,7 @@ export type ExecutionRunBackendFactoryOptions = Readonly<{
   /** Lazily resolves the run's canonical, memoized Happier MCP server set. */
   resolveMcpServers?: () => Promise<Record<string, McpServerConfig>>;
   permissionHandler: AcpPermissionHandler;
+  sendSessionEvent?: (event: SessionEventMessage) => void;
   start?: ExecutionRunBackendStartContext | null;
   isolation?: ExecutionRunBackendIsolation;
 }>;

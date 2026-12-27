@@ -55,6 +55,7 @@ import {
   isOpenCodeModelSelectable,
   modelSupportsReasoningVariants,
   parseOpenCodeModelId,
+  readOpenCodeV2SessionModel,
   resolveOpenCodeDefaultProviderIdFromModelId,
 } from './openCodeModelParsing';
 import { parsePermissionRequest } from './openCodePermissionParsing';
@@ -5066,26 +5067,22 @@ export function createOpenCodeServerRuntime(params: {
         c.sessionUpdate({ sessionId: id, permission: [...resolveSessionPermissionRuleset()] as unknown[] });
 
       const prepareExecutionRunSession = async (
-        targetId: string,
+        targetSession: OpenCodeSession,
         directory: string,
         { fresh, prevalidatedModel }: { fresh: boolean; prevalidatedModel?: OpenCodeModelRef | null },
       ): Promise<void> => {
+        const targetId = targetSession.id;
         let model: OpenCodeModelRef | null;
         let directoryChanged = false;
         try {
           if (directory) directoryChanged = setClientDirectory(directory);
           model = prevalidatedModel === undefined ? await resolveExecutionRunModel() : prevalidatedModel;
           assertCurrentClient();
-          if (!fresh) {
-            await updateSessionPermissions(targetId);
-            assertCurrentClient();
-          }
+          const preparedSession = fresh ? targetSession : await updateSessionPermissions(targetId);
+          assertCurrentClient();
           if (useNativeSelection) {
-            await c.sessionSetModel({
-              sessionId: targetId,
-              ...(model ? { model } : {}),
-              ...(variant ? { variant } : {}),
-            });
+            model ??= readOpenCodeV2SessionModel(preparedSession);
+            if (model) await c.sessionSetModel({ sessionId: targetId, model, variant });
           }
           assertCurrentClient();
         } catch (error) {
@@ -5105,9 +5102,19 @@ export function createOpenCodeServerRuntime(params: {
         }
         selectedModel = model;
         selectedModelWasQualifiedOverride = !!modelId && parseOpenCodeModelId(modelId) !== null;
-        if (variant) configOverrides.variant = variant;
+        if (variant && (!useNativeSelection || model)) configOverrides.variant = variant;
         else delete configOverrides.variant;
-        executionRunV2SelectionApplied = useNativeSelection;
+        executionRunV2SelectionApplied = useNativeSelection && model !== null;
+        if (useNativeSelection && variant && !model) {
+          params.session.sendSessionEvent({
+            type: 'runtime-config-outcome',
+            provider,
+            runtime: 'opencode-server',
+            status: 'unsupported',
+            reason: 'opencode_reasoning_model_not_selected',
+            message: 'OpenCode did not apply the requested reasoning effort because no model was selected.',
+          });
+        }
       };
 
       const bindSession = (id: string, directory: string, resumed: boolean): void => {
@@ -5136,7 +5143,7 @@ export function createOpenCodeServerRuntime(params: {
         const loadedId = existing.id ?? resumeId;
         const sessionDirectory = normalizeString(existing.directory).trim();
         if (executionRunSelection) {
-          await prepareExecutionRunSession(loadedId, sessionDirectory, { fresh: false });
+          await prepareExecutionRunSession({ ...existing, id: loadedId }, sessionDirectory, { fresh: false });
           bindSession(loadedId, sessionDirectory, true);
         } else {
           bindSession(loadedId, sessionDirectory, true);
@@ -5198,7 +5205,7 @@ export function createOpenCodeServerRuntime(params: {
       const created: OpenCodeSession = await c.sessionCreate({ permission: [...resolveSessionPermissionRuleset()] as unknown[] });
       assertCurrentClient();
       const createdDirectory = normalizeString(created.directory).trim();
-      if (executionRunSelection) await prepareExecutionRunSession(created.id, createdDirectory, { fresh: true, prevalidatedModel });
+      if (executionRunSelection) await prepareExecutionRunSession(created, createdDirectory, { fresh: true, prevalidatedModel });
       bindSession(created.id, createdDirectory, false);
       attachSubscriptionIfNeeded(c);
       publishDynamicSessionOptionsBestEffort();

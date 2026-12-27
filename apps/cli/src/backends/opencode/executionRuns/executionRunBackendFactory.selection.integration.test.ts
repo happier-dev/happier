@@ -39,7 +39,9 @@ function fixture(options: {
       stream.send(options.v1 ? { type: 'server.connected', properties: {} } : { type: 'server.connected', data: {} });
       return stream.response;
     }
-    if (url.pathname === '/api/session' && method === 'POST') return Response.json({ data: { id: 'fresh' } });
+    if (url.pathname === '/api/session' && method === 'POST') {
+      return Response.json({ data: { id: 'fresh', ...(nativeModel ? { model: nativeModel } : {}) } });
+    }
     if (url.pathname === '/session' && method === 'POST') return Response.json({ id: 'fresh' });
     if (/^\/api\/session\/(fresh|resumed)$/.test(url.pathname)) {
       if (method === 'GET') {
@@ -193,24 +195,34 @@ describe('execution run native model selection', () => {
     expect(calls.filter((c) => c.method === 'POST' || c.method === 'DELETE')).toEqual([]);
   });
 
-  it.each([
-    ['fresh', false],
-    ['fresh', true],
-    ['resumed', false],
-  ] as const)('rejects effort without a native model for %s (delete rejected: %s)', async (kind, rejectDelete) => {
-    const { calls, getNativeModel } = fixture({ missingModel: true, rejectDelete });
-    const run = backend({ sessionConfigOptionOverrides: effort });
+  it.each(['fresh', 'resumed'] as const)('sends input using automatic model selection and reports unused effort for %s', async (kind) => {
+    const { calls } = fixture({ missingModel: true });
+    const sendSessionEvent = vi.fn();
+    const run = backend({ sessionConfigOptionOverrides: effort, sendSessionEvent });
     try {
-      await expect(kind === 'fresh' ? run.startSession('initial') : run.loadSession!('resumed')).rejects.toHaveProperty(
-        'message', 'OpenCode session model is unavailable for reasoning selection',
+      const started = kind === 'fresh' ? await run.startSession() : await run.loadSession!('resumed');
+      await sendAndExpectPromptRejection(run, started.sessionId, 'initial');
+      await sendAndExpectPromptRejection(run, started.sessionId, 'followup');
+      expect(calls.filter((call) => call.path === `/api/session/${kind}/prompt`).map((call) => call.body))
+        .toEqual([{ text: 'initial' }, { text: 'followup' }]);
+      expect(calls.filter((call) => call.method === 'DELETE' || call.path === `/api/session/${kind}/model`)).toEqual([]);
+      expect(sendSessionEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        type: 'runtime-config-outcome',
+        status: 'unsupported',
+        message: 'OpenCode did not apply the requested reasoning effort because no model was selected.',
+      }));
+    } finally { await run.dispose(); }
+  });
+
+  it('reports the selection refusal if deleting the unused new session also fails', async () => {
+    const { calls } = fixture({ reject: true, rejectDelete: true });
+    const run = backend({ modelId: 'openai/example', sessionConfigOptionOverrides: effort });
+    try {
+      await expect(run.startSession('initial')).rejects.toHaveProperty(
+        'message', `OpenCode HTTP POST ${serverUrl}/api/session/fresh/model failed: 400 ${selectionRejection}`,
       );
-      expect(calls.filter((c) => c.method === 'DELETE')).toEqual(
-        kind === 'fresh' ? [{ path: '/api/session/fresh', method: 'DELETE' }] : [],
-      );
-      expect(getNativeModel()).toBeUndefined();
-      expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.path)).toEqual(kind === 'resumed' ? ['/api/session/resumed'] : []);
-      expect(calls.filter((c) => c.path.endsWith('/model') && c.method === 'POST')).toEqual([]);
-      expect(calls.filter((c) => c.path.endsWith('/prompt'))).toEqual([]);
+      expect(calls.filter((call) => call.method === 'DELETE').map((call) => call.path)).toEqual(['/api/session/fresh']);
+      expect(calls.filter((call) => call.path.endsWith('/prompt'))).toEqual([]);
     } finally { await run.dispose(); }
   });
 
@@ -236,17 +248,20 @@ describe('execution run native model selection', () => {
     expect(calls.filter((c) => c.method !== 'GET')).toEqual([]);
   });
 
-  it('includes model and variant in V1 prompt input', async () => {
+  it.each([undefined, 'openai/example'])('includes the V1 prompt variant with model %j', async (modelId) => {
     const { calls } = fixture({ v1: true });
-    const run = backend({ modelId: 'openai/example', sessionConfigOptionOverrides: effort });
+    const sendSessionEvent = vi.fn();
+    const run = backend({ modelId, sessionConfigOptionOverrides: effort, sendSessionEvent });
     try {
       const { sessionId } = await run.startSession();
       await sendAndExpectPromptRejection(run, sessionId, 'initial', 'v1');
       expect(calls.filter((c) => c.path === '/session/fresh/prompt_async')).toEqual([
         { path: '/session/fresh/prompt_async', method: 'POST', body: {
-          model: { providerID: 'openai', modelID: 'example' }, variant: 'high', parts: [{ type: 'text', text: 'initial' }],
+          ...(modelId ? { model: { providerID: 'openai', modelID: 'example' } } : {}),
+          variant: 'high', parts: [{ type: 'text', text: 'initial' }],
         } },
       ]);
+      expect(sendSessionEvent).not.toHaveBeenCalled();
     } finally { await run.dispose(); }
   });
 });

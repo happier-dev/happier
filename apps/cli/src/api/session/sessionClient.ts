@@ -1253,6 +1253,12 @@ export class ApiSessionClient extends EventEmitter {
                     ...(connectedServicesEnv ? { connectedServicesEnv } : {}),
                     ...(connectedServicesCleanup ? { connectedServicesCleanup } : {}),
                     interactivePermissionHandler: this.executionRunPermissionHandler ?? undefined,
+                    sendSessionEvent: (event) => {
+                        const eventId = runId && event.type === 'runtime-config-outcome' && event.reason
+                            ? `execution-run:${runId}:runtime-config-outcome:${event.reason}`
+                            : undefined;
+                        this.sendSessionEvent(event, eventId);
+                    },
                 }),
             sendAcp: (provider, body, opts) => this.sendAgentMessage(provider as any, body as any, opts),
             streamedTranscriptSession,
