@@ -19,6 +19,7 @@ export function omitLaunchScopedSpawnOptions(options: SpawnSessionOptions): Spaw
         authoringOrigin: _authoringOrigin,
         multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
         freshSessionCreation: _freshSessionCreation,
+        nativeForkSource: _nativeForkSource,
         managedDirectorySeed: _managedDirectorySeed,
         primaryTeamId: _primaryTeamId,
         persistedTakeoverAdmission: _persistedTakeoverAdmission,
