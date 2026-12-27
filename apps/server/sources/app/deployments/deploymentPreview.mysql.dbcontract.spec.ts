@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db, initDbMysql } from '@/storage/db';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import * as privacyKit from 'privacy-kit';
+import { initEncrypt } from '@/modules/encrypt';
+import { SERVER_IDENTITY_CACHE_KEY } from '@/app/serverIdentity/serverIdentity';
+import { listDeploymentDomainPageInTx } from './deploymentAccountPageReadService';
 
 const provider = String(process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? '').trim().toLowerCase();
 
@@ -30,6 +35,61 @@ describe.skipIf(provider !== 'mysql')('MySQL preview Environment relation contra
         connected = true;
     });
     afterAll(async () => { if (connected) await db.$disconnect(); });
+
+    it('walks an explicit Domain selection in MySQL collation order across the portable bind boundary', async () => {
+        const serverId = `srv_${'e'.repeat(32)}`;
+        await db.simpleCache.upsert({
+            where: { key: SERVER_IDENTITY_CACHE_KEY },
+            create: { key: SERVER_IDENTITY_CACHE_KEY, value: serverId },
+            update: { value: serverId },
+        });
+        const previousSecret = process.env.HANDY_MASTER_SECRET;
+        try {
+            process.env.HANDY_MASTER_SECRET ??= 'deployment-domain-page-test-only';
+            await initEncrypt();
+        } finally {
+            if (previousSecret === undefined) delete process.env.HANDY_MASTER_SECRET;
+        }
+        const { account, template } = await createStoredTemplateFixture();
+        const content = async (kind: string) => {
+            const artifact = await db.artifact.create({ data: {
+                id: randomUUID(), accountId: account.id, kind: `v1:other:${kind}`,
+                headerVersion: 1, bodyVersion: 1,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Domain page fixture' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            } });
+            return { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        await db.deploymentEnvironment.update({ where: { id: template.id },
+            data: await content('deployment-environment.v1') });
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: template.id, createdByAccountId: account.id, role: 'runtime',
+            sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+            ...await content('deployment-target-link.v1'),
+        } });
+        const selected = ['Y-domain', 'Z-domain', 'a-domain', 'b-domain'];
+        for (const id of selected) {
+            await db.deploymentDomain.create({ data: { id, environmentId: template.id, targetLinkId: link.id,
+                createdByAccountId: account.id, state: 'pending', ...await content('deployment-domain.v1') } });
+        }
+        const domainIds = [...selected.slice(0, 2), ...Array.from({ length: 950 }, (_, index) => `missing-${index}`),
+            ...selected.slice(2)];
+        const expectedOrder = ['a-domain', 'b-domain', 'Y-domain', 'Z-domain'];
+        const actual: string[] = [];
+        let cursor: string | null = null;
+        for (const [index, expected] of expectedOrder.entries()) {
+            const page = await db.$transaction(tx => listDeploymentDomainPageInTx(tx, account.id,
+                { serverId, domainIds, limit: 1, ...(cursor ? { cursor } : {}) }));
+            expect(page).toMatchObject({ ok: true, coverage: 'complete', items: [{ domain: { id: expected } }] });
+            if (!page.ok) throw new Error(page.error);
+            actual.push(...page.items.map(row => row.domain.id));
+            cursor = page.nextCursor;
+            if (index < expectedOrder.length - 1) expect(cursor).toEqual(expect.any(String));
+        }
+        expect(actual).toEqual(expectedOrder);
+        expect(cursor).toBeNull();
+    });
 
     it('enforces preview CHECKs, exact case/accent PR identity, full width, live uniqueness and relation FKs', async () => {
         // These structural fixtures exercise the real migrated storage boundary;
