@@ -1,6 +1,6 @@
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import createGitIgnore from 'ignore';
 
 import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
@@ -351,7 +351,21 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             }
             candidateEntries = kept;
         }
-        const skippedUnreadableEntries = fallback.unreadableDirectoryPaths.some(relativePath => !ignoreMatcher?.ignores(`${relativePath}/`));
+        const unreadableDirectories = fallback.unreadableDirectoryPaths.filter(path => !ignoreMatcher?.ignores(`${path}/`));
+        const skippedUnreadableEntries = unreadableDirectories.length > 0;
+        if (skippedUnreadableEntries && input.workspaceTransfer.exclusionCandidates) {
+            const unreadable = new Set(unreadableDirectories);
+            excludedPaths.push(...unreadable);
+            // Return compares the stage against these baseline paths. An
+            // unreadable ancestor cannot establish that its contents were deleted.
+            for (const candidate of input.workspaceTransfer.exclusionCandidates) {
+                for (let parent = posix.dirname(candidate); parent !== '.' && parent !== '/'; parent = posix.dirname(parent)) {
+                    if (!unreadable.has(parent)) continue;
+                    excludedPaths.push(candidate);
+                    break;
+                }
+            }
+        }
         const entries = await selectWorkspaceTransferContentEntries({
             entries: candidateEntries,
             sourceRoot: input.sourcePath, contentOnly: input.workspaceTransfer.contentOnly, registry });
