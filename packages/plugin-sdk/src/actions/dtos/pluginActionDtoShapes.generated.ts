@@ -25248,6 +25248,9 @@ export type ActionDtoShape_66f03e132ca93cb5 = [
         displayNameSnapshot?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_66f51cb16a339eb8 = [
+    undefined | ActionDtoShape_b5be75b8cfad0859
+][0];
 export type ActionDtoShape_6701bf07a8137ae9 = [
     {
         include: string[];
@@ -44317,6 +44320,12 @@ export type ActionDtoShape_b5b87876125ff2e1 = [
 ][0];
 export type ActionDtoShape_b5b8b6c968cda081 = [
     undefined | ActionDtoShape_b8b932d3d8e25844
+][0];
+export type ActionDtoShape_b5be75b8cfad0859 = [
+    {
+        title: string;
+        markdown: string;
+    }
 ][0];
 export type ActionDtoShape_b5c8845b69b69988 = [
     {
