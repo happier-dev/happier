@@ -53,6 +53,7 @@ export function createSessionActionTarget(params: Readonly<{
     serverId?: string | null;
     currentUserId?: string | null;
     isConnected?: boolean;
+    hasTemporaryComputerAccess?: boolean;
     isPinned?: boolean;
     isRailPinned?: boolean;
     attentionStandingEnabled?: boolean;
@@ -109,6 +110,7 @@ export function createSessionActionTarget(params: Readonly<{
         isOwnedByCurrentUser,
         canUnarchive,
         canStop,
+        canStopAfterPresenceExpiry: canStop && params.hasTemporaryComputerAccess === true,
         followEnabled: params.followEnabled === true,
         canArchive,
         canRename: session.access?.capabilities.renameSession === true,

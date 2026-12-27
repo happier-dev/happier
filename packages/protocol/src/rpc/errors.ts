@@ -80,6 +80,7 @@ export const RPC_ERROR_MESSAGES = {
   METHOD_NOT_FOUND: 'Method not found',
   FORBIDDEN: 'Forbidden',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'Session machine control unavailable',
+  SESSION_RUNNER_ACCESS_REVOKED: 'Access to the temporary computer was withdrawn, and we couldn’t confirm whether the program ended.',
   TEAM_AUTHENTICATION_REQUIRED: 'Team authentication required',
   TEAM_AUTHENTICATION_UNAVAILABLE: 'Team authentication unavailable',
 } as const;

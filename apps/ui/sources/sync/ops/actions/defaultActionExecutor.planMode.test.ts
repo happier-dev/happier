@@ -85,6 +85,8 @@ const outgoing: SocketRpcRequestPayload[] = [];
 // Native file APIs are an OS boundary, outside this HTTP/Action journey.
 vi.mock('expo-file-system', async () => (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock().module);
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown = () => { throw new Error('Unexpected daemon request'); };
+const answerFromDaemon = async (request: SocketRpcRequestPayload): Promise<unknown> => ({ ok: true, result: await daemonAnswer(request) });
+let answerSocketRpc = answerFromDaemon;
 const configureSessionSocket: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']> = (socket) => {
   vi.mocked(socket.connect).mockImplementation(() => {
     socket.connected = true;
@@ -99,7 +101,7 @@ const configureSessionSocket: NonNullable<Parameters<typeof restoreServerAccount
     }
     const request: SocketRpcRequestPayload = { method: payload.method, params: payload.params };
     outgoing.push(request);
-    return { ok: true, result: await daemonAnswer(request) };
+    return await answerSocketRpc(request);
   });
 };
 installDisconnectedServerSocketBoundary(configureSessionSocket);
@@ -2931,6 +2933,44 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(outgoing.map(request => request.method)).toEqual([`machine-a:${RPC_METHODS.STOP_SESSION}`]);
     } finally {
       reply.resolve({ status: 'stopped' });
+      await hook.unmount();
+    }
+  });
+  it('reports the Home’s access withdrawal through the mounted Stop for an offline temporary computer', async () => {
+    const sessionId = 'offline-temporary-session';
+    const machineId = 'temporary-computer';
+    installSession(sessionId, { path: '/work', machineId, flavor: 'codex' }, serverId, 1);
+    homes.answer(serverId, 'GET /v1/machines', { body: [] });
+    const { executeSessionAction } = await import('@/components/sessions/actions/sessionActionExecution');
+    const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
+    const { listVisibleSessionActionIds } = await import('@/components/sessions/actions/sessionActionAvailability');
+    const { SESSION_ACTION_STOP_ID } = await import('@/components/sessions/actions/sessionActionIds');
+    const { useHappyAction } = await import('@/hooks/ui/useHappyAction');
+    const { Modal } = await import('@/modal');
+    const alert = vi.mocked(Modal.alert);
+    alert.mockClear();
+    const target = createSessionActionTarget({ session: storage.getState().sessions[sessionId]!, serverId, isConnected: false });
+    expect(listVisibleSessionActionIds({ target, surface: 'sessionInfo' })).toContain(SESSION_ACTION_STOP_ID);
+    const hook = await renderHook(() => useHappyAction(async () => {
+      await executeSessionAction({ actionId: SESSION_ACTION_STOP_ID, target });
+    }));
+    answerSocketRpc = async () => ({
+      ok: false, errorCode: 'session_runner_access_revoked', error: 'Temporary computer access withdrawn',
+      effectAttempted: false,
+    });
+    try {
+      await act(async () => { hook.getCurrent()[1](); });
+      await vi.waitFor(async () => {
+        await flushHookEffects();
+        expect(alert).toHaveBeenCalledWith(
+          expect.any(String),
+          'Access to the temporary computer was withdrawn, and we couldn’t confirm whether the program ended.',
+          expect.any(Array),
+        );
+      });
+      expect(outgoing).toEqual([{ method: `${machineId}:${RPC_METHODS.STOP_SESSION}`, params: expect.objectContaining({ sessionId }) }]);
+    } finally {
+      answerSocketRpc = answerFromDaemon;
       await hook.unmount();
     }
   });

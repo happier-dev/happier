@@ -16,7 +16,7 @@ import {
     didSessionActivityBadgeSignalChange,
     type SessionActivityBadgeInputs,
 } from "@/app/activity/accountActivityBadge";
-import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
+import { hasCurrentSessionScopedMachineAccessInTx, readCurrentSessionScopedMachineAccessFactsInTx } from "@/app/api/socket/sessionScopedBinding";
 import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, resolveCommittedSessionInputMachineTargetInTx, sameMachineTarget, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
 import { deleteLeftMachineSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -228,7 +228,7 @@ export type ExplicitMachineStopTarget = Readonly<{
 }>;
 export type MachineSessionTerminalTarget = ExplicitMachineStopTarget;
 export type CaptureExplicitMachineStopResult =
-    | Readonly<{ status: "captured"; target: ExplicitMachineStopTarget }>
+    | Readonly<{ status: "captured"; target: ExplicitMachineStopTarget; runnerAccessCurrent?: true }>
     | Readonly<{ status: "already_inactive" }>
     | Readonly<{ status: "rejected"; reason: "not_found" | "machine_control_unavailable" | "archived" }>;
 
@@ -558,6 +558,7 @@ type MachinePublisherClose = Readonly<{
     host?: "machine";
     binding: SessionPublisherBinding;
     authority: PublisherCloseAuthority;
+    requireCurrentRunner?: true;
     settleLatestTurn?: boolean;
     deletedPlacement?: SessionInputMachineTargetV1;
     installedMachineCustody?: InstalledMachineTerminalCustody;
@@ -568,6 +569,7 @@ type HomePublisherClose = Readonly<{
     binding: HomeSessionPublisherAuthority;
     authority: Extract<PublisherCloseAuthority, { kind: "generation" }>;
     settleLatestTurn: false;
+    requireCurrentRunner?: never;
     deletedPlacement?: never;
     installedMachineCustody?: never;
 }>;
@@ -601,6 +603,10 @@ async function closeSessionPublisherBindingInTx(
     if (params.host === "home" ? retainedHome?.homeId !== params.binding.homeId : retainedHome !== null) {
         return { status: "superseded" };
     }
+    if (params.requireCurrentRunner && placement && "machineId" in placement
+        && placement.machineId !== params.binding.machineId) {
+        return { status: "superseded" };
+    }
     const hasInstalledCustody = params.host !== "home" && params.installedMachineCustody !== undefined
         && await hasInstalledMachineTerminalCustodyInTx(tx, {
             binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
@@ -612,6 +618,7 @@ async function closeSessionPublisherBindingInTx(
     // Closing its lifetime must still work after Archive or Machine grant loss.
     const machineBinding = params.host !== "home" ? params.binding : null;
     const runnerBindingState = machineBinding ? await readMaterializedEphemeralRunnerBindingStateInTx(tx, machineBinding) : null;
+    if (params.requireCurrentRunner && runnerBindingState !== "current") return { status: "superseded" };
     if (
         params.authority.kind !== "legacy-heartbeat"
         && session.publisherGeneration !== params.authority.publisherGeneration
@@ -1370,6 +1377,7 @@ export function createSessionPublisherPresence(options: Readonly<{
     const captureMachineStop = async (params: Readonly<{
         binding: SessionPublisherBinding;
         installedMachineCustody?: InstalledMachineTerminalCustody;
+        captureRunnerAccess?: true;
         /** Home admitted the Session owner's Stop on this exact binding after their Machine access ended. */
         ownedStopBound?: boolean;
     }>): Promise<CaptureExplicitMachineStopResult> => await inReadSnapshot(async (tx): Promise<CaptureExplicitMachineStopResult> => {
@@ -1389,14 +1397,20 @@ export function createSessionPublisherPresence(options: Readonly<{
             && await hasInstalledMachineTerminalCustodyInTx(tx, {
                 binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
             });
-        if (!hasInstalledCustody && !params.ownedStopBound && (params.installedMachineCustody?.required
-            || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding }))) {
-            return { status: "rejected", reason: "machine_control_unavailable" };
+        let mayBeTemporary = true;
+        if (!hasInstalledCustody && !params.ownedStopBound) {
+            if (params.installedMachineCustody?.required) {
+                return { status: "rejected", reason: "machine_control_unavailable" };
+            }
+            const currentFacts = await readCurrentSessionScopedMachineAccessFactsInTx({ tx, ...params.binding });
+            if (!currentFacts || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding, currentFacts })) {
+                return { status: "rejected", reason: "machine_control_unavailable" };
+            }
+            mayBeTemporary = currentFacts.machine.kind === "ephemeral_session_runner";
         }
-        if (
-            !session.active
-            && await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding) !== "current"
-        ) {
+        const runnerAccessCurrent = mayBeTemporary && (!session.active || params.captureRunnerAccess)
+            && await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding) === "current";
+        if (!session.active && !runnerAccessCurrent) {
             return { status: "already_inactive" };
         }
         const authority = session.publisherGeneration > 0n
@@ -1411,6 +1425,7 @@ export function createSessionPublisherPresence(options: Readonly<{
             };
         return {
             status: "captured",
+            ...(runnerAccessCurrent ? { runnerAccessCurrent: true } : {}),
             target: {
                 binding: { ...params.binding },
                 authority,
@@ -1418,7 +1433,8 @@ export function createSessionPublisherPresence(options: Readonly<{
         };
     });
 
-    const captureExplicitMachineStop = (params: Readonly<{ binding: SessionPublisherBinding; ownedStopBound?: boolean }>) => captureMachineStop(params);
+    const captureExplicitMachineStop = (params: Readonly<{ binding: SessionPublisherBinding; ownedStopBound?: boolean }>) =>
+        captureMachineStop({ ...params, captureRunnerAccess: true });
     /** The computer asks only after the runner's process ended. */
     const captureMachineSessionTerminal: typeof captureMachineStop = async params => {
         const captured = await captureMachineStop(params);
@@ -1428,9 +1444,11 @@ export function createSessionPublisherPresence(options: Readonly<{
 
     const finalizeExplicitMachineStop = async (params: Readonly<{
         target: ExplicitMachineStopTarget;
+        delivery?: "not_delivered";
     }>): Promise<CloseSessionPublisherResult> => await closeBinding({
         binding: params.target.binding,
         authority: params.target.authority,
+        ...(params.delivery === "not_delivered" ? { requireCurrentRunner: true, publisherDisconnected: true } : {}),
         mutationId: params.target.authority.kind === "generation"
             ? `explicit-machine-stop:generation:${params.target.authority.publisherGeneration}`
             : `explicit-machine-stop:legacy-heartbeat:${params.target.authority.committedFence.getTime()}`,

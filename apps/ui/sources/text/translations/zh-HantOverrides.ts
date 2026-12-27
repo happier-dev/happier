@@ -9990,6 +9990,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         stopSessionHoldFailedTitle: '未儲存停止狀態',
         stopSessionHoldFailed: '傳送下一則訊息可能會重新啟動代理程式。如有需要，請開啟工作階段，然後在訊息輸入框上方選擇保持停止。',
         stopSessionHoldFailedInSession: '傳送下一則訊息可能會重新啟動代理程式。請在訊息輸入框上方選擇保持停止。',
+        temporaryComputerAccessWithdrawn: '臨時電腦的存取權限已撤銷，我們無法確認程式是否已結束。',
         inactiveNextMessageCanRestart: '已停止 · 下一則訊息可能會重新啟動',
         keepSessionStopped: '保持停止',
         /** The short label where the Session is already in view (a row's swipe action). */

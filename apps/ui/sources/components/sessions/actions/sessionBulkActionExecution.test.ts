@@ -15,6 +15,7 @@ import {
     type SessionBulkActionTarget,
 } from './sessionBulkActionExecution';
 import { buildSessionBulkActionResultSummary } from './sessionActionResultMessages';
+import { listSessionBulkActionDescriptors } from './sessionBulkActionPresentation';
 
 const workspaceA = {
     t: 'workspaceRef',
@@ -261,6 +262,21 @@ describe('executeSessionBulkAction', () => {
         expect(result.failed.map((entry) => [entry.target.sessionId, entry.reasonCode, entry.reason])).toEqual([
             ['s2', 'session_stop_control_unavailable', t('sessionInfo.stopSessionControlUnavailable')],
         ]);
+    });
+
+    it('offers bulk Stop after presence expiry and skips the ordinary inactive Session', async () => {
+        const temporary = target({ key: 'server-a:temporary', sessionId: 'temporary', canStopAfterPresenceExpiry: true });
+        const ordinary = target({ key: 'server-a:ordinary', sessionId: 'ordinary' });
+        expect(listSessionBulkActionDescriptors({ targets: [temporary], tagsEnabled: false, moveEnabled: false }))
+            .toContainEqual(expect.objectContaining({ id: SESSION_BULK_ACTION_IDS.stop }));
+        const result = await executeSessionBulkAction({
+            action: { id: SESSION_BULK_ACTION_IDS.stop },
+            targets: [temporary, ordinary],
+            context: { stopSession: async () => ({ success: true }) },
+        });
+
+        expect(result.succeeded.map(entry => entry.target.sessionId)).toEqual(['temporary']);
+        expect(result.skipped.map(entry => entry.target.sessionId)).toEqual(['ordinary']);
     });
 
     it('archives active sessions through the stop-and-archive flow and archives inactive sessions directly', async () => {

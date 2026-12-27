@@ -11651,6 +11651,7 @@ export const zhHans: TranslationStructure = {
     stopSessionHoldFailedTitle: '未保存停止状态',
     stopSessionHoldFailed: '发送下一条消息可能会重新启动智能体。如有需要，请打开会话，然后在消息输入框上方选择保持停止。',
     stopSessionHoldFailedInSession: '发送下一条消息可能会重新启动智能体。请在消息输入框上方选择保持停止。',
+    temporaryComputerAccessWithdrawn: '临时计算机的访问权限已撤销，我们无法确认程序是否已经结束。',
     inactiveNextMessageCanRestart: '已停止 · 下一条消息可能会重新启动',
     keepSessionStopped: '保持停止',
     stopSessionControlUnavailable: 'Happier 无法连接到会话控制。请确认会话所在的机器和守护进程均在线，然后重试。',

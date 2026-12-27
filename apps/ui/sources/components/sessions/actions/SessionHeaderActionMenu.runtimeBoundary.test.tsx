@@ -998,6 +998,36 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { kind: 'ephemeral_session_runner', revokedAt: null, offersStop: true },
+        { kind: 'ephemeral_session_runner', revokedAt: 123, offersStop: false },
+        { kind: 'persistent', revokedAt: null, offersStop: false },
+    ] as const)('presents Stop after presence expiry only for a temporary computer with access ($kind, $revokedAt)', async ({ kind, revokedAt, offersStop }) => {
+        const session = createSessionFixture({
+            ...storage.getState().sessions.sess_1!, active: false, activeAt: Date.now() - 300_000,
+        });
+        const machine = createMachineFixture({ id: MACHINE_ID, kind, revokedAt, active: false, activeAt: session.activeAt });
+        storage.setState({
+            sessions: { [session.id]: session },
+            machines: { [machine.id]: machine },
+            machineListByServerId: { [session.serverId!]: [machine] },
+        });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        try {
+            const stop = () => screen.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === SESSION_ACTION_STOP_ID);
+            if (offersStop) {
+                expect(stop()).toMatchObject({ id: SESSION_ACTION_STOP_ID });
+                expect(stop().disabled).not.toBe(true);
+                await act(async () => {
+                    storage.getState().applyMachines([{ ...machine, revokedAt: Date.now() }], false, { sourceServerId: session.serverId });
+                });
+            }
+            expect(stop()).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps the open Stop control available as streaming Session facts advance', async () => {
         await withPopoverWebGlobals(async () => {
             let session = createSessionFixture({

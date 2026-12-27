@@ -56,6 +56,7 @@ export type SessionBulkActionTarget = Readonly<{
     pinned?: boolean;
     canUnarchive?: boolean;
     canStop?: boolean;
+    canStopAfterPresenceExpiry?: boolean;
     canArchive?: boolean;
     canMoveToFolder?: boolean;
     workspace?: SessionFolderWorkspaceRefV1 | null;

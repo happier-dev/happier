@@ -2960,20 +2960,28 @@ export function registerSocketRpcHandlers(params: Readonly<{
             ) {
                 activePresentationBindings.delete(authorization.sessionId);
             }
-            if (
-                explicitMachineStopRequest
-                && explicitMachineStopCapture
-                && forwarded.ok
-                && params.sessionPublisherPresence
-                && !await settleExplicitMachineStop({ presence: params.sessionPublisherPresence,
+            if (explicitMachineStopRequest && explicitMachineStopCapture && params.sessionPublisherPresence) {
+                const notDelivered = !forwarded.ok && "errorCode" in forwarded
+                    && forwarded.errorCode === "target_unavailable"
+                    && "effectAttempted" in forwarded && forwarded.effectAttempted === false;
+                const stop = await settleExplicitMachineStop({ presence: params.sessionPublisherPresence,
                     captured: explicitMachineStopCapture, sessionId: explicitMachineStopRequest.sessionId,
-                    acknowledgement: forwarded.transportAcknowledgement })
-            ) {
-                callback?.({
-                    ok: false,
-                    error: "Session stop could not be finalized safely",
+                    acknowledgement: forwarded.ok ? forwarded.transportAcknowledgement : undefined,
+                    ...(notDelivered ? { delivery: "not_delivered" } : {}),
                 });
-                return;
+                if (stop === "could_not_finalize") {
+                    callback?.({ ok: false, error: "Session stop could not be finalized safely" });
+                    return;
+                }
+                if (stop === "runner_access_revoked") {
+                    callback?.({
+                        ok: false,
+                        error: RPC_ERROR_MESSAGES.SESSION_RUNNER_ACCESS_REVOKED,
+                        errorCode: RPC_ERROR_CODES.SESSION_RUNNER_ACCESS_REVOKED,
+                        effectAttempted: false,
+                    });
+                    return;
+                }
             }
             const workspaceSyncSeedCarrier = forwarded.ok ? await mintSeedCarrier?.() : undefined;
             callback?.(forwarded.ok && ("transportAcknowledgement" in forwarded || workspaceSyncSeedCarrier)

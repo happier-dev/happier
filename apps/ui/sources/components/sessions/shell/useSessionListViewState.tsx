@@ -264,6 +264,7 @@ import {
 } from './row/sessionListVisibleRowStoreScopes';
 import { useSessionListRuntimePriorityRowKeysForItems } from '@/sync/store/hooks';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { readSessionStopComputer, useSessionStopComputers } from '@/components/sessions/actions/useSessionStopComputer';
 import type {
     SessionBulkActionExecutionContext,
     SessionBulkActionTarget,
@@ -354,6 +355,7 @@ function buildSessionBulkActionTargetFromSessionItem(params: Readonly<{
     foldersFeatureEnabled: boolean;
     attentionStandingEnabled: boolean;
     attentionStandingPolicy: SessionAttentionStandingPolicy;
+    hasTemporaryComputerAccess: boolean;
 }>): SessionBulkActionTarget | null {
     const selectionKey = buildServerScopedSessionKey(params.item.sessionId, params.item.serverId);
     if (!selectionKey) return null;
@@ -366,6 +368,7 @@ function buildSessionBulkActionTargetFromSessionItem(params: Readonly<{
         serverId,
         currentUserId: params.currentUserId,
         isPinned,
+        hasTemporaryComputerAccess: params.hasTemporaryComputerAccess,
         attentionStandingEnabled: params.attentionStandingEnabled,
         attentionStanding: resolveSessionAttentionStanding(params.attentionStandingPolicy, selectionKey),
     });
@@ -387,6 +390,7 @@ function buildSessionBulkActionTargetFromSessionItem(params: Readonly<{
         pinned: actionTarget.isPinned,
         canUnarchive: actionTarget.canUnarchive,
         canStop: actionTarget.canStop,
+        canStopAfterPresenceExpiry: actionTarget.canStopAfterPresenceExpiry,
         canArchive: actionTarget.canArchive,
         canMoveToFolder: organizationEligibility.canUseSessionFolders,
         workspace: params.item.workspace ?? null,
@@ -1648,10 +1652,15 @@ export function useSessionListViewStateFromPaneState(
         sessionRowDetails.latestMessage,
     ]);
     const selectedRowRenderableByKey = useSessionListRowRenderablesForItems(selectedSessionListItems);
+    const selectedStopComputers = React.useMemo(() => selectedSessionListItems.map(item => {
+        const session = selectedRowRenderableByKey.get(resolveSessionListRowStoreScopeKey(item));
+        return surfaceOwnership.interactive && session ? readSessionStopComputer(session, item.serverId) : null;
+    }), [selectedRowRenderableByKey, selectedSessionListItems, surfaceOwnership.interactive]);
+    const selectedTemporaryComputerAccess = useSessionStopComputers(selectedStopComputers);
     const sessionListSelectionTargetsByKey = React.useMemo(() => {
         if (selectedSessionListItems.length === 0) return new Map<string, SessionBulkActionTarget>();
         const targets = new Map<string, SessionBulkActionTarget>();
-        for (const item of selectedSessionListItems) {
+        for (const [index, item] of selectedSessionListItems.entries()) {
             const rowKey = resolveSessionListRowStoreScopeKey(item);
             const session = selectedRowRenderableByKey.get(rowKey);
             if (!session) continue;
@@ -1664,6 +1673,7 @@ export function useSessionListViewStateFromPaneState(
                 foldersFeatureEnabled: isFolderActionsEnabledForServerId(item.serverId),
                 attentionStandingEnabled: attentionStanding.actionEnabled,
                 attentionStandingPolicy: attentionStanding.policy,
+                hasTemporaryComputerAccess: selectedTemporaryComputerAccess[index] === true,
             });
             if (target) targets.set(target.key, target);
         }
@@ -1677,6 +1687,7 @@ export function useSessionListViewStateFromPaneState(
         orderingPersistenceState.pinnedKeySet,
         selectedRowRenderableByKey,
         selectedSessionListItems,
+        selectedTemporaryComputerAccess,
     ]);
     const actionCommands = useSessionListActionCommands({
         focused: surfaceOwnership.interactive && sessionListKeyboardFocused,

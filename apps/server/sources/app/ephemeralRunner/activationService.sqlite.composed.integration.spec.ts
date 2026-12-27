@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { io as connectSocket } from 'socket.io-client';
+
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
+import { startSocket } from '@/app/api/socket';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -19,7 +25,7 @@ import { registerSessionReadBatchRoute } from '@/app/api/routes/session/register
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAccountPqEnrollmentInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { getOrCreateServerIdentityId, initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import tweetnacl from 'tweetnacl';
 import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
@@ -63,7 +69,8 @@ import { storeRunnerActivationConsent, storeRunnerActivationPhase, storeRunnerAc
 import { materializeEphemeralRunner } from './materializeEphemeralRunner';
 import { readVerifiedRunnerBrokerReadinessInTx } from './runnerBrokerReadinessVerification';
 import { authorizeRunnerBrokerReadiness } from '@/app/teams/credentials/runnerBrokerReadinessAuthorization';
-import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { createSessionPublisherPresence, expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
+import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
 import { storeRunnerEndpointFacts } from './activationFacts';
@@ -1062,6 +1069,131 @@ describe('Runner activation and draft lifecycle', () => {
         await expect(db.machine.findUnique({ where: { id: binding.machineId } }))
             .resolves.toMatchObject({ id: binding.machineId, active: false, revokedAt: expect.any(Date) });
         await expect(db.accessKey.count({ where: binding })).resolves.toBe(0);
+    });
+
+    it.each([
+        { scenario: 'temporary computer disconnected', expirePresence: false, resumed: false, stopOrdinary: false },
+        { scenario: 'temporary computer presence expired', expirePresence: true, resumed: false, stopOrdinary: false },
+        { scenario: 'Session resumed elsewhere before stale Stop', expirePresence: true, resumed: true, stopOrdinary: false },
+        { scenario: 'ordinary computer disconnected', expirePresence: false, resumed: true, stopOrdinary: true },
+    ])('handles an offline Stop when the $scenario', async ({ expirePresence, resumed, stopOrdinary }) => {
+        const fixture = await materializationFixture();
+        const { activationId, sessionId, machineId } = fixture.created.activation;
+        const accountId = fixture.account.id;
+        const binding = { accountId, sessionId, machineId };
+        expect(await materializeEphemeralRunner({
+            creatorAccountId: accountId, request: materializationRequest(fixture),
+            authentication: presentUserAuthentication, env: process.env,
+        })).toMatchObject({ status: 'materialized' });
+        const projection = await readEphemeralRunnerEndpointProjection({
+            activationId,
+            request: signRunnerEndpointProjectionProofV1({
+                payload: {
+                    v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-projection',
+                    activationId, sessionId, machineId, creatorTokenEpoch: fixture.account.tokenEpoch,
+                    launchManifestCommitment: fixture.review.launchManifestCommitment,
+                },
+                activationSecretKey: fixture.activationKey.secretKey,
+                installationSecretKey: fixture.installationKey.secretKey,
+            }),
+        });
+        if (projection.status !== 'materialized') throw new Error('Expected the endpoint runtime credential');
+        const creatorToken = await auth.createToken(accountId, undefined,
+            { signIn: { none: 'runner-stop' }, kind: 'account', authority: 'present_user' });
+        const transcript = await db.sessionMessage.create({ data: {
+            sessionId, seq: 1, messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: 'Saved reply' } },
+        } });
+
+        await initializeServerIdentityCache();
+        const app = Fastify({ logger: false });
+        const closeSockets = startSocket(app.withTypeProvider<ZodTypeProvider>());
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        const options = { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false };
+        const runner = connectSocket(origin, { ...options, auth: {
+            token: projection.runtimeToken, clientType: 'session-scoped', sessionId, machineId,
+        } });
+        const creator = connectSocket(origin, { ...options, auth: { token: creatorToken, clientType: 'user-scoped' } });
+        const connect = (socket: typeof runner) => new Promise<void>((resolve, reject) => {
+            socket.once('connect', resolve).once('connect_error', reject).connect();
+        });
+        try {
+            await Promise.all([connect(runner), connect(creator)]);
+            await expect(runner.timeout(3000).emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
+                sessionId, mutationId: randomUUID(), snapshot: { state: 'active', activeCount: 1 },
+            })).resolves.toMatchObject({ status: 'applied' });
+            const disconnected = new Promise<void>(resolve => runner.once('disconnect', () => resolve()));
+            runner.io.engine.close();
+            await disconnected;
+            if (expirePresence) {
+                const session = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true, lastActiveAt: true } });
+                expect(session.active).toBe(true);
+                await expect(expireSessionPublisherCandidates({ candidates: [{ sessionId, observedFence: session.lastActiveAt }] }))
+                    .resolves.toMatchObject([{ status: 'expired', sessionId }]);
+                await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
+                    .resolves.toEqual({ active: false });
+            }
+            await expect(db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { revokedAt: true } }))
+                .resolves.toEqual({ revokedAt: null });
+            expect(await db.accessKey.count({ where: binding })).toBe(1);
+
+            let stopMachineId = machineId;
+            let resumedMachineId: string | undefined;
+            const turnId = randomUUID();
+            if (resumed) {
+                const next = await db.machine.create({ data: {
+                    id: randomUUID(), accountId, installationId: randomUUID(),
+                    metadata: encodePlainMachineStoredContent({ v: 1 }),
+                    dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+                    operationProtocolCapabilitiesRevision: 1,
+                }, select: { id: true } });
+                resumedMachineId = next.id;
+                await db.accessKey.create({ data: { ...binding, machineId: next.id, data: 'test-access' } });
+                await expect(createSessionPublisherPresence().registerPublisher({
+                    socket: {}, binding: { ...binding, machineId: next.id },
+                    completeActivitySnapshot: { state: 'active', activeCount: 1 },
+                })).resolves.toMatchObject({ status: 'registered' });
+                await expect(applySessionTurnMutation({
+                    actorUserId: accountId, authentication: presentUserAuthentication,
+                    mutation: { v: 1, sessionId, mutationId: randomUUID(), action: 'begin', turnId, observedAt: Date.now() },
+                })).resolves.toMatchObject({ ok: true, didApply: true });
+                await expect(db.session.findUniqueOrThrow({ where: { id: sessionId } })).resolves.toMatchObject({
+                    active: true, runtimeMachineTarget: { machineId: next.id }, latestTurnStatus: 'in_progress',
+                });
+                if (stopOrdinary) stopMachineId = next.id;
+            }
+
+            const result = await creator.emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: `${stopMachineId}:${RPC_METHODS.STOP_SESSION}`,
+                params: { sessionId }, authorization: { kind: 'session.write', sessionId },
+            });
+
+            expect(result).toMatchObject({ ok: false, effectAttempted: false });
+            if (resumed) {
+                await expect(db.session.findUniqueOrThrow({ where: { id: sessionId } })).resolves.toMatchObject({
+                    active: true, runtimeMachineTarget: { machineId: resumedMachineId },
+                    latestTurnId: turnId, latestTurnStatus: 'in_progress',
+                });
+                expect(result).toMatchObject({ errorCode: 'target_unavailable' });
+                await expect(db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { revokedAt: true } }))
+                    .resolves.toEqual({ revokedAt: null });
+                expect(await db.accessKey.count({ where: binding })).toBe(1);
+                return;
+            }
+            await expect(db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { revokedAt: true } }))
+                .resolves.toMatchObject({ revokedAt: expect.any(Date) });
+            expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.SESSION_RUNNER_ACCESS_REVOKED });
+            expect(await db.accessKey.count({ where: { machineId } })).toBe(0);
+            await expect(connect(runner)).rejects.toBeInstanceOf(Error);
+            await expect(db.sessionMessage.findUnique({ where: { id: transcript.id } })).resolves.toEqual(transcript);
+            await expect(db.session.findUnique({ where: { id: sessionId } }))
+                .resolves.toMatchObject({ active: false, archivedAt: null });
+        } finally {
+            creator.disconnect();
+            runner.disconnect();
+            await closeSockets();
+            await app.close();
+        }
     });
 
     it('acknowledges exact readiness after its lost response races materialization through the real endpoint client', async () => {

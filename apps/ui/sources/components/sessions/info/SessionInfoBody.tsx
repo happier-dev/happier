@@ -89,6 +89,7 @@ import {
 import { resolveSessionActionDefaultBackendTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { useSessionStopComputer } from '@/components/sessions/actions/useSessionStopComputer';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import {
   SessionHabitsSection,
@@ -625,6 +626,7 @@ function SessionInfoContent({
     });
   };
   const [, openFollow] = useHappyAction(handleOpenFollow);
+  const hasTemporaryComputerAccess = useSessionStopComputer(session, sessionServerId);
   const sessionActionTarget = React.useMemo(
     () =>
       createSessionActionTarget({
@@ -632,6 +634,7 @@ function SessionInfoContent({
         serverId: sessionServerId,
         currentUserId,
         isConnected: sessionStatus.isConnected,
+        hasTemporaryComputerAccess,
         isPinned: isPinnedSession,
         isRailPinned:
           organizationProjection?.pinsBySessionId[session.id]?.railPinned ===
@@ -644,6 +647,7 @@ function SessionInfoContent({
       attentionStandingEnabled,
       followEditor.enabled,
       currentUserId,
+      hasTemporaryComputerAccess,
       isAttentionStandingSession,
       isPinnedSession,
       organizationProjection,

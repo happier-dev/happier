@@ -10,7 +10,7 @@ import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Sc
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
-import { SESSION_ACTION_RENAME_ID } from '@/components/sessions/actions/sessionActionIds';
+import { SESSION_ACTION_RENAME_ID, SESSION_ACTION_STOP_ID } from '@/components/sessions/actions/sessionActionIds';
 import { SESSION_ROW_ACTION_SELECT_ID } from './row/actionMenu/sessionRowActionMenuTypes';
 
 
@@ -286,6 +286,35 @@ describe('SessionItem context menu press suppression', () => {
         );
 
         await vi.waitFor(() => expect(screen.findHostByTestId(renameOption)).toBeTruthy());
+    });
+
+    it.each(['ios', 'web'] as const)('offers row Stop after presence expiry on %s', async (platform) => {
+        platformState.os = platform;
+        const machineId = 'machine_expired_runner';
+        const activeAt = Date.now() - 300_000;
+        piMachineRow = {
+            ...createPlainMachineRowFixture({ id: machineId, accountId: 'row-account' }),
+            kind: 'ephemeral_session_runner',
+            revokedAt: null,
+            active: false,
+            activeAt,
+        };
+        const SessionItem = await importSessionItem();
+        const session = createSessionFixture({
+            id: 'sess_expired_runner',
+            serverId: account.serverId,
+            active: false,
+            activeAt,
+            metadata: { machineId, path: '/workspace', host: 'runner' },
+        });
+        const screen = await renderScreen(
+            <SessionItem session={session} serverId={account.serverId} selected={false} compact={false} />,
+        );
+
+        if (platform === 'web') await openMoreMenu(screen);
+        else await openTouchMenu(screen, session.id);
+
+        await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_STOP_ID))).toBeTruthy());
     });
 
     it.each(['ios', 'android', 'web'] as const)('shows copy information with developer mode disabled on %s', async (platform) => {

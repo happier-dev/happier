@@ -119,6 +119,7 @@ import type { SessionListGuardState } from '@/sync/domains/session/listing/sessi
 import { GuardCountdown } from '@/components/machines/guard/GuardCountdown';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { useSessionStopComputer } from '@/components/sessions/actions/useSessionStopComputer';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
@@ -740,10 +741,16 @@ const SessionItemContent = React.memo(
             [railPinSessionKey],
         );
         const isRailPinned = useStorage(selectIsRailPinned, railPinScope);
+        const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+        const [uncontrolledContextMenuOpen, setUncontrolledContextMenuOpen] = React.useState(false);
+        const contextMenuOpen = nativeContextMenuOpen ?? uncontrolledContextMenuOpen;
+        const setContextMenuOpen = onNativeContextMenuOpenChange ?? setUncontrolledContextMenuOpen;
+        const hasTemporaryComputerAccess = useSessionStopComputer(resolvedSession, serverId, moreMenuOpen || contextMenuOpen);
         const sessionActionTarget = React.useMemo(() => createSessionActionTarget({
             session: resolvedSession,
             serverId: serverId ?? null,
             isConnected: sessionStatus.isConnected,
+            hasTemporaryComputerAccess,
             currentUserId: currentUserId ?? null,
             isPinned: Boolean(pinned),
             isRailPinned,
@@ -754,6 +761,7 @@ const SessionItemContent = React.memo(
             attentionStandingEnabled,
             followEnabled,
             currentUserId,
+            hasTemporaryComputerAccess,
             isAttentionStanding,
             isRailPinned,
             pinned,
@@ -771,7 +779,6 @@ const SessionItemContent = React.memo(
         const [keyboardFocusWithin, setKeyboardFocusWithin] = React.useState(false);
         const [tagMenuOpen, setTagMenuOpen] = React.useState(false);
         const [tagMenuEverOpened, setTagMenuEverOpened] = React.useState(false);
-        const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
         const [snoozeOpen, setSnoozeOpen] = React.useState(false);
         const copyFeedback = useHappierCopyFeedback();
         const [rowWidth, setRowWidth] = React.useState<number | null>(null);
@@ -828,9 +835,6 @@ const SessionItemContent = React.memo(
             tags,
             allKnownTags,
         }), [allKnownTags, tags]);
-        const [uncontrolledContextMenuOpen, setUncontrolledContextMenuOpen] = React.useState(false);
-        const contextMenuOpen = nativeContextMenuOpen ?? uncontrolledContextMenuOpen;
-        const setContextMenuOpen = onNativeContextMenuOpenChange ?? setUncontrolledContextMenuOpen;
         const closeRowMenus = React.useCallback(() => {
             setMoreMenuOpen(false);
             setContextMenuOpen(false);

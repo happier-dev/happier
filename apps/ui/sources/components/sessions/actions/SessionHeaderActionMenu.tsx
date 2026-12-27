@@ -101,6 +101,7 @@ import {
   createSessionActionTarget,
   describeSessionActionTargetDecisions,
 } from '@/components/sessions/actions/sessionActionContext';
+import { useSessionStopComputer } from './useSessionStopComputer';
 import { useSessionFollowDefaultPreferences } from '@/components/sessions/follow/useSessionFollowDefaultPreferences';
 import {
   createSessionActionDropdownItem,
@@ -584,12 +585,14 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const readSessionActionSnapshot = React.useCallback((state: Pick<StorageState, 'sessionListRowsByServerId'>) => (
     readCurrentSessionActionTargetSnapshot(state, props.sessionId, sessionServerId ?? null, session)
   ), [props.sessionId, sessionServerId, session]);
+  const hasTemporaryComputerAccess = useSessionStopComputer(session, sessionServerId, actionsPresented);
   const buildSessionActionTarget = React.useCallback((snapshot: ReturnType<typeof readSessionActionSnapshot>) => createSessionActionTarget({
     session: snapshot,
     ownerSession: session,
     serverId: sessionServerId ?? null,
     currentUserId,
     isConnected: isSessionConnected,
+    hasTemporaryComputerAccess,
     attentionStandingEnabled,
     followEnabled: followEditor.enabled,
     attentionStanding: isAttentionStandingSession,
@@ -600,6 +603,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     attentionStandingEnabled,
     currentUserId,
     followEditor.enabled,
+    hasTemporaryComputerAccess,
     isAttentionStandingSession,
     isListPinned,
     isRailPinned,

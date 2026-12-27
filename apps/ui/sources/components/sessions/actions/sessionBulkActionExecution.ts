@@ -409,7 +409,7 @@ async function executeStopAction(params: Readonly<{
         targets: params.targets,
         context: params.context,
         runTarget: async (target) => {
-            if (target.active === false) {
+            if (target.active === false && target.canStopAfterPresenceExpiry !== true) {
                 return createTargetResult(target, 'skipped', {
                     reasonCode: 'session_inactive',
                     reason: 'Session is already inactive',

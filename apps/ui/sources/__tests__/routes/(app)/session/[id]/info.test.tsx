@@ -392,6 +392,7 @@ const credentials = { token: createAccountTokenForTests('viewer-account', { curr
 let sessionRecordForHttp: ReturnType<typeof createSessionFixture> | null = null;
 let sessionByIdForHttp: ReturnType<typeof createPlainSessionByIdResponseFixture> | null = null;
 let machineCensusByServerId: Record<string, ReturnType<typeof createPlainMachineRowFixture>[]> = {};
+let exactOnlyMachine: { homeId: string; row: ReturnType<typeof createPlainMachineRowFixture> } | undefined;
 const httpMutations: Array<Readonly<{ serverUrl: string; method: string; path: string; body: unknown }>> = [];
 let archiveStatuses: number[] = [];
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -537,6 +538,7 @@ describe('/session/[id]/info', () => {
         sessionRecordForHttp = null;
         sessionByIdForHttp = null;
         machineCensusByServerId = {};
+        exactOnlyMachine = undefined;
         for (const serverId of routeHomeIds) {
             await network.addHome(`https://${serverId}.example`, 'viewer-account', { credentials });
         }
@@ -613,7 +615,8 @@ describe('/session/[id]/info', () => {
             }
             if (url.pathname === '/v1/machines') return Response.json(machineCensusByServerId[fixtureHomeId] ?? []);
             if (url.pathname === '/v1/machines/read-batch' && method === 'POST') return createMachineReadBatchResponseFixture(body,
-                machineId => machineCensusByServerId[fixtureHomeId]?.find(row => row.id === machineId) ?? null);
+                machineId => exactOnlyMachine?.homeId === fixtureHomeId && exactOnlyMachine.row.id === machineId
+                    ? exactOnlyMachine.row : machineCensusByServerId[fixtureHomeId]?.find(row => row.id === machineId) ?? null);
             const machineRead = /^\/v1\/machines\/([^/]+)$/.exec(url.pathname);
             if (machineRead) {
                 const machine = machineCensusByServerId[fixtureHomeId]?.find(row => row.id === decodeURIComponent(machineRead[1]!));
@@ -2828,6 +2831,24 @@ describe('/session/[id]/info', () => {
 
         const screen = await renderInfoScreen();
         expect(screen.findByTestId('sessionInfo.stopSession')).toBeTruthy();
+    });
+
+    it('offers Stop in Session info after presence expires using its exact temporary computer', async () => {
+        const machineId = 'expired-temporary-computer';
+        machinePresenceObserved = false;
+        const now = Date.now();
+        exactOnlyMachine = { homeId: 'server-1', row: {
+            ...createPlainMachineRowFixture({ id: machineId, accountId: 'viewer-account' }),
+            kind: 'ephemeral_session_runner', revokedAt: null, active: false, activeAt: now - 300_000,
+        } };
+        mockSession = {
+            id: 'session-1', active: false, accessLevel: null, createdAt: now - 300_000, updatedAt: now,
+            seq: 1, metadata: { machineId, path: '/workspace', host: 'runner' },
+        };
+
+        const screen = await renderInfoScreen();
+
+        await vi.waitFor(() => expect(screen.findByTestId('sessionInfo.stopSession')).toBeTruthy());
     });
 
     it('stops and retries archiving in place when an inactive session is still active server-side', async () => {

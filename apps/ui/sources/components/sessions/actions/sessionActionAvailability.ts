@@ -163,7 +163,7 @@ export function listVisibleSessionActionIds(params: Readonly<{
         }
     }
 
-    if (target.canStop && (target.isActive || target.hasRecoverableTerminalHost)) {
+    if (target.canStopAfterPresenceExpiry || (target.canStop && (target.isActive || target.hasRecoverableTerminalHost))) {
         ids.push(SESSION_ACTION_STOP_ID);
     }
 

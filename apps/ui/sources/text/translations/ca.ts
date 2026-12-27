@@ -11332,6 +11332,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         stopSessionHoldFailedTitle: 'No s’ha desat l’aturada',
         stopSessionHoldFailed: 'L’agent es pot tornar a iniciar amb el missatge següent. Si cal, obre la sessió. Tria Mantén aturada a sobre del camp del missatge.',
         stopSessionHoldFailedInSession: 'L’agent es pot tornar a iniciar amb el missatge següent. Tria Mantén aturada a sobre del camp del missatge.',
+        temporaryComputerAccessWithdrawn: 'S’ha revocat l’accés a l’ordinador temporal i no hem pogut confirmar si el programa s’ha tancat.',
         inactiveNextMessageCanRestart: 'Aturada · El missatge següent la pot reprendre',
         keepSessionStopped: 'Mantén aturada',
         /** The short label where the Session is already in view (a row's swipe action). */

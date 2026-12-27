@@ -25,6 +25,7 @@ export const RPC_ERROR_CODES = {
   /** The Machine does not run the role that owns this method (its handlers are not registered). */
   MACHINE_ROLE_INACTIVE: 'machine_role_inactive',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'RPC_SESSION_MACHINE_CONTROL_UNAVAILABLE',
+  SESSION_RUNNER_ACCESS_REVOKED: 'session_runner_access_revoked',
   /**
    * The Session is reachable but the caller's Team policy is not satisfied by
    * the credential it presented. It is the socket-RPC spelling of the HTTP

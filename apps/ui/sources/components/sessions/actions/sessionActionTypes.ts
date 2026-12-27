@@ -86,6 +86,7 @@ export type SessionActionTarget = Readonly<{
     isOwnedByCurrentUser: boolean;
     canUnarchive: boolean;
     canStop: boolean;
+    canStopAfterPresenceExpiry: boolean;
     canArchive: boolean;
     canRename: boolean;
     /** Owner-private field edits require a readable same-Home owner projection. */
