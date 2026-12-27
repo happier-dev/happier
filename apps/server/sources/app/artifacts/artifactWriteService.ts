@@ -97,6 +97,7 @@ import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContex
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
+import { moveDeploymentContentHeadInTx, publishDeploymentContentHeadChangesInTx } from '@/app/deployments/moveDeploymentContentHead';
 import { resolveResourceGrantTeamIdsFromFacts, validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { admitArtifactTeamCreationInTx, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, resolveArtifactAccessFromFacts, resolveArtifactOwnerFromFacts, withArtifactAccessFactsInTx } from './artifactGrantStorageAdapter';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
@@ -782,6 +783,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 entityId: artifactId,
             });
         });
+    const deploymentReadersToNotify = new Set<string>();
     for (const item of params.directive.items) {
         const replacement = prepared.get(item.artifactId)!;
         if (replacement.ordinary) {
@@ -797,6 +799,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             });
             if (quota) throw new ArtifactAccountEncryptionMigrationQuotaExceededError(quota);
         }
+        const nextHead = { headerVersion: item.expectedHeaderVersion + 1, bodyVersion: item.expectedBodyVersion + 1 };
         const updated = await params.tx.artifact.updateMany({
             where: {
                 accountId: params.accountId,
@@ -809,9 +812,8 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             data: {
                 header: Buffer.from(replacement.header),
                 lastUpdateOperation: null,
-                headerVersion: item.expectedHeaderVersion + 1,
+                ...nextHead,
                 body: Buffer.from(replacement.body),
-                bodyVersion: item.expectedBodyVersion + 1,
                 provenance: replacement.provenance ? Buffer.from(replacement.provenance) : null,
                 provenanceDataEncryptionKey: replacement.provenanceDataEncryptionKey ? Buffer.from(replacement.provenanceDataEncryptionKey) : null,
                 dataEncryptionKey: Buffer.from(
@@ -824,11 +826,13 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         if (updated.count !== 1) {
             throw new ArtifactAccountEncryptionMigrationConflictError();
         }
-        await invalidateHostedDataViewsForArtifactInTx(params.tx, item.artifactId, item.expectedBodyVersion + 1);
+        const deploymentHeadMoved = await moveDeploymentContentHeadInTx(params.tx, { id: item.artifactId, kind: replacement.kind },
+            { headerVersion: item.expectedHeaderVersion, bodyVersion: item.expectedBodyVersion }, nextHead);
+        await invalidateHostedDataViewsForArtifactInTx(params.tx, item.artifactId, nextHead.bodyVersion);
         if (item.reviewGraph) await writeArtifactReviewGraphInTx(params.tx, item.artifactId, item.reviewGraph.expected, item.reviewGraph.target);
         if (item.actionTriggerDefinitions && !await writeArtifactActionTriggerDefinitionsInTx(params.tx, item.artifactId,
             actionRowsByArtifactId.get(item.artifactId) ?? [], item.actionTriggerDefinitions.target,
-            { headerVersion: item.expectedHeaderVersion + 1, bodyVersion: item.expectedBodyVersion + 1 })) {
+            nextHead)) {
             throw new ArtifactAccountEncryptionMigrationConflictError();
         }
         // Ordinary body writers acquire this same parent CAS before retaining
@@ -879,6 +883,10 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         // Removed wraps are also a content change: live, unprepared recipients
         // must refresh into the truthful locked state (plain targets refresh too).
         const audience = await resolveArtifactAudienceInTx(params.tx, item.artifactId);
+        if (deploymentHeadMoved) {
+            // The converting Account receives its own currentness wake at commit.
+            for (const reader of audience) if (reader !== params.accountId) deploymentReadersToNotify.add(reader);
+        }
         if (item.actionTriggerDefinitions?.target.length) {
             const recipients = await markAccountsChanged(params.tx, { accountIds: audience, kind: 'artifact', entityId: item.artifactId });
             await publishWorkflowActionIndexChangedInTx(params.tx, { workflowId: item.artifactId,
@@ -892,6 +900,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         }
         await markChanged(item.artifactId);
     }
+    await publishDeploymentContentHeadChangesInTx(params.tx, deploymentReadersToNotify);
     return { status: "applied" };
 }
 

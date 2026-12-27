@@ -4,9 +4,16 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealE
     type AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import * as files from '@/storage/blob/files';
+import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAccountPqMigrationRecipient, createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readAccountPqModeConversionBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -26,6 +33,137 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
     /** The Artifact key envelope today's App and CLI write: sealed to the Account's current recipient. */
     const sealArtifactKey = async (recipient: VerifiedOtherResourceRecipientV1) => (await sealAccountRecipientDataKey({
         recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: randomBytes(32), randomBytes })).encryptedDataKey;
+
+    it.each(['account', 'team', 'other account'] as const)('keeps %s deployment content readable across both Account encryption switches and preserves older receipts', async scope => {
+        const owner = await createAccountPqMigrationRecipient('e2ee', { account: 47, team: 48, 'other account': 49 }[scope]);
+        const team = scope === 'team' ? await db.team.create({ data: { name: 'Deployment conversion Team' } }) : null;
+        const foreignOwner = scope === 'other account' ? await createAccountPqMigrationRecipient('e2ee', 50) : null;
+        const viewer = foreignOwner ?? (team ? await db.account.create({ data: { encryptionMode: 'plain' } }) : null);
+        const projectOwner = foreignOwner ?? owner;
+        if (team && viewer) await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: viewer.id, role: 'member' },
+        ] });
+        const binding = await inTx(tx => readAccountPqModeConversionBindingInTx(tx, owner.id, owner.enrollment));
+        if (!binding) throw new Error('Missing conversion recipient');
+        const targetRecipient = projectVerifiedOtherResourceRecipientV1(binding.binding);
+        const serverId = await getOrCreateServerIdentityId();
+        const foreignRecipient = foreignOwner
+            ? (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [foreignOwner.id]))).get(foreignOwner.id)?.recipient : undefined;
+        if (foreignOwner && !foreignRecipient) throw new Error('Missing receipt recipient');
+        const source = await inTx(tx => createProjectSourceInTx(tx, projectOwner.id,
+            { serverId, requestKey: randomUUID(), name: 'Deployment conversion', audience: [],
+                ...(team ? { owner: { kind: 'team', teamId: team.id } } : {}) }));
+        if (!source.ok) throw new Error(source.error);
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: projectOwner.id, metadata: '{}', installationId: randomUUID() } });
+        type Items = Extract<AccountEncryptionMigrateArtifactsDirective, { action: 'migrate' }>['items'];
+        const items: Items = [];
+        const returnItems: Items = [];
+        async function content(kind: string, receipt = false) {
+            const artifactOwner = receipt ? owner : projectOwner;
+            const recipient = !receipt && foreignRecipient ? foreignRecipient : targetRecipient;
+            const header = { kind, title: 'Deployment conversion' };
+            const body = { body: '{}' };
+            const key = randomBytes(32);
+            const { encryptedDataKey } = await sealAccountRecipientDataKey({
+                recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: key, randomBytes,
+            });
+            const encryptedHeader = Buffer.from(await sealSessionDataKeyBundleV0(header, key));
+            const encryptedBody = Buffer.from(await sealSessionDataKeyBundleV0(body, key));
+            const artifact = await db.artifact.create({ data: {
+                id: randomUUID(), accountId: artifactOwner.id, kind: deriveArtifactStoredKindV1(header), headerVersion: 2, bodyVersion: 3,
+                header: encryptedHeader, body: encryptedBody, dataEncryptionKey: Buffer.from(encryptedDataKey, 'base64'),
+            } });
+            if (team) await db.artifactGrant.create({ data: { artifactId: artifact.id,
+                ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }) } });
+            const recipientKeyEnvelopes: Items[number]['recipientKeyEnvelopes'] = [];
+            if (receipt && foreignOwner && foreignRecipient) {
+                await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account', accountId: foreignOwner.id,
+                    accessLevel: 'admin', createdByAccountId: owner.id } });
+                const wrapped = await sealAccountRecipientDataKey({
+                    recipient: { kind: 'other', recipient: foreignRecipient }, purpose: 'artifact', dataKey: key, randomBytes,
+                });
+                const envelope = { recipientAccountId: foreignOwner.id, encryptedDataKey: wrapped.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: foreignRecipient.bindingFingerprint };
+                recipientKeyEnvelopes.push(envelope);
+                await db.artifactKeyEnvelope.create({ data: { ...envelope, artifactId: artifact.id,
+                    encryptedDataKey: Buffer.from(envelope.encryptedDataKey, 'base64') } });
+            }
+            if (artifactOwner.id === owner.id) {
+                const common = { artifactId: artifact.id, revisions: [], blobs: [] };
+                items.push({ ...common, recipientKeyEnvelopes: [], expectedHeaderVersion: 2, expectedBodyVersion: 3, expectedDataEncryptionKey: encryptedDataKey,
+                    header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent(body),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+                returnItems.push({ ...common, recipientKeyEnvelopes, expectedHeaderVersion: 3, expectedBodyVersion: 4, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    header: encryptedHeader.toString('base64'), body: encryptedBody.toString('base64'), dataEncryptionKey: encryptedDataKey });
+            }
+            return { contentArtifactId: artifact.id, contentHeaderVersion: 2, contentBodyVersion: 3 };
+        }
+
+        const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
+            createdByAccountId: projectOwner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: machine.id, ...await content('deployment-environment.v1') } });
+        const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: projectOwner.id,
+            role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
+            ...await content('deployment-target-link.v1'),
+            machines: { create: { machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' } } } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        const domain = await db.deploymentDomain.create({ data: { environmentId: environment.id, targetLinkId: link.id,
+            createdByAccountId: projectOwner.id, state: 'active', ...await content('deployment-domain.v1') } });
+        const receiptContent = await content('deployment-receipt.v1', true);
+        const receiptData = { environmentId: environment.id, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
+            requestedByAccountId: owner.id, ...receiptContent };
+        const historical = await db.deployment.create({ data: { ...receiptData, contentHeaderVersion: 1,
+            requestKey: randomUUID(), actionOperationId: randomUUID(), requestedAt: new Date(1000) } });
+        const receipt = await db.deployment.create({ data: { ...receiptData,
+            requestKey: randomUUID(), actionOperationId: randomUUID(), requestedAt: new Date(2000) } });
+        await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
+        await db.projectDeploymentDefaults.create({ data: { projectSourceId: source.source.id,
+            ...await content('project-deployment-defaults.v1') } });
+
+        const convert = (fromMode: 'e2ee' | 'plain', toMode: 'e2ee' | 'plain', items: Items) =>
+            inTx(async tx => {
+                expect(await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode, toMode,
+                    directive: { action: 'migrate', items }, targetRecipient })).toEqual({ status: 'applied' });
+                await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: toMode } });
+            });
+        const viewerWake = async () => viewer
+            ? (await db.accountChange.findUnique({ where: { accountId_kind_entityId: { accountId: viewer.id, kind: 'account',
+                entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } } }))?.cursor ?? 0 : 0;
+        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); projectSourceRoutes(app); }, async app => {
+            const root = '/v1/deployments/environments';
+            const url = `${root}/${environment.id}`;
+            const expectRead = async (path: string, match: object) => {
+                const response = await app.inject({ method: 'GET', url: `${path}?serverId=${serverId}`, headers: { 'x-test-user-id': projectOwner.id } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ ok: true, ...match });
+            };
+            const expectDeploymentReads = async (headerVersion: number, bodyVersion: number) => {
+                const head = { contentHeaderVersion: headerVersion, contentBodyVersion: bodyVersion };
+                const projectHead = foreignOwner ? { contentHeaderVersion: 2, contentBodyVersion: 3 } : head;
+                await expectRead(root, { items: [{ id: environment.id, ...projectHead }], runtimeTargetLinks: [{ id: link.id, ...projectHead }],
+                    liveAddressDomains: [{ id: domain.id, ...projectHead }], servingDeployments: [{ id: receipt.id, ...head }] });
+                await expectRead(url, { environment: { id: environment.id, ...projectHead } });
+                await expectRead(`${url}/domains`, { domains: [{ id: domain.id, ...projectHead }] });
+                await expectRead(`${url}/deployments/${receipt.id}`, { deployment: { id: receipt.id, ...head } });
+                await expectRead(`/v1/projects/${source.source.id}/deployment-defaults`, { content: projectHead, revision: 1 });
+                expect(await db.deployment.findUniqueOrThrow({ where: { id: historical.id } })).toMatchObject({
+                    contentArtifactId: receiptContent.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 3,
+                });
+            };
+            await expectDeploymentReads(2, 3);
+            const initialWake = await viewerWake();
+            await convert('e2ee', 'plain', items);
+            await expectDeploymentReads(3, 4);
+            const plainWake = await viewerWake();
+            await convert('plain', 'e2ee', returnItems);
+            await expectDeploymentReads(4, 5);
+            if (viewer) {
+                expect(plainWake).toBeGreaterThan(initialWake);
+                expect(await viewerWake()).toBeGreaterThan(plainWake);
+            }
+        });
+    });
 
     it.each(['anonymous', 'signed_in'] as const)('retains %s links without mutation when conversion cannot rewrap them, then converts after revocation', async audience => {
         const owner = await createAccountPqMigrationRecipient('plain', audience === 'anonymous' ? 41 : 43);
