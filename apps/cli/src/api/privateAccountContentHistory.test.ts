@@ -12,7 +12,10 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import type { StoredCredentials } from '@/persistence';
+import { readStoredCredentials, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -28,7 +31,9 @@ import { prepareCliPrivateLabels } from './privateLabels';
 
 const homeId = 'srv_12345678901234567890123456789012';
 const accountId = 'private-content-owner';
-const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'private-history-test' })).toString('base64url')}.sig`;
+const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'private-history-test',
+  provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+})).toString('base64url')}.sig`;
 
 async function privateContentHome(app: FastifyInstance) {
   const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
@@ -83,31 +88,44 @@ describe('ordinary CLI private Account content after two replacements', () => {
     const endpoint = await app.listen({ port: 0, host: '127.0.0.1' });
     materials = makeMaterials(await prepareSavedSecretResourceCreateForOperation({ credentials: original, accountId,
       accountMode: 'e2ee', resourceId, displayName: name, kind: 'token', value, serverHttpBaseUrl: endpoint }));
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
-    const createOperation = (credentials: StoredCredentials) => createInvocationSavedSecretOperationContextV1({
-      credentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
-      snapshot: { source: 'network', scopeKey, settings: accountSettingsParse({}), settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [] },
-    });
-    const read = async (operationContext: ReturnType<typeof createOperation>) => {
-      const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, operationContext, references: [{ ref }] });
-      return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref);
-    };
-    await expect(read(createOperation(original))).resolves.toMatchObject({ status: 'ready', value });
-    expect(state.historyReads).toBe(0);
+    await withTempDir('private-account-content-history-', async home => {
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_API_TOKEN']);
+      try {
+        env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: endpoint, HAPPIER_API_TOKEN: undefined });
+        reloadConfiguration();
+        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        const createOperation = (credentials: StoredCredentials) => createInvocationSavedSecretOperationContextV1({
+          credentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+          snapshot: { source: 'network', scopeKey, settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [] },
+        });
+        const read = async (operationContext: ReturnType<typeof createOperation>) => {
+          const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, operationContext, references: [{ ref }] });
+          return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref);
+        };
+        await expect(read(createOperation(original))).resolves.toMatchObject({ status: 'ready', value });
+        expect(state.historyReads).toBe(0);
 
-    state.replaced = true;
-    const operationContext = createOperation(replaced);
-    await expect(read(operationContext)).resolves.toMatchObject({ status: 'ready', value });
-    expect(state.historyReads).toBe(1);
-    let writes = 0;
-    await expect(updateOwnedSavedSecretResourceForOperation({ credentials: replaced, operationContext,
-      resourceId, expectedRevision: 1, nextValue: 'new-fixture-value', executeMutation: async () => { writes += 1; },
-    })).rejects.toMatchObject({ errorCode: 'secret_unavailable' });
-    expect(writes).toBe(0);
-    await expect(read(createOperation({ ...replaced, credentialProvenance: 'api_token' })))
-      .rejects.toMatchObject({ reason: 'reference_unavailable' });
-    expect(state.historyReads).toBe(1);
+        state.replaced = true;
+        await writeStoredCredentialsForServerId(configuration.activeServerId, replaced);
+        const installed = await readStoredCredentials({ serverId: configuration.activeServerId });
+        if (!installed) throw new Error('Expected the installed replacement sign-in');
+        const operationContext = createOperation(installed);
+        await expect(read(operationContext)).resolves.toMatchObject({ status: 'ready', value });
+        expect(state.historyReads).toBe(1);
+        let writes = 0;
+        await expect(updateOwnedSavedSecretResourceForOperation({ credentials: installed, operationContext,
+          resourceId, expectedRevision: 1, nextValue: 'new-fixture-value', executeMutation: async () => { writes += 1; },
+        })).rejects.toMatchObject({ errorCode: 'secret_unavailable' });
+        expect(writes).toBe(0);
+        await expect(read(createOperation({ ...installed, credentialProvenance: 'api_token' })))
+          .rejects.toMatchObject({ reason: 'reference_unavailable' });
+        expect(state.historyReads).toBe(1);
+      } finally {
+        env.restore();
+        reloadConfiguration();
+      }
+    });
   });
 
   it('reads which rows use a Saved Secret while they are still sealed to an earlier key', async () => {
