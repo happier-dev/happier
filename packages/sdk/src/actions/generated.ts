@@ -1046,6 +1046,12 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "teams.archive",
   "teams.billing.cancel",
   "teams.billing.checkout.open",
+  "teams.compute.machines.delete",
+  "teams.compute.machines.stop",
+  "teams.compute.providers.connect",
+  "teams.compute.providers.key.replace",
+  "teams.compute.providers.remove",
+  "teams.compute.providers.set",
   "teams.create",
   "teams.credentials.audience.set",
   "teams.credentials.create",
@@ -4273,6 +4279,22 @@ export type GeneratedActions = Readonly<{
       readonly cancel: (input: PublicActionInputById["teams.billing.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.billing.cancel">>;
       readonly checkout: Readonly<{
         readonly open: (input: PublicActionInputById["teams.billing.checkout.open"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.billing.checkout.open">>;
+      }> ;
+    }> ;
+    readonly compute: Readonly<{
+      readonly get: (input: PublicActionInputById["teams.compute.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.get">>;
+      readonly machines: Readonly<{
+        readonly delete: (input: PublicActionInputById["teams.compute.machines.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.machines.delete">>;
+        readonly list: (input: PublicActionInputById["teams.compute.machines.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.machines.list">>;
+        readonly stop: (input: PublicActionInputById["teams.compute.machines.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.machines.stop">>;
+      }> ;
+      readonly providers: Readonly<{
+        readonly connect: (input: PublicActionInputById["teams.compute.providers.connect"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.providers.connect">>;
+        readonly key: Readonly<{
+          readonly replace: (input: PublicActionInputById["teams.compute.providers.key.replace"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.providers.key.replace">>;
+        }> ;
+        readonly remove: (input: PublicActionInputById["teams.compute.providers.remove"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.providers.remove">>;
+        readonly set: (input: PublicActionInputById["teams.compute.providers.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.compute.providers.set">>;
       }> ;
     }> ;
     readonly create: (input: PublicActionInputById["teams.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.create">>;
@@ -8062,6 +8084,22 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           cancel: (input: PublicActionInputById["teams.billing.cancel"], options?: ActionExecutionOptions) => execute("teams.billing.cancel", input, options),
           checkout: {
             open: (input: PublicActionInputById["teams.billing.checkout.open"], options?: ActionExecutionOptions) => execute("teams.billing.checkout.open", input, options),
+          },
+        },
+        compute: {
+          get: (input: PublicActionInputById["teams.compute.get"], options?: ActionExecutionOptions) => execute("teams.compute.get", input, options),
+          machines: {
+            delete: (input: PublicActionInputById["teams.compute.machines.delete"], options?: ActionExecutionOptions) => execute("teams.compute.machines.delete", input, options),
+            list: (input: PublicActionInputById["teams.compute.machines.list"], options?: ActionExecutionOptions) => execute("teams.compute.machines.list", input, options),
+            stop: (input: PublicActionInputById["teams.compute.machines.stop"], options?: ActionExecutionOptions) => execute("teams.compute.machines.stop", input, options),
+          },
+          providers: {
+            connect: (input: PublicActionInputById["teams.compute.providers.connect"], options?: ActionExecutionOptions) => execute("teams.compute.providers.connect", input, options),
+            key: {
+              replace: (input: PublicActionInputById["teams.compute.providers.key.replace"], options?: ActionExecutionOptions) => execute("teams.compute.providers.key.replace", input, options),
+            },
+            remove: (input: PublicActionInputById["teams.compute.providers.remove"], options?: ActionExecutionOptions) => execute("teams.compute.providers.remove", input, options),
+            set: (input: PublicActionInputById["teams.compute.providers.set"], options?: ActionExecutionOptions) => execute("teams.compute.providers.set", input, options),
           },
         },
         create: (input: PublicActionInputById["teams.create"], options?: ActionExecutionOptions) => execute("teams.create", input, options),
