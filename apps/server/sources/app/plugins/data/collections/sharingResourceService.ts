@@ -275,8 +275,16 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
                 assertCurrentCollectionSharingRow(row, readRequest, current);
                 identities.push({ ownerAccountId: row.accountId, rowId: row.rowId, ...scopeField });
             } else {
-                const resource = await readSharedCollectionResourceInTx(tx, { actorAccountId, ...address,
-                    request: readRequest, recipientEnvelopeUse: 'ordinary_read' }, { row, access }, current, caller && { account: caller, currentRecipient });
+                let resource: PluginCollectionSharingResourceV1;
+                try {
+                    resource = await readSharedCollectionResourceInTx(tx, { actorAccountId, ...address,
+                        request: readRequest, recipientEnvelopeUse: 'ordinary_read' }, { row, access }, current, caller && { account: caller, currentRecipient });
+                } catch (cause) {
+                    if (request.sharedWithTeamId === undefined || !(cause instanceof CollectionSharingError)
+                        || cause.code !== 'collection_content_unavailable') throw cause;
+                    identities.push({ ownerAccountId: row.accountId, rowId: row.rowId, ...scopeField });
+                    continue;
+                }
                 resources.push({ ...resource, ...scopeField });
                 if (resource.access === 'owner' && resource.encryptionMode === 'e2ee' && resource.encryptedDataKey) {
                     repairTargets.push({ rowDbId: row.id, address });
@@ -284,7 +292,7 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
             }
         }
         const nextCursor = indexPage ? indexPage.nextCursor : rows.length > limit ? page.at(-1)!.id : null;
-        const response = { resources, ...(!includeBody ? { identities } : {}), nextCursor,
+        const response = { resources, ...(!includeBody || identities.length > 0 ? { identities } : {}), nextCursor,
             ...(changeCursor === undefined ? {} : { changeCursor }) };
         return { response, repairTargets };
     });

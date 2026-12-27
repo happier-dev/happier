@@ -408,6 +408,11 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
     const page = teamId
         ? await collection.sharing.sharedWithMe({ sharedWithTeamId: teamId, query }, options)
         : await collection.query(query, options);
+    const reportUnavailable = ({ ownerAccountId, rowId }: { ownerAccountId: string; rowId: string }) =>
+        context.services.logger?.diagnostic({
+            severity: 'warning', code: 'database_saved_query_revision_unavailable', details: { ownerAccountId, rowId },
+        });
+    if ('identities' in page) page.identities?.forEach(reportUnavailable);
     const queries = page.rows.flatMap(row => {
         if (connectionRef) {
             const savedAgainst = row.value.body.connectionRef;
@@ -418,10 +423,7 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
         const ownerAccountId = shared ? row.ownerAccountId : accountId;
         const revision = assembleRevision(row, ownerAccountId, shared ? sharedQueryAccess(row) : 'owner');
         if (!revision) {
-            context.services.logger?.diagnostic({
-                severity: 'warning', code: 'database_saved_query_revision_unavailable',
-                details: { ownerAccountId, rowId: row.rowId },
-            });
+            reportUnavailable({ ownerAccountId, rowId: row.rowId });
             return [];
         }
         return [projectSavedDatabaseQuery(shared ? { ...revision, value: { ...revision.value, visibility: 'shared' } } : revision)];

@@ -26,7 +26,11 @@ import { createPluginAvailabilityOperations } from '@/app/plugins/availability/o
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { db } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { DatabaseConnectionV1Schema, type DatabaseConnectionV1 } from '../../../../../../../../packages/plugins/database-workbench/src/connectionRecords';
+import { PLUGIN_MANIFEST as databaseManifest } from '../../../../../../../../packages/plugins/database-workbench/src/manifest';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { pluginDataRoutes } from './pluginDataRoutes';
@@ -64,7 +68,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-collection-team-guests-', initAuth: true,
-            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
                 HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' } });
     }, 120_000);
 
@@ -305,6 +309,96 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             await readPage('unchanged after delivery', 0, 200);
         } finally { await app.close(); }
     }, 120_000);
+
+    it('returns the readable Team connection and names the one shared before its encrypted member joined', async () => {
+        const [owner, member] = await Promise.all([createAccount('e2ee'), createAccount('e2ee')]);
+        const team = await db.team.create({ data: { name: 'Database connections Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const contribution = databaseManifest.contributes?.accountCollections?.find(item => item.id === DATABASE_CONNECTION_COLLECTION_ID_V1);
+        if (!contribution) throw new Error('Expected the Database Workbench connection collection');
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: databaseManifest.id, contribution });
+        const ref = { pluginId: contract.pluginId, collectionId: contract.collectionId,
+            schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
+        await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.id, input: { manifest: databaseManifest } });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        pluginDataRoutes(app);
+        await app.ready();
+        try {
+            const homeId = await getOrCreateServerIdentityId();
+            const kem = await loadXWingDraft11();
+            const policy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+            const post = (account: typeof owner, url: string, payload: unknown) =>
+                injectJson(app, { method: 'POST', url, payload, headers: account.headers });
+            const client = (account: typeof owner) => {
+                if (!account.rotated) throw new Error('Expected encrypted Account material');
+                const { rotatedRoot, currentRecipient } = account.rotated;
+                const shareRecord = createItemShareRecordForTest('collection');
+                return createPluginCollectionSharingClientV1<DatabaseConnectionV1>({
+                    accountId: account.id, accountMode: 'e2ee', contract,
+                    openShareRecord: async () => shareRecord,
+                    isValidLogicalValue: (input): input is DatabaseConnectionV1 => DatabaseConnectionV1Schema.safeParse(input).success,
+                    parseStoredLogicalValue: input => {
+                        const parsed = DatabaseConnectionV1Schema.safeParse(input);
+                        return parsed.success ? parsed.data : null;
+                    },
+                    requireCurrent: () => {}, readHomeId: () => homeId,
+                    request: async (url, body) => {
+                        const response = await post(account, url, body);
+                        return { status: response.statusCode, body: response.json() };
+                    },
+                    crypto: {
+                        accountMaterial: { type: 'contentRoot', contentRoot: rotatedRoot },
+                        readWritePolicy: async () => policy, randomBytes,
+                        readOwnXWingPublicKey: async () => currentRecipient.publicKey,
+                        openKey: async encryptedDataKey => {
+                            const dataKey = openEncryptedDataKeyEnvelopeV1({
+                                envelope: decodeBase64(encryptedDataKey), purpose: 'collection', recipient: currentRecipient, kem,
+                            });
+                            return dataKey ? { dataKey } : null;
+                        },
+                    },
+                });
+            };
+            const ownerClient = client(owner);
+            const share = async (connectionId: string) => {
+                const created = await post(owner, '/v1/plugins/data/mutate', {
+                    pluginId: ref.pluginId, collectionId: ref.collectionId,
+                    writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest },
+                    operations: [{ kind: 'put', rowId: connectionId, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
+                        projection: { connectionId, ownerAccountId: owner.id, projectKey: connectionId },
+                        content: { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
+                            writePolicy: policy, material: { type: 'contentRoot', contentRoot: owner.rotated!.rotatedRoot },
+                            payload: { label: connectionId, engine: 'postgresql', placement: 'machine', agentAccess: 'none',
+                                savedSecretRef: 'personal:edit-login', teamReadSecretRef: 'shared:read-only-login' }, randomBytes,
+                        }) },
+                    }],
+                });
+                expect(created.statusCode, created.body).toBe(200);
+                expect(await ownerClient.setGrant(connectionId, {
+                    principal: { kind: 'team', teamId: team.id }, accessLevel: 'view', expectedRevision: 1,
+                })).toMatchObject({ changed: true });
+            };
+            await share('shared-before-join');
+            const joined = await inTx(tx => admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: member.id, role: 'member', historyAccess: 'all_existing',
+            }));
+            expect(joined).toMatchObject({ ok: true, outcome: 'added' });
+            await share('shared-after-join');
+
+            const memberClient = client(member);
+            const selectedTeam = { sharedWithTeamId: team.id, query: { index: 'by-project-owner', prefix: [], order: 'asc' } } as const;
+            const before = { ownerAccountId: owner.id, rowId: 'shared-before-join' };
+            const after = { ownerAccountId: owner.id, rowId: 'shared-after-join' };
+            await expect(memberClient.get(after)).resolves.toMatchObject({ value: { connectionId: after.rowId } });
+            await expect(memberClient.sharedWithMe({ ...selectedTeam, query: { ...selectedTeam.query, prefix: [after.rowId] } }))
+                .resolves.toMatchObject({ rows: [after] });
+            await expect(memberClient.sharedIdentities(selectedTeam)).resolves.toMatchObject({
+                identities: [after, before],
+            });
+            await expect(memberClient.get(before)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+            await expect(memberClient.sharedWithMe(selectedTeam)).resolves.toMatchObject({ rows: [after], identities: [before] });
+        } finally { await app.close(); }
+    });
 
     it('reopens the same granted Collection row after replacing the reader binding', async () => {
         const owner = await createAccount('e2ee');

@@ -181,6 +181,12 @@ export async function listDatabaseConnectionDescriptors(
     const audience: ConnectionAudience = teamId ? { kind: 'team', teamId } : { kind: 'account', ownerAccountId: accountId };
     const page = await listDatabaseConnectionPage(requireDatabaseConnectionCollection(context), { audience, projectKey, cursor }, context.signal);
     const connectionContext = connectionActionContext(context);
+    const reportUnavailable = ({ ownerAccountId, rowId }: { ownerAccountId: string; rowId: string }) =>
+        context.services.logger?.diagnostic({
+            severity: 'warning', code: 'database_target_unavailable', details: { ownerAccountId, rowId },
+        });
+    const unavailable = 'identities' in page ? page.identities ?? [] : [];
+    unavailable.forEach(reportUnavailable);
     const targets = page.rows.flatMap(row => {
         const ownerAccountId = 'ownerAccountId' in row ? row.ownerAccountId : accountId;
         const value = row.value;
@@ -188,15 +194,13 @@ export async function listDatabaseConnectionDescriptors(
             ? readConnectionDescriptor({ ...value, ownerAccountId, connectionId: row.rowId }, connectionContext, !teamId)
             : undefined;
         if (descriptor) return [descriptor];
-        context.services.logger?.diagnostic({
-            severity: 'warning', code: 'database_target_unavailable',
-            details: { ownerAccountId, rowId: row.rowId },
-        });
+        reportUnavailable({ ownerAccountId, rowId: row.rowId });
         return [];
     });
     return {
         targets,
-        completeness: page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
+        completeness: unavailable.length > 0 ? { complete: false as const, reason: 'transport_unproven' as const }
+            : page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
 }

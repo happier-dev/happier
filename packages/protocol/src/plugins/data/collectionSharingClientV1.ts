@@ -317,6 +317,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       }));
       return {
         rows,
+        ...(result.identities === undefined ? {} : { identities: result.identities }),
         ...(result.nextCursor === null ? {} : { nextCursor: result.nextCursor }),
         ...(result.changeCursor === undefined ? {} : { changeCursor: result.changeCursor }),
       };

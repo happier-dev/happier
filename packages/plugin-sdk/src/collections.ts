@@ -23,7 +23,7 @@ import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContr
 import type { PluginCollectionBatchAssertV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceAccessGrantRowV1, ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { PluginCollectionSharingListRequestV1, PluginCollectionSharingListResponseV1, PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import type { PluginCollectionSharingIdentityV1, PluginCollectionSharingListRequestV1, PluginCollectionSharingListResponseV1, PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 export { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 };
 
@@ -139,7 +139,10 @@ export type PluginCollectionSharing<
     }>, options?: PluginCancellationOptions): Promise<Readonly<{
         rows: readonly (PluginSharedCollectionRow<TValue> & Pick<PluginCollectionSharingResourceV1, 'sharedWithTeamScope'>)[];
         nextCursor?: string;
-    } & Pick<PluginCollectionSharingListResponseV1, 'changeCursor'>>>;
+    } & Pick<PluginCollectionSharingListResponseV1, 'changeCursor'> & {
+        /** Admitted Team rows whose bodies were unavailable on this page. */
+        identities?: readonly PluginCollectionSharingIdentityV1[];
+    }>>;
     get(address: Readonly<{ ownerAccountId: string; rowId: string }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
     put(request: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
 }>;

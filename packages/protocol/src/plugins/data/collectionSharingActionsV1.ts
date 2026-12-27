@@ -52,7 +52,7 @@ type GrantResult = z.infer<typeof grantsOutput>;
 type Operand<T> = Omit<T, 'collectionRef'>;
 type ListOperand = Omit<Operand<z.infer<typeof listInput>>, 'projection'>;
 export type PluginCollectionSharingActionClientV1 = Readonly<{
-  sharedWithMe: (input: ListOperand) => Promise<Readonly<{ rows: readonly LogicalRow[]; nextCursor?: string }>>;
+  sharedWithMe: (input: ListOperand) => Promise<Readonly<{ rows: readonly LogicalRow[]; identities?: readonly PluginCollectionSharingIdentityV1[]; nextCursor?: string }>>;
   sharedIdentities: (input: ListOperand) => Promise<Readonly<{ rows: readonly never[]; identities: readonly PluginCollectionSharingIdentityV1[]; nextCursor?: string }>>;
   get: (input: Operand<z.infer<typeof getInput>>) => Promise<LogicalRow>;
   put: (input: Operand<z.infer<typeof putInput>>) => Promise<LogicalRow>;
@@ -73,8 +73,8 @@ export function createPluginCollectionSharingActionExecuteV1(options: Readonly<{
         const { collectionRef: _, projection, ...input } = request.input;
         if (projection === 'identity') return client.sharedIdentities(input);
         // The Account cursor belongs to direct Collection consumers such as the exception scan.
-        const { rows, nextCursor } = await client.sharedWithMe(input);
-        return { rows, ...(nextCursor === undefined ? {} : { nextCursor }) };
+        const { rows, identities, nextCursor } = await client.sharedWithMe(input);
+        return { rows, ...(identities === undefined ? {} : { identities }), ...(nextCursor === undefined ? {} : { nextCursor }) };
       }
       case ids.get: { const { collectionRef: _, ...input } = request.input; return client.get(input); }
       case ids.put: { const { collectionRef: _, ...input } = request.input; return client.put(input); }

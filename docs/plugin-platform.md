@@ -8337,6 +8337,11 @@ and put the returned `nextCursor` in the next page's `query.cursor`. The query
 can also take the existing prefix union or range operands. A selected
 `sharedWithTeamId` scopes both the grants and the continuation. The Home
 filters and bounds index positions before loading the authorized row bodies.
+When Home cannot read an admitted Team row's body, the page still returns the
+readable rows. The optional `identities` field names the unavailable rows by
+owner Account and row ID without exposing their content. The continuation
+still follows the original index positions. An explicit identity projection
+continues to return every admitted identity on the page.
 The shared list retains its existing top-level cursor and limit for unindexed
 pages.
 

@@ -78,6 +78,7 @@ export const PluginCollectionSharingListRequestV1Schema = lazyZodSchema(() => z.
 export type PluginCollectionSharingListRequestV1 = z.infer<typeof PluginCollectionSharingListRequestV1Schema>;
 export const PluginCollectionSharingListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(PluginCollectionSharingResourceV1Schema), nextCursor: z.nullable(z.string()),
+  /** All admitted identities for identity projection, or admitted Team rows whose bodies are unavailable. */
   identities: z.optional(z.array(PluginCollectionSharingIdentityV1Schema)),
   /** Best-effort recipient work for the reader's own encrypted resources on this page: only an owner delivers a key. */
   recipientKeyCensuses: z.optional(z.array(PluginCollectionSharingCensusResponseV1Schema)
