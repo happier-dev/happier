@@ -4078,7 +4078,7 @@ describe('own-server target at the Action host boundary', () => {
                     }
                     return;
                 }
-                if (scenario === 'public_restore') for (const mode of ['unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup', 'placeChanged', 'nativeFailure', 'recorded'] as const) {
+                if (scenario === 'public_restore') for (const mode of ['unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup', 'placeChanged', 'nativeFailure', 'recorded', 'unverified'] as const) {
                     // The backups moved between the failed migration and the way back; the current credentials open the new place.
                     environment.content.backup = mode !== 'placeChanged' ? capture.configuration : { ...capture.configuration,
                         configRevision: 2, config: { ...capture.configuration.config, bucket: 'moved' } };
@@ -4101,20 +4101,20 @@ describe('own-server target at the Action host boundary', () => {
                         restoreBackupId: mode === 'unknown' ? 'f'.repeat(64) : capture.source.snapshot.snapshotId },
                         receipt: { ...originalRequest.receipt, deploymentId: receipt.deployment.id, state: 'running' },
                         context: { ...originalRequest.context, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
-                    if (mode === 'nativeFailure' || mode === 'recorded') {
+                    if (mode === 'nativeFailure' || mode === 'recorded' || mode === 'unverified') {
                         const nativeState = JSON.parse(await readFile(boundary.stateFile, 'utf8'));
                         await writeFile(boundary.stateFile, JSON.stringify({ ...nativeState,
                             // Data already stands there, so the way back saves it first.
-                            ...(mode === 'recorded' ? { names: [database] } : {}),
-                            mode: mode === 'nativeFailure' ? 'failure' : 'success' }));
+                            ...(mode !== 'nativeFailure' ? { names: [database] } : {}),
+                            mode: mode === 'nativeFailure' ? 'failure' : mode === 'unverified' ? 'amcheckMissing' : 'success' }));
                     }
                     const before = (await docker.readInvocations()).filter(call => call.args.includes('up')).length;
                     const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                         phase: 'activate', selectedDeploymentId: receipt.deployment.id });
-                    expect(result).toMatchObject(mode === 'recorded' ? { ok: true } : mode === 'nativeFailure' ? { ok: false } : {
+                    expect(result).toMatchObject(mode === 'recorded' || mode === 'unverified' ? { ok: true } : mode === 'nativeFailure' ? { ok: false } : {
                         ok: false, errorCode: mode === 'otherEnvironment' ? 'stale_input'
                             : mode === 'placeChanged' ? 'backup_destination_changed' : 'backup_required' });
-                    expect((await docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(before + (mode === 'recorded' ? 1 : 0));
+                    expect((await docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(before + (mode === 'recorded' || mode === 'unverified' ? 1 : 0));
                     if (mode === 'nativeFailure' || mode === 'recorded') {
                         const headers = [...stored.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));
                         expect(headers).toContainEqual(expect.objectContaining({ type: 'update',
@@ -4127,11 +4127,13 @@ describe('own-server target at the Action host boundary', () => {
                         failedRollback = structuredClone(receipt);
                         failedRollback.deployment.state = 'failed';
                     }
+                    // A database without amcheck: the step keeps its short name, its log says what wasn't checked.
+                    if (mode === 'recorded' || mode === 'unverified') expect(receipt.content.steps).toContainEqual({
+                        id: 'own-server-database-restore', label: 'Restore recorded database backup', state: 'succeeded' });
                     if (mode === 'recorded') {
                         expect(failedRollback?.content.steps).toContainEqual(expect.objectContaining({
                             id: 'own-server-database-restore', state: 'failed',
                         }));
-                        expect(receipt.content.steps).toContainEqual({ id: 'own-server-database-restore', label: 'Restore recorded database backup', state: 'succeeded' });
                         expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).names).toContain(database);
                         const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').map(value => JSON.parse(value));
                         expect(events.some(value => value.kind === 'restic' && value.argv.includes(capture.source.snapshot.snapshotId))).toBe(true);

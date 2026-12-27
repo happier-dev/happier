@@ -1775,10 +1775,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             if (!generationId) refuse('deployment_generation_required');
                             const generation = generationId === current.deployment.id ? current : await host.readReceipt({
                                 environmentId: receipt.deployment.environmentId, deploymentId: generationId, context: request.context });
-                            const writeRestoreStep = async (state: 'running' | 'succeeded' | 'failed' | 'outcome_unknown', code?: string,
-                                label = 'Restore recorded database backup') => {
+                            const writeRestoreStep = async (state: 'running' | 'succeeded' | 'failed' | 'outcome_unknown', code?: string) => {
                                 const content = { ...receipt.content, steps: [...receipt.content.steps.filter(step => step.id !== restoreStepId),
-                                    { id: restoreStepId, label, state }],
+                                    { id: restoreStepId, label: 'Restore recorded database backup', state }],
                                     ...(code ? { failure: { code, phase: 'restore' as const } } : {}) };
                                 await publishContent(content);
                             };
@@ -1802,7 +1801,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 const integrityWarning = restored.verified ? undefined
                                     : 'Data restored; integrity check unavailable because amcheck is not installed. Ask a database administrator to install amcheck and run pg_amcheck.';
                                 if (integrityWarning) await prepared.stageOutput?.appendRedacted('stderr', Buffer.from(`${integrityWarning}\n`));
-                                await writeRestoreStep('succeeded', undefined, integrityWarning);
+                                await writeRestoreStep('succeeded');
                                 await publishVerifiedRestoreRecovery(restored, { environment: snapshot.environment, targetLinkId: snapshot.link.id,
                                     operationId: receipt.deployment.actionOperationId, configRevision: backup.configuration.configRevision,
                                     delivery });
