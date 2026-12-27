@@ -80,6 +80,18 @@ function prepareQuestion() {
 const answer = { id: 'question', approved: true, answers: { 'Choose?': ['Yes'], 'Revision?': ['3'] } };
 
 describe('manager answers at the registered question RPC owner', () => {
+    it.each([
+        { mode: 'continue', handler: { kind: 'person' } },
+        { mode: 'wait', handler: { kind: 'session', sessionId: 'lead' } },
+    ] as const)('passes up a $mode question under Important follow policy', async ({ mode, handler }) => {
+        const { session, rpc } = prepareQuestion();
+        session.agentState.requests!.question!.questionV1 = {
+            mode, lasting: false, ...(mode === 'continue' ? { assumption: 'Revision 3' } : {}),
+        };
+        await expect(rpc({ id: 'question', disposition: 'pass_up' }, managerContext())).resolves.toBeUndefined();
+        expect(session.agentState.requests!.question!.currentHandler).toEqual(handler);
+    });
+
     it('answers a typed question independently of its tool name', async () => {
         const { session, rpc } = prepareQuestion();
         const request = session.agentState.requests!.question!;

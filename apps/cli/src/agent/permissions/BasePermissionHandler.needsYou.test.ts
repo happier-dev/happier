@@ -179,7 +179,8 @@ describe('needs-you at the registered question owner', () => {
         const entries = Object.entries(session.state.requests ?? {});
         expect(entries).toHaveLength(1);
         expect(entries[0]![1]).toMatchObject({ tool: 'AskUserQuestion', kind: 'user_action',
-            questionV1: { mode, lasting: false, type: 'decision' }, currentHandler: { kind: 'session', sessionId: 'manager' },
+            questionV1: { mode, lasting: false, type: 'decision' },
+            currentHandler: mode === 'wait' ? { kind: 'session', sessionId: 'manager' } : { kind: 'person' },
             responseTarget: { kind: 'session_question_answer', sessionId: 'worker', sourceTurnId: 'turn', sourceInputId: 'bob-input' },
             arguments: { questions: [{ id: 'revision', question: 'Which revision?', selection: 'text' }] } });
         expect(session.yielded).toEqual(mode === 'wait' ? ['turn'] : []);

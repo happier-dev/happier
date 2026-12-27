@@ -1824,7 +1824,7 @@ export abstract class BasePermissionHandler {
             return this.withPendingRequestPreparation({ requestId, toolName: 'AskUserQuestion', input: data,
                 signal: context?.signal }, async (assertCurrent) => {
                 const currentHandler = typeof this.session.readQuestionSessionSnapshot === 'function'
-                    ? await resolveInitialQuestionHandler({ sessionId: this.session.sessionId, lasting: questionV1.lasting, type: questionV1.type,
+                    ? await resolveInitialQuestionHandler({ sessionId: this.session.sessionId, questionV1,
                         readSession: sessionId => this.session.readQuestionSessionSnapshot(sessionId) })
                     : { kind: 'person' as const };
                 assertCurrent();
@@ -2039,7 +2039,7 @@ export abstract class BasePermissionHandler {
                     let currentHandler: SessionQuestionHandlerV1;
                     try {
                         currentHandler = await resolveInitialQuestionHandler({
-                            sessionId: origin.caller.sessionId, lasting: false, type: context.questionV1?.type, readSession,
+                            sessionId: origin.caller.sessionId, questionV1: context.questionV1, readSession,
                         });
                     } catch {
                         return questionAnswerRefusal(requestId, rpcContext, 'pass_up_unavailable');
@@ -4578,7 +4578,7 @@ export abstract class BasePermissionHandler {
             ...(options?.signal ? { signal: options.signal } : {}),
         }, async (assertCurrent) => {
             const handler = await resolveInitialQuestionHandler({ sessionId: this.session.sessionId,
-                lasting: questionV1!.lasting, type: questionV1!.type,
+                questionV1,
                 readSession: (sessionId) => this.session.readQuestionSessionSnapshot(sessionId) });
             assertCurrent();
             // Transfer the same preparation identity to the live coordinator

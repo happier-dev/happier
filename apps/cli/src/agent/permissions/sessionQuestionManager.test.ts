@@ -14,7 +14,7 @@ function corpus() {
 describe('question owner manager decision', () => {
     it('offers a routine worker question to its available same-Account manager', async () => {
         const { readSession } = corpus();
-        expect(await resolveInitialQuestionHandler({ sessionId: 'worker', lasting: false, readSession }))
+        expect(await resolveInitialQuestionHandler({ sessionId: 'worker', questionV1: { mode: 'wait', lasting: false }, readSession }))
             .toEqual({ kind: 'session', sessionId: 'manager' });
         expect(await admitManagerQuestionAnswer({ sessionId: 'worker', callerSessionId: 'manager', accountId: 'account',
             handler: { kind: 'session', sessionId: 'manager' }, question: true, lasting: false, readSession })).toBe(true);
@@ -32,7 +32,7 @@ describe('question owner manager decision', () => {
     ] as const)('asks the lead only when its level lets a question wake it (%s)', async (_name, managerPolicy, kind, type?: 'blocked') => {
         const { sessions, readSession } = corpus();
         sessions.set('worker', { ...sessions.get('worker')!, managerPolicy });
-        expect((await resolveInitialQuestionHandler({ sessionId: 'worker', lasting: false, type, readSession })).kind).toBe(kind);
+        expect((await resolveInitialQuestionHandler({ sessionId: 'worker', questionV1: { mode: 'wait', lasting: false, type }, readSession })).kind).toBe(kind);
     });
 
     it.each(['lasting', 'other_account', 'unavailable', 'toggle_off', 'missing'] as const)(
@@ -45,7 +45,7 @@ describe('question owner manager decision', () => {
                 ...(condition === 'unavailable' ? { available: false } : {}),
                 ...(condition === 'toggle_off' ? { answersWorkerQuestions: false } : {}),
             });
-            expect(await resolveInitialQuestionHandler({ sessionId: 'worker', lasting: condition === 'lasting', readSession }))
+            expect(await resolveInitialQuestionHandler({ sessionId: 'worker', questionV1: { mode: 'wait', lasting: condition === 'lasting' }, readSession }))
                 .toEqual({ kind: 'person' });
         },
     );
