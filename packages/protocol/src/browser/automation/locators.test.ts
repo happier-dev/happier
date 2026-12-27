@@ -49,6 +49,20 @@ describe('browser locator resolution', () => {
     }
   });
 
+  it('never names a field by what somebody typed into it', () => {
+    const field = (tagName: string, facts: object = {}, ariaLabel: string | null = null) => ({ tagName, textContent: 'typed text', children: [],
+      getAttribute: (name: string) => name === 'aria-label' ? ariaLabel : null, ...facts });
+    const serialized = Function('element', `return (${readBrowserElementName.toString()})(element);`);
+    for (const read of [readBrowserElementName, serialized]) {
+      expect(read(field('TEXTAREA'))).toBe('');
+      expect(read(field('SELECT'))).toBe('');
+      expect(read(field('DIV', { isContentEditable: true }))).toBe('');
+      expect(read(field('TEXTAREA', { placeholder: 'Your message' }))).toBe('Your message');
+      expect(read(field('DIV', { isContentEditable: true }, 'Message'))).toBe('Message');
+      expect(read(field('DIV', { isContentEditable: false }))).toBe('typed text');
+    }
+  });
+
   it('compiles strict non-DOM structural callers and retains real DOM element subtypes', async () => {
     const protocolRoot = resolve(import.meta.dirname, '../../..');
     const repositoryRoot = resolve(protocolRoot, '../..');

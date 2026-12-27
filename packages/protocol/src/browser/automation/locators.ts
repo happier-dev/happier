@@ -77,7 +77,9 @@ type BrowserNameNode = Readonly<{ tagName?: string; textContent: string | null; 
  * Self-contained, because it is also serialized into the page.
  */
 export function readBrowserElementName(element: BrowserLocatorElement): string {
-  const { labels, placeholder } = element as Readonly<{ labels?: ArrayLike<BrowserNameNode> | null; placeholder?: unknown }>;
+  const { labels, placeholder, isContentEditable } = element as Readonly<{
+    labels?: ArrayLike<BrowserNameNode> | null; placeholder?: unknown; isContentEditable?: boolean;
+  }>;
   // A label may wrap its control; the control's own options or value are not part of its name.
   let label = '';
   const pending = Array.from(labels ?? []);
@@ -87,9 +89,11 @@ export function readBrowserElementName(element: BrowserLocatorElement): string {
     if (node.childNodes && node.childNodes.length > 0) pending.unshift(...Array.from(node.childNodes));
     else label += node.textContent ?? '';
   }
-  return [element.getAttribute('aria-label'), label, element.textContent, placeholder]
-    .map(text => typeof text === 'string' ? text.replace(/\s+/gu, ' ').trim() : '')
-    .find(text => text.length > 0) ?? '';
+  // The text inside a field is what somebody typed or can choose, not its name.
+  const text = isContentEditable || /^(?:select|textarea)$/iu.test(element.tagName) ? '' : element.textContent;
+  return [element.getAttribute('aria-label'), label, text, placeholder]
+    .map(name => typeof name === 'string' ? name.replace(/\s+/gu, ' ').trim() : '')
+    .find(name => name.length > 0) ?? '';
 }
 
 /** The role a page read reports and a role locator matches. Self-contained, because it is also serialized into the page. */
