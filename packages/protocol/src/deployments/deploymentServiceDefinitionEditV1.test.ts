@@ -323,6 +323,36 @@ describe('DeploymentServiceDefinitionEditV1', () => {
     } });
   });
 
+  it('keeps the command a service inherits through a merge key when adding a preload or arguments', async () => {
+    const document = (local: string[] = []) => [
+      'x-postgres: &postgres',
+      '  image: postgres:17',
+      '  command: [postgres, -c, max_connections=200]',
+      'services:',
+      '  database:',
+      '    <<: *postgres',
+      ...local,
+      '  replica:',
+      '    <<: *postgres',
+      '',
+    ].join('\n');
+    const preload = { kind: 'postgresSharedPreloadLibraries' as const, add: ['pg_stat_statements' as const] };
+    const append = { kind: 'composeService' as const, appendCommandArgs: ['-c', 'log_min_duration_statement=500'] };
+    const inherited = ['postgres', '-c', 'max_connections=200'];
+    const cases = [
+      { change: preload, local: [], command: [...inherited, '-c', 'shared_preload_libraries=pg_stat_statements'] },
+      { change: append, local: [], command: [...inherited, '-c', 'log_min_duration_statement=500'] },
+      { change: append, local: ['    command: [postgres, -c, work_mem=8MB]'],
+        command: ['postgres', '-c', 'work_mem=8MB', '-c', 'log_min_duration_statement=500'] },
+    ];
+    for (const { change, local, command } of cases) {
+      const result = await applyDeploymentServiceDefinitionEditV1(document(local), { service: 'database', change });
+      if (!result.ok) throw new Error('Expected the edited Compose document');
+      expect(YAML.parse(result.document, { merge: true }).services).toEqual({
+        database: { image: 'postgres:17', command }, replica: { image: 'postgres:17', command: inherited } });
+    }
+  });
+
   it('treats an empty YAML environment key (null scalar) as an empty environment map', async () => {
     const emptyEnvDoc = [
       'services:',

@@ -268,16 +268,11 @@ export async function applyDeploymentServiceDefinitionEditV1(
     }
 
     const readCommandValue = (): string | string[] | null | undefined | 'invalid' => {
-        const node = serviceNode.get('command', true);
-        if (node === undefined || node === null) return undefined;
-        if (api.isSeq(node)) {
-            const values = node.toJSON();
-            return Array.isArray(values) && values.every((entry): entry is string => typeof entry === 'string') ? values : 'invalid';
-        }
-        const value = serviceNode.get('command', false);
+        // The effective service includes a command inherited through a merge key.
+        const value: unknown = serviceNode.toJS(doc).command;
         if (value === undefined || value === null) return undefined;
         if (typeof value === 'string') return value;
-        return 'invalid';
+        return Array.isArray(value) && value.every((entry): entry is string => typeof entry === 'string') ? value : 'invalid';
     };
 
     let changed = false;
