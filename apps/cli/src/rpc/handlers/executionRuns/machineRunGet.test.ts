@@ -194,6 +194,13 @@ describe('Machine Run get through the shared registered handler', () => {
         // A frame written by an earlier computer is cleaned where Home and App read it.
         expect.soft(JSON.stringify(ExecutionRunSessionUpdateStateSchema.parse(voiceRun))).not.toContain(voicePolicy.welcome.text);
         expect(ExecutionRunGetResponseSchema.parse({ run: voiceRun }).run.voicePolicy).toEqual(voicePolicy);
+        const display = { title: 'Check the private plan', participantLabel: 'Private reviewer' };
+        const titledRun = { ...privateRead.run, display };
+        for (const update of [projectExecutionRunSessionUpdateState(titledRun), ExecutionRunSessionUpdateStateSchema.parse(titledRun)]) {
+            expect.soft(JSON.stringify(update)).not.toContain(display.title);
+            expect.soft(JSON.stringify(update)).not.toContain(display.participantLabel);
+        }
+        expect(ExecutionRunGetResponseSchema.parse({ run: titledRun }).run.display).toEqual(display);
         // Removing the published registration must make this same front door
         // fail, even though the in-process handler remains available.
         published.delete(`machine:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`);

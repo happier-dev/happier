@@ -125,31 +125,86 @@ describe('executionRunActivityBus', () => {
         } finally { unsubscribe(); }
     });
 
+    it('keeps the title of a known Run and reads the list for Runs it does not know', async () => {
+        const address = { serverId: 'home-titles', sessionId: 'titled-roster' };
+        const run = (runId: string, extra: object = {}) => ExecutionRunPublicStateSchema.parse({
+            runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}`, intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            status: 'running', startedAtMs: 123, display: { title: `Title of ${runId}`, participantLabel: 'Reviewer' }, ...extra,
+        });
+        const update = (runId: string, extra: object = {}) => notifyExecutionRunActivityFromUpdate(address.serverId,
+            { type: 'execution-run-updated', sessionId: address.sessionId, run: run(runId, extra) });
+        const titles = () => {
+            const { runs, finishedRuns } = readRunningExecutionRunRosterSnapshot(address);
+            return Object.fromEntries([...runs, ...finishedRuns].map(row => [row.runId, `${row.status}: ${row.display?.title}`]));
+        };
+        let listed = [run('known')];
+        const read = vi.fn(async () => listed);
+        const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {}, read, () => true);
+        try {
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).loading).toBe(false));
+            update('known', { turnInFlight: true });
+            expect(titles()).toEqual({ known: 'running: Title of known' });
+            update('known', { status: 'succeeded', finishedAtMs: 456 });
+            expect(titles()).toEqual({ known: 'succeeded: Title of known' });
+            expect(read).toHaveBeenCalledTimes(1);
+
+            listed = [run('known', { status: 'succeeded', finishedAtMs: 456 }), run('new-1'), run('new-2'), run('new-3'), run('new-4')];
+            for (const runId of ['new-1', 'new-2', 'new-3', 'new-4']) update(runId);
+            expect(readRunningExecutionRunRosterSnapshot(address).runs.map(row => row.runId)).toEqual(['new-1']);
+            await vi.waitFor(() => expect(titles()).toEqual({ known: 'succeeded: Title of known', 'new-1': 'running: Title of new-1',
+                'new-2': 'running: Title of new-2', 'new-3': 'running: Title of new-3', 'new-4': 'running: Title of new-4' }));
+            await new Promise(resolve => setTimeout(resolve, 0));
+            // The updates that arrive during the first read share one follow-up.
+            expect(read).toHaveBeenCalledTimes(3);
+        } finally { unsubscribe(); }
+    });
+
+    it('keeps the title of an open Run header through a live update', async () => {
+        const address = { serverId: 'home-header-title', sessionId: 'titled-header' };
+        const source = { kind: 'execution_run' as const, sessionId: address.sessionId, runId: 'titled' };
+        const run = ExecutionRunPublicStateSchema.parse({
+            runId: source.runId, callId: 'call', sidechainId: 'sidechain', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            status: 'running', startedAtMs: 123, display: { title: 'Check the plan' },
+        });
+        readHeader.mockResolvedValue({ run });
+        const demand = createExecutionRunHeaderDemand({ scope: { serverId: address.serverId, accountId: 'asker' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, () => {});
+        try {
+            demand.update([{ source, demanded: true, refreshKey: 'visible' }]);
+            await vi.waitFor(() => expect(demand.read(source).loading).toBe(false));
+            notifyExecutionRunActivityFromUpdate(address.serverId,
+                { type: 'execution-run-updated', sessionId: address.sessionId, run: { ...run, turnInFlight: true } });
+            expect(demand.read(source).run).toMatchObject({ turnInFlight: true, display: { title: 'Check the plan' } });
+        } finally { demand.dispose(); }
+    });
+
     it('applies admitted live Run rows without refetching the list and reads again on reconnect', async () => {
         const address = { serverId: 'live-roster-home', sessionId: 'session' };
-        const read = vi.fn(async () => []);
-        const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {}, read, () => true);
         const run = ExecutionRunPublicStateSchema.parse({
             runId: 'run-one', callId: 'call-one', sidechainId: 'sidechain-one', intent: 'review',
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
             status: 'running', startedAtMs: 123,
         });
+        const crewRun = { ...run, runId: 'run-crew', launchOrigin: { kind: 'session' as const, sessionId: address.sessionId, crewRowId: 'scribe' } };
+        const read = vi.fn(async () => [run, crewRun]);
+        const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {}, read, () => true);
         const push = (state: unknown) => notifyExecutionRunActivityFromUpdate(address.serverId, {
             type: 'execution-run-updated', sessionId: address.sessionId, run: state,
         });
         try {
             await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).loading).toBe(false));
-            push(run);
-            expect(read).toHaveBeenCalledTimes(1);
+            push({ ...run, turnInFlight: true });
             const active = readRunningExecutionRunRosterSnapshot(address);
-            expect(active).toMatchObject({ hasRuns: true, runs: [run] });
-            push({ ...run });
+            expect(active).toMatchObject({ hasRuns: true, runs: [{ runId: 'run-one', turnInFlight: true }, { runId: 'run-crew' }] });
+            push({ ...run, turnInFlight: true });
             expect(readRunningExecutionRunRosterSnapshot(address)).toBe(active);
             push({ ...run, status: 'succeeded', finishedAtMs: 456 });
-            expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ hasRuns: true, runs: [], finishedRuns: [{ runId: 'run-one', status: 'succeeded' }] });
-            const crewRun = { ...run, runId: 'run-crew', launchOrigin: { kind: 'session', sessionId: address.sessionId, crewRowId: 'scribe' } };
-            push(crewRun);
+            expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ hasRuns: true, runs: [{ runId: 'run-crew' }], finishedRuns: [{ runId: 'run-one', status: 'succeeded' }] });
             push({ ...crewRun, status: 'succeeded', finishedAtMs: 456 });
             expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ runs: [],
                 finishedRuns: [{ runId: 'run-crew', status: 'succeeded' }, { runId: 'run-one', status: 'succeeded' }] });

@@ -8,6 +8,7 @@ import { ExecutionRunMachineActivityEphemeralV1Schema } from '@happier-dev/proto
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { keepKnownRunDisplay } from './executionRunActivityState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -102,7 +103,12 @@ function publishRoster(roster: Roster, status: Readonly<{ loading: boolean; fail
     for (const listener of [...roster.listeners]) listener();
 }
 
-function applyRunState(roster: Roster, state: ExecutionRunPublicState): void {
+function findKnownRun(roster: Roster, runId: string): ExecutionRunPublicState | undefined {
+    return roster.snapshot.runs.find(run => run.runId === runId) ?? roster.snapshot.finishedRuns.find(run => run.runId === runId);
+}
+
+function applyRunState(roster: Roster, update: ExecutionRunPublicState): void {
+    const state = keepKnownRunDisplay(update, findKnownRun(roster, update.runId));
     const previous = roster.snapshot.runs;
     const index = previous.findIndex(run => run.runId === state.runId);
     const runs = previous.slice();
@@ -227,7 +233,10 @@ export function subscribeRunningExecutionRunRoster(
                 refreshRoster(address, created);
                 return;
             }
+            const known = findKnownRun(created, state.runId);
             applyRunState(created, state);
+            // Only the list names a Run this roster has not seen yet.
+            if (!known) refreshRoster(address, created);
         });
         const unsubscribeCatchUp = subscribeHomeAccountChange((event) => {
             // Exact unrelated pages cannot change this Session's admission.
