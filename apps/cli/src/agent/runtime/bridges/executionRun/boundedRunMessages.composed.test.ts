@@ -55,6 +55,8 @@ async function withHandedOffTask(
         accepted(localId: string): Promise<void>;
         /** How many rows of the Run's conversation hold this text. */
         stored(text: string): number;
+        /** The Run's stored messages, one per row, oldest first; its steps and its result are not among them. */
+        storedAnswers(): readonly string[];
         /** Whether an open page of the Run got this text while it was being written. */
         shownLive(text: string): boolean;
         /** Everything sent to the Session's transcript with this text, growing or complete. */
@@ -121,6 +123,8 @@ async function withHandedOffTask(
                     accepted: async localId => await vi.waitFor(async () => expect(
                         await fixture.session.readDurableProviderInputAcceptanceV1(localId, runId)).toBe('accepted')),
                     stored: text => new Set(transcript.filter(row => JSON.stringify(row).includes(text)).map(row => (row as { localId?: string }).localId)).size,
+                    storedAnswers: () => [...new Map(transcript.map(row => [(row as { localId?: string }).localId, JSON.stringify(row)] as const)
+                        .filter(([, row]) => row.includes('"type":"message"'))).values()],
                     shownLive: text => live.some(body => JSON.stringify(body).includes(text)),
                     sent: text => [...live, ...transcript].map(row => JSON.stringify(row)).filter(row => row.includes(text)),
                     readRun: () => bridge.getPublic(runId),
@@ -727,6 +731,38 @@ it('tells an App that is already open that the started task takes messages', { t
     await withHandedOffTask({}, async task => {
         await vi.waitFor(() => expect(resolveExecutionRunInteractionAffordances(task.readRun())).toMatchObject({ canSend: true }));
         expect(resolveExecutionRunInteractionAffordances(task.published.at(-1)!)).toMatchObject({ canSend: true });
+    });
+});
+
+it.each([
+    { intent: 'agent', ioMode: 'request_response' }, { intent: 'delegate', ioMode: 'request_response' },
+    { intent: 'agent', ioMode: 'streaming' }, { intent: 'delegate', ioMode: 'streaming' },
+] as const)('keeps every answer of a one-off "$intent" Run on its page when a waiting message follows ($ioMode)', { timeout: 90_000 }, async ({ intent, ioMode }) => {
+    const reply = intent === 'delegate' ? answer : (text: string) => text;
+    await withHandedOffTask({ ioMode, ...(intent === 'agent' ? { first: { intent, instructions: 'Check the notes.', intentInput: {} } } : {}) }, async task => {
+        await task.send('also check the links');
+        task.native.complete(reply('First draft.'));
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        await task.accepted('also check the links');
+        task.native.complete(reply('Links checked.'));
+        await task.waitForEnd();
+        const page = () => ['First draft.', 'Links checked.'].map(text => task.storedAnswers().filter(row => row.includes(text)).length);
+        await vi.waitFor(() => expect(page()).toEqual([1, 1]), { timeout: 5_000 });
+        const rows = task.storedAnswers();
+        expect(rows.findIndex(row => row.includes('First draft.'))).toBeLessThan(rows.findIndex(row => row.includes('Links checked.')));
+        for (const row of rows) expect(row).toContain(`"sidechainId":"${task.sidechainId}"`);
+    });
+});
+
+it.each(['request_response', 'streaming'] as const)('keeps the text so far of a one-off Run that "Stop and send" ends (%s)', { timeout: 90_000 }, async ioMode => {
+    await withHandedOffTask({ ioMode }, async task => {
+        task.native.emit({ kind: 'message-delta', text: 'I read the first of them' });
+        await task.send('wrong file, use the changelog', 'send_now');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        await task.accepted('wrong file, use the changelog');
+        task.native.complete(answer('Changelog done.'));
+        await task.waitForEnd();
+        await vi.waitFor(() => expect(task.storedAnswers().filter(row => row.includes('I read the first of them'))).toHaveLength(1), { timeout: 5_000 });
     });
 });
 

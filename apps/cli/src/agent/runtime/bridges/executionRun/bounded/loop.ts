@@ -43,6 +43,7 @@ import type { ExecutionRunNativeInputContext } from '../executionRunHostRuntime'
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { readUnfinishedExecutionRunTurnResult, buildExecutionRunTurnResult } from '../turnResult';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { createExecutionRunSidechainStreamText } from '../sidechainStreamText';
 import { stopExecutionRunTurnForReplacement, waitForPublishedExecutionRunTurn } from '../pending/retainedExecutionRunInputDelivery';
 
 export async function executeBoundedBackendRun(args: Readonly<{
@@ -201,6 +202,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     // A recovery input belongs to the Session's queue too, so its sender is owed this Run's answer.
     let recoveredTurnOpen = backendCtrl.pendingInputAcceptance !== undefined;
     let repliedTurnId: string | null = null;
+    /** The turn whose answer row was written before a further message, which the Agent may still refuse. */
+    let storedAnswerEpoch: number | undefined;
 
     /** The ended turn whose sender is still owed an answer. */
     function readUnansweredTurnId(): string | null {
@@ -221,7 +224,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
     /** Another message takes the Run into its next turn, so the ended turn's sender gets that turn's own answer. */
     async function replyToEndedTurn(): Promise<void> {
       const turnId = readUnansweredTurnId();
-      if (!turnId) return;
+      if (!turnId) {
+        const rawText = backendCtrl.buffer.trim();
+        if (!rawText || !shouldMaterializeInTranscript || hasStreamedAnswer() || storedAnswerEpoch === backendCtrl.turnEpoch) return;
+        await storeAnswerRow(describeAnswer(rawText, completeAnswer(rawText, args.getNowMs())));
+        storedAnswerEpoch = backendCtrl.turnEpoch;
+        return;
+      }
       closeRecoveredInputTurn('completed');
       keepFinishedAnswer();
       const rawText = backendCtrl.buffer.trim();
@@ -253,6 +262,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
       if (completion.status === 'succeeded' && completion.toolResultOutput === '') return '';
       const summary = String(completion.summary ?? '').trim();
       return summary || (completion.status === 'succeeded' ? 'Completed.' : 'Failed.');
+    }
+
+    function hasStreamedAnswer(): boolean {
+      return Boolean(backendCtrl.streamWriter) && backendCtrl.sidechainStreamBuffer.trim().length > 0;
+    }
+
+    /** An answer no page saw growing gets its row here. */
+    async function storeAnswerRow(message: string): Promise<void> {
+      if (!message) return;
+      const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
+      await args.sendAcp(args.parentProvider, { type: 'message', message, sidechainId }, meta ? { meta } : undefined);
     }
 
     /** Ends the visible stream of a finished turn and remembers the answer it delivered. */
@@ -307,6 +327,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
       dropFinishedAnswer();
       await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
+      if (shouldMaterializeInTranscript && !backendCtrl.streamWriter) {
+        await storeAnswerRow(createExecutionRunSidechainStreamText(profile)(backendCtrl.buffer, undefined, backendCtrl.turnResultContract)?.trim() ?? '');
+      }
       if (recoveredTurnOpen && exactTurnId) {
         closeRecoveredInputTurn('cancelled');
         repliedTurnId = exactTurnId;
@@ -725,13 +748,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
     // Its last line is written from here, so an end of the Run has no text left to keep.
     backendCtrl.buffer = '';
 
-    const streamed =
-      Boolean(backendCtrl.streamWriter)
-      && backendCtrl.sidechainStreamBuffer.trim().length > 0;
+    const streamed = hasStreamedAnswer();
     const shouldEmitFinalSidechainMessageWhenStreamed = profile.emitFinalSidechainMessageWhenStreamed === true;
     const answeredTurnId = readUnansweredTurnId();
     const publishReply = answeredTurnId ? args.publishInputReply : undefined;
-    const publishFinalLine = !streamed || shouldEmitFinalSidechainMessageWhenStreamed;
+    const publishFinalLine = (!streamed || shouldEmitFinalSidechainMessageWhenStreamed) && storedAnswerEpoch !== backendCtrl.turnEpoch;
     let storingError: ReturnType<typeof createExecutionRunTranscriptCustodyError> | undefined;
     /** The work is done: a row this computer can't store is reported beside the result, not instead of it. */
     const storeAnswer = async (store: () => Promise<void>): Promise<void> => {
@@ -746,9 +767,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     };
     if (sidechainMessage && shouldMaterializeInTranscript && (!publishReply || completion.status === 'failed') && publishFinalLine) {
-      const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
-      await storeAnswer(() => args.sendAcp(args.parentProvider,
-        { type: 'message', message: sidechainMessage, sidechainId }, meta ? { meta } : undefined));
+      await storeAnswer(() => storeAnswerRow(sidechainMessage));
     }
 
     await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
