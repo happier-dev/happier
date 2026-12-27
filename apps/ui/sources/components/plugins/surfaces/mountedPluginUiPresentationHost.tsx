@@ -9,6 +9,10 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
@@ -65,6 +69,15 @@ export function createMountedPluginUiPresentationHost(
         ...(automations ? {
             databaseWorkbench: {
                 ...host.databaseWorkbench,
+                readEnvironmentProjectPlacement(environment) {
+                    if (!automations.isCurrent()) return undefined;
+                    const state = readRegisteredStorageState();
+                    const rows = state && readCurrentProjectAccountRows(state);
+                    if (!rows || !areServerAccountScopesEqual(rows.scope, automations.accountLifetime?.scope)) return undefined;
+                    const checkout = selectMostRecentSourceCheckout(rows.workspaceRefs, environment.projectSourceId, environment.serverId, 'machine');
+                    return checkout ? { kind: 'exactTarget', serverId: checkout.serverId, machineId: checkout.machineId, directory: checkout.rootPath }
+                        : undefined;
+                },
                 renderEnvironmentAccessObserver: input => <DeploymentWorkbenchAccessObserver {...input} scope={automations} />,
                 renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
             },

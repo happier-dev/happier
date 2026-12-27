@@ -62,7 +62,7 @@ export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'sta
 
 export function readTableFindingReason(table: StatsRow<'tables'>[number]): DatabaseFindingReason | undefined {
     const { deadRows, liveRows, sequentialScans, indexScans, size } = table;
-    // PostgreSQL vacuums a table by itself past 50 rows plus a fifth of it; more than that means vacuum is behind.
+    // Flag a high dead-row count from the reported statistics.
     if (deadRows !== undefined && liveRows !== undefined && BigInt(deadRows) > 50n + BigInt(liveRows) / 5n) return 'dead_rows';
     if (size !== undefined && BigInt(size.bytes) >= BIG_SCAN_BYTES && sequentialScans !== undefined && indexScans !== undefined
         && BigInt(sequentialScans) > BigInt(indexScans)) return 'full_scans';

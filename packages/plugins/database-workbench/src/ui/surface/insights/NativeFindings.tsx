@@ -137,8 +137,8 @@ function describeReason(reason: DatabaseFindingReason, summary: Finding['summary
         next: t('plugins.database.insights.nextSlow', 'Ask an agent to find what slows it down, such as a missing index.') };
     }
     case 'dead_rows':
-      return { why: t('plugins.database.insights.reasonDeadRows', 'Vacuum is behind on its dead rows'),
-        next: t('plugins.database.insights.nextDeadRows', 'Run VACUUM on it, then check why automatic vacuum doesn’t keep up.') };
+      return { why: t('plugins.database.insights.reasonDeadRows', 'This table has many dead rows'),
+        next: t('plugins.database.insights.nextDeadRows', 'Consider running VACUUM or reviewing automatic vacuum settings for this table.') };
     case 'full_scans':
       return { why: t('plugins.database.insights.reasonFullScans', 'Most scans read the whole table'),
         next: t('plugins.database.insights.nextFullScans', 'An index on the columns it is filtered by may help.') };

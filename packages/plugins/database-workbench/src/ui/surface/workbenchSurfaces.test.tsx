@@ -27,6 +27,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, type PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
+import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
@@ -6968,6 +6969,61 @@ describe('Database workbench surfaces', () => {
           text: expect.stringContaining('"kind":"migration"'),
         })] } },
       } });
+    } finally { await fixture.dispose(); }
+  });
+  it.each(['known checkout', 'no checkout'] as const)('opens an Environment migration draft with %s', async checkout => {
+    const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
+    const connected: DatabaseDescriptorV1 = { ...descriptor, target,
+      placement: { ...descriptor.placement, serverId: 'home', machineId: 'database-machine' } };
+    const projectPlacement = { kind: 'exactTarget', serverId: 'home', machineId: 'repository-machine', directory: '/projects/billing' } as const;
+    const databaseWorkbench = {
+      readEnvironmentProjectPlacement: () => checkout === 'known checkout' ? projectPlacement : undefined,
+      activityResource() { throw new Error('The definition did not open Activity'); },
+      lastLook() { throw new Error('The definition did not open a statistics comparison'); },
+    };
+    const author = vi.fn(async () => ({ ok: true as const, result: { kind: 'opened' as const, draftId: 'migration', destination: 'newSession' as const } }));
+    const execute = createPluginUiActionControlTestHost(async ({ action, input }) => {
+      expect(action).toBe('session.input.handoff');
+      const handoff = SessionInputHandoffInputV1Schema.parse(input);
+      expect(handoff.delivery).toBe('compose');
+      const result = await runSessionInputHandoffV1(handoff, {
+        author,
+        async send() { throw new Error('Migration drafts must wait for the person to send'); },
+      });
+      return { ok: true, result: projectNativeJsonValueForTransport(result) };
+    });
+    const response = daemonAnswers([connected]);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'environment-migration', mountNonce: checkout },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null, databaseWorkbench,
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchSubPath({ mode: 'structure', relation: invoices }, target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+        localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
+        target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'database-machine' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(connected),
+        async executeAction(request) {
+          if (request.action === databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1)) {
+            return projectNativeJsonValueForTransport({ ok: true, operation: 'describe', descriptor: connected });
+          }
+          const result = await response(request);
+          if (request.action !== databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) return result;
+          if (!result || typeof result !== 'object' || !('structure' in result)) throw new Error('Missing test structure');
+          return { ...result, structure: { ...(result.structure as Record<string, JsonValue>), kind: 'view', viewDefinition: 'SELECT total FROM ledger' } };
+        },
+        actionControl: execute.handler,
+      },
+    });
+    try {
+      await vi.waitFor(async () => expect(await fixture.getByText('Rows come from this query. To change what it shows, change the view in a migration.')).toBeTruthy());
+      await act(async () => execute.press('Ask an agent to add a migration'));
+      expect(author).toHaveBeenCalledExactlyOnceWith(checkout === 'known checkout' ? { placement: projectPlacement } : {},
+        expect.objectContaining({ text: expect.stringContaining('["public","invoices"]') }), undefined, undefined);
     } finally { await fixture.dispose(); }
   });
   it('says above a view\u2019s rows why they cannot be edited and leads to its definition (lab dbBrowse/view)', async () => {
