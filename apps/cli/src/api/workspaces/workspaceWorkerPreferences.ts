@@ -1,5 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
@@ -64,7 +65,10 @@ export async function createAccountServerWorkspaceWorkerPreferenceClient(input: 
       ? await readAccountEncryptionCurrentnessForRead({ ...read,
         authorizationHeaders })
       : await fetchAccountEncryptionCurrentness({ ...read, request: () => request(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, undefined, authorizationHeaders) });
-  } catch { return null; }
+  } catch (error) {
+    if (isActionExecuteFailure(error)) throw error;
+    return null;
+  }
   if (!await isCurrent()) return null;
   const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials,
     predecessor: 'read', signal: input.signal,

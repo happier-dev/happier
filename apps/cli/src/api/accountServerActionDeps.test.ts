@@ -823,6 +823,27 @@ describe('Account API token HTTP adapter', () => {
     expect(mutations).toBe(1);
   });
 
+  it('carries the Home refusal for a worker preference read without requesting the preference row', async () => {
+    const workspace = { serverId: 'home', refId: 'checkout' };
+    let currentnessStatus = 403;
+    let preferenceReads = 0;
+    app.get('/v1/account/encryption/currentness', async (_request, reply) => reply.code(currentnessStatus)
+      .send(currentnessStatus === 403 ? { error: 'present_user_required' } : {}));
+    app.post('/v1/projects/execution/config/read', async () => {
+      preferenceReads++;
+      return { status: 'absent' };
+    });
+    const executor = createActionExecutor(createAccountProjectWorkerActionDeps({
+      token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test',
+    }));
+    const read = () => executor.execute('projects.worker.preferences.get', { workspace }, { surface: 'cli', serverId: 'home' });
+
+    await expect(read()).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+    currentnessStatus = 503;
+    await expect(read()).resolves.toMatchObject({ ok: true, result: { status: 'unavailable' } });
+    expect(preferenceReads).toBe(0);
+  });
+
   it('saves a service through the real Account Action HTTP path while preserving finite and other service preferences', async () => {
     const workspace = { serverId: 'home', refId: 'checkout' };
     const placement = { runsOn: { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'worker-a' } }, unavailable: 'fail' as const };
