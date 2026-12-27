@@ -65,5 +65,23 @@ it.each(['declarative', 'html'] as const)('adds a just-created %s definition to 
         const boardAdd = await executor.execute('widgets.item.add', { surface: boardSurface, instance, size: 'full' }, context);
         expect(boardAdd, JSON.stringify(boardAdd)).toMatchObject({ ok: true, result: { instance } });
         expect(await deps.workBoardArtifacts!.readBoard(boardId)).toMatchObject({ widgets: [{ instance }] });
+        const ref = { surface: boardSurface, instanceId: instance.id };
+        const rename = { ref, displayName: 'Renamed by Session' };
+        const sessionCaller = { ...context, authority: 'account_automation', defaultSessionId: 'launcher-session', approvalProfileId: null,
+            actionCaller: { kind: 'session', sessionId: 'requesting-session', starterDepth: 0, turnDepth: 0 } } as const;
+        const result = await executor.execute('widgets.item.rename', rename, sessionCaller);
+        expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true, result: { instance: { displayName: rename.displayName } } });
+        expect(await deps.workBoardArtifacts!.readBoard(boardId)).toMatchObject({
+            widgets: [{ instance: { id: instance.id, displayName: rename.displayName } }],
+        });
+        const revision = artifacts.read(boardId)!;
+        const foreignRef = { ...ref, surface: { ...boardSurface, accountId: 'foreign-account' } };
+        expect(await executor.execute('widgets.item.rename', { ref: foreignRef, displayName: 'Unadmitted edit' }, sessionCaller))
+            .toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
+        expect(artifacts.read(boardId)?.bodyVersion).toBe(revision.bodyVersion);
+        expect(revision.provenance && decodePlainArtifactStoredContent(revision.provenance)).toEqual({
+            v: 1, artifactId: boardId, bodyVersion: revision.bodyVersion,
+            provenance: { savedBy: { kind: 'agent', accountId: account.accountId, sessionId: 'requesting-session' } },
+        });
     } finally { restore(); vi.restoreAllMocks(); await app.close(); }
 });

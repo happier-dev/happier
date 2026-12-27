@@ -108,6 +108,27 @@ describe('Board Actions through captured Home Artifacts', () => {
         expect(await executor.execute('widgets.item.list', { surface }, context)).toMatchObject({ ok: true, result: { instances: [{ instance, size: 'medium' }] } });
         expect(await executor.execute('widgets.item.size.set', { ref: { surface, instanceId: instance.id }, size: 'full' }, context)).toMatchObject({ ok: true });
         expect(currentBoard().widgets?.[0]?.size).toBe('full');
+        const ref = { surface, instanceId: instance.id };
+        const rename = (displayName: string, caller: Parameters<typeof executor.execute>[2]) =>
+            executor.execute('widgets.item.rename', { ref, displayName }, caller);
+        expect(await rename('Person edit', { ...context, authority: 'present_user' })).toMatchObject({ ok: true });
+        expect(currentBoard().widgets?.[0]?.instance.displayName).toBe('Person edit');
+        const personRevision = persistence.read(surface.owner.boardId)!;
+        const agentEdit = await rename('Agent edit', { ...context, surface: 'agent', authority: 'account_automation', approvalProfileId: null,
+            actionCaller: { kind: 'session', sessionId: 'board-editing-session', starterDepth: 0, turnDepth: 0 } });
+        expect(agentEdit, agentEdit.ok ? undefined : agentEdit.errorCode).toMatchObject({ ok: true });
+        expect(currentBoard().widgets?.[0]?.instance.displayName).toBe('Agent edit');
+        const agentRevision = persistence.read(surface.owner.boardId)!;
+        expect(agentRevision.bodyVersion).toBe(personRevision.bodyVersion! + 1);
+        expect({
+            person: personRevision.provenance && decodePlainArtifactStoredContent(personRevision.provenance),
+            agent: agentRevision.provenance && decodePlainArtifactStoredContent(agentRevision.provenance),
+        }).toEqual({
+            person: { v: 1, artifactId: surface.owner.boardId, bodyVersion: personRevision.bodyVersion,
+                provenance: { savedBy: { kind: 'person', accountId: surface.accountId } } },
+            agent: { v: 1, artifactId: surface.owner.boardId, bodyVersion: agentRevision.bodyVersion,
+                provenance: { savedBy: { kind: 'agent', accountId: surface.accountId, sessionId: 'board-editing-session' } } },
+        });
         expect(await executor.execute('widgets.item.remove', { ref: { surface, instanceId: instance.id } }, context)).toMatchObject({ ok: true });
         expect(currentBoard().widgets).toEqual([]);
         const listed = await executor.execute('boards.list', {}, context);
