@@ -1156,8 +1156,9 @@ export function createAccountArtifactStore(params: Readonly<{
   // A carried key opens the item, never the private author note sealed to its owner: that author stays unknown here.
   const cannotOpenAuthorNote = (params.reviewKey ?? params.workflowQuestions ?? params.deploymentReceipts) !== undefined && !contentCredentials.encryption;
   const cannotOpenAuthorNoteOf = (stored: Pick<StoredArtifact, 'id'>) => cannotOpenAuthorNote || ownQuestions.has(stored.id);
-  const readStoredProvenance = async (stored: StoredArtifact, history?: ResourceDataKeyHistory) => cannotOpenAuthorNoteOf(stored) ? undefined
-    : readProvenance(await openProvenanceCodec(stored, history), stored.provenance, stored.id, stored.bodyVersion);
+  const readStoredProvenance = async (stored: StoredArtifact, history?: ResourceDataKeyHistory,
+    openedProvenance?: ArtifactRevisionProvenanceV1) => cannotOpenAuthorNoteOf(stored) ? undefined
+    : openedProvenance ?? readProvenance(await openProvenanceCodec(stored, history), stored.provenance, stored.id, stored.bodyVersion);
   const writeProvenance = async (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; restoredFromBodyVersion?: number; signal?: AbortSignal; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; readOwnerSealRecipient?: () => ReturnType<typeof readOwnerSealRecipient>;
     /** What the item's stored header says about itself. */
     sealedFor?: ArtifactSealedForV1 | null;
@@ -1362,7 +1363,8 @@ export function createAccountArtifactStore(params: Readonly<{
     ownerAuthorshipRecovery?: Parameters<typeof requireSavedContentAuthorship>[1];
     /** Decides from the encrypted header of this very read whether its content may be used. A refusal throws. */
     admitOpened?: (opened: Readonly<{ header: Readonly<Record<string, unknown>>; sealedFor: ArtifactSealedForV1 | null }>) => Promise<void>;
-  }>, openedCodec?: Codec, history?: ResourceDataKeyHistory): Promise<AccountArtifact> => {
+  }>, openedCodec?: Codec, history?: ResourceDataKeyHistory,
+    openedProvenance?: ArtifactRevisionProvenanceV1): Promise<AccountArtifact> => {
     options?.signal?.throwIfAborted();
     const codec = openedCodec ?? await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options,
       stored.access === 'owner' && options?.prepareRecipients === false ? readPassiveAccountMode(options) : undefined, history));
@@ -1373,7 +1375,8 @@ export function createAccountArtifactStore(params: Readonly<{
         requireSavedContentAuthorship(authoredBy, options.ownerAuthorshipRecovery,
           !hasResourceContentRoot(contentCredentials.encryption));
       }
-      return { ...opened, authoredBy, body: decodeBody(codec, stored.body), provenance: await readStoredProvenance(stored, history) };
+      return { ...opened, authoredBy, body: decodeBody(codec, stored.body),
+        provenance: await readStoredProvenance(stored, history, openedProvenance) };
     });
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
     if (codec.mode === 'e2ee') await options?.admitOpened?.({ header, sealedFor });
@@ -2228,6 +2231,7 @@ export function createAccountArtifactStore(params: Readonly<{
     // Decode those acknowledged bytes instead of issuing a second content read.
     const acknowledgedStored = input.includeAcknowledgedContent ? parseStoredArtifact(response.data) : null;
     let acknowledgedCodec: Codec | undefined;
+    let acknowledgedProvenance: ArtifactRevisionProvenanceV1 | undefined;
     if (acknowledgedStored) {
       // The exact create envelope uses the key this invocation already holds. A
       // same-id incumbent can carry a different envelope and needs normal custody.
@@ -2237,11 +2241,18 @@ export function createAccountArtifactStore(params: Readonly<{
         && acknowledgedStored.dataEncryptionKey === codec.dataEncryptionKey;
       acknowledgedCodec = acknowledgedOwnEnvelope ? codec : await openStored(acknowledgedStored, undefined,
         { signal: input.signal }, Promise.resolve(mode));
+      // The writer knows the author note it just sealed, even on a computer
+      // without the Account's private key. An incumbent keeps its own note.
+      if (acknowledgedOwnEnvelope && acknowledgedStored.bodyVersion === 1
+        && acknowledgedStored.provenance === provenance.provenance
+        && acknowledgedStored.provenanceDataEncryptionKey === provenance.provenanceDataEncryptionKey) {
+        acknowledgedProvenance = privateMetadata.decoded;
+      }
     }
     const acknowledged = acknowledgedStored ? await projectStoredArtifact(acknowledgedStored, {
       signal: input.signal, authorizationHeaders: input.authorizationHeaders,
       prepareRecipients: false,
-    }, acknowledgedCodec) : undefined;
+    }, acknowledgedCodec, undefined, acknowledgedProvenance) : undefined;
     const acknowledgedHome = captureServerHttpBaseUrl();
     return { artifactId, revision, ...(acknowledged ? { acknowledged } : {}),
       ...(acknowledgedStored && acknowledgedCodec ? {

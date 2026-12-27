@@ -564,6 +564,38 @@ async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof a
 
 const readRow = (id: string) => db.session.findUniqueOrThrow({ where: { id } });
 
+it("returns the saved Workflow to an encrypted guest using the owner's computer", async () => {
+  const fixture = await openHome();
+  const { home, serverId, features } = fixture;
+  const guest = await addGuest(fixture, 'e2ee', 'admin');
+  const { createExecutor } = await openSessionActions(fixture, guest);
+  const device = await openGuestDevice(fixture, guest, createExecutor);
+  const terminal = createCliActionExecutorFromCredentials({ credentials: device.credentials,
+    externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId,
+    readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => features });
+  const context = { surface: 'cli', authority: 'present_user', serverId, serverIdentityId: home.serverId,
+    runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } } as const;
+  const definitionId = randomUUID();
+  const input = {
+    definitionId,
+    definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'step', id: 'answer', name: 'Answer',
+      document: { text: 'Write the answer.', references: [], attachments: [] },
+      execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      input: [], result: { kind: 'text' },
+    }] },
+    metadata: { title: 'Saved from the shared computer' },
+  };
+  await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+    const saved = await terminal.execute('workflow.definition.create', input, {
+      ...context, actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: home.machineId },
+    });
+    const receipt = { ok: true, result: { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } };
+    expect(await terminal.execute('workflow.definition.get', { definitionId }, context), 'reopened by the encrypted owner').toMatchObject(receipt);
+    expect(saved, saved.ok ? undefined : JSON.stringify(saved)).toMatchObject(receipt);
+  });
+}, 180_000);
+
 it.each(['plain', 'e2ee'] as const)("reads the %s guest's own Sessions and computers from the owner's computer", async encryptionMode => {
   const { fixture, guest, ownId, unsharedId, run } = await openGuestJourney(encryptionMode);
   const { home } = fixture;
