@@ -1382,7 +1382,8 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     },
   );
 
-  it('preserves a typed Team direct failure from the materialization currentness check', async () => {
+  it.each([false, true])('uses one Direct Team admission and honors local cancel (%s)', async cancelled => {
+    const controller = new AbortController();
     let openCount = 0;
     const recordOperationCredentialUse = vi.fn();
     const { runtime } = createInventoryRuntime({
@@ -1416,7 +1417,9 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       },
       invokeDirectMaterial: async (input) => {
         await input.isCurrent();
-        return { kind: 'environment', env: { OPENAI_API_KEY: 'should-not-return' } };
+        if (cancelled) controller.abort(new Error('local cancellation'));
+        await input.isCurrent();
+        return { kind: 'environment', env: { OPENAI_API_KEY: 'direct-token' } };
       },
     });
     const sessionLease = runtime.activatePurposeBindings({
@@ -1437,20 +1440,24 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }],
     });
 
-    await expect(runtime.owner.materialize({
+    const materialize = (signal: AbortSignal) => runtime.owner.materialize({
       purpose,
       serviceRefs: [openAiService],
       exactPurposeBindingSubjectId: sessionLease.subjectId,
       request: { kind: 'environment', keys: ['OPENAI_API_KEY'] },
-      signal: new AbortController().signal,
-    })).rejects.toMatchObject({
-      code: 'plugin_connected_account_direct_material_source_changed',
-      retryable: true,
-      remediation: { kind: 'retry' },
-    } satisfies Partial<PluginError>);
-    expect(openCount).toBe(2);
-    expect(recordOperationCredentialUse).not.toHaveBeenCalled();
-    sessionLease.dispose();
+      signal,
+    });
+    try {
+      if (cancelled) await expect(materialize(controller.signal)).rejects.toThrow('local cancellation');
+      else await expect(materialize(controller.signal)).resolves.toMatchObject({
+        env: { OPENAI_API_KEY: 'direct-token' },
+      });
+      expect(openCount).toBe(1);
+      await expect(materialize(new AbortController().signal)).rejects.toMatchObject({
+        code: 'plugin_connected_account_direct_material_source_changed',
+      });
+      expect(openCount).toBe(2);
+    } finally { sessionLease.dispose(); }
   });
 
   it.each([true, false])('materializes a Session direct Team selection only through its materialization origin and the Session Team-binding admission (Team identity available: %s)', async hasTeamIdentity => {

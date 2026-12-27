@@ -821,16 +821,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       }
       return await materializeOpenedTeamDirectMaterial({ establishedRuntimeOwner: params.establishedRuntimeOwner, input, opened,
         isCurrent: async () => {
-          // Finite platform work keeps its admission until completion or local cancel.
-          if (input.consumer.kind === 'platform_operation' || input.consumer.kind === 'action_operation') {
-            input.signal.throwIfAborted();
-            return true;
-          }
-          const current = await open();
-          if (!current.ok) {
-            if ('operationError' in current) throw teamDirectMaterialOperationFailure(current.operationError);
-            throw teamDirectMaterialFailure(current.reason, input.account.service);
-          }
+          input.signal.throwIfAborted();
           return true;
         },
       });
