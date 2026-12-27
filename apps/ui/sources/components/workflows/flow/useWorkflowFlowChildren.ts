@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { getWorkflowDefinition, listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefinitionActions';
@@ -22,7 +23,7 @@ export function useWorkflowFlowChildren(definition: WorkflowDefinitionV1 | null,
     const scope = lifetime?.scope ?? null;
     const scopeKey = scope === null ? null : serverAccountScopeKeySuffix(scope);
     // Prompt edits do not re-read unchanged references. The actual definitions remain with their owners.
-    const referenceKey = JSON.stringify(definition === null ? [] : [...new Set(walkWorkflowBlocks(definition.blocks)
+    const referenceKey = JSON.stringify(definition === null ? [] : [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
         .flatMap((block) => block.kind === 'workflow' ? [block.workflowRef] : []))]);
     const referenceDefinition = React.useMemo((): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {},
         blocks: (JSON.parse(referenceKey) as string[]).map((workflowRef, index) => ({ kind: 'workflow', id: `preview-${index}`, workflowRef, input: {} })),

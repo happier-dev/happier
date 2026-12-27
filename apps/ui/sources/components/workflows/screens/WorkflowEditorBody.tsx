@@ -69,7 +69,7 @@ import {
     type WorkflowDraftValidation,
     type WorkflowExistingSessionOption,
 } from '@/sync/domains/workflows/workflowAuthoring';
-import type { WorkflowDefinitionV1, WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { WorkflowHowAndWhereCard } from '../editor/WorkflowHowAndWhereCard';
 import { WorkflowSentenceView } from '../sentence/WorkflowSentenceView';
@@ -678,7 +678,7 @@ export function validateWorkflowEditorPage(draft: WorkflowEditorDraft, input: Re
             severity: 'error' as const,
         });
     }
-    for (const block of walkWorkflowBlocks(draft.blocks)) {
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
         if (block.kind !== 'step') continue;
         if (resolveSessionAuthoringRuntimeDescriptorAvailability({
             values: resolveEffectiveWorkflowStepExecution(draft, block),

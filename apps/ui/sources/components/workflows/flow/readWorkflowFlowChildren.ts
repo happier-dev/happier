@@ -1,6 +1,7 @@
 import { resolveWorkflowDefinitionRefV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 
@@ -20,7 +21,7 @@ export async function readWorkflowFlowChildren(
     const visit = async (current: WorkflowDefinitionV1): Promise<void> => {
         options.signal?.throwIfAborted();
         const reads: Promise<WorkflowDefinitionV1>[] = [];
-        for (const block of walkWorkflowBlocks(current.blocks)) {
+        for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(current))) {
             if (block.kind !== 'workflow' || visited.has(block.workflowRef)) continue;
             const workflowRef = block.workflowRef;
             visited.add(workflowRef);

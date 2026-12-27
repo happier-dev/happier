@@ -58,13 +58,15 @@ describe('editor Flow definition reads', () => {
         expect(children[workflow]).toEqual(child);
         expect(readPluginWorkflows.mock.calls).toEqual([[workflow]]);
     });
-    it('resolves referenced saved and built-in children through the canonical resolver and expands reused calls separately', async () => {
+    it('R67B1 expands an end-list child separately in each reused saved workflow on the Canvas', async () => {
         const parent = definition([call('left', savedRef), call('right', savedRef)]);
-        const child = definition([call('plan', 'builtin:plan-with-a-panel')]);
+        const child = WorkflowDefinitionV1Schema.parse({
+            ...definition([{ kind: 'wait', id: 'check', document: { text: 'Ready?', references: [], attachments: [] } }]),
+            alwaysAtEnd: [call('plan', 'builtin:plan-with-a-panel')],
+        });
         // Artifact reads are the external persistent/network boundary; reference routing stays real.
         const children = await readWorkflowFlowChildren(parent, { readArtifact: async (id) => id === savedRef ? { definition: child } : null });
         expect(children[savedRef]).toEqual(child);
-        expect(children['builtin:plan-with-a-panel']?.blocks.length).toBeGreaterThan(0);
         const projection = projectWorkflowFlow(parent, children);
         expect(projection.nodesById.get('left')?.childNodeIds).not.toEqual(projection.nodesById.get('right')?.childNodeIds);
         // The nested built-in expands to its own planner steps; the parent itself has only workflow calls.

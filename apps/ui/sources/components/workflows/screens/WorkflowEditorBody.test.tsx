@@ -2217,6 +2217,26 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-flow-node-fetch-issue')).toBeNull();
     });
 
+    it('R67B1 locates an unavailable failure-handler target when starting from the Canvas', async () => {
+        const harness = await loadHarness();
+        const valid = buildDraft(harness);
+        const draft = { ...valid, onRunFailure: [{
+            kind: 'step' as const, id: 'handler', document: { text: 'Write the incident note.', references: [], attachments: [] },
+            input: [], result: { kind: 'text' as const },
+            execution: { runtimeDescriptorV1: { v: 1 as const, agentId: 'claude', agent: { backendMode: 'acp' } } },
+        }] };
+        const onRunNow = vi.fn();
+        const screen = await renderBody(harness, {
+            view: 'flow', draft, onRunNow, projectTarget: { machineId: 'machine-1', directory: '/Users/me/shop' },
+            authoringFacts: {
+                agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: AGENT_TARGET, agentId: 'claude' }],
+            },
+        });
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        expect(screen.findByTestId('workflow-editor-flow-node-handler-issue')?.props.accessibilityRole).toBe('alert');
+        expect(onRunNow).not.toHaveBeenCalled();
+    });
+
     it.each(['directly in Repeat', 'in a Group inside Repeat'] as const)('names the producer %s when a moved step is blocked and opens its repair', async (producerPlacement) => {
         const harness = await loadHarness();
         // The Canvas's own insert gives the second step the first one's result; moving it out of the Repeat breaks that input.

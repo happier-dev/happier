@@ -183,6 +183,16 @@ describe('editor Flow child read lifetime', () => {
         await vi.waitFor(() => expect(hook.getCurrent().children[workflowRef]).toEqual(child));
     });
 
+    it('R67B1 expands a plugin child on the Canvas from Always at the end', async () => {
+        const { projectWorkflowFlow } = await import('./workflowFlowProjection');
+        const definition = WorkflowDefinitionV1Schema.parse({ ...parent, blocks: child.blocks, alwaysAtEnd: parent.blocks });
+        const canvas = await renderHook(() => {
+            const { children } = useWorkflowFlowChildren(definition, true);
+            return projectWorkflowFlow(definition, children);
+        });
+        await vi.waitFor(() => expect(canvas.getCurrent().nodesById.get('call')?.childNodeIds.length).toBeGreaterThan(0));
+    });
+
     it('retries a failed plugin-library read through that owner instead of retrying an empty projection', async () => {
         machineRpc.mockRejectedValueOnce(new Error('transport unavailable'));
         const hook = await renderHook(() => useWorkflowFlowChildren(parent, true));
