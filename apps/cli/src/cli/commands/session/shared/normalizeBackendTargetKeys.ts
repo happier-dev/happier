@@ -1,6 +1,6 @@
 import { BackendTargetKeySchema, buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { invalidCommandArguments } from '@/cli/commands/shared/argvFlags';
-import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BackendTargetKeyV2Schema, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -76,18 +76,13 @@ function resolveBackendTargetEntry(params: Readonly<{
   entry: string;
   options: readonly ResolvedBackendTargetOption[];
 }>): string {
-  const exactMatches = params.options.filter((option) => option.value === params.entry);
+  const targetKey = readBackendTargetKeyV2(params.entry);
   const normalizedEntry = normalizeSearchText(params.entry);
-  const normalizedEntryAliases = readBackendTargetAliases(params.entry)
-    .map((alias) => normalizeSearchText(alias));
-  const matches = exactMatches.length > 0
-    ? exactMatches
+  const matches = targetKey !== null
+    ? params.options.filter((option) => readBackendTargetKeyV2(option.value) === targetKey)
     : params.options.filter((option) => (
       normalizeSearchText(option.label) === normalizedEntry
-      || readBackendTargetAliases(option.value).some((alias) => {
-        const normalizedAlias = normalizeSearchText(alias);
-        return normalizedAlias === normalizedEntry || normalizedEntryAliases.includes(normalizedAlias);
-      })
+      || readBackendTargetAliases(option.value).some((alias) => normalizeSearchText(alias) === normalizedEntry)
     ));
 
   if (matches.length === 0) {
