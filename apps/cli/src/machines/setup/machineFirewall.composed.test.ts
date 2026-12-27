@@ -23,6 +23,8 @@ import { createEmptyMachineSetupDesiredV1, machineSetupItemKeyV1 } from '@happie
 import { configuration } from '@/configuration';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
+import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import { projectBackupReceiverPlanResults } from './backupReceiverResult';
 import { observeMachineSetupInitialPresence } from './initialPresence';
 import { applyMachineSetup } from './applyMachineSetup';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -120,9 +122,13 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         throw new Error('Unexpected Docker boundary');
     };
     let beforeFirewallProbe: (() => Promise<void>) | undefined;
+    let sshHostKeyPath: string | undefined;
     const runNative = async (command: MachineSetupNativeCommand): Promise<MachineSetupNativeCommandResult> => {
         calls.push(command); events.push('native'); const args = command.args;
         if (command.executable === 'docker') return docker(command);
+        if (command.executable === '/usr/sbin/sshd' && sshHostKeyPath) {
+            return { code: 0, stdout: args.includes('-T') ? `hostkey ${sshHostKeyPath}\nforcecommand internal-sftp\n` : '', stderr: '' };
+        }
         if (command.executable === 'ip') {
             if (args.includes('route')) return { code: 0, stdout: JSON.stringify(args.includes('-4') ? routes4 : routes6), stderr: '' };
             if (args.includes('link')) return { code: 0, stdout: JSON.stringify(links), stderr: '' };
@@ -218,6 +224,7 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         observe: async () => observation, verifyCurrent, prompt, spawn } satisfies MachineElevationDependencies;
     return { fs, disk, backend, calls, events, launches, frames, authentication, boundaryFailures, verifyCurrent, prompt, deps, readTable: () => table,
         setEffectiveTable(value: string) { table = value; },
+        setSshHostKeyPath(value: string) { sshHostKeyPath = value; },
         setUdp(value: string) { udp4 = value; },
         setLinks(value: unknown) { links = value; },
         /** A person switches the firewall off by hand; the saved rules stay behind. */
@@ -630,6 +637,42 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(states).toEqual(['succeeded', 'succeeded']);
         expect(whileStaged).toEqual([['succeeded', 'running'], ['succeeded', 'running']]);
         expect(f.readTable()).toContain('tcp dport 8443 accept');
+    });
+
+    it('returns the receiver host key at its reviewed row after a preceding Firewall recipe commits', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        const { recipePlans, deps } = await reviewFirewall(f);
+        const first = recipePlans[0]!;
+        if (first.plan.basis.kind !== 'setup' || !first.plan.basis.selection) throw new Error('Expected the Firewall review');
+        const hostKeyPath = '/etc/happier/host_ed25519';
+        const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h';
+        await f.fs.writeFile(f.disk(`${hostKeyPath}.pub`), `${publicKey} receiver\n`);
+        f.setSshHostKeyPath(hostKeyPath);
+        const selection = { ref: BACKUP_RECEIVER_RECIPE_REF_V1, inputs: { username: 'archive',
+            chrootPath: '/srv/backups', repositoryPath: '/srv/backups/project', endpoint: { host: 'receiver.test', port: 22 } } };
+        const steps: MachineRecipeStepV1[] = [{ id: 'receiver-policy', kind: 'file', path: '/etc/happier/receiver.conf',
+            owner: 'root', group: 'root', mode: 0o600, content: { kind: 'literal', value: 'receiver policy' },
+            probe: { kind: 'sshd', publicHostKeyEvidence: true, contexts: [{ user: 'archive', host: 'sender',
+                address: '127.0.0.1', expected: { forcecommand: 'internal-sftp' } }] } }];
+        await f.fs.writeFile(f.disk('/etc/happier/receiver.conf'), 'receiver policy', { mode: 0o600 });
+        const receiverPlan = await checkMachineSetupEffectPlan({ basis: { ...first.plan.basis, selection }, steps, backend: f.backend });
+        const entries = [first, { sourceIndex: 0, itemIndex: 1, plan: receiverPlan }];
+        let backupReceivers: ReturnType<typeof projectBackupReceiverPlanResults> = [];
+        expect(await applyMachineSetup({ homeId: 'home', machineId: 'machine', requesterAccountId: 'owner',
+            userHomeDirectory: os.root, platform: 'linux', hostEnvironment: {}, isCurrent: async () => true,
+            setup: { items: [{ kind: 'softwareRecipe', selection: first.plan.basis.selection }, { kind: 'setupRecipe', selection }] },
+            recipePlans: entries, elevation: deps, readDaemonProof: async () => ({ status: 'ready' }),
+            environmentIo: { resolveTool: async () => null, run: async () => ({ exitCode: 1, stdout: '' }) },
+            operation: { actionRequestId: 'firewall-and-receiver', signal: new AbortController().signal,
+                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } },
+            onSetupApplied: (_plans, result) => {
+                backupReceivers = projectBackupReceiverPlanResults({ machineId: 'machine', installationId: deps.installationId,
+                    entries, nativeHostKeys: result.sshHostKeys ?? [] });
+            },
+        })).toMatchObject({ ok: true });
+        expect(f.readTable()).toContain('ct state new drop');
+        expect(backupReceivers).toMatchObject([{ itemIndex: 1, status: 'ready', hostKey: `receiver.test ${publicKey}` }]);
     });
 
     it('asks for the password once when the firewall comes with something else', async () => {

@@ -341,6 +341,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
   let refreshDaemonGroups: Parameters<NonNullable<ProjectSetupOperationContext['restartUserServices']>>[0] | undefined;
   if (input.plans.length) {
     const plans = input.plans.map(plan => ({ plan }));
+    const applied: { entries: typeof plans; result: MachineSetupApplyResultV1 }[] = [];
     let daemonRestartRequired = false;
     const requiresAdministrator = machineSetupPlansRequireAdministratorV1(input.plans);
     const daemonArchivePlans = requiresAdministrator && !input.boundTarget
@@ -380,18 +381,17 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
           elevation.emit?.(typeof data?.planIndex === 'number' && part[data.planIndex]
             ? { ...event, data: { ...data, planIndex: plans.indexOf(part[data.planIndex]!) } } : event);
         } };
-      const applied: MachineSetupApplyResultV1[] = [];
       const elevated = ordinaryPlans.length ? await runElevatedEffect({ machineId: input.machineId, operationId, signal,
         effect: { kind: 'setupOperation', plans: ordinaryPlans },
         ...(input.onTailnetMembershipDispatch ? { onTailnetMembershipDispatch: input.onTailnetMembershipDispatch } : {}),
-        onSetupApplied: result => { applied.push(result); },
+        onSetupApplied: result => { applied.push({ entries: ordinaryPlans, result }); },
       }, elevationFor(ordinaryPlans)) : { outcome: 'applied' as const };
       if (elevated.outcome === 'applied' && firewallPlans.length) {
         // The firewall is kept only while the Home reaches this computer, so it starts on a working connection.
         const reconnected = await input.settleTailnetReconnect?.();
         const changed = await executeRetainedSshTransition({ machineId: input.machineId, installationId: elevation.installationId,
           operationId, signal, native: native!, plans: firewallPlans, readDaemonProof: readDaemonProof!,
-          elevation: { ...elevationFor(firewallPlans), ...reconnected }, onSetupApplied: result => { applied.push(result); } });
+          elevation: { ...elevationFor(firewallPlans), ...reconnected }, onSetupApplied: result => { applied.push({ entries: firewallPlans, result }); } });
         if (changed.status !== 'applied' && changed.status !== 'unchanged') {
           const failure = changed.failure;
           if (failure?.kind !== 'daemon_reachability_unavailable') return refusedAdministrator(changed.errorCode ?? changed.status, failure);
@@ -401,14 +401,6 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
                 ? 'With the firewall on, your Home could not reach this computer. The firewall change was undone. Check this computer’s connection to your Home, then try again.'
                 : 'With the firewall on, your Home could not reach this computer, and undoing the change is not confirmed. Check the firewall on this computer before you try again.' } };
         }
-      }
-      if (elevated.outcome === 'applied' && applied.length) {
-        // The firewall comes last, so the ordinary programs keep their places in the one result.
-        const result = applied.reduce((first, last) => ({ ...first, daemonRestartRequired: first.daemonRestartRequired || last.daemonRestartRequired,
-          completedStepIds: [...first.completedStepIds, ...last.completedStepIds],
-          initialPresence: [...first.initialPresence ?? [], ...last.initialPresence ?? []] }));
-        daemonRestartRequired = result.daemonRestartRequired;
-        input.onSetupApplied?.([...ordinaryPlans, ...firewallPlans].map(({ plan }) => plan), result);
       }
       if (elevated.outcome !== 'applied') {
         return refusedAdministrator(elevated.outcome === 'not_applied' ? elevated.reasonCode : elevated.outcome,
@@ -435,7 +427,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       });
       input.emit?.({ type: 'machine.setup.result', data: result });
       daemonRestartRequired ||= result.daemonRestartRequired;
-      if (result.status === 'applied') input.onSetupApplied?.(localPlans.map(({ plan }) => plan), result);
+      if (result.status === 'applied') applied.push({ entries: localPlans, result });
       if (result.status !== 'applied') {
         if (signal.aborted) return fail('cancelled');
         const code = result.status === 'plan_changed' ? 'plan_changed' : result.failure?.kind ?? result.reason ?? result.status;
@@ -444,6 +436,20 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       }
     }
     if (signal.aborted) return fail('cancelled');
+    if (applied.length) {
+      daemonRestartRequired ||= applied.some(({ result }) => result.daemonRestartRequired);
+      const initialPresence: NonNullable<MachineSetupApplyResultV1['initialPresence']>[number][] = plans.map(() => 'unknown');
+      const sshHostKeys = applied.flatMap(({ entries, result }) => {
+        for (const [index, presence] of (result.initialPresence ?? []).entries()) {
+          initialPresence[plans.indexOf(entries[index]!)] = presence;
+        }
+        return (result.sshHostKeys ?? []).map(key => ({ ...key, planIndex: plans.indexOf(entries[key.planIndex]!) }));
+      });
+      input.onSetupApplied?.(input.plans, { ...applied[0]!.result, daemonRestartRequired,
+        completedStepIds: applied.flatMap(({ result }) => result.completedStepIds),
+        ...(applied.some(({ result }) => result.initialPresence) ? { initialPresence } : {}),
+        ...(sshHostKeys.length ? { sshHostKeys } : {}) });
+    }
     // There is no guest daemon in a bound target whose groups need refreshing.
     const requiredStep = input.boundTarget ? null
       : await readMachineSetupSessionRefreshRequirement(input.plans, input.groupRefreshNative, daemonRestartRequired);
