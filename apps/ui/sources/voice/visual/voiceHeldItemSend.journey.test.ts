@@ -258,8 +258,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
         additionalMachines: [{ machineId: TARGET_MACHINE }], actionId: 'computer.target.get',
         execute: () => selected });
-    const answerOnSource = (actionId: Parameters<typeof answerExternalActionAccountForHome>[2]['actionId'],
-        execute: Parameters<typeof answerExternalActionAccountForHome>[2]['execute']) =>
+    const answerOnSource = (actionId: typeof COMPUTER_INPUT_ACTION_ID | typeof COMPUTER_CAPTURE_ACTION_ID,
+        execute: (input: unknown, context: Readonly<{ requestId?: string }>) => unknown) =>
         answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
             additionalMachines: [{ machineId: TARGET_MACHINE }], actionId, execute });
     if (captureAsks) {

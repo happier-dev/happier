@@ -953,7 +953,7 @@ describe('VoiceHistoryScreen', () => {
       await screen.pressByTestIdAsync('voice-history-error-action');
       expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
       await screen.pressByTestIdAsync('web-modal-confirm');
-      await vi.waitFor(() => expect(deleted.toSorted(), screen.getTextContent()).toEqual(['new-history', 'readable-history', 'second-history']));
+      await vi.waitFor(() => expect([...deleted].sort(), screen.getTextContent()).toEqual(['new-history', 'readable-history', 'second-history']));
       await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeNull());
     } else {
       await vi.waitFor(() => expect(saveExportArtifact, screen.getTextContent()).toHaveBeenCalledTimes(1));

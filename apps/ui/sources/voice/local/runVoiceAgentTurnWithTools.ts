@@ -226,7 +226,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
   const retainedEffectOutcomes = getRetainedLocalVoiceEffectOutcomes(params.sessionId);
 
-  const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId?: string) => {
+  const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId: string | null) => {
     let allowsEffects = true;
     const value = await handler(args, {
       ...(params.signal ? { signal: params.signal } : {}),

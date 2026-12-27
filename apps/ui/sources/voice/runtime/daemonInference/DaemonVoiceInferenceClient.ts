@@ -403,8 +403,10 @@ export class DaemonVoiceInferenceClient {
                 return new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
             }
             if (code === 'machine_offline') return new VoiceMachineFailure('tts_failed', code, error);
+            const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
+            const causeCode = failureCause && 'errorCode' in failureCause ? failureCause.errorCode : null;
             if (!account?.isCurrent() || (code !== RPC_ERROR_CODES.OUTCOME_UNKNOWN
-                && readSafeVoiceRuntimeFailureFacts(error).failureCause?.errorCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN)) return error;
+                && causeCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN)) return error;
             if (isHomeKnownUnreachable(account.scope.serverId)) {
                 return new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
             }

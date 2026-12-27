@@ -491,8 +491,10 @@ export const voiceHooks = {
     return (result: unknown) => {
       if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
       const failure = ActionExecuteFailureSchema.safeParse(result).data;
+      const details = failure?.details;
       const admission = failure?.errorCode === 'session_reply_timeout'
-        ? SessionInputEnqueueResultV1Schema.safeParse(failure.details?.admission).data
+        ? SessionInputEnqueueResultV1Schema.safeParse(
+          details && typeof details === 'object' && 'admission' in details ? details.admission : undefined).data
         : SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
       const key = voiceSessionWatchKey(address);
