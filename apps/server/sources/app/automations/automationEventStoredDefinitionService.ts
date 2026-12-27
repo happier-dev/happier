@@ -9,7 +9,6 @@ import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { listCurrentPluginWebhookEndpointTargetsTxV1, type CurrentPluginWebhookEndpointTargetV1 } from "@/app/plugins/webhooks/endpointStore";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -447,23 +446,13 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
     if (serverIdentityId === null) fail("caller_materialization_not_current");
 
     return await inReadSnapshot(async (tx) => {
-        let callerVersion: string;
-        let eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
-        let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
-        try {
-            const current = await assertCurrentAutomationEventCallerMaterializationTx({
+        const { version: callerVersion, eventDeclarationRelease, declarationIntent: callerDeclarationIntent } =
+            await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
                 accountId: params.accountId,
                 serverIdentityId,
                 caller: params.caller,
             });
-            callerVersion = current.version;
-            eventDeclarationRelease = current.eventDeclarationRelease;
-            callerDeclarationIntent = current.declarationIntent;
-        } catch (error) {
-            if (error instanceof AutomationEventCurrentnessError) fail(error.code);
-            throw error;
-        }
 
         const listCallerEndpoints = (webhookEndpointIds?: string[]) => listCurrentPluginWebhookEndpointTargetsTxV1({
             tx,
@@ -770,5 +759,8 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 })
                 : null,
         });
-    }, { transactionClass: "automation-event-definition-read" });
+    }, { transactionClass: "automation-event-definition-read" }).catch((error: unknown) => {
+        if (error instanceof AutomationEventCurrentnessError) fail(error.code);
+        throw error;
+    });
 }

@@ -806,6 +806,16 @@ describe("Automation Event stored-definition projection", () => {
         });
     });
 
+    it("returns a typed conflict when an enrolled Event no longer matches the current contribution", async () => {
+        await seed(1);
+        const request = { accountId: ACCOUNT_ID, caller, input: { transport: { kind: "checkpointedPull" } } };
+        await expect(readAutomationEventStoredDefinitionsV1(request)).resolves.toMatchObject({ kind: "page" });
+        await db.automationTrigger.update({ where: { id: triggerId(1) }, data: { sourceContractVersion: 2 } });
+        await expect(readAutomationEventStoredDefinitionsV1(request)).rejects.toMatchObject({
+            name: "AutomationEventStoredDefinitionsReadError", code: "event_contribution_not_current",
+        });
+    });
+
     it("lists every matching Event trigger without choosing one trigger from an Automation", async () => {
         await seed(1);
         const secondTriggerId = AutomationTriggerIdSchema.parse("automation-trigger-0001-second");
