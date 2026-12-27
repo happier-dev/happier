@@ -37,6 +37,8 @@ export const ActionCliCommandBindingSchema = lazyZodSchema(() => z.strictObject(
    * without teaching the CLI host a command-specific argv parser.
    */
   variadicPositional: z.optional(ActionInputPathSchema),
+  /** Caller fields unavailable on this command path. */
+  excludedInputPaths: z.optional(z.array(ActionInputPathSchema)),
   visibility: z._default(z.enum(['canonical', 'alias', 'hidden']), 'canonical'),
   deprecated: z.optional(z.strictObject({
     replacement: z.string().check(z.minLength(1)),

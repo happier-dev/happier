@@ -130,13 +130,16 @@ function compileDeclaredActionCliCommand(
   { spec, binding }: ActionCliCommandDeclaration,
 ): CompiledActionCliCommand {
   const acceptsServerId = spec.cli?.acceptsServerId === true || isWorkflowActionCliCommand(spec.id);
-  const { fields, callerSchema } = compileActionCliFields(spec, {
+  const { fields: actionFields, callerSchema } = compileActionCliFields(spec, {
     reservedFlags: [
       ...(acceptsServerId ? [ACTION_CLI_SERVER_ID_FLAG] : []),
       ...(spec.cli?.transportMachineIdAliases ?? []),
       ...(isWorkflowActionCliCommand(spec.id) ? [ACTION_CLI_MACHINE_ID_FLAG, ...ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS] : []),
     ],
   });
+  const fields = binding.excludedInputPaths
+    ? actionFields.filter(field => !binding.excludedInputPaths?.includes(field.path))
+    : actionFields;
   const fieldsByPath = new Map(fields.map((field) => [field.path, field]));
   const positionalsBeforeLastSegment = (binding.positionalsBeforeLastSegment ?? []).map(path => {
     const field = fieldsByPath.get(path);

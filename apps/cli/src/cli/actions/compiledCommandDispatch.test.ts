@@ -141,6 +141,35 @@ describe('compiled Action CLI command dispatch', () => {
       }
     } finally { output.restore(); }
   });
+  it.each(['skills', 'mcp'])('refuses scoped %s replacement before dispatch', async family => {
+    for (const path of [[family, 'rules', 'set'], [family, 'rules']]) {
+      const command = commandFor(path);
+      const completion = resolveCompiledActionCliCompletionCandidates({ committed: path, prefix: '--' });
+      const help = renderActionCliCommandHelp(command);
+      for (const scope of [
+        ['--project', 'project-1'], ['--machine', 'machine-1'], ['--folder', '/work'],
+        ['--agent', 'codex'], ['--everywhere'], ['--all-machines'],
+      ] as const) {
+        const output = captureConsoleJsonOutput();
+        try {
+          const { deps, executions } = harness();
+          await runCompiledActionCliCommand({
+            command,
+            argv: [...path, '--item-ids', 'item-1', '--rules-json', '[]', ...scope, '--json'],
+            deps: deps as never,
+          });
+          expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+          expect(executions).toEqual([]);
+          expect(help).not.toMatch(new RegExp(`(?:^|\\s)${scope[0]}(?=\\s|[=,]|$)`, 'm'));
+          expect(completion).not.toContain(scope[0]);
+        } finally {
+          output.restore();
+          process.exitCode = undefined;
+        }
+      }
+      expect(completion).toContain('--rules-json');
+    }
+  });
   it('dispatches session capability changes through compiled Actions', async () => {
     const output = captureConsoleText();
     try {
