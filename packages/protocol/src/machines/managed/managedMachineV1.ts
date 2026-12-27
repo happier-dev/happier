@@ -353,13 +353,31 @@ export const ManagedMachineReadSnapshotV1Schema = lazyDefinition(() => z.union([
 ]));
 export type ManagedMachineReadSnapshotV1 = z.infer<typeof ManagedMachineReadSnapshotV1Schema>;
 
+const BOOTSTRAP_REASON_PREFIX = 'bootstrap.';
+const BOOTSTRAP_POLICY_REASON_PREFIX = `${BOOTSTRAP_REASON_PREFIX}policy.` as const;
+
+export function readManagedBootstrapReasonV1(reason?: string): { step: 'bootstrap' | 'policy'; code: string } | undefined {
+  if (reason?.startsWith(BOOTSTRAP_POLICY_REASON_PREFIX)) {
+    return { step: 'policy', code: reason.slice(BOOTSTRAP_POLICY_REASON_PREFIX.length) };
+  }
+  if (reason?.startsWith(BOOTSTRAP_REASON_PREFIX)) {
+    return { step: 'bootstrap', code: reason.slice(BOOTSTRAP_REASON_PREFIX.length) };
+  }
+  return undefined;
+}
+
+export function formatManagedBootstrapReasonV1(code: string, step: 'bootstrap' | 'policy' = 'bootstrap'): string {
+  return `${step === 'policy' ? BOOTSTRAP_POLICY_REASON_PREFIX : BOOTSTRAP_REASON_PREFIX}${code}`;
+}
+
 export const VERCEL_RESOURCE_STOPPED_CODE = 'vercel_resource_stopped';
-export const VERCEL_BOOTSTRAP_STOPPED_REASON = `bootstrap.${VERCEL_RESOURCE_STOPPED_CODE}` as const;
+export const VERCEL_BOOTSTRAP_STOPPED_REASON = `${BOOTSTRAP_REASON_PREFIX}${VERCEL_RESOURCE_STOPPED_CODE}` as const;
 
 /** Recovery uses the retained setup failure until a later observation establishes running or absence. */
 export function readManagedBootstrapRetryRefusalV1(observation: ManagedMachineReadSnapshotV1['observation']) {
-  return observation && 'reason' in observation && observation.reason === VERCEL_BOOTSTRAP_STOPPED_REASON
-    && observation.availability !== 'absent' && observation.power !== 'running' ? VERCEL_RESOURCE_STOPPED_CODE : undefined;
+  const reason = readManagedBootstrapReasonV1(observation && 'reason' in observation ? observation.reason : undefined);
+  return reason?.step === 'bootstrap' && reason.code === VERCEL_RESOURCE_STOPPED_CODE
+    && observation?.availability !== 'absent' && observation?.power !== 'running' ? VERCEL_RESOURCE_STOPPED_CODE : undefined;
 }
 
 export function isManagedOpaquePresetMachineV1(machine: ManagedMachineReadSnapshotV1): machine is ManagedOpaquePresetMachineV1 {

@@ -1,7 +1,7 @@
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineProvisionerPowerResultV1Schema, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedBootstrapCarrierV1Schema, ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import type { ManagedNativeInvocation, ManagedNativeInvocationIO } from './reconcile.js';
+import { retainPendingEnrollmentPolicy, type ManagedNativeInvocation, type ManagedNativeInvocationIO } from './reconcile.js';
 import { ManagedMachineControllerError } from './controllerErrors.js';
 import { createManagedNativeBootstrapIO, resolveManagedNativeGuestStartup, startManagedNativeGuestDaemon } from './nativeBootstrap.js';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -41,14 +41,14 @@ export async function executeManagedMachinePowerIntent(input: Readonly<{
         // No power effect was dispatched. Report the refusing observation so
         // Home settles this submission and retains native absence or loss.
         return { result: { kind: 'refused', code: 'provider_unavailable',
-            ...(beforeWake.nativeCause ? { nativeCause: beforeWake.nativeCause } : {}) }, observation: beforeWake };
+            ...(beforeWake.nativeCause ? { nativeCause: beforeWake.nativeCause } : {}) }, observation: retainPendingEnrollmentPolicy(machine, beforeWake) };
     }
     const result = beforeWake?.power === 'running' ? { kind: 'confirmed' as const }
         : MachineProvisionerPowerResultV1Schema.parse(await invoke('power', {
             resource: machine.resource.value, intent: machine.desired,
         }, io));
     const complete = async (observation: ProviderObservationV1) => {
-        const power = { result, observation };
+        const power = { result, observation: retainPendingEnrollmentPolicy(machine, observation) };
         if (result.kind !== 'confirmed' || machine.desired !== 'start' && machine.desired !== 'resume'
             || observation.availability !== 'present' || observation.power !== 'running' || observation.storage === 'lost'
             || !machine.enrolledMachineId || machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser'

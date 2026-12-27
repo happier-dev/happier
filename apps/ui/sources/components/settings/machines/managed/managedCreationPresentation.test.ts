@@ -63,6 +63,7 @@ it('says an expired sign-in approval in the app\'s words, with the retry it need
 });
 
 it.each([
+  ['target_unavailable', t('errors.actionTargetUnavailable')],
   ['auth_request_expired', t('machineSignIn.expired')],
   ['database_connection_unavailable', t('managedMachines.creation.homeRequestFailed')],
   ['database_transaction_conflict_exhausted', t('managedMachines.creation.homeRequestFailed')],
@@ -80,6 +81,7 @@ it.each([
   expect(describeManagedInstallationFailure(error, undefined, observation)).toBe(sentence);
   expect(describeManagedInstallationFailure({ errorCode: 'action_failed', error: 'Earlier install error' }, undefined, observation)).toBe(sentence);
   expect(describeManagedInstallationFailure(undefined, undefined, observation)).toBe(sentence);
+  expect(describeManagedInstallationFailure(undefined, undefined, { reason: `bootstrap.policy.${code}` })).toBe(sentence);
 });
 
 it.each([
@@ -1475,8 +1477,13 @@ describe('managed creation presentation', () => {
         details: { kind: 'managedControllerRequest', path: '/v1/machines/managed/controller/current', category: 'status', status: 503 } } } };
     expect(canRetryManagedInstallation(incomplete, failedConfirmation, { enrolledMachine: {
       machineId: 'guest', installationId: 'guest-installation', online: true, serviceManaged: true } })).toBe(true);
-    expect(canRetryManagedInstallation(incomplete, { ...running, snapshot: { ...running.snapshot, state: 'failed', settledAt: 6,
-      error: { errorCode: 'credential_unavailable', error: 'Credential no longer available' } } })).toBe(false);
+    const failedCredential: ActionOperationProjection = { ...running, snapshot: { ...running.snapshot, state: 'failed', settledAt: 6,
+      error: { errorCode: 'credential_unavailable', error: 'Credential no longer available' } } };
+    expect(canRetryManagedInstallation(incomplete, failedCredential)).toBe(false);
+    const policyRefused: ManagedMachineV1 = { ...incomplete,
+      observation: { availability: 'unavailable', reason: 'bootstrap.policy.credential_unavailable', observedAt: 5 } };
+    expect(canRetryManagedInstallation(policyRefused)).toBe(true);
+    expect(canRetryManagedInstallation(policyRefused, failedCredential)).toBe(true);
     expect(canRetryManagedInstallation({ ...incomplete, observation: { availability: 'unavailable', observedAt: 4 } })).toBe(false);
     expect(canRetryManagedInstallation({ ...incomplete, desired: 'delete' })).toBe(false);
     expect(canRetryManagedInstallation(incomplete, null, { providerAvailable: false })).toBe(false);

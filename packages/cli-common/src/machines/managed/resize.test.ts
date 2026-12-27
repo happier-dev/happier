@@ -23,6 +23,15 @@ describe('admitted managed resize', () => {
             invoke: async () => { throw new Error('Unsupported provider must not execute native roles'); } });
         expect(value).toEqual({ result: { kind: 'unsupported', dimension: 'memoryBytes', code: 'resize_unsupported' } });
     });
+    it('keeps an unfinished creation policy named after a confirmed resize', async () => {
+        const size = { memoryBytes: 4 * 1024 ** 3 };
+        const reason = 'bootstrap.policy.target_unavailable';
+        const value = await executeManagedMachineResize({ machine: { ...machine, enrolledMachineId: 'guest',
+            observation: { observedAt: 1, availability: 'unavailable', reason } }, size, provisioner,
+            invoke: async (role): ReturnType<ManagedNativeInvocation> => role === 'inspect'
+                ? { observedAt: 5, availability: 'present', power: 'running', size } : { kind: 'confirmed' } });
+        expect(value).toMatchObject({ result: { kind: 'confirmed' }, observation: { power: 'running', reason } });
+    });
     it('restarts a running guest once and confirms from observed size, using the approved size', async () => {
         const calls: unknown[] = [];
         let power = 'running';

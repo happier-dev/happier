@@ -1,4 +1,4 @@
-import { classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapReasonV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -12,7 +12,7 @@ import { doesManagingComputerFinishDeleteV1, isManagedMachineDeleteUnstartedV1, 
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot, readManagedMachineBootstrapObservation } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
@@ -45,8 +45,6 @@ export function canStartManagedMachine(
             && Boolean(machine.controller || machine.homePower || machine.homeStop));
 }
 
-const BOOTSTRAP_FAILURE_PREFIX = 'bootstrap.';
-
 /** A creation's failure code in the app's words. A Home with no CLI to install reads as it does on Add machine. */
 export function describeManagedCreationFailureCode(
     error: Pick<Parameters<typeof resolveSystemTaskFailureMessage>[0], 'code' | 'details'>,
@@ -73,11 +71,12 @@ export function describeManagedInstallationFailure(
     observation?: Pick<ProviderObservationV1, 'reason'>,
 ): string | null {
     const reason = observation?.reason;
-    if (observation && !reason?.startsWith(BOOTSTRAP_FAILURE_PREFIX)) {
+    const bootstrap = readManagedBootstrapReasonV1(reason);
+    if (observation && !bootstrap) {
         return resolveSystemTaskFailureMessage({ code: reason }) ?? null;
     }
 
-    const observedCode = reason?.slice(BOOTSTRAP_FAILURE_PREFIX.length);
+    const observedCode = bootstrap?.code;
     // Refusals outside the typed controller codes can arrive as action_failed with the cause as the message.
     const operationCode = error?.errorCode === 'action_failed' ? error.error : error?.errorCode;
     const cause = error?.failureCause;
@@ -281,15 +280,16 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     }
     const operation = currentManagedCreationOperation(machine, context.operation, context);
     const observedOperation = operation?.observation === 'available' && !operation.isUnavailableProjection ? operation.snapshot : null;
-    const credentialRefused = observedOperation?.state === 'failed' && observedOperation.error?.errorCode === 'credential_unavailable';
+    const bootstrap = readManagedBootstrapReasonV1(readManagedMachineBootstrapObservation(machine)?.reason);
+    const credentialRefused = bootstrap?.step !== 'policy' && observedOperation?.state === 'failed'
+        && observedOperation.error?.errorCode === 'credential_unavailable';
     if (machine.observation?.availability === 'unavailable'
         && !isManagedInstallNotedOnConnectedGuest(machine, context.enrolledMachine?.online)) {
         // Bootstrap retains its typed failure on the resource when operation history is unavailable.
         // A newer native read failure still owns the unavailable state.
-        if (isManagedMachineBootstrapIncomplete(machine)) {
+        if (bootstrap) {
             if (context.providerAvailable === false) return { kind: 'providerRemoved', provider: context.provider ?? t('common.machine') };
-            if (credentialRefused || !observedOperation && 'reason' in machine.observation
-                && machine.observation.reason === 'bootstrap.credential_unavailable') {
+            if (credentialRefused || !observedOperation && bootstrap.step === 'bootstrap' && bootstrap.code === 'credential_unavailable') {
                 return { kind: 'credentialRefused' };
             }
         }
@@ -441,7 +441,8 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     operation = currentManagedCreationOperation(machine, operation, context);
     if (!operation) return null;
     const snapshot = operation.snapshot;
-    if (snapshot.error?.errorCode === 'credential_unavailable') return null;
+    if (snapshot.error?.errorCode === 'credential_unavailable'
+        && readManagedBootstrapReasonV1(readManagedMachineBootstrapObservation(machine)?.reason)?.step !== 'policy') return null;
     // A newer inspect or power receipt must not hide an unfinished installation.
     if (snapshot.actionId !== 'machines.managed.acquire'
         && snapshot.actionId !== 'machines.managed.bootstrap.retry') return recovery;

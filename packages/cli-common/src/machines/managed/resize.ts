@@ -3,7 +3,7 @@ import { MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1, MachineProvisionerResizeResultV
     readMachineProvisionerResizeCapabilityV1, type MachineProvisionerSizeV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedResizeOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import type { ManagedNativeInvocation, ManagedNativeInvocationIO } from './reconcile.js';
+import { retainPendingEnrollmentPolicy, type ManagedNativeInvocation, type ManagedNativeInvocationIO } from './reconcile.js';
 import { executeManagedMachinePowerIntent } from './power.js';
 
 type ResizeOutput = ReturnType<typeof ManagedResizeOutputV1Schema.parse>;
@@ -25,7 +25,7 @@ export async function executeManagedMachineResize(input: Readonly<{
     }
     if (!machine.resource) return { result: { kind: 'refused', code: 'resource_mismatch' } };
     const resource = machine.resource.value;
-    const inspect = async () => ProviderObservationV1Schema.parse(await invoke('inspect', { resource }, io));
+    const inspect = async () => retainPendingEnrollmentPolicy(machine, ProviderObservationV1Schema.parse(await invoke('inspect', { resource }, io)));
     let observation: ProviderObservationV1 | undefined;
     const power = async (intent: 'start' | 'stop' | 'suspend') => {
         const effect = await executeManagedMachinePowerIntent({ machine: { ...machine, desired: intent }, invoke, io,

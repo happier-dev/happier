@@ -611,13 +611,15 @@ describe('creation environment stage', () => {
         } finally { await admitted.dispose(); await channel.close(); }
     });
 
-    it('preserves retained enrollment isolation when Retry refuses and Inspect recovers', async () => {
+    it.each(['bootstrap.incomplete', 'bootstrap.target_unavailable', 'bootstrap.policy.target_unavailable'])('recovers retained enrollment with %s', async reason => {
+        const pendingPolicy = reason === 'bootstrap.policy.target_unavailable';
         const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
             role: 'deployTarget' as const, adminAccessAtCreation: 'preauthorized' as const };
         let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: 'srv_bootstrap_policy', enrollmentIdentity: identity, allocation: 'bound', enrolledMachineId: 'guest',
             bootstrapInstalled: true, resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} },
-            observation: { observedAt: 0, availability: 'unavailable', reason: 'bootstrap.incomplete' } });
+            observation: { observedAt: 0, availability: 'unavailable', reason } });
         let isolated = false;
+        let refuseAdministrator = pendingPolicy;
         let unavailable = true;
         let isolationWrites = 0;
         let reports = 0;
@@ -627,7 +629,18 @@ describe('creation environment stage', () => {
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
             if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
-            if (path.endsWith('/v1/actions/machines.setup.adminAccess.set')) throw new Error('Retained administrator policy must stay unchanged');
+            if (path.endsWith('/v1/actions/machines.setup.adminAccess.set')) {
+                if (!pendingPolicy) throw new Error('Retained administrator policy must stay unchanged');
+                const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                expect(carrier.envelope).toMatchObject({ input: { comparison: 'initial' } });
+                if (refuseAdministrator) {
+                    refuseAdministrator = false;
+                    return { status: 200, data: { v: 1, actionId: 'machines.setup.adminAccess.set', requestId: carrier.envelope.requestId,
+                        execution: { ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable' } } };
+                }
+                return { status: 200, data: { v: 1, actionId: 'machines.setup.adminAccess.set', requestId: carrier.envelope.requestId,
+                    execution: { ok: true, result: { status: 'satisfied', policy: { version: 1, mode: 'preauthorized' }, metadataVersion: 2 } } } };
+            }
             if (path.endsWith('/v1/actions/machines.agentIsolation.preview')) {
                 const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 return { status: 200, data: { v: 1, actionId: 'machines.agentIsolation.preview', requestId: carrier.envelope.requestId,
@@ -646,7 +659,6 @@ describe('creation environment stage', () => {
             }
             if (path.endsWith('/controller/report')) {
                 reports++;
-                expect(isolated).toBe(false);
                 if (unavailable) return { status: 503, data: { error: 'database_transaction_timeout' } };
                 const report = parseFullControllerReport(body);
                 retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: report.observation });
@@ -672,8 +684,10 @@ describe('creation environment stage', () => {
                     operationAcceptance: { operationId: 'recovery', accept() {} } },
             });
         };
-        await expect(run('machines.managed.bootstrap.retry')).rejects.toMatchObject({ code: 'guest_update_not_supported' });
-        expect(reports).toBe(0);
+        if (!pendingPolicy) {
+            await expect(run('machines.managed.bootstrap.retry')).rejects.toMatchObject({ code: 'guest_update_not_supported' });
+            expect(reports).toBe(0);
+        }
         await expect(run('machines.managed.inspect')).rejects.toMatchObject({ code: 'database_transaction_timeout' });
         expect(isolated).toBe(false);
         expect(reports).toBeGreaterThan(0);
@@ -681,8 +695,18 @@ describe('creation environment stage', () => {
         await expect(run('machines.managed.inspect')).resolves.toMatchObject({ machine: { id: retained.id } });
         expect(retained).toMatchObject({ enrolledMachineId: 'guest', bootstrapInstalled: true,
             resource: { value: {} }, observation: { availability: 'present', power: 'running' } });
+        if (pendingPolicy) {
+            expect.soft(retained.observation?.reason).toBe(reason);
+            await expect(run('machines.managed.bootstrap.retry')).rejects.toMatchObject({ code: 'credential_unavailable' });
+            expect(retained.observation?.reason).toBe('bootstrap.policy.credential_unavailable');
+            expect(isolated).toBe(false);
+            await expect(run('machines.managed.bootstrap.retry')).resolves.toMatchObject({ managedId: retained.id });
+            expect(isolated).toBe(true);
+            expect(isolationWrites).toBe(1);
+        } else {
+            expect(isolationWrites).toBe(0);
+        }
         expect(retained.observation?.reason).toBeUndefined();
-        expect(isolationWrites).toBe(0);
     });
 
     it.each([

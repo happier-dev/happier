@@ -11,7 +11,7 @@ import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/ma
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isManagedHomeOwnedControlV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { readManagedBootstrapReasonV1, isManagedHomeOwnedControlV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readManagedAcquireSessionStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionAgentUpdateNoticeV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -674,7 +674,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (unmade) return fail(unmade);
     setupMachine = machine;
     const bootstrapFailure = readManagedMachineBootstrapObservation(machine);
-    const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;
+    const bootstrapFailureCode = bootstrapFailure ? readManagedBootstrapReasonV1(bootstrapFailure.reason)?.code || 'installation_failed' : undefined;
     let setup = managedCreationSetup(machine);
     // The stop came too late: its Session was started and works there, so the computer stays.
     if (deletes && childSessionId && machine.enrolledMachineId && observedOperation?.state === 'succeeded') {

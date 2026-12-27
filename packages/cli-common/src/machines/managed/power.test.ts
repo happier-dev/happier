@@ -30,6 +30,15 @@ describe('shared admitted native power', () => {
         expect(calls).toEqual(['inspect']);
     });
 
+    it.each(['stop', 'start'] as const)('keeps an unfinished creation policy named after %s', async desired => {
+        const power = desired === 'start' ? 'running' : 'stopped';
+        const value = await executeManagedMachinePowerIntent({ machine: { ...machine, desired, enrolledMachineId: 'guest',
+            observation: { observedAt: 1, availability: 'unavailable', reason: 'bootstrap.policy.target_unavailable' } },
+            invoke: async (role): Promise<JsonValue> => role === 'inspect' ? { observedAt: 5, availability: 'present', power } : { kind: 'confirmed' } });
+        expect(value).toEqual({ result: { kind: 'confirmed' },
+            observation: { observedAt: 5, availability: 'present', power, reason: 'bootstrap.policy.target_unavailable' } });
+    });
+
     it('wakes a vendor-stopped Machine despite a stored running observation', async () => {
         const calls: string[] = [];
         let powerApplied = false;

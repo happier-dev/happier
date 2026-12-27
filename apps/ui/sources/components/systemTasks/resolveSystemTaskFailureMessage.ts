@@ -2,7 +2,7 @@ import { t, type TranslationKey } from '@/text';
 import { MACHINE_REGISTRATION_LIMIT_REACHED } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readRemoteEnrollmentGuestErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { VERCEL_BOOTSTRAP_STOPPED_REASON, VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { readManagedBootstrapReasonV1, VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveCliAcquisitionFailureMessage } from './cliAcquisitionPresentation';
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 
@@ -14,7 +14,6 @@ const SYSTEM_TASK_FAILURE_TRANSLATION_KEYS: Readonly<Record<string, TranslationK
     tailscale_operator_authorization_refused: 'settings.relayAccess.tailscaleOperatorAuthorizationRefused',
     managed_controller_request_failed: 'managedMachines.detail.controllerRequestFailed',
     [VERCEL_RESOURCE_STOPPED_CODE]: 'managedMachines.creation.vercelSessionEnded',
-    [VERCEL_BOOTSTRAP_STOPPED_REASON]: 'managedMachines.creation.vercelSessionEnded',
     home_not_guest_reachable: 'managedMachines.creation.homeNotGuestReachable',
     preset_limit_reached: 'machinePresets.limitWaits',
     pool_no_available_machine: 'machinePresets.poolNoMachine',
@@ -36,7 +35,7 @@ export function isMachineLimitRefusal(error: Readonly<{ code?: string | null; me
 export function resolveSystemTaskFailureMessage(
     error: Readonly<{ code?: string | null; message?: string | null; details?: ActionOperationFailureV1['details'] }>,
 ): string | undefined {
-    const code = error.code === 'bootstrap.home_not_guest_reachable' ? 'home_not_guest_reachable' : error.code;
+    const code = readManagedBootstrapReasonV1(error.code ?? undefined)?.code ?? error.code;
     if (isMachineLimitRefusal(error)) return `${t('session.usageLimitRecovery.banner.title')} · ${t('planSurface.quotaLive.machines')}`;
     const sshFailure = resolveSshSignInFailureCopy(code, error.message);
     if (sshFailure) return sshFailure;

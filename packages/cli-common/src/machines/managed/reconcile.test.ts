@@ -1030,6 +1030,27 @@ describe('portable managed reconciliation', () => {
                 ? { reason: 'bootstrap.ssh_command_failed' } : { availability: 'present' } });
         }
     });
+    it.each([false, true])('finishes the pending creation policy when an enrolled SSH computer signs in again (sign-in fails: %s)', async fails => {
+        const reason = 'bootstrap.policy.target_unavailable';
+        const credentialRef = { kind: 'shared_resource' as const, resourceId: '00000000-0000-4000-8000-000000000001' };
+        const run = boundary(ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'bound', resource, enrolledMachineId: 'guest',
+            bootstrapCredentialRef: credentialRef, observation: { observedAt: 1, availability: 'unavailable', reason } }));
+        const native = run.input.createNative(() => run.read(), () => undefined);
+        const resumed: unknown[] = [];
+        const signIn = reconcileManagedMachine({ ...run.input, action: 'machines.managed.bootstrap.retry', signInAgain: true,
+            provisioner: { ...provisioner, bootstrapTransport: undefined, bootstrapCredential: { kind: 'ssh' } },
+            createNative: () => ({ ...native, bootstrapCredentialKind: 'ssh', invoke: async (role, body, io) => role === 'bootstrap'
+                ? { kind: 'ssh', address: 'guest.example.test', user: 'root', credentialRef } : await native.invoke(role, body, io) }),
+            bootstrap: { ...run.input.bootstrap, enroll: async enrollment => {
+                if (fails) throw new SystemTaskExecutionError('auth_request_expired', 'Nobody answered.');
+                return await run.input.bootstrap.enroll(enrollment);
+            }, complete: async (_row, resumeCreation) => { resumed.push(resumeCreation); } },
+        });
+        if (fails) await expect(signIn).rejects.toMatchObject({ code: 'auth_request_expired' });
+        else await signIn;
+        expect(resumed).toEqual(fails ? [] : [true]);
+        expect(run.read().observation?.reason).toBe(fails ? reason : undefined);
+    });
     it('confirms the same enrolled SSH resource through Inspect after a transient final report failure', async () => {
         const run = boundary();
         let failConfirmation = true;
