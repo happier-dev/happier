@@ -116,10 +116,11 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
     }, [hostServerId]);
     const needsRestore = selections.some(({ comparison, output }, index) => comparison && (!viewModels[index]
         || (viewModels[index]?.savedResult && scmDiffSummaryOutputNeedsPublishedFallback(viewModels[index]?.outputs?.[output]))));
+    const awaitingResultAddress = viewModels.some(value => value?.status === 'starting' && !value.resultId);
     // Files, Walkthrough and Commits read the same saved-result owner. A
     // published reading must not depend on visiting its generation controls.
     React.useEffect(() => {
-        if (restoration || !binding?.isCurrent() || !machineId || !cwd || machineOffline || !needsRestore) return;
+        if (restoration || !binding?.isCurrent() || !machineId || !cwd || machineOffline || (!needsRestore && !awaitingResultAddress)) return;
         const scope = binding.scope;
         const abort = new AbortController();
         const current = () => binding.isCurrent() && !abort.signal.aborted;
@@ -207,7 +208,7 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
                 if (invalidated && current()) { invalidated = false; void restore(); }
             }
         };
-        void restore();
+        if (needsRestore) void restore();
         const unsubscribe = subscribeScmDiffSummaryResultActivity({ serverId: scope.serverId, machineId }, change => {
             if (current() && !getSnapshot().some(value => value?.resultId === change.resultId)) void restore();
         });
@@ -216,7 +217,7 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
                 && current()) void restore();
         }, { serverIds: [scope.serverId], reconnect: 'refresh' });
         return () => { abort.abort(); unsubscribe(); unsubscribeReconnect(); };
-    }, [binding, machineId, cwd, machineOffline, sessionId, selectionKey, needsRestore, restoreKey, retry, getSnapshot, Boolean(restoration)]);
+    }, [binding, machineId, cwd, machineOffline, sessionId, selectionKey, needsRestore, awaitingResultAddress, restoreKey, retry, getSnapshot, Boolean(restoration)]);
     // Result revisions are independent of the generator's Run and the request which asked for approval.
     // Revalidate on mount/reconnect and exact-result push; no request-lifetime progress polling.
     React.useEffect(() => {

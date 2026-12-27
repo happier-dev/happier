@@ -23,6 +23,7 @@ const boundary = vi.hoisted(() => ({
     generate: null as (() => Promise<unknown>) | null,
     discard: null as ((method: string, payload: unknown) => Promise<unknown>) | null,
     listSaved: true,
+    savedAtMs: 1,
     requests: [] as Array<Readonly<{ method: string; machineId?: string; sessionId?: string; payload?: unknown }>>,
 }));
 
@@ -58,7 +59,7 @@ async function remote(method: string, payload?: unknown): Promise<unknown> {
         return ScmDiffSummaryResultListResponseSchema.parse({ success: true, results: boundary.listSaved ? [{ cwd: '/repo/exact',
             ...(boundary.sessionId ? { sessionId: boundary.sessionId } : {}),
             resultId: saved.resultId, revision: saved.revision, comparisonId: saved.output.comparison!.id,
-            source: saved.output.comparison!.source, bytes: 100, updatedAtMs: 1 }] : [], count: boundary.listSaved ? 1 : 0, bytes: boundary.listSaved ? 100 : 0,
+            source: saved.output.comparison!.source, bytes: 100, updatedAtMs: boundary.savedAtMs }] : [], count: boundary.listSaved ? 1 : 0, bytes: boundary.listSaved ? 100 : 0,
             sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 1 } });
     }
     if (method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ) return boundary.read ? boundary.read() : { success: true, result: boundary.saved };
@@ -130,7 +131,7 @@ afterEach(async () => {
     fixtureHomeId = null;
     getStorage().setState(initialStorage, true);
     boundary.saved = null; boundary.read = null; boundary.recover = null;
-    boundary.generate = null; boundary.discard = null; boundary.listSaved = true;
+    boundary.generate = null; boundary.discard = null; boundary.listSaved = true; boundary.savedAtMs = 1;
     boundary.requests = [];
     await homes.reset();
 });
@@ -487,6 +488,53 @@ describe('exact workspace commit plans', () => {
         expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
         expect(screen.getTextContent()).toContain('Writing stopped');
         expect(screen.getTextContent()).not.toContain('SUMMARY_FAILED');
+    });
+
+    it('shows the saved Start refusal after a pending no-Run receipt while the Action response is outstanding', async () => {
+        const admission = createDeferred<unknown>();
+        boundary.generate = () => admission.promise;
+        const previous = savedProgressResult(1, 'complete');
+        const initial = ScmDiffSummaryResultSchema.parse({
+            ...previous, application: undefined,
+            output: { ...previous.output, requestedOutputs: ['walkthrough'],
+                outputs: { walkthrough: previous.output.outputs?.walkthrough } },
+        });
+        const resultId = 'c5d4003a-3d11-4d1a-9bf5-9811ef3d0309';
+        const pending = ScmDiffSummaryResultSchema.parse({
+            ...initial, resultId, revision: 0, application: undefined,
+            output: { ...initial.output, resultId, revision: 0, requestedOutputs: ['commitPlan'], outputs: { commitPlan: { state: 'pending' } } },
+        });
+        const { latest, screen, home, machine } = await mountWorkspaceProposal(initial, true, true);
+        await vi.waitFor(() => expect(latest.current?.binding.launch.canLaunchExecutionRuns).toBe(true));
+        await vi.waitFor(() => expect(latest.current?.binding.restoreState).toBe('ready'));
+        let start!: ReturnType<ReturnType<typeof useSessionCommitPlan>['binding']['onStart']>;
+        await act(async () => { start = latest.current!.binding.onStart(['commitPlan']); });
+        await vi.waitFor(() => expect(boundary.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_GENERATE)).toBe(true));
+        try {
+            boundary.saved = pending;
+            boundary.savedAtMs = Date.now();
+            await act(async () => { await pushResultUpdate(home.id, pending.revision, resultId, machine.id); });
+
+            const refused = ScmDiffSummaryResultSchema.parse({
+                ...pending, revision: 1,
+                output: { ...pending.output, revision: 1, success: false, errorCode: 'MODEL_UNAVAILABLE',
+                    error: 'model_structured_output_unsupported', nextAction: 'chooseModel',
+                    outputs: { commitPlan: { state: 'failed', reason: 'model_structured_output_unsupported' } } },
+            });
+            boundary.saved = refused;
+            boundary.savedAtMs = Date.now();
+            await act(async () => { await pushResultUpdate(home.id, refused.revision, resultId, machine.id); });
+            await vi.waitFor(() => expect(latest.current?.binding.viewModel?.savedResult?.revision).toBe(refused.revision));
+            expect(latest.current?.binding.generationFailure).toMatchObject({ nextAction: 'chooseModel' });
+            expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
+            expect(screen.getTextContent()).not.toContain('model_structured_output_unsupported');
+            await act(async () => { admission.resolve(pending.output); await start; });
+            expect(latest.current?.binding.generationFailure).toMatchObject({ nextAction: 'chooseModel' });
+            expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
+        } finally {
+            await act(async () => { admission.resolve(pending.output); await start; });
+            await screen.unmount();
+        }
     });
 
     it('keeps the exact Run notification and its cancellation available as partial groups arrive, until output completion', async () => {
