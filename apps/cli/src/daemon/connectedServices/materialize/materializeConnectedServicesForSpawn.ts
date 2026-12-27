@@ -755,7 +755,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           }
           signalController.signal.throwIfAborted();
           await observeConnectedServiceMaterializationPhase(params, 'native_home_manifest',
-            () => writeConnectedServiceStateSharingManifest(nativeRoot, stateSharing.manifest, undefined, existingManifest));
+            // Until new credentials are admitted, the files on disk keep their Team ownership.
+            () => writeConnectedServiceStateSharingManifest(nativeRoot, { ...stateSharing.manifest,
+              ...(existingManifest.teamCredentialDeliveries ? { teamCredentialDeliveries: existingManifest.teamCredentialDeliveries } : {}),
+            }, undefined, existingManifest));
           lastPreparedStateSharingManifest = stateSharing.manifest;
           return stateSharing.sourceConfigFiles;
         });
