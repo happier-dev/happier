@@ -150,7 +150,8 @@ function overlayTabTarget(deviceState: HomeViewStateV1): HomeViewStateV1 {
  * create/rename/remove/membership/presentation edit made from a browser tab is
  * persisted device-wide without overwriting a concurrent edit from another
  * surface. The requested target is applied only to this tab: a routine browser
- * selection never rewrites the device default.
+ * selection never rewrites the device default. A device-scoped update is what this
+ * tab shows from then on too, so it ends the tab's own earlier target.
  */
 export async function updateEffectiveHomeViewState(
     update: (current: HomeViewStateV1) => HomeViewStateV1,
@@ -159,7 +160,9 @@ export async function updateEffectiveHomeViewState(
     if (options.scope !== 'tab' || !isWebRuntime()) {
         // The canonical persisted owner invokes this updater only after acquiring
         // the browser-wide state lock and re-reading the latest device state.
-        return await updateHomeViewState(update);
+        const savedDeviceState = await updateHomeViewState(update);
+        writeTabTarget(null);
+        return savedDeviceState;
     }
 
     const tabRequest: { requested: HomeViewStateV1 | null } = { requested: null };

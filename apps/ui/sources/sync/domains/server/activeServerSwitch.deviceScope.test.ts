@@ -189,6 +189,33 @@ describe('activeServerSwitch device scope', () => {
         }
     });
 
+    it('starts a new Session on the Home just made the device default, not on the one this tab showed before', async () => {
+        const originId = requireOrigin();
+        const targetId = await homes.addHome({ name: 'Target', serverUrl: 'https://focus-target.test', accountId: 'target-account', active: false });
+        const { selectClientHome } = await import('./activeServerSwitch');
+        const { renderHook } = await import('@/dev/testkit');
+        const { useHomeViewSelectionSettings } = await import('@/hooks/server/useHomeViewSelectionSettings');
+        const { useNewSessionServerTargetState } = await import('@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState');
+        const openNewSession = async () => {
+            const hook = await renderHook(() => useNewSessionServerTargetState({
+                settings: useHomeViewSelectionSettings(),
+                activeServerId: profiles.getActiveServerId(),
+                request: {},
+            }));
+            const serverId = hook.getCurrent().targetServerId;
+            await hook.unmount();
+            return serverId;
+        };
+        // Choosing the Home already in use changes no connection, only what this tab shows.
+        await expect(selectClientHome({ serverId: originId, scope: 'tab' })).resolves.toBe('already_active');
+        expect(await openNewSession()).toBe(originId);
+
+        await expect(selectClientHome({ serverId: targetId, scope: 'device' })).resolves.toBe('switched');
+
+        expect(profiles.getDeviceDefaultServerId()).toBe(targetId);
+        expect(await openNewSession()).toBe(targetId);
+    });
+
     it('does not switch when the target id aliases the active Home identity', async () => {
         const originId = requireOrigin();
         await profiles.setServerProfileIdentityForUrl('https://focus-origin.test', 'srv_identity_123');
