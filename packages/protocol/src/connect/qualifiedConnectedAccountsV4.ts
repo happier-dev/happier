@@ -25,7 +25,7 @@ import {
 import {
   ProviderAccountUsageRecordIdSchema,
   ProviderAccountUsageRecordWriteFieldsV1Schema,
-  ProviderAccountUsageRecordWriteV1Schema,
+  checkProviderAccountUsageRecordWriteV1,
   ProviderAccountUsageSnapshotV1Schema,
   openProviderAccountUsageEncryptedContentV4,
   hasProviderAccountUsageEncryptedContentPurposeV4,
@@ -269,22 +269,7 @@ export const QualifiedProviderAccountUsageWriteV4Schema = lazyZodSchema(() => z.
     ConnectedServiceCredentialRevisionV1Schema,
   expectedConfigurationRevision: z.nullable(RevisionSchema),
   ...ProviderAccountUsageRecordWriteFieldsV1Schema.shape,
-}).check(z.superRefine((write, context) => {
-  const {
-    source: _source,
-    expectedCredentialRevision: _expectedCredentialRevision,
-    expectedConfigurationRevision: _expectedConfigurationRevision,
-    ...recordWrite
-  } = write;
-  const parsed = ProviderAccountUsageRecordWriteV1Schema.safeParse(recordWrite);
-  if (parsed.success) return;
-  for (const issue of parsed.error.issues) {
-    context.addIssue({
-      ...issue,
-      path: issue.path,
-    });
-  }
-})));
+}).check(checkProviderAccountUsageRecordWriteV1()));
 
 export const QualifiedProviderAccountUsageRecordQueryV4Schema = lazyZodSchema(() => z.strictObject({
   recordId: ProviderAccountUsageRecordIdSchema,

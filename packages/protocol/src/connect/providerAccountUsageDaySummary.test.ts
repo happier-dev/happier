@@ -1,8 +1,9 @@
 import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
 import { buildProviderAccountUsageDaySummaryV1, deriveProviderAccountUsageDayQuotaHistoryV1, openProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
 import { projectProviderAccountUsageQuotaReadV1 } from './providerAccountUsageHistory.js';
+import { PackedProviderAccountUsagePageProjectionV1Schema } from './providerAccountUsagePageProjection.js';
 
 const day = 86_400_000;
 const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
@@ -57,6 +58,20 @@ describe('provider quota daily summary', () => {
     });
     expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, accountMode: 'e2ee', material: root, content }))
       .toEqual(summary);
+  });
+  it('adopts the packed snapshot table once and still refuses invalid references', () => {
+    const summary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, snapshots: [sample(day, 20, day + 1000)] });
+    const packed = packProviderAccountUsageDaySummaryV1(summary);
+    const open = (value: typeof packed) => openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day,
+      accountMode: 'plain', content: { t: 'plain', v: value } });
+    const admission = vi.spyOn(PackedProviderAccountUsagePageProjectionV1Schema._zod, 'run');
+    try {
+      expect(open(packed)).toEqual(summary);
+      expect(admission).toHaveBeenCalledTimes(1);
+      expect(() => open({ ...packed, lastSnapshot: packed.diagnosticRefs.length })).toThrow();
+    } finally {
+      admission.mockRestore();
+    }
   });
   it('summarizes every witnessed day of flat weekly usage across a reset without filling gaps', () => {
     const weekly = (observedDay: number, resetDay: number) => {

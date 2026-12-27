@@ -146,8 +146,8 @@ export const ProviderAccountUsageRecordWriteFieldsV1Schema = lazyZodSchema(() =>
     metadata: z.optional(ProviderAccountUsageRecordMetadataV1Schema),
 }));
 
-export const ProviderAccountUsageRecordWriteV1Schema =
-    lazyZodSchema(() => ProviderAccountUsageRecordWriteFieldsV1Schema.check(z.superRefine((write, context) => {
+export function checkProviderAccountUsageRecordWriteV1() {
+    return z.superRefine<z.infer<typeof ProviderAccountUsageRecordWriteFieldsV1Schema>>((write, context) => {
         if (write.recordId !== buildProviderAccountUsageRecordId(write.recordKey)) {
             context.addIssue({
                 code: 'custom',
@@ -189,7 +189,10 @@ export const ProviderAccountUsageRecordWriteV1Schema =
                 message: 'Sealed provider account usage records require exactly one sealed payload',
             });
         }
-    })));
+    });
+}
+export const ProviderAccountUsageRecordWriteV1Schema =
+    lazyZodSchema(() => ProviderAccountUsageRecordWriteFieldsV1Schema.check(checkProviderAccountUsageRecordWriteV1()));
 export type ProviderAccountUsageRecordWriteV1 = z.infer<
     typeof ProviderAccountUsageRecordWriteV1Schema
 >;
@@ -224,29 +227,27 @@ export type ProviderAccountUsageQuotaSnapshotFieldsV1 = Omit<
 export function projectProviderAccountUsageSnapshotToQuotaFieldsV1(
     snapshot: ProviderAccountUsageSnapshotV1,
 ): ProviderAccountUsageQuotaSnapshotFieldsV1 {
-    const parsed = ProviderAccountUsageSnapshotV1Schema.parse(snapshot);
-
     return {
         v: 1,
-        fetchedAt: parsed.fetchedAtMs,
-        staleAfterMs: parsed.staleAfterMs,
-        planLabel: parsed.planLabel ?? null,
-        accountLabel: parsed.accountLabel ?? null,
-        providerId: parsed.providerId,
-        activeAccountId: parsed.recordKey.accountSubjectId,
-        ...(parsed.recordKey.quotaScope === 'organization' && parsed.recordKey.quotaScopeId
-            ? { providerOrganizationId: parsed.recordKey.quotaScopeId } : {}),
-        fetchedAtMs: parsed.fetchedAtMs,
-        staleAtMs: parsed.fetchedAtMs + parsed.staleAfterMs,
-        source: mapUsageSourceToQuotaSource(parsed.source),
-        confidence: mapUsageConfidenceToQuotaConfidence(parsed.confidence),
-        evidence: { observedAtMs: parsed.observedAtMs },
-        ...(parsed.recoveryCredits ? { recoveryCredits: parsed.recoveryCredits satisfies ConnectedServiceQuotaRecoveryCreditsV1 } : {}),
-        ...(parsed.recoveryCreditDetails ? { recoveryCreditDetails: parsed.recoveryCreditDetails } : {}),
-        ...(parsed.subscription ? { subscription: parsed.subscription } : {}),
-        meters: parsed.meters,
-        ...(parsed.diagnostics ? { diagnostics: parsed.diagnostics } : {}),
-        ...(parsed.state ? { state: parsed.state } : {}),
+        fetchedAt: snapshot.fetchedAtMs,
+        staleAfterMs: snapshot.staleAfterMs,
+        planLabel: snapshot.planLabel ?? null,
+        accountLabel: snapshot.accountLabel ?? null,
+        providerId: snapshot.providerId,
+        activeAccountId: snapshot.recordKey.accountSubjectId,
+        ...(snapshot.recordKey.quotaScope === 'organization' && snapshot.recordKey.quotaScopeId
+            ? { providerOrganizationId: snapshot.recordKey.quotaScopeId } : {}),
+        fetchedAtMs: snapshot.fetchedAtMs,
+        staleAtMs: snapshot.fetchedAtMs + snapshot.staleAfterMs,
+        source: mapUsageSourceToQuotaSource(snapshot.source),
+        confidence: mapUsageConfidenceToQuotaConfidence(snapshot.confidence),
+        evidence: { observedAtMs: snapshot.observedAtMs },
+        ...(snapshot.recoveryCredits ? { recoveryCredits: snapshot.recoveryCredits satisfies ConnectedServiceQuotaRecoveryCreditsV1 } : {}),
+        ...(snapshot.recoveryCreditDetails ? { recoveryCreditDetails: snapshot.recoveryCreditDetails } : {}),
+        ...(snapshot.subscription ? { subscription: snapshot.subscription } : {}),
+        meters: snapshot.meters,
+        ...(snapshot.diagnostics ? { diagnostics: snapshot.diagnostics } : {}),
+        ...(snapshot.state ? { state: snapshot.state } : {}),
     };
 }
 
