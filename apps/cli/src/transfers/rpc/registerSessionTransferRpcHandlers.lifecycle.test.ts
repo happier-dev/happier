@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,6 +9,7 @@ import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createTransferRecipientKeyPair } from '@/machines/transfer/transferChunkEncryption';
 import { TransferSessionStore } from '@/transfers/core/transferSessionStore';
 
+import { registerDownloadTransferLifecycleHandlers } from './registerDownloadTransferLifecycleHandlers';
 import { registerSessionTransferRpcHandlers } from './registerSessionTransferRpcHandlers';
 
 function createRegistrar(): { handlers: Map<string, RpcHandler>; registrar: RpcHandlerRegistrar } {
@@ -28,6 +29,36 @@ async function expectPathMissing(path: string): Promise<void> {
 }
 
 describe('registerSessionTransferRpcHandlers lifecycle ownership', () => {
+  it('streams exactly the admitted length when a download source grows during initialization', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'happier-transfer-growing-source-'));
+    const store = new TransferSessionStore({ ttlMs: 1000 });
+    const { registrar, handlers } = createRegistrar();
+    try {
+      const filePath = join(workspace, 'notes.txt');
+      await writeFile(filePath, 'first line\n');
+      registerDownloadTransferLifecycleHandlers({
+        rpcHandlerManager: registrar,
+        store,
+        methods: { init: 'init', chunk: 'chunk', finalize: 'finalize', abort: 'abort' },
+        resolveInit: async () => {
+          const { size } = await stat(filePath);
+          await appendFile(filePath, 'second line\n');
+          return { kind: 'accepted', source: { filePath, name: 'notes.txt', sizeBytes: size, deleteFileOnClose: false } };
+        },
+        buildInitSuccessResponse: ({ session, source }) => ({ downloadId: session.downloadId, sizeBytes: source.sizeBytes }),
+        buildInitErrorResponse: (error) => { throw error; },
+      });
+      const init = await handlers.get('init')!({}) as { downloadId: string; sizeBytes: number };
+      expect(init.sizeBytes).toBe(Buffer.byteLength('first line\n'));
+      expect(await handlers.get('chunk')!({ downloadId: init.downloadId, index: 0 })).toEqual({
+        success: true, contentBase64: Buffer.from('first line\n').toString('base64'), isLast: true,
+      });
+    } finally {
+      await store.dispose();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it('does not dispose a caller-owned injected store', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'happier-transfer-injected-store-'));
     const { registrar } = createRegistrar();

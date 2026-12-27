@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { mkdir, open, rm, stat } from 'fs/promises';
+import { mkdir, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
@@ -161,27 +161,39 @@ export class TransferSessionStore {
   async createDownloadSession(input: Readonly<{
     filePath: string;
     deleteFileOnClose: boolean;
+    sizeBytes: number;
     chunkSizeBytes: number;
     recipientPublicKeyBase64?: string;
   }>): Promise<DownloadSession> {
-    this.assertOpen();
-    const stats = await stat(input.filePath);
-    const downloadId = randomUUID();
-    const file = await open(input.filePath, 'r');
-    const session: DownloadSession = {
-      downloadId,
-      filePath: input.filePath,
-      deleteFileOnClose: input.deleteFileOnClose,
-      sizeBytes: stats.size,
-      offset: 0,
-      nextIndex: 0,
-      chunkSizeBytes: input.chunkSizeBytes,
-      expiresAt: Date.now() + this.ttlMs,
-      recipientPublicKeyBase64: input.recipientPublicKeyBase64,
-      file,
-    };
-    this.downloads.set(downloadId, session);
-    return session;
+    let file: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      this.assertOpen();
+      file = await open(input.filePath, 'r');
+      const stats = await file.stat();
+      if (!stats.isFile() || !Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0 || stats.size < input.sizeBytes) {
+        throw new Error('Download source no longer matches the admitted size');
+      }
+      this.assertOpen();
+      const downloadId = randomUUID();
+      const session: DownloadSession = {
+        downloadId,
+        filePath: input.filePath,
+        deleteFileOnClose: input.deleteFileOnClose,
+        sizeBytes: input.sizeBytes,
+        offset: 0,
+        nextIndex: 0,
+        chunkSizeBytes: input.chunkSizeBytes,
+        expiresAt: Date.now() + this.ttlMs,
+        recipientPublicKeyBase64: input.recipientPublicKeyBase64,
+        file,
+      };
+      this.downloads.set(downloadId, session);
+      return session;
+    } catch (error) {
+      await file?.close().catch(() => undefined);
+      if (input.deleteFileOnClose) await rm(input.filePath, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   getDownloadSession(downloadId: string): DownloadSession | null {

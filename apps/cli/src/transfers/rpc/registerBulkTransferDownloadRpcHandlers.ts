@@ -98,7 +98,7 @@ export function registerBulkTransferDownloadRpcHandlers(
       success: true,
       downloadId: session.downloadId,
       chunkSizeBytes: session.chunkSizeBytes,
-      sizeBytes: source.sizeBytes,
+      sizeBytes: session.sizeBytes,
       name: source.name,
     }),
     buildInitErrorResponse: (error) => ({ success: false, error: error instanceof Error ? error.message : 'Download init failed' }),

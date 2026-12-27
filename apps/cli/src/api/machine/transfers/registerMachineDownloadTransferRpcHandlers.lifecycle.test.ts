@@ -71,6 +71,7 @@ describe('registerMachineDownloadTransferRpcHandlers lifecycle ownership', () =>
       await expectPathMissing(sourcePath);
       await expect(registration.transferSessionStore.createDownloadSession({
         filePath: join(workspace, 'later.txt'),
+        sizeBytes: 0,
         deleteFileOnClose: false,
         chunkSizeBytes: 1,
       })).rejects.toThrow('Transfer session store is disposed');
