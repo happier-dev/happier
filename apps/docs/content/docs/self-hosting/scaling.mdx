@@ -137,6 +137,28 @@ server-routed peer tunnels are enabled, the API Redis credential also needs
 Do not broaden the adapter-only rule above or treat relay claim commands as
 Socket.IO adapter requirements.
 
+#### Worker wake channels
+
+In 0.3 development builds, add these permissions to the Redis users for
+processes that publish or subscribe to Home worker wakes. The channel entries
+grant access to the named Pub/Sub channels only.
+
+```text
++publish +subscribe +unsubscribe
+&happier:home-monitor:changed
+&happier:home-discord:bindings-changed
+&happier:home-deployments:changed
+&happier:home-directory:changed
+&happier:home-growth:changed
+&happier:home-billing-grants:changed
+&happier:hosted-preset:wake
+```
+
+Split-role deployments also use `socket.io#due-work` for schedules, reply
+handoffs and Voice. With an adapter scope, the channel is
+`socket.io:<scope>#due-work`. The adapter channel pattern above already covers
+this channel. The seven `happier:` channel names are fixed across adapter scopes.
+
 ### Upgrading API replicas
 
 Adapter `0.3.x` routes cross-node lookups over Pub/Sub; adapter `0.2.x` routes
