@@ -24814,7 +24814,10 @@ describe('startDaemonSessionControlRuntime', () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         const startAtMs = Date.now();
         const resetAtMs = startAtMs + 1_000;
+        const sessionId = 'distinct-account-reset';
         const credentialReads: string[] = [];
+        fetchSessionByIdCompatMock.mockResolvedValue(null);
+        onTestFinished(resetFetchSessionByIdCompatMock);
         const homeGet = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v4/connect/qualified/credential') credentialReads.push(path);
@@ -24874,7 +24877,6 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(scheduler.read(id)).toMatchObject({ status: 'waiting', nextRetryAtMs: startAtMs + 10_000 });
         }
         const target = { ...unrelated, profileId: 'separate', groupId: null, resetsAtMs: resetAtMs };
-        const sessionId = 'distinct-account-reset';
         const intake = await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0, classification: target });
         if (intake.status !== 'scheduled') throw new Error('Account reset recovery was not admitted');
         await scheduler.settleResultByKey({ sessionId, ...target, expectedAttemptId: intake.attemptId,
@@ -24887,9 +24889,8 @@ describe('startDaemonSessionControlRuntime', () => {
 
         await scheduler.wake({ sessionId, reason: 'timer' });
 
-        // The real continuation checks the distinct Account binding at Home.
-        // A missing binding then settles as superseded, preserving the existing admission check.
-        expect(credentialReads).toHaveLength(readsBeforeReset + 1);
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
+        expect(credentialReads).toHaveLength(readsBeforeReset);
         for (const id of ['unrelated-timeout-a', 'unrelated-timeout-b']) {
             expect(scheduler.read(id)).toMatchObject({ status: 'waiting', nextRetryAtMs: startAtMs + 10_000 });
         }
@@ -26957,9 +26958,11 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(saveMetadata); });
         fetchSessionTurnsProjectionMock.mockImplementation((async () => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const readHome = vi.mocked(axios.get).getMockImplementation()!;
+        const quotaCredentialReads: string[] = [];
         vi.mocked(axios.get).mockImplementation(async (url, options) => {
             if (new URL(url).pathname === '/v1/machines') return replacedComputers ? { status: 200, data: replacedComputers } : { status: 503, data: {} };
             if (new URL(url).pathname !== '/v4/connect/qualified/credential') return answerLatestTurnInputsRead(url, sessionId, 'stopped') ?? await readHome(url, options);
+            quotaCredentialReads.push(String(url));
             return { status: 200, data: { ref: JSON.parse(new URL(url).searchParams.get('ref')!),
                 authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { scopes: [] },
                 content: { t: 'plain', v: { v: 1, values: { accessToken: 'synthetic-token', refreshToken: 'synthetic-refresh' } } } } };
@@ -27019,13 +27022,25 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         const waitingBefore = metadata.sessionUsageLimitRecoveryV1 as Record<string, unknown>;
         expect(waitingBefore).toMatchObject({ status: 'waiting' });
-        return { sessionId, chosen, resetsAtMs, runtime, startDaemon, controlServerInput, recovery, waitingBefore, sentMessages,
+        return { sessionId, chosen, resetsAtMs, runtime, startDaemon, controlServerInput, recovery, waitingBefore, sentMessages, quotaCredentialReads,
             readMetadata: () => metadata,
             readSavedWait: () => readSavedRecoveryIntents(join(serverDirectory, 'connected-services', 'temporary-throttle-recovery.json'))[sessionId] as { status: string } | undefined,
             showLatestTurn: (turn: Record<string, unknown>) => { latestTurn = { ...latestTurn, ...turn }; },
             /** `replaced` null: the Home doesn't answer which computers were replaced. */
             moveToComputer: (machineId: string, replaced: readonly unknown[] | null) => { metadata = { ...metadata, machineId }; replacedComputers = replaced; } };
     }
+
+    it('admits a due account continuation with two qualified credential reads', async () => {
+        const { sessionId, resetsAtMs, recovery, sentMessages, quotaCredentialReads } = await startSessionWaitingForReset('account');
+        const readsBeforeReset = quotaCredentialReads.length;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(resetsAtMs + 1);
+        onTestFinished(() => { clock.mockRestore(); });
+
+        await recovery.wake({ sessionId, reason: 'timer' });
+
+        expect(sentMessages).toHaveLength(1);
+        expect(quotaCredentialReads).toHaveLength(readsBeforeReset + 2);
+    });
 
     it.each([
         { limit: 'an account', quotaScope: 'account' as const, fails: null },

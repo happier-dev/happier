@@ -842,6 +842,46 @@ describe('continueSessionAfterUsageLimitReset', () => {
     } finally { scheduler.dispose(); }
   });
 
+  it('refuses a substituted quota account before checking the provider or admitting Pending', async () => {
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+      resetsAtMs: 200, retryAfterMs: null, quotaScope: 'account', providerLimitId: null,
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+      sourceProviderAccountId: 'quota-subject',
+    };
+    const checkAccount = vi.fn(async () => 'ready' as const);
+    const result = await continueAccountQualifiedSessionAfterUsageLimitReset({
+      continuation: { ...fixture(), checkAccount },
+      classification,
+      readActiveBinding: () => undefined,
+      readAccount: async () => ({ providerAccountId: 'substituted', credentialRevision: null }),
+    });
+    expect(result).toEqual({ status: 'recovery_superseded' });
+    expect(checkAccount).not.toHaveBeenCalled();
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it('refuses Pending when the quota account is substituted after a ready provider check', async () => {
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+      resetsAtMs: 200, retryAfterMs: null, quotaScope: 'account', providerLimitId: null,
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+      sourceProviderAccountId: 'quota-subject',
+    };
+    let providerAccountId = 'quota-subject';
+    const result = await continueAccountQualifiedSessionAfterUsageLimitReset({
+      continuation: { ...fixture(), checkAccount: async () => {
+        providerAccountId = 'substituted';
+        return 'ready';
+      } },
+      classification,
+      readActiveBinding: () => undefined,
+      readAccount: async () => ({ providerAccountId, credentialRevision: null }),
+    });
+    expect(result).toEqual({ status: 'recovery_superseded' });
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
   it('does not admit an attempt cancelled during Session lookup', async () => {
     const input = fixture();
     let current = true;
