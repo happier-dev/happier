@@ -1,5 +1,6 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isTranscriptAssistantReply } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
 import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 
 import type { StoredCredentials } from '@/persistence';
@@ -27,7 +28,7 @@ export async function selectOutsideReplyText(localId: string, readPage: (cursor:
         if (said.text?.includes(localId)) return answer;
         // What came after this message belongs to it, not to an earlier one.
         answer = null;
-      } else if (said?.semanticRole === 'assistant' && said.text && !said.sidechainId) {
+      } else if (isTranscriptAssistantReply(said) && !said.sidechainId) {
         answer ??= said.text;
       }
     }

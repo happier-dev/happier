@@ -26,3 +26,19 @@ it('stops at the first message from before the asked one when the Agent did not 
   const page = async (cursor: string | null) => pages[cursor ?? 'newest']!;
   expect(await selectOutsideReplyText('asked-1', page, 100)).toBeNull();
 });
+
+it.each([
+  { name: 'keeps the Agent answer before a peer message', ownAnswer: 'It is blue.' },
+  { name: 'returns no answer when only a peer spoke', ownAnswer: null },
+])('$name', async ({ ownAnswer }) => {
+  const peer = { raw: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+    type: 'message', message: 'A teammate reported green.', peer: { name: 'teammate', handback: false },
+  } } } };
+  const items = [
+    user('request_local_id="asked-1"\nWhat is it?'),
+    ...(ownAnswer ? [agent(ownAnswer)] : []),
+    peer,
+  ];
+
+  await expect(selectOutsideReplyText('asked-1', async () => ({ items }))).resolves.toBe(ownAnswer);
+});

@@ -40,6 +40,37 @@ it('keeps main results pending through a metadata-only child completion and stil
     });
 });
 
+it.each([
+    { name: 'keeps the Agent answer before a peer message', ownAnswer: 'Main answer' },
+    { name: 'completes without an answer when only a peer spoke', ownAnswer: null },
+])('$name', async ({ ownAnswer }) => {
+    const row = (seq: number, id: string, content: Record<string, unknown>, role = 'agent') => ({
+        seq, id, content: { t: 'plain' as const, v: { role, content } },
+    });
+    const message = (message: string, peer?: { name: string | null; handback: boolean }) => ({
+        type: 'acp', agentId: 'claude', data: { type: 'message', message, ...(peer ? { peer } : {}) },
+    });
+    const rows = [
+        { ...row(1, 'prompt', { type: 'text', text: 'What is it?' }, 'user'), localId: 'input' },
+        ...(ownAnswer ? [row(2, 'answer', message(ownAnswer))] : []),
+        row(3, 'peer', message('A teammate reported green.', { name: null, handback: true })),
+        row(4, 'complete', { type: 'event', data: { type: 'task_complete' } }),
+    ];
+
+    await expect(readAssistantTurnOutcomeAfterCurrentUserTurn({
+        materializedSeq: 1,
+        localId: 'input',
+        transcript: {
+            openContent: content => content.t === 'plain' ? content.v : null,
+            readPage: async ({ afterSeq }) => rows.filter(entry => entry.seq > afterSeq),
+        },
+    })).resolves.toEqual({
+        kind: 'completed',
+        finalAssistantText: ownAnswer,
+        ...(ownAnswer ? { finalAssistantMessageId: 'answer' } : {}),
+    });
+});
+
 it('preserves the exact failed Turn when its transcript page is unavailable', async () => {
     const runtimeIssue = {
         v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: 'model_not_found',

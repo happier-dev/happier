@@ -2,7 +2,7 @@ import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/session
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputLocalIdV2, readSessionInputAuthority,
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { projectTranscriptBodySemanticContent as decodeTranscriptBody } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
+import { isTranscriptAssistantReply, projectTranscriptBodySemanticContent as decodeTranscriptBody } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
 import type { SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { extractUsageObservationFromTokenCountMessage } from '../usage/usageObservation.js';
@@ -269,7 +269,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       const segment = asRecord(meta?.happierStreamSegmentV1);
       const committedTurnText = readCommittedTurnText && (meta?.runtimeEventKind === 'transcript-message-committed'
         || segment?.segmentKind === 'assistant' && segment.segmentState === 'complete');
-      if (decoded?.semanticRole === 'assistant' && decoded.sidechainId === undefined && decoded.text
+      if (isTranscriptAssistantReply(decoded) && decoded.sidechainId === undefined
         && (!params.turn || row.seq === finalAssistantSeq || committedTurnText)) {
         finalAssistantText = decoded.text;
         finalAssistantMessageId = row.id || undefined;
