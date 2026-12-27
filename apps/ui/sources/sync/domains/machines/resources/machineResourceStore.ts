@@ -242,7 +242,6 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 if (state.status === 'error' || state.status === 'slow' || state.status === 'not_reported' || state.snapshot?.state === 'unavailable') {
                     return retainState(state, { ...state, status: 'loading' });
                 }
-                // An open stream that went quiet sends nothing by itself, so a person's Retry reads.
                 if (!retrying.has(machineKey(input))) return state;
             }
             const result = await snapshotClient({ ...input, signal });
@@ -382,6 +381,8 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 store.invalidate(input);
             }
             await store.read(input, { nowMs });
+            // An open stream that went quiet needs a new subscription to resume delivery.
+            if (retry && clients.streamClient && !views.get(key)?.legacyWatch) store.renewWatch(input);
         } finally { retrying.delete(key); release(); }
     }
     return {

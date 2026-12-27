@@ -153,6 +153,46 @@ describe('machine resources subscription owner', () => {
     } finally { release(); store.reset(); }
   });
 
+  it('resumes live samples after Retry on a stream that fell silent without closing', async () => {
+    let now = 60_000;
+    const h = harness(() => now);
+    const streams: Parameters<NonNullable<import('./machineResourceStore').MachineResourceClients['streamClient']>>[0][] = [];
+    const store = createMachineResourceStore({
+      snapshotClient: h.snapshotClient,
+      watchClient: h.watchClient,
+      historyClient: h.historyClient,
+      async streamClient(request) {
+        streams.push(request);
+        request.onDispatched();
+        request.onUpdate({ v: 1, kind: 'snapshot', snapshot: snapshot(now) });
+        await new Promise<void>(resolve => request.signal?.addEventListener('abort', () => resolve(), { once: true }));
+        return { kind: 'closed', reasonCode: 'viewer_closed' };
+      },
+    }, () => now);
+    const release = store.demand(key);
+    try {
+      await settle();
+      const original = streams[0]!;
+      now += 15_000;
+      original.onUpdate({ v: 1, kind: 'sample', sample: sample(now) });
+      expect(store.getState(key).summary?.sampledAt).toBe(now);
+      now += 45_000;
+      expect(original.signal?.aborted).toBe(false);
+      expect(isMachineResourceStateStale(store.getState(key), now)).toBe(true);
+      h.snapshotClient.mockResolvedValueOnce({ ok: true, value: snapshot(now) });
+      await store.retry(key);
+      await settle();
+      expect(store.getState(key).summary?.sampledAt).toBe(now);
+      now += 15_000;
+      // The dropped stream stays silent. Only a fresh subscription receives subsequent updates.
+      if (streams.length > 1) streams.at(-1)!.onUpdate({ v: 1, kind: 'sample', sample: sample(now) });
+      expect(store.getState(key).summary?.sampledAt).toBe(now);
+      expect(original.signal?.aborted).toBe(true);
+      expect(streams).toHaveLength(2);
+      expect(h.snapshotClient).toHaveBeenCalledTimes(1);
+    } finally { release(); store.reset(); }
+  });
+
   it.each(['helper_missing', 'reader_failed', 'helper_failing'] as const)(
     'recovers a cold %s snapshot through the existing live demand',
     async reason => {
