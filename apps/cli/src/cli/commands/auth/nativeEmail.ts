@@ -57,6 +57,7 @@ import { confirmKeepEncryptionKeys } from './keepEncryptionKeys';
 import { logger } from '@/ui/logger';
 import { isMachineLimitReachedError, isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
 import { projectSafeAuthError } from './errorDiagnostic';
+import type { SignInFailure } from './exitCodes';
 import { expandAuthSecretsFromStdin } from './stdinSecrets';
 
 
@@ -553,7 +554,8 @@ async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRe
   return { token, proofSuite };
 }
 
-export async function handleAuthEmailNativeCommand(args: string[], signal?: AbortSignal): Promise<void> {
+/** Returns the failure of a sign-in that it already reported; every other command only reports. */
+export async function handleAuthEmailNativeCommand(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
   const subcommand = args[0];
   if (!subcommand || subcommand === 'help' || args.includes('--help')) {
     console.log(NATIVE_EMAIL_USAGE);
@@ -565,8 +567,7 @@ export async function handleAuthEmailNativeCommand(args: string[], signal?: Abor
   // mTLS or OAuth; unknown variants fail with a typed no-effect result.
   switch (subcommand) {
     case 'login':
-      await handleNativeLogin(await readSignInArgs(), signal);
-      return;
+      return await handleNativeLogin(await readSignInArgs(), signal);
     case 'provision':
       await handleNativeProvision(await readSignInArgs(), signal);
       return;
@@ -583,8 +584,7 @@ export async function handleAuthEmailNativeCommand(args: string[], signal?: Abor
       await handleResetSubmit(await readSignInArgs(), signal);
       return;
     case 'recovery-key':
-      await handleRecoveryKey(await readSignInArgs(), signal);
-      return;
+      return await handleRecoveryKey(await readSignInArgs(), signal);
     case 'change-complete':
       await handleEmailChangeComplete(commandArgs, signal);
       return;
@@ -642,7 +642,7 @@ async function confirmReplacingSavedSignIn(input: Readonly<{
   }
 }
 
-async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<void> {
+async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
   const kind = 'auth_email_login';
   const jsonRequested = wantsJson(args);
   try {
@@ -802,6 +802,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
       console.error(message);
       process.exitCode = 1;
     }
+    return { code, message };
   }
 }
 
@@ -1216,7 +1217,7 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
   }
 }
 
-async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<void> {
+async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
   const subcommand = args[0];
   if (subcommand === 'validate') {
     await (await import('./recoveryKey')).handleRecoveryKeyValidation(args.slice(1));
@@ -1250,12 +1251,13 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const parsed = parseRecoveryKey(key);
     if (!parsed.ok) {
       const data = { ok: false as const, reason: parsed.reason };
+      const message = `Invalid recovery key (${parsed.reason}).`;
       if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
       else {
-        console.error(`Invalid recovery key (${parsed.reason}).`);
+        console.error(message);
         process.exitCode = 1;
       }
-      return;
+      return { code: parsed.reason, message };
     }
     if (subcommand === 'login') {
       diagnosticLeases.push(registerSensitiveDiagnosticValues([
@@ -1308,13 +1310,15 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           }, captured);
         } catch (error) {
           if (!parsed.locator || !(error instanceof InvalidNativeAccountProof)) throw error;
+          const reason = 'requires_enrolled_account';
+          const message = 'Use the current recovery key for an enrolled Account on the selected Home.';
           if (jsonRequested) {
-            await printJsonEnvelope({ ok: true, kind, data: { ok: false, reason: 'requires_enrolled_account' } }, { exitCode: 1 });
+            await printJsonEnvelope({ ok: true, kind, data: { ok: false, reason } }, { exitCode: 1 });
           } else {
-            console.error('Use the current recovery key for an enrolled Account on the selected Home.');
+            console.error(message);
             process.exitCode = 1;
           }
-          return;
+          return { code: reason, message };
         }
         const { token, proofSuite } = authenticated;
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
@@ -1508,6 +1512,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
       console.error(message);
       process.exitCode = 1;
     }
+    return { code, message };
   } finally {
     for (const lease of diagnosticLeases) lease.close();
   }

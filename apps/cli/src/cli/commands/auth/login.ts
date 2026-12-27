@@ -16,7 +16,7 @@ import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/
 import { confirmSignInRemoval } from './confirmSignInRemoval';
 import { showAuthHelp } from './help';
 import { resolveAuthMethodFlag } from './methodFlag';
-import { AUTHENTICATION_DECLINED_EXIT_CODE } from './exitCodes';
+import { AUTHENTICATION_DECLINED_EXIT_CODE, type SignInFailure } from './exitCodes';
 import { projectSafeAuthError } from './errorDiagnostic';
 
 function readWaitTimeoutSecondsFlag(args: readonly string[]): number | null {
@@ -38,7 +38,7 @@ async function recordMachineAccountBeforeClearing(token: string | undefined): Pr
   if (accountId && registration.machineId && !registration.accountId) await ensureLocalMachineId({ accountId });
 }
 
-export async function handleAuthLogin(args: string[], signal?: AbortSignal): Promise<void> {
+export async function handleAuthLogin(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
   signal?.throwIfAborted();
   if (args.includes('--help') || args.includes('-h')) {
     showAuthHelp();
@@ -111,7 +111,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       ]);
     });
     console.log(out.render());
-    if (!await confirmReplacingSignIn()) return;
+    if (!await confirmReplacingSignIn()) return { code: 'cancelled' };
 
     try {
       logger.debug('Stopping daemon for force auth...');
@@ -142,7 +142,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
         out.line('  Repairing local authentication state before logging in again...');
         out.blank();
         console.log(out.render());
-        if (!await confirmReplacingSignIn()) return;
+        if (!await confirmReplacingSignIn()) return { code: 'cancelled' };
 
         try {
           logger.debug('Stopping daemon before auth repair...');

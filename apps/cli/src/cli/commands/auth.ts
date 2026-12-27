@@ -2,9 +2,11 @@ import type { CommandContext } from '@/cli/commandRegistry';
 
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 import { showAuthHelp } from './auth/help';
+import type { SignInFailure } from './auth/exitCodes';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
-export async function handleAuthCommand(args: string[], signal?: AbortSignal): Promise<void> {
+/** `login` returns the failure it already reported, so a command that runs it cannot take it for a sign-in. */
+export async function handleAuthCommand(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
   const subcommand = args[0];
   if (subcommand === 'password') {
     await (await import('./auth/accountSecurity')).handleAuthPasswordCommand(args.slice(1), signal);
@@ -43,19 +45,15 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       return;
     case 'login':
       if (hasFlagValue(args.slice(1), '--key')) {
-        await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', 'login', ...args.slice(1)], signal);
-        return;
+        return await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', 'login', ...args.slice(1)], signal);
       }
       if (argvBeforeOptionTerminator(args).includes('--keep-machine-id')) {
-        await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
-        return;
+        return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
       }
       if (hasFlagValue(args.slice(1), '--email')) {
-        await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['login', ...args.slice(1)], signal);
-        return;
+        return await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['login', ...args.slice(1)], signal);
       }
-      await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
-      return;
+      return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
     case 'request':
       await (await import('./auth/request')).handleAuthRequest(args.slice(1), signal);
       return;

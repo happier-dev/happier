@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import fastify from 'fastify';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 import { basename, join } from 'node:path';
 
 import { reloadConfiguration } from '@/configuration';
@@ -9,7 +11,11 @@ import { addServerProfile, getActiveServerProfile, listServerProfiles, removeSer
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
-import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
+import { captureConsoleLogAndMuteStdout, captureStderr } from '@/testkit/logger/captureOutput';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { readStoredCredentials, writeStoredCredentialsForServerId } from '@/persistence';
+import * as terminal from '@/terminal/prompts/promptInput';
 import { commandRegistry } from '@/cli/commandRegistry';
 // Prepare the real lazy command owner during collection, before output capture.
 import './relay';
@@ -200,6 +206,57 @@ describe('happier relay --json', () => {
             await removeTempDir(home);
         }
     });
+
+    it.each([
+        { name: 'an accepted password', args: ['--email', 'person@example.test', '--password', 'accepted password'], code: null },
+        { name: 'a refused password', args: ['--email', 'person@example.test', '--password', 'refused password'], code: 'authentication_failed' },
+        { name: 'no password', args: ['--email', 'person@example.test'], code: 'invalid_arguments' },
+        { name: 'a recovery key that is not one', args: ['--key', 'not-a-key'], code: expect.any(String) },
+        { name: 'a no to replacing the saved recovery key', args: ['--force'], savedKey: true, code: 'cancelled' },
+    ])('answers `relay auth` once, with what the sign-in came to: $name', async ({ args, savedKey, code }) => {
+        const accountId = 'relay-account';
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+        const app = fastify();
+        registerAccountHomeHttp(app, { accountId, serverId: 'srv_relay_auth' });
+        const features = { features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_relay_auth' } } };
+        app.get('/v1/features', async () => features);
+        app.get('/v1/features/authenticated', async () => features);
+        app.post<{ Body: { id: string; metadata: string } }>('/v1/machines', async request => ({ machine: { id: request.body.id, metadata: request.body.metadata,
+            metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null } }));
+        app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'password_sign_in',
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'AAAAAAAAAAAAAAAAAAAAAA' } }));
+        app.post('/v1/auth/email/login', async (_request, reply) => code === null ? { token }
+            : reply.code(401).send({ error: 'authentication_failed' }));
+        relayHostEngineFake.relayUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+        if (savedKey) {
+            await addServerProfile({ name: 'local relay', serverUrl: relayHostEngineFake.relayUrl, webappUrl: relayHostEngineFake.relayUrl, use: true });
+            await writeStoredCredentialsForServerId((await getActiveServerProfile()).id,
+                { token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+        }
+        vi.spyOn(terminal, 'isInteractiveTerminal').mockReturnValue(savedKey === true);
+        vi.spyOn(terminal, 'promptInput').mockResolvedValue('n');
+        const stderr = captureStderr();
+        const output = captureConsoleLogAndMuteStdout();
+        const prevExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            const argv = ['relay', 'auth', ...args, '--json'];
+            await commandRegistry.relay({ args: argv, rawArgv: ['node', 'happier', ...argv], terminalRuntime: null });
+
+            expect(JSON.parse(output.logs.join('')), stderr.text()).toMatchObject(code === null
+                ? { ok: true, kind: 'relay_auth' } : { ok: false, kind: 'relay_auth', error: { code } });
+            expect(process.exitCode).toBe(code === null ? 0 : 1);
+            reloadConfiguration();
+            expect(await readStoredCredentials()).toEqual(code === null || savedKey ? expect.objectContaining({ token }) : null);
+        } finally {
+            output.restore();
+            stderr.restore();
+            process.exitCode = prevExitCode;
+            vi.restoreAllMocks();
+            await app.close();
+        }
+    }, 120_000);
 
     it('prints JSON and creates a relay profile', async () => {
         const output = captureConsoleLogAndMuteStdout();

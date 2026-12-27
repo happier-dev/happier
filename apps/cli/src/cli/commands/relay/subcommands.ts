@@ -339,9 +339,11 @@ async function cmdAuth(args: string[]): Promise<void> {
   await withRelayProfileEnv(active, async () => {
     const { handleAuthCommand } = await import('../auth');
     if (json) {
-      await redirectConsoleLogToStderr(async () => {
-        await handleAuthCommand(['login', ...passThrough]);
-      });
+      const failure = await redirectConsoleLogToStderr(() => handleAuthCommand(['login', ...passThrough]));
+      if (failure) {
+        await printJsonEnvelope({ ok: false, kind: 'relay_auth', error: failure });
+        return;
+      }
       await printJsonEnvelope({
         ok: true,
         kind: 'relay_auth',
