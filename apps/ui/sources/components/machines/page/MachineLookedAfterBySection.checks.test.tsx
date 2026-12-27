@@ -38,6 +38,7 @@ const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArti
 const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
 const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
 const { buildTriggerTarget } = await import('@/components/workflows/triggers/sessionTriggerForm');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { t } = await import('@/text');
 
 afterEach(async () => {
@@ -92,9 +93,11 @@ const HOME_RATE = { intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBe
 const NOTIFY_WORKFLOW = '11111111-1111-4111-8111-111111111111';
 const homeId = (n: number) => `srv_looked_after_checks_${n}`;
 let homes = 0;
-async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean }> = {}) {
+async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean; twoProjects?: boolean }> = {}) {
   const serverIdentityId = homeId(++homes);
   const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'shop', projectSourceId: 'shop-source' });
+  const twin = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'blog', projectSourceId: 'blog-source' });
+  const environments = options.twoProjects ? [environment, twin] : [environment];
   const details = [await environmentCheck('1', 'shop'), await environmentCheck('2', 'elsewhere'),
     await homeCheck('3', { definition: { kind: 'daemon_offline', target: { machineId: MACHINE_ID }, ...HOME_RATE } }),
     await homeCheck('4', { definition: { kind: 'daemon_offline', target: { machineId: 'other' }, ...HOME_RATE } }),
@@ -106,8 +109,11 @@ async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean
       // A Home without plans looks after Machines itself, at no price.
       '/v1/account/plan': { status: 404, body: { error: 'not_found' } },
       '/v1/deployments/machine-references': { body: { homeId: serverIdentityId, machineId: MACHINE_ID, coverage: 'complete', nextCursor: null,
-        references: [{ kind: 'deployment_environment', id: 'shop', name: '', deploymentRoles: ['runtime'] }] } },
-      '/v1/deployments/environments': { body: { ok: true, items: [environment], nextCursor: null } },
+        references: environments.map(({ id }) => ({ kind: 'deployment_environment', id, name: '', deploymentRoles: ['runtime'] })) } },
+      '/v1/deployments/environments': { body: { ok: true, items: environments, nextCursor: null } },
+      '/v1/projects/sources': { body: { ok: true, sources: environments.map(({ projectSourceId }) => ({ id: projectSourceId, revision: 1,
+        name: projectSourceId === 'shop-source' ? 'Shop' : 'Blog', audience: [], owner: { kind: 'account', accountId: 'account-a' }, createdByAccountId: 'account-a' })),
+        coverage: { complete: true, nextCursor: null } } },
       'POST /v3/automations/query': { select: input => ({ body: typeof input === 'object' && input !== null && 'subject' in input
         ? { automations: [], nextCursor: null, skippedNotSharedCount: 0, attached: options.savedNotify ? [{
           automationId: 'tell-me', triggerId: 'offline', workflowDefinitionId: NOTIFY_WORKFLOW, relation: 'direct',
@@ -120,8 +126,8 @@ async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean
   const writer = await captureLazyActionAccountContext(serverId);
   const { scope } = writer.accountLifetime;
   try {
-    await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
-      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop Production' }, body: '{}' });
+    for (const { id, contentArtifactId } of environments) await writer.createArtifactDocument({ artifactId: contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: options.twoProjects ? 'Production' : `${id === 'shop' ? 'Shop' : 'Blog'} Production` }, body: '{}' });
     const target = buildTriggerTarget({ kind: 'notifyMe', message: 'It went offline', title: '', channels: [] }, 'account');
     if (target?.kind !== 'inline') throw new Error('Expected the notify steps');
     await writer.createArtifactDocument({ artifactId: NOTIFY_WORKFLOW,
@@ -166,6 +172,14 @@ it('adds a check for what runs here, observed from this Machine', async () => {
     deploymentEnvironment: { projectSourceId: 'shop-source', environmentId: 'shop' },
     seed: { monitoringMachineId: MACHINE_ID, setupInput: { subject: { kind: 'environment', environmentId: 'shop' }, environmentName: 'Shop Production' } },
   });
+});
+
+it('names the Project of each subject when several run here, since Environments share names', async () => {
+  const { screen, settle } = await openServices({ twoProjects: true });
+  await settle(() => expect(screen.findHostByTestId('machine-detail.checks.add')).not.toBeNull());
+  const titles = () => screen.findAllByType(DropdownMenu).flatMap(menu => menu.props.items as readonly { id: string; title: string }[])
+    .filter(item => item.id.startsWith('environment:')).map(item => item.title).sort();
+  await settle(() => expect(titles()).toEqual(['Blog · Production', 'Shop · Production']));
 });
 
 it('says each response is off until it is saved, and opens it filled in for this Machine', async () => {

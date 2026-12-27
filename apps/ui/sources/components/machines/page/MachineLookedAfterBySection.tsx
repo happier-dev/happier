@@ -8,11 +8,12 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useMachineDeploymentRoleCensus, useMachineServiceEnvironments } from '@/components/machines/services/useMachineServiceEnvironments';
+import { useMachineDeploymentRoleCensus, useMachineServiceEnvironments, useMachineServiceSourceNames } from '@/components/machines/services/useMachineServiceEnvironments';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { machineServiceDisplayName } from '@/components/machines/services/machineServicesPresentation';
 import { useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { showHealthCheckSetup } from '@/components/projects/deployments/AddCheckSetup';
+import { isSameDeploymentName } from '@/components/projects/deployments/DeploymentEnvironmentCollection';
 import { ServiceCheckList, type ServiceCheckSelection } from '@/components/projects/deployments/ServiceCheckList';
 import { servicesFamilyCoverage } from '@/components/projects/deployments/ServicesChecks';
 import { serviceCheckRowHref } from '@/components/projects/deployments/sharedServiceChecks';
@@ -181,6 +182,8 @@ function AddMachineCheck(props: Readonly<{
     const [open, setOpen] = React.useState(false);
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const { headers } = useMachineServiceEnvironments({ serverId, environmentIds: props.environmentIds, active: props.active });
+    const sourceIds = React.useMemo(() => [...new Set([...headers.values()].map(header => header.projectSourceId))].sort(), [headers]);
+    const sourceNames = useMachineServiceSourceNames(serverId, sourceIds, props.active);
     const services = useMachineServicesList({ serverId, machineId, active: props.active }).rows;
     const subjects = React.useMemo<readonly CheckSubject[]>(() => {
         const add = (subject: Parameters<typeof subjectStarterEventSeed>[1]['subject'], environmentName?: string,
@@ -188,15 +191,20 @@ function AddMachineCheck(props: Readonly<{
             const seed = subjectStarterEventSeed('addCheck', { subject, environmentName, controllerMachineId: machineId });
             if (seed) showHealthCheckSetup(lifetime, seed, deploymentEnvironment);
         };
+        // Environments of different Projects share names, so a subject says its Project first, as every Environment row does.
+        const named = (header: Readonly<{ title: string; projectSourceId: string }>) => {
+            const project = sourceNames.get(header.projectSourceId);
+            return project && !isSameDeploymentName(project, header.title) ? `${project} · ${header.title}` : header.title;
+        };
         return [
-            ...(homeId === null ? [] : [...headers].map(([environmentId, header]) => ({ id: `environment:${environmentId}`, title: header.title,
+            ...(homeId === null ? [] : [...headers].map(([environmentId, header]) => ({ id: `environment:${environmentId}`, title: named(header),
                 open: add({ kind: 'environment', environmentId, machineId }, header.title,
                     { serverId: homeId, projectSourceId: header.projectSourceId, environmentId }) }))),
             ...(services ?? []).filter(service => !service.environmentId && (service.watchId || service.authority === 'infrastructure'))
                 .map(service => ({ id: `service:${service.serviceId}`, title: machineServiceDisplayName(service),
                     open: add({ kind: 'service', machineId, serviceId: service.serviceId }) })),
         ];
-    }, [headers, homeId, machineId, services]);
+    }, [headers, homeId, machineId, services, sourceNames]);
     const only = subjects.length === 1 ? subjects[0] : undefined;
     const choose = (subject: CheckSubject | undefined) => { if (subject && binding?.isCurrent()) subject.open(binding); };
     if (subjects.length === 0 || !binding) return null;
