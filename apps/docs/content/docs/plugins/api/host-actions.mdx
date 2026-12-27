@@ -32026,7 +32026,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.definition.delete`
 
-**Delete workflow definition** — Delete the saved Workflow definition and its Automation trigger sets. Removing this Automation also deletes its past Runs when retention cleanup runs, including Runs set to keep forever.
+**Delete workflow definition** — Delete the saved Workflow definition and its Automation trigger sets. Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.
@@ -32770,7 +32770,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.trigger.remove`
 
-**Remove workflow trigger** — Remove one trigger by automationId and triggerId; the last child removal leaves a Manual set. Omit triggerId to delete the whole Account trigger set, including an empty Manual set. Removing this Automation also deletes its past Runs when retention cleanup runs, including Runs set to keep forever.
+**Remove workflow trigger** — Remove one trigger by automationId and triggerId; the last child removal leaves a Manual set. Omit triggerId to delete the whole Account trigger set, including an empty Manual set. Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.
@@ -32781,7 +32781,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `automationId` (text, required): Saved Workflow trigger set — Use automationId from workflow.trigger.list; this identifies the saved trigger set, not a Workflow Run.
-- `triggerId` (text): Child trigger to remove — Supply a child trigger id to remove only it. Omit to delete the entire Account trigger set and its saved recipe. Removing this Automation also deletes its past Runs when retention cleanup runs, including Runs set to keep forever.
+- `triggerId` (text): Child trigger to remove — Supply a child trigger id to remove only it. Omit to delete the entire Account trigger set and its saved recipe. Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.
 - `mayStillStart` (boolean): Delete without telling its Broker — Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.
 
 ## `workflow.trigger.run_now`
