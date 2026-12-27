@@ -20,11 +20,15 @@ function custody(context: ActionExecutorContext): string | undefined {
     const binding = context.externalActionExecutionAuthorization?.binding;
     const admission = context.machineAdmission;
     const accountId = admission?.actorAccountId ?? binding?.accountId;
-    const home = binding?.serverIdentityId ?? context.serverId;
+    const home = binding?.serverIdentityId ?? context.serverIdentityId ?? context.serverId;
     const machineId = admission?.machineId ?? binding?.machineId;
     const installationId = admission?.installationId ?? binding?.installationId;
     return accountId && home && machineId && installationId ? JSON.stringify([home, accountId, machineId, installationId]) : undefined;
 }
+export function createWorktreeCheckoutCustodyError(): PluginError {
+    return new PluginError({ code: 'filesystem_identity_custody_unavailable', message: 'Requester-bound checkout access is unavailable' });
+}
+
 function unavailable(): never { throw new PluginError({ code: 'source_unavailable', message: 'The checkout transfer is no longer active.' }); }
 
 /** Uses the Machine's existing finite download store, expiry and shutdown owner.
@@ -63,7 +67,7 @@ export function createWorktreeReadTransferHost(store: TransferSessionStore): Wor
                 return { ...checkout, ...(checkout.readFileRange ? {
                     async openReadTransfer({ paths }: Readonly<{ paths: readonly string[] }>) {
                         controller.signal.throwIfAborted();
-                        if (!ownerCustody) throw new PluginError({ code: 'filesystem_identity_custody_unavailable' });
+                        if (!ownerCustody) throw createWorktreeCheckoutCustodyError();
                         if (promoted || disposed) return unavailable();
                         const selected = new Set(paths);
                         const id = randomUUID();

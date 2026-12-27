@@ -17,7 +17,7 @@ it('promotes one admitted checkout into the finite owner, refuses another reques
     await writeFile(join(root, 'private'), 'private');
     const host = createWorktreeReadTransferHost(store);
     const controller = new AbortController();
-    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'installed-owner', serverId: 'home',
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'installed-owner', serverIdentityId: 'home',
         machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'installed-owner', machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } };
     let cleanup: { dispose(): void | Promise<void> } | undefined;
     let nativeCloses = 0;
@@ -35,6 +35,8 @@ it('promotes one admitted checkout into the finite owner, refuses another reques
     const foreign = { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'installed-owner' } };
     await expect(host.read(foreign, read)).rejects.toMatchObject({ code: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
     await expect(host.close(foreign, transfer!)).rejects.toMatchObject({ code: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
+    await expect(host.read({ ...context, serverIdentityId: 'other-home' }, read))
+        .rejects.toMatchObject({ code: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
     await expect(host.read(context, { ...read, path: 'private' })).rejects.toMatchObject({ code: 'access_denied' });
     expect(await host.read(context, read)).toEqual({ bytes: Buffer.from('abc'), sizeBytes: 6 });
     expect(await host.read(context, { ...read, offset: 3 })).toEqual({ bytes: Buffer.from('def'), sizeBytes: 6 });
@@ -64,7 +66,9 @@ it.each(['cancelled', 'closed-store', 'missing-requester'] as const)('releases t
     if (cause === 'closed-store') await store.dispose();
     const issuance = checkout!.openReadTransfer!({ paths: ['asset'] });
     if (cause === 'cancelled') await expect(issuance).rejects.toMatchObject({ name: 'AbortError' });
-    else if (cause === 'missing-requester') await expect(issuance).rejects.toMatchObject({ code: 'filesystem_identity_custody_unavailable' });
+    else if (cause === 'missing-requester') await expect(issuance).rejects.toMatchObject({
+        code: 'filesystem_identity_custody_unavailable', message: 'Requester-bound checkout access is unavailable',
+    });
     else await expect(issuance).rejects.toThrow();
     await cleanup?.dispose();
     await cleanup?.dispose();

@@ -267,7 +267,7 @@ import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
 import { prepareNativeFilesystemEffect } from '@/rpc/handlers/fileSystem/prepareNativeFilesystemEffect';
 import { randomUUID } from 'node:crypto';
-import { createWorktreeReadTransferHost } from '@/transfers/worktreeReadTransfer';
+import { createWorktreeCheckoutCustodyError, createWorktreeReadTransferHost } from '@/transfers/worktreeReadTransfer';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createFilesystemEffectRpcOwner, createFilesystemEffectTransferAdapter,
     openFilesystemEffectWorktreeCheckout } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
@@ -3410,7 +3410,7 @@ export class ApiMachineClient {
             }
         }
         if (placement?.kind === 'native') await closeFilesystemEffectAfterResult(placement.requester.dispose, context.actionRequestId);
-        throw new PluginError({ code: 'filesystem_identity_custody_unavailable', message: 'Requester-bound checkout access is unavailable' });
+        throw createWorktreeCheckoutCustodyError();
     }
 
     /** File effects keep the already admitted Action's local cancellation signal. */
