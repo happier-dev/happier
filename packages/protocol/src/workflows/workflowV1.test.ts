@@ -1492,6 +1492,21 @@ describe('workflow authoring selection round trip', () => {
     }
   });
 
+  it('imports and saves ordinary attachment data in JSON defaults and Action inputs', () => {
+    const payload = { attachments: [{ content: 'Release notes' }] };
+    const source = {
+      kind: 'happier.workflow', version: 1,
+      definition: { version: 1, inputs: [{ name: 'release', valueType: 'json', required: false, default: payload }], defaults: {}, blocks: [
+        { kind: 'action', id: 'publish', actionId: 'publisher.release.publish',
+          input: { release: { kind: 'literal', value: payload } } },
+      ] },
+    };
+    const imported = parseWorkflowDocumentJsonIngressV1(JSON.stringify(source));
+    if (!imported.ok) throw new Error(JSON.stringify(imported));
+    expect(imported.document.definition).toMatchObject(source.definition);
+    expect(JSON.parse(serializeWorkflowDocumentJsonV1(imported.document))).toMatchObject(source);
+  });
+
   it('blocks a staged-media attachment with the exact repairable reason', () => {
     const result = validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET },

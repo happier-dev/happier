@@ -253,54 +253,20 @@ function mapZodIssueCode(zodIssue: z.core.$ZodIssue): WorkflowValidationIssueCod
 }
 
 function issuesFromZodError(error: z.core.$ZodError<unknown>, pathPrefix = ''): readonly WorkflowValidationIssue[] {
-  return error.issues.map((zodIssue) => issue(
-    mapZodIssueCode(zodIssue),
-    joinPath(pathPrefix, ...zodIssue.path.map((segment) => String(segment))),
-    zodIssue.message,
-  ));
+  return error.issues.map((zodIssue) => {
+    const path = joinPath(pathPrefix, ...zodIssue.path.map(String));
+    const [document, attachments, index] = zodIssue.path.slice(-3);
+    if (document === 'document' && attachments === 'attachments' && typeof index === 'number'
+      && zodIssue.code === 'unrecognized_keys' && zodIssue.keys.includes('content')) {
+      return issue('unsupported_persisted_attachment', joinPath(path, 'content'),
+        'Staged media must have a durable Account-backed reference before it can be saved in a workflow.');
+    }
+    return issue(mapZodIssueCode(zodIssue), path, zodIssue.message);
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/**
- * Rejects transfer-owned staged media before parsing so the author sees the
- * exact repairable reason instead of an unrecognized-key message. A staged
- * claim is device-local; a portable definition needs a durable Account-backed
- * reference first.
- */
-function collectStagedAttachmentIssues(input: unknown): readonly WorkflowValidationIssue[] {
-  const found: WorkflowValidationIssue[] = [];
-  const pending: Array<Readonly<{ value: unknown; path: string }>> = [{ value: input, path: '' }];
-  while (pending.length > 0) {
-    const { value, path } = pending.pop()!;
-    if (Array.isArray(value)) {
-      for (let index = value.length - 1; index >= 0; index -= 1) {
-        pending.push({ value: value[index], path: joinPath(path, index) });
-      }
-      continue;
-    }
-    if (!isRecord(value)) continue;
-    const attachments = value['attachments'];
-    if (Array.isArray(attachments)) {
-      attachments.forEach((attachment, index) => {
-        if (isRecord(attachment) && attachment['content'] !== undefined) {
-          found.push(issue(
-            'unsupported_persisted_attachment',
-            joinPath(path, 'attachments', index, 'content'),
-            'Staged media must have a durable Account-backed reference before it can be saved in a workflow.',
-            typeof value['id'] === 'string' ? value['id'] : undefined,
-          ));
-        }
-      });
-    }
-    for (const [key, entry] of Object.entries(value)) {
-      if (key === 'attachments') continue;
-      pending.push({ value: entry, path: joinPath(path, key) });
-    }
-  }
-  return found;
 }
 
 /**
@@ -312,9 +278,6 @@ function normalizeIngressShape(
   input: unknown,
   context: WorkflowIngressContextV1 | undefined,
 ): IngressNormalizationOutcome {
-  const stagedIssues = collectStagedAttachmentIssues(input);
-  if (stagedIssues.length > 0) return { kind: 'issues', issues: stagedIssues };
-
   const parsedEnvelope = WorkflowIngressEnvelopeSchema.safeParse(input);
   if (!parsedEnvelope.success) {
     return { kind: 'issues', issues: issuesFromZodError(parsedEnvelope.error) };
