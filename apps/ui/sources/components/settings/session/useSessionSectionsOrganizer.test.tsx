@@ -220,6 +220,9 @@ describe('Settings section organizer', () => {
     expect(refusal).toBe(t('errors.serverError'));
     expect(retainedAfterRefusal).toEqual(['Existing', 'Launch', 'Backlog']);
     expect(modal.alert).not.toHaveBeenCalled();
+    refuseNextFolderWrite = true;
+    await act(async () => { await organizer!.changeIcon(launch, 'star'); });
+    expect(modal.alert).toHaveBeenCalledWith(t('common.error'), t('errors.serverError'));
     await waitForHomeGovernance(() =>
       expect(titles()).toEqual(['Existing', 'Release', 'Backlog']),
     );
@@ -280,6 +283,6 @@ describe('Settings section organizer', () => {
       'create',
       `delete:${launch}`,
     ]);
-    expect(modal.alert).not.toHaveBeenCalled();
+    expect(modal.alert).toHaveBeenCalledTimes(1);
   });
 });

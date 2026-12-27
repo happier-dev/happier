@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { HappyError } from '@/utils/errors/errors';
 import { TextInput } from '@/components/ui/text/Text';
 import type { CustomModalInjectedProps } from '@/modal/types';
 
@@ -13,7 +14,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 describe('SessionReminderPresetManagerModal', () => {
     it('retains edits on failed persistence and closes only after a successful retry', async () => {
         const { SessionReminderPresetManagerModal } = await import('./SessionReminderPresetManagerModal');
-        const onSubmit = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
+        const onSubmit = vi.fn().mockRejectedValueOnce(new HappyError('target_unavailable', false, { code: 'target_unavailable' })).mockResolvedValueOnce(undefined);
         const onClose = vi.fn();
         const onResolve = vi.fn();
         const screen = await renderScreen(<SessionReminderPresetManagerModal
@@ -29,6 +30,7 @@ describe('SessionReminderPresetManagerModal', () => {
         expect(onClose).not.toHaveBeenCalled();
         expect(screen.findByType(TextInput).props.value).toBe('Focus');
         expect(screen.findByTestId('session-reminder-presets-error')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('errors.actionTargetUnavailable');
         await pressSave();
         expect(onSubmit.mock.calls[1]?.[0]).toEqual(onSubmit.mock.calls[0]?.[0]);
         expect(onResolve).toHaveBeenCalledWith(onSubmit.mock.calls[0]?.[0]);

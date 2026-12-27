@@ -16,6 +16,7 @@ import {
     sessionReminderPresetRuleKey,
     type SessionReminderPresetV1,
 } from '@/sync/domains/session/organization/sessionReminderPreset';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 function moveItem(items: readonly SessionReminderPresetV1[], from: number, to: number): SessionReminderPresetV1[] {
@@ -52,7 +53,7 @@ export function SessionReminderPresetManagerModal(props: Readonly<{
                     setSaving(false);
                     setError(cause instanceof SessionReminderPresetConflictError
                         ? t('sessionsList.reminders.presetsChanged')
-                        : t('sessionsList.reminders.presetsSaveFailed'));
+                        : resolveActionExecutionErrorMessage(cause, t('sessionsList.reminders.presetsSaveFailed'), { closedCodesOnly: true }));
                 });
             }} />
         </View>

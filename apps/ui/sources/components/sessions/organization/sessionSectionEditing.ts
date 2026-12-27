@@ -1,6 +1,7 @@
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveSessionSectionDisplayTitle, type SessionSection } from '@/sync/domains/session/organization/sections';
+import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutcome';
 
@@ -14,9 +15,17 @@ import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutc
  * names one the person can act on, otherwise the write's own sentence. Never the transport's prose ("Failed to fetch").
  */
 export function describeSessionFolderWriteFailure(error: unknown, kind: 'section' | 'folder', fallback?: string): string {
+  if (readActionApprovalRequestCreatedError(error)) return t('toolView.approvalRequested.description');
   return resolveActionExecutionErrorMessage(error,
     fallback ?? (kind === 'folder' ? t('sessionsList.folderCreateFailed') : t('sessionsList.sectionCreateFailed')),
     { closedCodesOnly: true });
+}
+
+export function presentSessionFolderWriteFailure(error: unknown): void {
+  Modal.alert(
+    readActionApprovalRequestCreatedError(error) ? t('toolView.approvalRequested.title') : t('common.error'),
+    describeSessionFolderWriteFailure(error, 'section', t('errors.unknownError')),
+  );
 }
 
 /** New (no current name) or rename. Null when the person cancels, clears the name or keeps it. */

@@ -6,6 +6,7 @@ import {
   confirmSessionFolderArchive,
   confirmSessionSectionRemoval,
   createSessionFolderWithPrompt,
+  presentSessionFolderWriteFailure,
   presentSessionSectionArchiveOutcome,
   requestSessionSectionName,
 } from '@/components/sessions/organization/sessionSectionEditing';
@@ -15,7 +16,6 @@ import {
   useEntityReorderAction,
   type EntityFlatReorderBinding,
 } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
-import { Modal } from '@/modal';
 import {
   buildSessionSectionGroupKey,
   projectSessionFolderSubtreeMembership,
@@ -33,7 +33,6 @@ import {
   useSessionOrganizationProjection,
 } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { HappyError } from '@/utils/errors/errors';
 
 export type SessionSectionsOrganizerRow = Readonly<{
   sectionId: string;
@@ -96,12 +95,7 @@ export function useSessionSectionsOrganizer() {
       try {
         await mutation(current);
       } catch (error) {
-        Modal.alert(
-          t('common.error'),
-          error instanceof HappyError
-            ? error.message
-            : t('errors.unknownError'),
-        );
+        presentSessionFolderWriteFailure(error);
       }
     },
     [],

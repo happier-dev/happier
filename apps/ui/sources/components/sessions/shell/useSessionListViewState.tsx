@@ -173,7 +173,7 @@ import {
     type SessionOrganizationMutationScope,
 } from '@/sync/ops/sessionOrganization';
 import { randomUUID } from '@/platform/randomUUID';
-import { confirmSessionFolderArchive, confirmSessionSectionRemoval, createSessionFolderWithPrompt, presentSessionSectionArchiveOutcome, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
+import { confirmSessionFolderArchive, confirmSessionSectionRemoval, createSessionFolderWithPrompt, presentSessionFolderWriteFailure, presentSessionSectionArchiveOutcome, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './useSessionListFoldCommands';
 import { useSessionListBranches } from './useSessionListBranches';
 import { buildNewSessionInFolderRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
@@ -825,12 +825,7 @@ export function useSessionListViewStateFromPaneState(
         return await requireSessionOrganizationMutationScope(serverId);
     }, [activeOrganizationServerId]);
     const runOrganizationMutation = React.useCallback((mutation: () => Promise<void>) => {
-        void mutation().catch((error: unknown) => {
-            Modal.alert(
-                t('common.error'),
-                error instanceof HappyError ? error.message : t('errors.unknownError'),
-            );
-        });
+        void mutation().catch(presentSessionFolderWriteFailure);
     }, []);
     const setSessionPinsForGroup = React.useCallback(async (group: SessionBulkServerGroup, pinned: boolean) => {
         const serverId = group.serverId;
