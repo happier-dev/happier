@@ -76,7 +76,10 @@ export async function openHomeCloudNativeSession(params: Readonly<{
     operations: OperationOptions;
     publisher: PublisherFacets;
     reportCleanupFailure(error: unknown): void;
-}>): Promise<NativeSessionOperations> {
+}>): Promise<Readonly<{
+    runtime: NativeSessionOperations;
+    explicitTurnCancellationSupported: boolean;
+}>> {
     const { agent, request, publisher, publications, invocationServices } = params;
     try {
         if (request.runtimeDescriptorV1?.agent.source !== 'cloud') {
@@ -102,6 +105,7 @@ export async function openHomeCloudNativeSession(params: Readonly<{
             AbortSignal.any([params.openSignal, context.signal]),
         );
         try {
+            const cancellation = resolveNativeAgentSessionCancellation(agentId, capabilities, session);
             const { operations } = createNativeAgentSessionOperations({
                 ...params.operations,
                 publications,
@@ -116,13 +120,13 @@ export async function openHomeCloudNativeSession(params: Readonly<{
                     cwd: request.cwd,
                     connectedAccounts: request.connectedAccounts ?? [],
                     capabilities,
-                    cancellation: resolveNativeAgentSessionCancellation(agentId, capabilities, session),
+                    cancellation,
                     configuration: resolveNativeAgentSessionConfiguration(agentId, capabilities, session),
                     compaction: resolveNativeAgentSessionCompaction(agentId, capabilities, session),
                     goals: resolveNativeAgentSessionGoals(session, capabilities),
                 },
             });
-            return operations;
+            return { runtime: operations, explicitTurnCancellationSupported: cancellation.declared };
         } catch (error) {
             await Promise.resolve().then(() => session.dispose('runtime_recovery')).catch(params.reportCleanupFailure);
             throw error;

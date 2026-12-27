@@ -77,7 +77,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         supportsInFlightSteer: agent.capabilities.sessions.delivery.includes('steer'),
     });
     let openStarted = false;
-    let runtime: Awaited<ReturnType<typeof openHomeCloudNativeSession>> | undefined;
+    let runtime: Awaited<ReturnType<typeof openHomeCloudNativeSession>>['runtime'] | undefined;
     let binding: ReturnType<typeof publication.bind> | undefined;
     try {
         // The vendor owns this workspace. The Cloud request has no host filesystem path.
@@ -97,7 +97,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             : { ...options, kind: 'create' };
         return await runAdmittedEffect(params.requester, params.openSignal, async () => {
             openStarted = true;
-            runtime = await openHomeCloudNativeSession({
+            const opened = await openHomeCloudNativeSession({
                 agent, request, signal, openSignal: params.openSignal, invocationServices,
                 publications,
                 features: params.features,
@@ -105,9 +105,17 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 publisher: publication,
                 reportCleanupFailure: params.reportCleanupFailure,
             });
+            runtime = opened.runtime;
             binding = publication.bind(runtime);
             await binding.confirmOpened();
             await binding.drain();
+            const { explicitTurnCancellationSupported } = opened;
+            await metadataPublication.updateAgentStateBestEffort(state => {
+                const capabilities = state.capabilities ?? {};
+                if ('explicitTurnCancellationSupported' in capabilities
+                    && capabilities.explicitTurnCancellationSupported === explicitTurnCancellationSupported) return state;
+                return { ...state, capabilities: { ...capabilities, explicitTurnCancellationSupported } };
+            });
             if (params.resumedStopRequestId) {
                 await metadataPublication.clearStopHold(params.resumedStopRequestId).catch(params.reportCleanupFailure);
             }
@@ -115,6 +123,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             const openedPublication = binding;
             return {
                 runtime: openedRuntime, publication: openedPublication, publications, runAdmittedEffect,
+                explicitTurnCancellationSupported,
                 recordStopHold: metadataPublication.recordStopHold,
                 publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
                 /** Reads a turn on that an ended process started, with the rights of the person who opened this for it. */

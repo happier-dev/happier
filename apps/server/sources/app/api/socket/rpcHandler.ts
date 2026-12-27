@@ -21,6 +21,7 @@ export function rpcHandler(
             | "runAsProjectedCurrentPublisher"
         >;
         observeHomeCloudTranscript?: Parameters<typeof registerSocketRpcHandlers>[0]['observeHomeCloudTranscript'];
+        cancelHomeCloudTurn?: Parameters<typeof registerSocketRpcHandlers>[0]['cancelHomeCloudTurn'];
         ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
     },
 ) {
@@ -31,6 +32,7 @@ export function rpcHandler(
         forwardExternalActionToMachine: ctx.forwardExternalActionToMachine,
         sessionPublisherPresence: ctx.sessionPublisherPresence,
         observeHomeCloudTranscript: ctx.observeHomeCloudTranscript,
+        cancelHomeCloudTurn: ctx.cancelHomeCloudTurn,
         ...(ctx.ephemeralRunnerAdmission !== undefined
             ? { ephemeralRunnerAdmission: ctx.ephemeralRunnerAdmission }
             : {}),

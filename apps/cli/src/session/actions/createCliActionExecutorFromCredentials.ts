@@ -1,6 +1,6 @@
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
@@ -2208,6 +2208,22 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const sessionRole = readSessionAccessProjectionRoleV1(transport.rawSession);
         const selectedTarget = context.externalActionTarget;
         const pinnedMachineId = params.machineId ?? (selectedTarget?.kind === 'machine' ? selectedTarget.machineId : undefined);
+        if (actionId === SESSION_STOP_ACTION_ID_V1 && transport.rawSession.runtimePlacement?.kind === 'home'
+          && !requireDaemonIngress && !pinnedMachineId
+          && (!selectedTarget || selectedTarget.kind === 'session' && selectedTarget.sessionId === transport.sessionId)) {
+          return { context, invocation: createOneShotPatInvocation(async () => {
+            try {
+              return await dispatchOriginalAccountAction({
+                actionId, input: { ...readRecord(admittedInput), sessionId: transport.sessionId },
+                target: { kind: 'session', sessionId: transport.sessionId }, requestId: context.actionRequestId ?? randomUUID(),
+                credentials, serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
+                authority: context.authority, signal,
+              });
+            } catch (error) {
+              return projectRoutingDispatchException(actionId, error, signal);
+            }
+          }) };
+        }
         const send = actionId === 'session.message.send' && presentRequester && !requireDaemonIngress
           && (!pinnedMachineId || sessionRole === 'owner')
           ? SessionSendMessageInputSchema.safeParse(admittedInput) : undefined;

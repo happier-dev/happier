@@ -184,12 +184,14 @@ export function bindHomeCloudMetadataPublication(params: Readonly<{
                 });
             }).catch(reportPublicationFailure);
         },
-        updateAgentStateBestEffort(updater: (state: HomeCloudAgentState) => HomeCloudAgentState) {
-            void update(async current => {
+        updateAgentStateBestEffort(updater: (state: HomeCloudAgentState) => HomeCloudAgentState): Promise<void> {
+            return update(async current => {
                 const state = readPlainAgentState(current.agentState.ciphertext);
+                const next = updater(state);
+                if (next === state) return;
                 await commitHomeCloudMetadata(publisher, current, {
                     ownerEnvelope: current.ownerEnvelope,
-                    agentState: { ...current.agentState, ciphertext: JSON.stringify(updater(state)) },
+                    agentState: { ...current.agentState, ciphertext: JSON.stringify(next) },
                 });
             }).catch(reportPublicationFailure);
         },

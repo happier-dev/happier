@@ -106,6 +106,7 @@ import { connect } from '../../../../../../../packages/sdk/src/index.js';
 const devinCredentialBoundary = vi.hoisted(() => ({
     refusal: undefined as 'materialize' | 'refresh' | undefined,
     sendThrows: false,
+    cancellationUnsupported: false,
     beforeOpen: undefined as (() => Promise<void>) | undefined,
 }));
 
@@ -121,7 +122,9 @@ vi.mock(import('@happier-dev/plugins-devin/manifest'), async importOriginal => {
                 return sessions ? { ...runtime, sessions: { ...sessions, async open(request, sessionContext) {
                     await devinCredentialBoundary.beforeOpen?.();
                     const session = await sessions.open(request, sessionContext);
-                    return { ...session, async send(input, options) {
+                    return { ...session,
+                        ...(devinCredentialBoundary.cancellationUnsupported ? { explicitTurnCancellationSupported: false } : {}),
+                        async send(input, options) {
                         if (devinCredentialBoundary.sendThrows) throw new TypeError('Fixture Agent threw while sending');
                         return await session.send(input, options);
                     } };
@@ -341,7 +344,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         expect(await db.session.count({ where: { accountId } })).toBe(existingSessions);
     });
 
-    it.each([
+    const homeCloudRuntimeCases = [
         ...(['start', 'send'] as const).map(modelGrant => ({
             name: `checks the cloud model grant for ${modelGrant}`, modelGrant, refusal: undefined,
             agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
@@ -393,7 +396,25 @@ describe('External Home-domain reads on an encrypted Account', () => {
             agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai' },
         { name: 'stops a running Droid turn after a new Home process starts', homeRestart: 'droid_stop', refusal: undefined,
             agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai' },
-    ] as const)('$name', async ({ agent, service, environment, origin, refusal, ...delivery }) => {
+    ] as const;
+    const devinControl = {
+        agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo',
+        origin: 'https://api.devin.ai', refusal: undefined,
+    } as const;
+
+    it('publishes Stop for a running Home cloud turn',
+        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'capability' }), 300_000);
+    it('publishes that Stop is unavailable when an opened Home cloud adapter opts out',
+        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'unsupported' }), 300_000);
+    it('delivers abort to a running Home cloud turn and accepts the next message',
+        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'abort' }), 300_000);
+    it('keeps a Session stopped from a terminal until its person resumes it',
+        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'terminal stop' }), 300_000);
+    it.each(homeCloudRuntimeCases)('$name', exerciseHomeCloudRuntime, 300_000);
+
+    async function exerciseHomeCloudRuntime({
+        agent, service, environment, origin, refusal, ...delivery
+    }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' })) {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
@@ -610,6 +631,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
             devinCredentialBoundary.sendThrows = sendThrows;
+            devinCredentialBoundary.cancellationUnsupported = 'control' in delivery && delivery.control === 'unsupported';
             const startSession = (startHeaders = headers) => invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
                 agentTarget, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
@@ -705,13 +727,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const compatibility = evaluateAccountStoredContentSocketCompatibility(
                 buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             ).evaluation;
-            const createObservationSocket = () => {
+            const createObservationSocket = (accountId = owner.id, authToken = token) => {
                 const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
                     clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
-                } }), { handshake: { auth: { token } } });
+                } }), { handshake: { auth: { token: authToken } } });
                 registerSocketRpcHandlers({
-                    userId: owner.id, socket: socket as unknown as Socket, io: new Server(),
+                    userId: accountId, socket: socket as unknown as Socket, io: new Server(),
                     sessionPublisherPresence: presence, observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
+                    cancelHomeCloudTurn: homeCloud.cancelAdmittedTurn,
                 });
                 return socket;
             };
@@ -733,10 +756,56 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }, { timeout: 10_000 });
                 return;
             }
-            const readWaiting = () => db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' },
-                select: { deliveryState: true, deliveryBlockedReason: true } });
             const send = async (message: string) => expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, headers)).json())
                 .toMatchObject({ execution: { ok: true } });
+            if ('control' in delivery) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                if (delivery.control === 'terminal stop') {
+                    devinStops = true;
+                    const terminal = { authorization: `Bearer ${await createAccountTokenForTests(owner.id, {
+                        kind: 'terminal', authority: 'account_automation', signIn: 'new',
+                    })}` };
+                    expect((await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, terminal)).json())
+                        .toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, terminal)).json())
+                        .toMatchObject({ execution: { ok: false, errorCode: 'held_by_person' } });
+                    expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers)).json())
+                        .toMatchObject({ execution: { ok: true } });
+                } else if (delivery.control !== 'abort') {
+                    const { agentState } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                    expect(JSON.parse(agentState.ciphertext ?? '{}')).toMatchObject({
+                        capabilities: { explicitTurnCancellationSupported: delivery.control === 'capability' },
+                    });
+                } else {
+                    devinStops = true;
+                    const abort = { method: `${sessionId}:abort`, params: { reason: 'user' } };
+                    const outsiderToken = await createAccountTokenForTests(accountId, {
+                        kind: 'account', authority: 'present_user', signIn: 'new',
+                    });
+                    const refuse = vi.fn();
+                    await triggerSocketHandler(createObservationSocket(accountId, outsiderToken), SOCKET_RPC_EVENTS.CALL, abort, refuse);
+                    expect(refuse).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+                    expect(requests).not.toContain(`POST ${vendorPath}/sleep`);
+
+                    const acknowledge = vi.fn();
+                    await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, abort, acknowledge);
+                    expect(acknowledge).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
+                    expect(requests).toContain(`POST ${vendorPath}/sleep`);
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['cancelled']), { timeout: 30_000 });
+                    await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
+                        .resolves.toEqual({ active: true });
+
+                    await send('next prompt');
+                    await vi.waitFor(() => {
+                        expect(requests).toContain(`POST ${vendorPath}/messages`);
+                        expect(submissions[1]).toEqual({ message: 'next prompt' });
+                    }, { timeout: 30_000 });
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['cancelled', 'in_progress']), { timeout: 30_000 });
+                }
+                return;
+            }
+            const readWaiting = () => db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' },
+                select: { deliveryState: true, deliveryBlockedReason: true } });
             const uncertain = { deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' };
             const refresh = async (observed: object = { status: 'observed' }) => {
                 const result = vi.fn();
@@ -1237,13 +1306,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
         } finally {
             devinCredentialBoundary.refusal = undefined;
             devinCredentialBoundary.sendThrows = false;
+            devinCredentialBoundary.cancellationUnsupported = false;
             devinCredentialBoundary.beforeOpen = undefined;
             try { await stop?.(); } finally {
                 vi.unstubAllGlobals();
                 vi.unstubAllEnvs();
             }
         }
-    }, 300_000);
+    }
 
     it('serves Account Plan without a Machine through both external Action surfaces', async () => {
         const response = await direct(planCase.actionId, planCase.input);

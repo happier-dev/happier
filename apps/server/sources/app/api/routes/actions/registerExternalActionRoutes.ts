@@ -1912,7 +1912,9 @@ export function registerExternalActionRoutes(
                                 rawSession: { id: retained.placement.sessionId },
                                 stopIntent: stop.data.stopIntent ?? 'explicit_stop',
                                 requestId: requester.requestId, requestedAtMs: Date.now(),
-                                actionContext: projectHomeCloudActionContext(requester, context),
+                                // A terminal's sign-in counts as automation. Its Stop names no author, so it holds like a person's.
+                                actionContext: { ...projectHomeCloudActionContext(requester, context),
+                                    ...(request.authTokenKind === 'terminal' ? { authority: undefined } : {}) },
                                 admittedSessionCaller: requester.sessionActionOrigin?.caller,
                             });
                             if (hold.kind === 'refused') return sendHomeRead({ ok: false,

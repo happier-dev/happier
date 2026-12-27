@@ -39,6 +39,46 @@ vi.mock('socket.io-client', async importOriginal => {
 
 describe('original CLI Session Action delivery', () => {
     afterEach(() => { network.observe = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+    it('delivers session.stop to the Home that hosts a Session without a Machine', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-home-stop-' }, async () => {
+            const sessionId = 'c123456789012345678901234';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+            const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+                share: null, runtimePlacement: { kind: 'home' } });
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.stubGlobal('fetch', async input => {
+                if (String(input).endsWith('/v1/features/authenticated')) {
+                    return Response.json({ features: { sessions: { enabled: true } }, capabilities: {} });
+                }
+                throw new Error(`Unexpected Home request: ${String(input)}`);
+            });
+            const actionId = 'session.stop';
+            const execution = { ok: true, result: { stopped: true } };
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+                expect(new URL(url).pathname).toBe(`/v1/actions/${actionId}`);
+                expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+                const request = ExternalActionRequestEnvelopeSchema.parse(body);
+                expect(request).toMatchObject({ v: 1, input: { sessionId }, target: { kind: 'session', sessionId } });
+                return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({
+                    v: 1, actionId, requestId: request.requestId, execution,
+                }) };
+            });
+            const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+            expect(await executor.execute(actionId, { sessionId }, { surface: 'cli' })).toMatchObject(execution);
+            expect(post).toHaveBeenCalledOnce();
+        });
+    });
+
     it('delivers an original foreign model change to the exact Session without lending credentials', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-retained-model-' }, async () => {
             const sessionId = 'c123456789012345678901234';

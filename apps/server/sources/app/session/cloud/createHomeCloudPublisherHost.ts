@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { isFeatureId } from '@happier-dev/protocol/features/catalog';
@@ -125,6 +126,25 @@ export function createHomeCloudPublisherHost(
             return { sessionId, stopped: false, stopOutcome: {
                 status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
             } };
+        },
+        async cancelAdmittedTurn(input: Readonly<{
+            placement: HomeSessionRuntimePlacement;
+            requester: HomeCloudRequester;
+            signal?: AbortSignal;
+        }>) {
+            const publisher = await readActive(input.placement, input.signal);
+            if (!publisher) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } as const;
+            const { opened, signal } = publisher;
+            if (!opened.explicitTurnCancellationSupported) {
+                return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const;
+            }
+            try {
+                await opened.runAdmittedEffect(input.requester, input.signal ?? signal, () => opened.runtime.cancelTurn('user'));
+            } catch (error) {
+                if (!isPluginError(error)) throw error;
+                return { ok: false, errorCode: error.code, error: error.code } as const;
+            }
+            return { ok: true } as const;
         },
         async observeAdmittedTranscript(input: Readonly<{
             placement: HomeSessionRuntimePlacement;

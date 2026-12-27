@@ -26,7 +26,7 @@ import { StructuredMessageActionRoutingV1Schema, type StructuredMessageActionRou
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
-import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkspaceSyncRelationshipWriteActionId, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkspaceSyncCopyRetirementReceiptV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcSessionWriteClassificationV1, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
@@ -897,7 +897,7 @@ async function hydrateMachineScopedRpcAvailabilityForSocket(params: Readonly<{
     }
 }
 
-export type AdmittedHomeCloudRefresh = Readonly<{
+type AdmittedHomeCloudSessionRpc = Readonly<{
     placement: HomeSessionRuntimePlacement;
     requester: HomeCloudRequester;
     signal?: AbortSignal;
@@ -910,7 +910,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
     sessionPublisherPresence?: SessionPublisherPresenceForRpc;
     forwardExternalActionToMachine?: ExternalActionDaemonDispatcher;
     ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
-    observeHomeCloudTranscript?: (request: AdmittedHomeCloudRefresh) => Promise<SessionCloudTranscriptObservationResultV1>;
+    observeHomeCloudTranscript?: (request: AdmittedHomeCloudSessionRpc) => Promise<SessionCloudTranscriptObservationResultV1>;
+    cancelHomeCloudTurn?: (request: AdmittedHomeCloudSessionRpc) => Promise<
+        { ok: true } | { ok: false; errorCode: string; error: string }
+    >;
 }>): void {
     const ownedMethods = new Set<string>();
     const pendingRegistrations = new Map<string | null, symbol>();
@@ -2142,20 +2145,24 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             ? "rpc.admission.session_access" : undefined, sessionAuthorization.authority));
                     return;
                 }
-                if (decision.homeCloudRefreshPlacement) {
-                    const result = callParams !== null && typeof callParams === 'object'
-                        && !Array.isArray(callParams) && Object.keys(callParams).length === 0
-                        ? await params.observeHomeCloudTranscript?.({
-                            placement: decision.homeCloudRefreshPlacement,
-                            requester: {
-                                accountId: actorAccountId,
-                                requestId: callerTraceId ?? randomUUID(),
-                                authentication: sessionRequestAuthentication,
-                                sessionActionOrigin,
-                            },
-                            signal: cancellation?.controller.signal,
-                        }) ?? { status: 'unavailable', code: 'target_unavailable' } as const
-                        : { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+                if (decision.homeCloudPlacement) {
+                    const request: AdmittedHomeCloudSessionRpc = {
+                        placement: decision.homeCloudPlacement,
+                        requester: {
+                            accountId: actorAccountId,
+                            requestId: callerTraceId ?? randomUUID(),
+                            authentication: sessionRequestAuthentication,
+                            sessionActionOrigin,
+                        },
+                        signal: cancellation?.controller.signal,
+                    };
+                    const result = sessionAuthorization.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1
+                        ? await params.cancelHomeCloudTurn?.(request)
+                            ?? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+                        : callParams !== null && typeof callParams === 'object'
+                            && !Array.isArray(callParams) && Object.keys(callParams).length === 0
+                            ? await params.observeHomeCloudTranscript?.(request) ?? { status: 'unavailable', code: 'target_unavailable' }
+                            : { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
                     observeRpcCall({
                         scope, durationMs: Date.now() - startedAt, result: 'ok',
                     });

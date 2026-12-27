@@ -1283,6 +1283,7 @@ export function startSocket(app: Fastify, options: Readonly<{
             forwardExternalActionToMachine: app.forwardExternalActionToMachine,
             sessionPublisherPresence,
             observeHomeCloudTranscript: homeCloudPublisherHost.observeAdmittedTranscript,
+            cancelHomeCloudTurn: homeCloudPublisherHost.cancelAdmittedTurn,
             ephemeralRunnerAdmission,
         });
 
