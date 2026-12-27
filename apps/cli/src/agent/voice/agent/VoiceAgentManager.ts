@@ -345,8 +345,9 @@ export class VoiceAgentManager {
 
   private readChatOutput(instance: VoiceAgentInstance): ReturnType<typeof decodeVoiceAssistantActions> {
     // A repaired native request clears the prior validation failure; otherwise
-    // the completed turn retains its plain refusal.
-    return decodeVoiceAssistantActions([], instance.chatBuffer, instance.chatActionFailure);
+    // the completed turn retains its plain refusal. Secrets are masked here, in the whole answer:
+    // trimmed or cut into speech, one of several lines no longer matches.
+    return decodeVoiceAssistantActions([], redactTranscriptSecrets(instance.chatBuffer), instance.chatActionFailure);
   }
 
   private resolveResponseTimeoutMs(explicitTimeoutMs?: number | null): number | null {
@@ -1430,8 +1431,8 @@ export class VoiceAgentManager {
         if (extracted) {
           // Native tool boundaries discard procedural narration. Admit only the
           // settled answer from native transports, which have no final-answer flag.
-          if (extracted.invalidActionBlock) stream.outputSpeechBuffer = extracted.assistantText;
-          else ingestVoiceAgentStreamingDelta(stream, patchSpeech, voiceAgent.chatBuffer);
+          ingestVoiceAgentStreamingDelta(stream, patchSpeech, extracted.invalidActionBlock
+            ? extracted.assistantText : redactTranscriptSecrets(voiceAgent.chatBuffer));
           finalizeVoiceAgentStreamingSpeech(stream, patchSpeech);
         }
 
@@ -1442,7 +1443,7 @@ export class VoiceAgentManager {
         }) ?? [];
         // Validate the action batch before publishing any part of it.
         const outputBudget = sideEffects.reduce((budget, output) => ingestVoiceAgentOutputEventV1(budget, output).state, stream.outputBudget);
-        const desiredText = (direct?.text ?? extracted?.assistantText ?? '').trim();
+        const desiredText = extracted?.assistantText ?? redactTranscriptSecrets(direct?.text ?? '').trim();
         const finalCandidate = { v: 1, kind: 'turn_final', turnId: stream.id, seq: outputBudget.nextSeq, text: desiredText } as const;
         let cleanText = fitVoiceAgentOutputTextV1(outputBudget, finalCandidate, '', VOICE_OUTPUT_INCOMPLETE_TEXT);
         if (cleanText.length < desiredText.length) {
@@ -1451,9 +1452,8 @@ export class VoiceAgentManager {
         if (stream.outputIncomplete) {
           // Speech already consumed is retained in the terminal transcript even
           // when a later provider fullText changes its wording.
-          if (stream.outputSpeechText && !cleanText.startsWith(stream.outputSpeechText.trimEnd())) {
-            cleanText = stream.outputSpeechText.trimEnd();
-          }
+          const spokenText = redactTranscriptSecrets(stream.outputSpeechText).trimEnd();
+          if (spokenText && !cleanText.startsWith(spokenText)) cleanText = spokenText;
         }
         if (stream.outputIncomplete) cleanText += VOICE_OUTPUT_INCOMPLETE_TEXT;
         if (settleCancelled()) return;
@@ -1469,7 +1469,7 @@ export class VoiceAgentManager {
         for (const output of sideEffects) stream.events.push({ t: 'voice_output', output });
         stream.events.push({
           t: 'voice_output',
-          output: { ...finalCandidate, text: redactTranscriptSecrets(cleanText) },
+          output: { ...finalCandidate, text: cleanText },
         });
         stream.outputSeq = finalCandidate.seq + 1;
       } catch (error: unknown) {

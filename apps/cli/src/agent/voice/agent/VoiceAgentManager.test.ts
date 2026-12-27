@@ -54,6 +54,7 @@ import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voi
 import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { createBackgroundTaskRuntime } from '@/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime';
 import { bindDirectVoiceTurn } from './directVoiceTurn';
+import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 type VoiceTestRuntime<T extends object = object> = ExecutionRunHostRuntime & T;
 
@@ -4436,6 +4437,34 @@ describe('VoiceAgentManager', () => {
     } finally {
       await manager.dispose();
     }
+  });
+
+  it.each(['inside a native answer', 'closing a native answer', 'in a direct answer over the limit'] as const)(
+    'masks a saved value of several lines %s', async where => {
+    const secret = 'First private line.\nSecond private line.\nThird private line.\n';
+    const direct = where === 'in a direct answer over the limit';
+    const answer = `It says: ${secret}${where === 'closing a native answer' ? '' : 'That is all.'}${direct ? ' And more.'.repeat(7_000) : ''}`;
+    onTestFinished(registerTranscriptSecret(secret));
+    let persisted: string | undefined;
+    const manager = new VoiceAgentManager({ createRuntime: () => !direct ? createStaticResponseBackend('chat', answer)
+      : createBackgroundTaskRuntime('direct-voice', async () => { throw new Error('Expected the direct Voice stream'); },
+        bindDirectVoiceTurn(() => async request => { request.onTextDelta?.(answer); return { text: answer, toolCalls: [] }; })) });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID }, chatModelId: 'chat', commitModelId: 'chat',
+        permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+      });
+      const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Read it to me.', onTurnFinal: text => { persisted = text; } });
+      const outputs = (await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId }))
+        .flatMap(event => event.t === 'voice_output' ? [event.output] : []);
+      const spoken = outputs.flatMap(output => output.kind === 'speech_segment' ? [output.text] : []).join('');
+      const final = outputs.find(output => output.kind === 'turn_final');
+      // A direct answer is spoken while it still arrives, so its pieces are masked one by one.
+      for (const text of [...direct ? [] : [spoken], persisted, JSON.stringify(final)]) {
+        expect(text).toContain('It says:');
+        expect(text).not.toContain('private line');
+      }
+    } finally { await manager.dispose(); }
   });
 
   it('speaks a literal callback address before a direct turn settles and retains its Markdown', async () => {
