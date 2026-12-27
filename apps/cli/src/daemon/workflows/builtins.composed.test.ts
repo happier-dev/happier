@@ -1572,7 +1572,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const consent = await readWorkflowTriggerActorConsentSteps({ definition: snapshot.authoredDefinition,
       context: { executionTarget: { kind: 'detached_run' } }, project: workspace, placement: { project: workspace },
       triggerId: 'cleanup-trigger', resolveWorkflow: async () => { throw new Error('Unexpected child Workflow'); },
-      materializer: { effects: { readActionContract: async id => id === action.id ? freezeWorkflowActionContractV1(action) : null } },
+      materializer: { effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => id === action.id ? freezeWorkflowActionContractV1(action) : null,
+      } },
     });
     expect(consent.agentSteps).toMatchObject([{ sourceKey: '$root', blockId: 'agent-check', document,
       selection: { agentTarget, permissionMode: 'read-only' }, executionTarget: { kind: 'detached_run' } }]);

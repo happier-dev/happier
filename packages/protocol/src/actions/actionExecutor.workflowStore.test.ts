@@ -312,7 +312,9 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
     onRunFailure: [handler('record-failure', 'recipient-recorder')],
     alwaysAtEnd: [handler('cleanup', 'recipient-cleaner')],
   };
-  bundlePublication = freezeRegistryWorkflowV1({ version: '1', definition: v1 });
+  const sourceV1 = freezeRegistryWorkflowV1({ version: '1', definition: v1 });
+  if (!sourceV1) throw new Error('Invalid Store v1 fixture');
+  bundlePublication = sourceV1;
   const initialCopy = await executor.execute(ids.adopt, { source }, context);
   if (!initialCopy.ok) throw new Error(JSON.stringify(initialCopy));
   const handlerCopy = WorkflowActionOutputSchemasV1[ids.adopt].parse(initialCopy.result).definitionId;
@@ -321,11 +323,13 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
     metadata: WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(handlerCopy)!.header).metadata,
   }, context);
   expect(editedHandlers, JSON.stringify(editedHandlers)).toMatchObject({ ok: true });
-  bundlePublication = freezeRegistryWorkflowV1({ version: '2', definition: { ...v2,
+  const sourceV2 = freezeRegistryWorkflowV1({ version: '2', definition: { ...v2,
     defaults: { permissionMode: 'read-only' },
     onRunFailure: [handler('record-failure', 'author-recorder')],
     alwaysAtEnd: [handler('cleanup', 'author-cleaner')],
   } });
+  if (!sourceV2) throw new Error('Invalid Store v2 fixture');
+  bundlePublication = sourceV2;
   const project = { machineId: 'requester-machine', directory: '/repo', checkoutRootPath: '/repo' };
   for (const mode of ['copy_separate', 'replace_confirmed'] as const) {
     const applied = await applyApproved({ definitionId: handlerCopy, latestVersion: '2',
