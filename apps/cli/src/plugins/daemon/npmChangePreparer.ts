@@ -86,7 +86,8 @@ type CreateNpmRegistryClient = (options: Readonly<{
 }>) => NpmRegistryArtifactClient;
 
 export type DaemonNpmPluginChangePreparationContext = Readonly<{
-  installedUpdate: Readonly<{
+  signal?: AbortSignal;
+  installedUpdate?: Readonly<{
     pluginId: string;
     updatePolicy: Exclude<PluginUpdatePolicyV1, 'pinned'>;
   }>;
@@ -408,12 +409,14 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
           },
           destinationPath: join(operationRootPath, 'candidate.tgz'),
           ...(authorityNeutralUpdateCandidate ? { requireCompatibleProjection: true } : {}),
+          signal: context?.signal,
           client,
         });
       });
       const staged = await stageDownloadedNpmArtifactCandidate({
         candidate: downloaded,
         stagingParentPath: join(operationRootPath, 'staging'),
+        signal: context?.signal,
       });
       if (!staged.ok) {
         const failure = projectPluginArchiveStagingFailure(staged.rejection);

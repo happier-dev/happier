@@ -494,6 +494,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         const update = resolveInstalledPluginUpdate(request.pluginId, installed);
         if (update.kind === 'npm') {
           return await prepareNpm(update.request, {
+            signal,
             installedUpdate: {
               pluginId: request.pluginId,
               updatePolicy: update.updatePolicy,
@@ -502,6 +503,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         }
         if (update.kind === 'archive') {
           return await prepareArchive(update.request, {
+            signal,
             installedUpdate: { pluginId: request.pluginId },
           });
         }
@@ -509,8 +511,8 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           installedUpdate: { pluginId: request.pluginId },
         });
       }
-      if (request.kind === 'installNpm' || request.kind === 'installMarketplace') return await prepareNpm(request);
-      if (request.kind === 'installArchive') return await prepareArchive(request);
+      if (request.kind === 'installNpm' || request.kind === 'installMarketplace') return await prepareNpm(request, { signal });
+      if (request.kind === 'installArchive') return await prepareArchive(request, { signal });
       return await preparePath(request, signal);
     },
     onCleanupFailure: (pluginId, error) => {

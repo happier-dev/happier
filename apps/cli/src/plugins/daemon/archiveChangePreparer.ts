@@ -48,7 +48,8 @@ import {
 } from './updateReviewPolicy';
 
 export type DaemonArchivePluginChangePreparationContext = Readonly<{
-  installedUpdate: Readonly<{ pluginId: string }>;
+  signal?: AbortSignal;
+  installedUpdate?: Readonly<{ pluginId: string }>;
 }>;
 
 const PACKAGE_MANIFEST_PATH = '.happier-plugin/plugin.json';
@@ -127,6 +128,7 @@ export function createDaemonArchivePluginChangePreparer(params: Readonly<{
       const materialized = await materializeArchive({
         locator: request.locator,
         destinationPath: join(operationRootPath, 'candidate.tgz'),
+        signal: context?.signal,
       });
       if (request.expectedIntegrity && request.expectedIntegrity !== materialized.integrity) {
         throw new Error('Archive plugin candidate integrity does not match the caller-supplied SHA-256 pin');
@@ -141,6 +143,7 @@ export function createDaemonArchivePluginChangePreparer(params: Readonly<{
         integrity: materialized.integrity,
         archiveDigestSha256: materialized.archiveDigestSha256,
         stagingParentPath: join(operationRootPath, 'staging'),
+        signal: context?.signal,
       });
       if (!staged.ok) {
         const failure = projectPluginArchiveStagingFailure(staged.rejection);

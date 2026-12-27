@@ -2,11 +2,17 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable, Writable } from 'node:stream';
+import { open } from 'node:fs/promises';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { downloadResolvedNpmArtifact, type NpmArtifactBodyClient } from './download';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const tempDirs: string[] = [];
 
@@ -23,6 +29,55 @@ function bodyClient(bytes: Uint8Array): NpmArtifactBodyClient {
 }
 
 describe('downloadResolvedNpmArtifact', () => {
+  it('settles a delayed disk write failure while the response stays open', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-npm-write-failure-'));
+    tempDirs.push(dir);
+    const destinationPath = join(dir, 'candidate.tgz');
+    const neighborPath = join(dir, 'keep');
+    const neighbor = await open(neighborPath, 'wx');
+    await neighbor.close();
+    const file = await open(destinationPath, 'wx');
+    const error = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    // Inject the asynchronous file failure at the filesystem boundary.
+    const fault = new Writable({
+      write(chunk, _encoding, callback) {
+        void file.write(chunk).then(() => setImmediate(() => callback(error)), callback);
+      },
+      destroy(failure, callback) {
+        void file.close().then(() => callback(failure), callback);
+      },
+    });
+    let unhandledByOperation = false;
+    fault.on('error', () => {
+      // Keep RED execution alive so it can also prove the stuck response.
+      unhandledByOperation = fault.listenerCount('error') === 1;
+    });
+    file.createWriteStream = () => fault as ReturnType<typeof file.createWriteStream>;
+    vi.mocked(open).mockResolvedValueOnce(file);
+    const body = new PassThrough();
+    body.write('first piece');
+    const settled = vi.fn();
+    const operation = downloadResolvedNpmArtifact({
+      resolved: {
+        registryOrigin: 'https://registry.example.test', packageName: 'plugin', version: '1.0.0',
+        versionMetadata: {}, integrity: sri(Buffer.from('candidate')),
+        tarballUrl: 'https://registry.example.test/plugin.tgz', signatures: [],
+      },
+      destinationPath,
+      client: { getBody: async () => ({ body }) },
+    }).catch(settled);
+    try {
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(error));
+      expect(unhandledByOperation).toBe(false);
+      expect(body.destroyed).toBe(true);
+      await expect(stat(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(neighborPath)).resolves.toMatchObject({ size: 0 });
+    } finally {
+      body.end();
+      await operation;
+    }
+  });
+
   it('streams an artifact beyond the former implicit size ceiling without a caller budget', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-npm-stream-'));
     tempDirs.push(dir);

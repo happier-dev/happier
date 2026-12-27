@@ -6,6 +6,12 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
+import fs from 'node:fs/promises';
+import { createServer, request as httpRequest } from 'node:http';
+import https from 'node:https';
+import { once } from 'node:events';
+import { Writable } from 'node:stream';
+import type { AddressInfo } from 'node:net';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -44,6 +50,9 @@ import {
 } from '@happier-dev/protocol/marketplace/internal';
 
 import { createDaemonNpmPluginChangePreparer } from './npmChangePreparer';
+import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { createPackedTestConnectedAccountsRuntime } from './packedTestConnectedAccounts';
 import { createRegistryHostV1 } from '@happier-dev/protocol/registries';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createRegistryHttpV1 } from '@/registries/registryHttp';
@@ -54,7 +63,7 @@ import { projectPluginListDisplay } from '@/plugins/projection/introspection/cat
 import { configuration } from '@/configuration';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { registerDaemonPluginChangeRoutes, PLUGIN_CHANGE_REQUEST_PATH, PLUGIN_CHANGE_DECISION_PATH } from './controlRoutes';
+import { registerDaemonPluginChangeRoutes, PLUGIN_CHANGE_REQUEST_PATH, PLUGIN_CHANGE_DECISION_PATH, PLUGIN_CHANGE_LIST_PATH } from './controlRoutes';
 
 // Only third-party DNS/HTTP transport is mocked below.
 vi.mock('node:dns/promises',async original=>({...await original<typeof import('node:dns/promises')>(),lookup:async()=>[{address:'93.184.216.34',family:4}]}));
@@ -62,6 +71,162 @@ vi.mock('undici',async original=>{const actual=await original<typeof import('und
 const roots: string[] = [];
 const COMMUNITY_NPM_MARKETPLACE_SOURCE=communityMarketplaceSourceFixture();
 beforeEach(()=>{publishAccountRegistrySourcesFixture();vi.stubGlobal('fetch',undici.fetch);});
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  const open = vi.fn(fs.open);
+  return { ...fs, open, default: { ...fs.default, open } };
+});
+
+describe('plugin download request lifetime', () => {
+  it.each(['archive', 'npm', 'marketplace', 'update', 'disk'] as const)(
+    'closes the paused %s body when the operation ends',
+    async (kind) => {
+      const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-transfer-'));
+      roots.push(happyHomeDir);
+      const pluginId = 'acme.npm-candidate';
+      const initial = await createNpmPackageFixture({ version: '1.2.3', markerPath: join(happyHomeDir, 'initial') });
+      const updated = await createNpmPackageFixture({ version: '1.2.4', markerPath: join(happyHomeDir, 'updated') });
+      const initialBody = await initial.client.getBody({ url: '', headers: {} });
+      const initialBytes = await initialBody.body.toArray();
+      const source = curatedMarketplaceSourceFixture();
+      if (kind === 'marketplace') exactMarketplaceIndexService(happyHomeDir, { fixture: updated, source });
+      let fixture = initial;
+      let paused = false;
+      let bodyClosed = false;
+      const bodyStarted = Promise.withResolvers<void>();
+      const upstream = createServer((request, response) => {
+        if (!request.url?.endsWith('.tgz')) {
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify(fixture.metadata));
+          return;
+        }
+        if (!paused) {
+          response.end(Buffer.concat(initialBytes));
+          return;
+        }
+        response.on('close', () => { bodyClosed = true; });
+        response.write('partial body');
+        bodyStarted.resolve();
+      });
+      upstream.listen(0, '127.0.0.1');
+      await once(upstream, 'listening');
+      const port = (upstream.address() as AddressInfo).port;
+      // Use a real local socket at the registry client's native HTTP boundary.
+      vi.spyOn(https, 'request').mockImplementation((options, callback) => {
+        if (typeof options !== 'object' || options instanceof URL) throw new Error('Expected registry options');
+        return httpRequest({ hostname: '127.0.0.1', port, path: options.path, method: options.method }, callback);
+      });
+      let unhandledDiskError = false;
+      const diskWriteStarted = Promise.withResolvers<void>();
+      if (kind === 'disk') {
+        const { open } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+        vi.mocked(fs.open).mockImplementation(async (...[path, flags, mode]) => {
+          const file = await open(path, flags, mode);
+          if (typeof path === 'string' && path.endsWith('candidate.tgz') && flags === 'wx') {
+            const fault = new Writable({
+              write(chunk, _encoding, callback) {
+                diskWriteStarted.resolve();
+                void file.write(chunk).then(() => setImmediate(() => callback(
+                  Object.assign(new Error('disk full'), { code: 'ENOSPC' }),
+                )), callback);
+              },
+              destroy(failure, callback) {
+                void file.close().then(() => callback(failure), callback);
+              },
+            });
+            fault.on('error', () => {
+              // Observe whether the downloader owned the error without stopping the test daemon.
+              unhandledDiskError = fault.listenerCount('error') === 1;
+            });
+            file.createWriteStream = () => fault as ReturnType<typeof file.createWriteStream>;
+          }
+          return file;
+        });
+      }
+      syncBuiltinESMExports();
+      const reloadController = createPluginReloadController({ happyHomeDir });
+      const owner = createDaemonPluginRuntimeOwner({
+        happyHomeDir,
+        staleCandidateCleanup: 'disabled',
+        reloadController,
+        connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
+      });
+      const service = owner.changeService;
+      const app = fastify();
+      registerDaemonPluginChangeRoutes(app, { service, requireAuth: async () => undefined });
+      const store = createPluginRegistryStateStore({ happyHomeDir });
+      const install = { kind: 'installNpm' as const, packageName: initial.packageName, selector: initial.version,
+        registryOrigin: 'https://registry.npmjs.org' };
+      try {
+        if (kind === 'update') {
+          const review = await service.requestPluginChange(install);
+          expect(review).toMatchObject({ kind: 'reviewRequired' });
+          if (review.kind !== 'reviewRequired') throw new Error('Expected review');
+          await expect(service.decidePluginChange({
+            pendingChangeId: review.pendingChangeId, decision: 'installAndTrust',
+          })).resolves.toMatchObject({ kind: 'committed', pluginId });
+        }
+        const before = await store.readSnapshot();
+        fixture = updated;
+        paused = true;
+        const request = kind === 'archive'
+          ? { kind: 'installArchive', locator: `http://127.0.0.1:${port}/archive.tgz` }
+          : kind === 'marketplace'
+            ? { kind: 'installMarketplace', sourceId: source.id, pluginId }
+            : kind === 'update' ? { kind: 'update', pluginId } : { ...install, selector: updated.version };
+        if (kind === 'disk') {
+          const completed = Promise.withResolvers<{ statusCode: number; body: string }>();
+          void app.inject({ method: 'POST', url: PLUGIN_CHANGE_REQUEST_PATH, payload: request })
+            .then(completed.resolve, completed.reject);
+          let result: Awaited<typeof completed.promise> | undefined;
+          void completed.promise.then(value => { result = value; }, () => undefined);
+          let reachedDisk = false;
+          void diskWriteStarted.promise.then(() => { reachedDisk = true; });
+          await vi.waitFor(() => expect(reachedDisk).toBe(true), { timeout: 5_000 });
+          await vi.waitFor(() => expect(result).toBeDefined(), { timeout: 5_000 });
+          expect(result?.statusCode).toBe(200);
+          expect(JSON.parse(result!.body)).toMatchObject({ kind: 'failed' });
+          expect(unhandledDiskError).toBe(false);
+          const status = await app.inject({ method: 'POST', url: PLUGIN_CHANGE_LIST_PATH });
+          expect(status.statusCode).toBe(200);
+        } else {
+          const address = await app.listen({ host: '127.0.0.1', port: 0 });
+          const caller = httpRequest(address + PLUGIN_CHANGE_REQUEST_PATH, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+          });
+          caller.end(JSON.stringify(request));
+          try {
+            await Promise.race([
+              bodyStarted.promise,
+              once(caller, 'response').then(async ([response]) => {
+                const chunks = await response.toArray();
+                throw new Error(`Control response before transfer: ${response.statusCode} ${Buffer.concat(chunks).toString()}`);
+              }),
+            ]);
+          } finally {
+            caller.destroy();
+          }
+        }
+        await vi.waitFor(() => expect(bodyClosed).toBe(true));
+        await service.shutdown();
+        expect(await store.readSnapshot()).toEqual(before);
+        const cache = resolvePluginStorePaths({ happyHomeDir }).cacheDir;
+        const remaining = await readdir(cache).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return [];
+          throw error;
+        });
+        expect(remaining.filter(entry => /^plugin-(archive|npm)-candidate-/.test(entry))).toEqual([]);
+      } finally {
+        if (kind === 'disk') vi.mocked(fs.open).mockReset();
+        upstream.closeAllConnections();
+        await Promise.all([app.close(), service.shutdown(), reloadController.shutdown(),
+          new Promise<void>((resolve) => upstream.close(() => resolve()))]);
+      }
+    },
+    60_000,
+  );
+});
 
 /**
  * Reports what the runtime adopted exactly as `registryRuntimeLifecycle` does:
