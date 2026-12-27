@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { collectExternalRuntimeDependencies, copyDirDereferenceContainedSync, resolveInstalledRuntimePackage } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { CLI_OPTIONAL_NODE_RUNTIME_ENTRYPOINTS } from '../../../../packages/cli-common/cliRuntimeSidecars.mjs';
 import { packageNameOfSpecifier } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -61,10 +61,21 @@ export async function captureRuntimeDependencies({ imports, outputDir, sourceRep
     }).packageJson).map(({ name }) => ({ path: name, resolveFrom: projectManifestPath }))
     : [];
   imports = [...imports, ...optionalImports, ...generatedClientImports];
+  // The migration tool uses a hoisted runtime file outside its declared
+  // dependencies. Capture the package selected by the server's layout owner,
+  // with the migration CLI itself as the consumer.
+  const migrationTool = server && dependencies.has('prisma-migrate-cli')
+    ? (await import('../../../server/scripts/prismaInstallLayout.mjs')).resolveServerPrismaMigrationToolLayout({
+      serverRoot: dirname(projectManifestPath),
+    })
+    : null;
+  const installedImports = migrationTool
+    ? [...imports, { path: migrationTool.proxyStubPath, resolveFrom: migrationTool.cliPackageJsonPath }]
+    : imports;
   const dependencyDir = join(outputDir, 'runtime-dependencies');
   const packages = new Map();
   const edges = [];
-  const installedIdentity = readSourceRuntimeDependencyIdentity({ imports, signal, onPackage({ name, packageDir, resolveFrom }) {
+  const installedIdentity = readSourceRuntimeDependencyIdentity({ imports: installedImports, signal, onPackage({ name, packageDir, resolveFrom }) {
     const physical = realpathSync(packageDir);
     if (!packages.has(physical)) {
       // Native addons resolve sibling libraries relative to their physical package.
@@ -79,7 +90,7 @@ export async function captureRuntimeDependencies({ imports, outputDir, sourceRep
   // distinguish emitted specifier changes that still resolve to one package.
   const captureIdentity = createHash('sha256').update(JSON.stringify([
     'runtime-dependencies/v1', sourceRepoDir, installedIdentity,
-    imports.map(({ path, resolveFrom }) => JSON.stringify([path, resolveFrom])).sort(),
+    installedImports.map(({ path, resolveFrom }) => JSON.stringify([path, resolveFrom])).sort(),
   ])).digest('hex');
   const reused = packages.size > 0 && await linkRetainedDependencyTree({
     retainedRuntime, captureIdentity, target: dependencyDir, signal,
@@ -105,6 +116,10 @@ export async function captureRuntimeDependencies({ imports, outputDir, sourceRep
       process.platform === 'win32' ? 'junction' : 'dir');
   }
   const capturedImports = imports.map(item => ({ ...item, resolveFrom: join(outputDir, 'package.json') }));
+  if (migrationTool) {
+    const cli = packages.get(realpathSync(migrationTool.cliPackageDir)).target;
+    capturedImports.push({ path: basename(migrationTool.nodeFetchNativeDir), resolveFrom: join(cli, 'package.json') });
+  }
   const identity = reused ? retainedRuntime.runtimeDependencyClosure.identity
     : readSourceRuntimeDependencyIdentity({ imports: capturedImports, identityPathFor: path => relative(outputDir, path), signal });
   console.log(`[source-bundle] phase=runtime-dependency-capture elapsedMs=${Math.round(performance.now() - started)} packages=${packages.size} status=${reused ? 'linked' : 'copied'}`);
