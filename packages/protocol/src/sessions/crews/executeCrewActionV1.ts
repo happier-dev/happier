@@ -106,7 +106,16 @@ export async function executeCrewActionV1(
     if (!acknowledgement || !sessionId || !input.editedRowIds) return { ok: true, result: { crewId, revision } };
 
     const members = new Map(input.crew.members.map(row => [row.rowId, row]));
-    const saved = input.editedRowIds.map(rowId => ({ rowId, row: members.get(rowId) ?? null }));
+    const reparentedFrom = new Map(Object.entries(input.reparentedFrom ?? {}));
+    const saved = input.editedRowIds.map(rowId => {
+      const row = members.get(rowId) ?? null;
+      const originalParent = reparentedFrom.get(rowId);
+      // Acknowledge the Session's reviewed edit before it was moved under the lead.
+      return {
+        rowId,
+        row: row && row.parentRowId === undefined && originalParent !== undefined ? { ...row, parentRowId: originalParent } : row,
+      };
+    });
     try {
       await acknowledgement.acknowledge({ sessionId, crewId, revision, saved });
       return { ok: true, result: { crewId, revision, sessionEditAcknowledged: true } };

@@ -43,6 +43,7 @@ export function prepareCrewUpdateV1({ roster, crew, revision }: Readonly<{
     return { rowId, row };
   });
   const summaryOrder = new Set(saved.map(({ rowId }) => rowId));
+  const reparentedFrom = new Map<string, string>();
 
   for (const [rowId, row] of replacement) {
     if (!row.parentRowId) continue;
@@ -50,6 +51,7 @@ export function prepareCrewUpdateV1({ roster, crew, revision }: Readonly<{
     if (parent?.as === 'session' && parent.setup?.kind !== 'crew') continue;
     const { parentRowId: _parent, ...atRoot } = row;
     replacement.set(rowId, atRoot);
+    if (summaryOrder.has(rowId)) reparentedFrom.set(rowId, row.parentRowId);
     summaryOrder.add(rowId);
   }
 
@@ -73,5 +75,6 @@ export function prepareCrewUpdateV1({ roster, crew, revision }: Readonly<{
     changes: readCrewRowChangesV1(previous, replacement, summaryOrder),
     crew: { ...crew, members },
     saved,
+    reparentedFrom: reparentedFrom.size ? Object.fromEntries(reparentedFrom) : undefined,
   };
 }

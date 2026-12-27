@@ -23,6 +23,7 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { listSpawnConnectedServicesForActions } from '@/sync/ops/actions/agentInventoryActionDeps';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 import { createPrepareSessionSpawnInput } from '../../../../../cli/src/session/creation/prepareSessionSpawnInput';
@@ -202,10 +203,22 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(openedDraft()?.members).toEqual([builder, scout]);
     });
 
-    it('saves the reviewed edits and acknowledges them while the Session is asleep', async () => {
-        const roles = startedRoles(scout);
+    it('clears a saved edit rebased under the lead while retaining a later move', async () => {
+        const branch = { ...builder, rowId: 'branch', label: 'Branch' };
+        const original = snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
+            source: { kind: 'crew', crewId: 'release', crewName: crew.name, revision },
+            rows: [builder, branch, { ...scout, parentRowId: builder.rowId }],
+        } });
+        const editedScout = { ...scout, parentRowId: builder.rowId, job: 'Read overnight CI failures' };
+        const reviewer: CrewRowV1 = { ...scout, rowId: 'reviewer', label: 'Reviewer', parentRowId: builder.rowId };
+        const roles = editRoles(original, editedScout, reviewer);
+        const latestRoles = editRoles(roles, { ...reviewer, parentRowId: branch.rowId });
         const store = crewStore('owner');
-        const { serverId, readLead, creations } = await serveLead({ shown: roles, stored: roles, crewStore: store, active: false });
+        const { serverId, readLead, creations } = await serveLead({ shown: roles, stored: latestRoles, crewStore: store, active: false });
+        const scope = { serverId, accountId: 'account' };
+        const execute = scopedHomeActionExecutor(scope);
+        const externalEdit = await execute('crews.update', { crewId: 'release', expectedRevision: revision, crew: { ...crew, members: [] } });
+        expect(externalEdit.ok).toBe(true);
         const onUpdated = vi.fn();
         const source = roles.crew!.source;
         if (source.kind !== 'session_edit' || !source.crew) throw new Error('Expected an edited Crew list');
@@ -216,7 +229,11 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         await vi.waitFor(() => expect([sheet.findByTestId('session-crew-update-failed') !== null, onUpdated.mock.calls.length > 0]).not.toEqual([false, false]));
         expect(sheet.findByTestId('session-crew-update-failed'), sheet.getTextContent()).toBeNull();
         expect(onUpdated).toHaveBeenCalledExactlyOnceWith(crew.name, true);
-        expect(store.list()).toMatchObject([{ id: 'release', bodyVersion: 2 }]);
+        const opened = await execute('crews.get', { crewId: 'release' });
+        const { parentRowId: _scoutParent, ...scoutUnderLead } = editedScout;
+        const { parentRowId: _reviewerParent, ...reviewerUnderLead } = reviewer;
+        expect(opened).toMatchObject({ ok: true, result: { revision: { bodyVersion: 3 } } });
+        expect(JSON.parse(store.readPlainBody('release')!).members).toEqual([scoutUnderLead, reviewerUnderLead]);
         const saved = readLead();
         expect(saved.active).toBe(false);
         const owner = saved.ownerMetadata;
@@ -225,10 +242,12 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
             sharedMetadata: JSON.parse(saved.metadata ?? 'null'), ownerMetadata: owner.v,
         }));
         expect(savedRoles?.crew).toMatchObject({
-            rows: [builder, scout], editedRowIds: [], source: { kind: 'crew', crewId: 'release', revision: { bodyVersion: 2 } },
+            editedRowIds: ['reviewer'], source: { kind: 'session_edit', crew: { crewId: 'release', revision: { bodyVersion: 3 } } },
         });
+        expect(savedRoles?.crew?.rows.find(row => row.rowId === reviewer.rowId)?.parentRowId).toBe(branch.rowId);
         expect(creations()).toEqual([]);
     });
+
 });
 
 const codex = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;

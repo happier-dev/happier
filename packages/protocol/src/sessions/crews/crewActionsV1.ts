@@ -37,6 +37,7 @@ export const CrewActionInputSchemasV1 = {
     ...identity, expectedRevision: ArtifactRevisionV1Schema, crew: CrewArtifactV1Schema,
     sessionId: z.optional(z.string().check(z.minLength(1))),
     editedRowIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+    reparentedFrom: z.optional(z.record(z.string().check(z.minLength(1)), z.string().check(z.minLength(1)))),
   }).check(z.refine(({ sessionId, editedRowIds }) => (sessionId === undefined) === (editedRowIds === undefined), {
     path: ['editedRowIds'], message: 'A Session update requires the reviewed row ids',
   }))),

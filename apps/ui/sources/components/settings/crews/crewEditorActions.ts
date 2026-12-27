@@ -1,6 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import type { CrewActionRequestV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import {
     CREW_CREATE_ACTION_ID_V1,
@@ -12,6 +13,7 @@ import {
     type CrewActionIdV1,
 } from '@happier-dev/protocol/sessions';
 
+type CrewUpdateInput = Extract<CrewActionRequestV1, { actionId: typeof CREW_UPDATE_ACTION_ID_V1 }>['input'];
 type CrewExecute = (id: CrewActionIdV1, input: unknown, operation?: Readonly<{ confirmed: true }>) => Promise<ActionExecuteResult>;
 export type CrewActionFailure = Extract<ActionExecuteResult, { ok: false }>;
 
@@ -29,7 +31,7 @@ export function createCrewEditorActions(execute: CrewExecute) {
             readCrewCreation(await execute(CREW_CREATE_ACTION_ID_V1, { crew, ...(owner ? { owner } : {}) })),
         get: async (crewId: string) => read(await execute(CREW_GET_ACTION_ID_V1, { crewId }), value => CrewActionOutputSchemasV1[CREW_GET_ACTION_ID_V1].parse(value)),
         update: async (crewId: string, expectedRevision: ArtifactRevisionV1, crew: CrewArtifactV1,
-            sessionEdit?: Readonly<{ sessionId: string; editedRowIds: readonly string[] }>) =>
+            sessionEdit?: Readonly<{ sessionId: string; editedRowIds: readonly string[] } & Pick<CrewUpdateInput, 'reparentedFrom'>>) =>
             read(await execute(CREW_UPDATE_ACTION_ID_V1, { crewId, expectedRevision, crew, ...sessionEdit }),
                 value => CrewActionOutputSchemasV1[CREW_UPDATE_ACTION_ID_V1].parse(value)),
         remove: async (crewId: string, expectedRevision: ArtifactRevisionV1) =>

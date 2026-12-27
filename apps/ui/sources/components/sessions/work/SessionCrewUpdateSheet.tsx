@@ -59,6 +59,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
         setState('saving');
         const saved = await api.update(props.source.crewId, reviewed.expectedRevision, reviewed.crew, {
             sessionId: props.sessionId, editedRowIds: reviewed.saved.map(row => row.rowId),
+            reparentedFrom: reviewed.reparentedFrom,
         });
         if (!saved.ok) { setState(saved); return; }
         props.onUpdated(name, saved.value.sessionEditAcknowledged !== false);
