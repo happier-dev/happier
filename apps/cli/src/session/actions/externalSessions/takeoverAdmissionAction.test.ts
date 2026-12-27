@@ -666,6 +666,48 @@ describe('external-session persisted takeover admission action', () => {
     }
   });
 
+  it('keeps an admitted linked snapshot incomplete when the runtime start fails', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-linked-runtime-start-failure-'));
+    try {
+      const publication = {
+        materializationPublicationId: 'published-snapshot',
+        materializedThroughSourceAt: 1,
+        publishedThroughServerSeq: 3,
+      };
+      const initial: ExternalSessionOperationRecordV1 = {
+        ...externalLinkedAdmissionReadyRecord(),
+        phase: 'spawning',
+        currentStorageState: 'snapshot_complete',
+        priorStableStorage: { state: 'snapshot_complete', publication },
+        publication,
+      };
+      await writeExternalSessionOperationRecord(activeServerDir, initial);
+      const sendHistoricalCommand = vi.fn();
+      const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
+        activeServerDir,
+        admissionWaiter: createPersistedTakeoverAdmissionWaiter(),
+        isFollowSuspended: () => true,
+        suspendFollow: async () => undefined,
+        sendHistoricalCommand,
+      });
+      const correlation = {
+        mode: 'external_linked' as const,
+        sessionId: initial.request.sessionId,
+        operationId: initial.operationId,
+        attemptId: 'attempt-a',
+        publisherPrecondition,
+      };
+
+      await expect(owner.reconcileRuntimeBindingFailure(correlation)).resolves.toMatchObject({
+        status: 'failed', phase: 'spawning', currentStorageState: 'snapshot_complete',
+        error: { code: 'spawn_failed' },
+      });
+      expect(sendHistoricalCommand).not.toHaveBeenCalled();
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('rechecks current native writer prevention immediately before constructing the admission command', async () => {
     const activeServerDir = await mkdtemp(join(
       tmpdir(),

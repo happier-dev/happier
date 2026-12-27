@@ -1191,6 +1191,34 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         throw new Error('external_linked_takeover_runtime_bound_attempt_not_pending');
       }
       try {
+        if (!reserved.reservation.isActive()) {
+          throw new Error('external_linked_takeover_runtime_bound_custody_ended');
+        }
+        if (initial.priorStableStorage.state === 'snapshot_complete') {
+          const claim = {
+            sessionId: input.sessionId,
+            operationId: input.operationId,
+            operationClaimId: initial.bindings.operationClaimId,
+          };
+          const response = await dependencies.sendHistoricalCommand({
+            v: 1,
+            kind: 'bind_external_linked_takeover',
+            claim,
+            expectedRevision: initial.revision,
+            attemptId: input.attemptId,
+            publisherPrecondition: input.publisherPrecondition,
+          });
+          if (response.kind !== 'takeover_bound'
+            || response.revision !== initial.revision
+            || response.attemptId !== input.attemptId
+            || response.claim.sessionId !== claim.sessionId
+            || response.claim.operationId !== claim.operationId
+            || response.claim.operationClaimId !== claim.operationClaimId) {
+            throw new Error(response.kind === 'error'
+              ? `external_linked_takeover_runtime_bound_${response.errorCode}`
+              : 'external_linked_takeover_runtime_bound_response_mismatch');
+          }
+        }
         for (let attempt = 0; attempt < 3; attempt += 1) {
           if (!reserved.reservation.isActive()) {
             throw new Error('external_linked_takeover_runtime_bound_custody_ended');

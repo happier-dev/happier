@@ -130,6 +130,7 @@ type AttachSnapshotPayload = Readonly<{
   committedLaunchTuple?: CommittedLaunchTuple;
   projectKey?: string | null;
   currentStorageState?: ExternalSessionStorageStateV1;
+  externalLinkedRuntimeBound?: true;
   acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
   manager?: SessionManagerV1;
   origin?: SessionAwarenessOriginV1;
@@ -186,6 +187,7 @@ const AttachSnapshotSchema = lazyZodSchema(() => z.object({
   })),
   projectKey: z.optional(z.nullable(z.string())),
   currentStorageState: z.optional(ExternalSessionStorageStateV1Schema),
+  externalLinkedRuntimeBound: z.optional(z.literal(true)),
   acceptedTeamCredentialBinding: z.optional(z.nullable(SessionTeamCredentialBindingIntentV1Schema)),
   manager: z.optional(SessionManagerV1Schema),
   origin: z.optional(SessionAwarenessOriginV1Schema),

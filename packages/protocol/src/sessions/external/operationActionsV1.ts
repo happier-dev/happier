@@ -194,6 +194,11 @@ export const ExternalSessionOperationSocketCommandV1Schema =
     })),
     ExternalSessionTakeoverAdmissionCommandV1Schema,
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalSessionOperationSocketCommandBaseV1Schema, {
+      kind: z.literal('bind_external_linked_takeover'),
+      attemptId: OperationReferenceIdSchema,
+      publisherPrecondition: SessionMetadataPublisherPreconditionV1Schema,
+    })),
+    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalSessionOperationSocketCommandBaseV1Schema, {
       kind: z.literal('discard'),
     })),
   ]));
@@ -248,6 +253,10 @@ export const ExternalSessionOperationSocketResponseV1Schema =
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalSessionOperationSocketResponseBaseV1Schema, {
       kind: z.literal('takeover_admitted'),
       mode: z.enum(['persisted', 'external_linked']),
+      attemptId: OperationReferenceIdSchema,
+    })),
+    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalSessionOperationSocketResponseBaseV1Schema, {
+      kind: z.literal('takeover_bound'),
       attemptId: OperationReferenceIdSchema,
     })),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalSessionOperationSocketResponseBaseV1Schema, {

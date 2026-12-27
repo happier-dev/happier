@@ -98,6 +98,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
       ? { committedLaunchTuple: attach.snapshot.committedLaunchTuple } : {}),
     ...(attach.snapshot?.sessionCreationOutcome ? { sessionCreationOutcome: attach.snapshot.sessionCreationOutcome } : {}),
     ...(attach.snapshot?.projectKey !== undefined ? { projectKey: attach.snapshot.projectKey } : {}),
+    ...(attach.snapshot?.externalLinkedRuntimeBound ? { externalLinkedRuntimeBound: true as const } : {}),
     ...(attach.snapshot?.currentStorageState ? { currentStorageState: attach.snapshot.currentStorageState } : {}),
     ...(attach.snapshot?.acceptedTeamCredentialBinding !== undefined
       ? { acceptedTeamCredentialBinding: attach.snapshot.acceptedTeamCredentialBinding } : {}),

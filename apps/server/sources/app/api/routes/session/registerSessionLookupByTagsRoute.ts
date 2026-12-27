@@ -1,3 +1,4 @@
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveSessionLookupByTagsLimitV2, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
@@ -102,6 +103,7 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                     authentication, rows: sessions });
                 const matchedTags = matchExternalIdentity ? new Set(uniqueTags) : null;
                 const supporterEnabled = await readSessionResponsibilitySupporterDecision(sessions, { tx, request });
+                const boundSessions = await readExternalLinkedInputAuthority(ownerRows, userId, tx);
                 return reply.serializer(JSON.stringify).send(parseProjectedSessionLookupResponse({
                     sessions: ownerRows.map((session) =>
                         mapV2SessionOwnerRow(session, {
@@ -110,6 +112,7 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                             latestFailureSequences: failureSequences,
                             ruleReadStates,
                             supporterEnabled,
+                            externalLinkedRuntimeBound: boundSessions.has(session.id),
                         })),
                     ...(matchedTags
                         ? {

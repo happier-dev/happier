@@ -1,3 +1,4 @@
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { buildAccountStoredContentUpgradeRequired, type AccountStoredContentCompatibilityEvaluation } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { z } from "zod/mini";
@@ -1043,6 +1044,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
     const includeReceivedRuleCount = input.includePrivateRuleProjection !== false && ruleReceiverCounts !== null;
     const supporterEnabled = await readSessionResponsibilitySupporterDecision(candidates, { tx: snapshot?.tx });
 
+    const boundSessions = await readExternalLinkedInputAuthority(candidates, userId, targetClient);
     for (const session of candidates) {
         try {
             const admission = admissions.get(session.id)!;
@@ -1055,6 +1057,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 || (isSessionTranscriptShareable(session) && raw.has_other_direct_share);
             const mapped = mapV2SessionListRow({
                 row: { ...session, pendingFromOthersCount: Number(raw.pending_from_others) },
+                externalLinkedRuntimeBound: boundSessions.has(session.id),
                 supporterEnabled,
                 userId,
                 ownerAccountMode: ownerModes.get(session.accountId),
@@ -1305,6 +1308,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     ? undefined : await readSessionListOtherNamedCollaboratorFacts(candidates, userId, tx);
                 const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
                 const supporterEnabled = await readSessionResponsibilitySupporterDecision(candidates, { tx });
+                const boundSessions = await readExternalLinkedInputAuthority(candidates, userId, tx);
                 const mapped = candidates.flatMap(session => {
                     try {
                         const admission = admissions.get(session.id)!;
@@ -1313,6 +1317,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                             ownerModes.set(session.accountId, deriveSessionMetadataOwnerAccountMode(session.account));
                         }
                         return [mapV2SessionListRow({ row: session, userId, supporterEnabled,
+                            externalLinkedRuntimeBound: boundSessions.has(session.id),
                             ownerAccountMode: ownerModes.get(session.accountId),
                             discussionFacts, latestFailureSequences, ruleReadStates,
                             hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, omitViewer,

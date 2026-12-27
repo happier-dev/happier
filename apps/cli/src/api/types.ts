@@ -342,6 +342,7 @@ type SessionSharedFields = Readonly<{
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   id: string;
   projectKey?: string | null;
+  externalLinkedRuntimeBound?: true;
   currentStorageState?: import('@happier-dev/protocol/sessions/external/operationV1').ExternalSessionStorageStateV1;
   archivedAt?: number | null;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
@@ -544,6 +545,7 @@ export const CreateSessionResponseSchema = lazyZodSchema(() => z.object({
     updatedAt: z.number(),
     archivedAt: z.optional(z.nullable(z.number())),
     currentStorageState: mini.optional(ExternalSessionStorageStateV1Schema),
+    externalLinkedRuntimeBound: mini.optional(mini.literal(true)),
     metadata: z.string(),
     metadataVersion: z.number(),
     agentState: z.nullable(z.string()),

@@ -1,3 +1,4 @@
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { areAccountScopedWritesAllowedForFencedRow, readAccountScopedTargetWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { readSessionOwnerContentWrites } from '@/app/session/metadata/sessionOwnerContentWrites';
@@ -4122,7 +4123,9 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         // The context's one locked Session read carries the storage authority and turn facts.
         const session = access.sessionState;
         const writeAuthority = isSessionTranscriptWriteAuthorityAllowed(session.currentStorageState, "hosted")
-            || isSessionTranscriptKeptOutsideHome(session.currentStorageState) ? { accountId: session.accountId } : null;
+            || isSessionTranscriptKeptOutsideHome(session.currentStorageState,
+                (await readExternalLinkedInputAuthority([{ id: sessionId, currentStorageState: session.currentStorageState }],
+                    undefined, tx)).has(sessionId)) ? { accountId: session.accountId } : null;
         if (!writeAuthority) {
             return {
                 ok: false,

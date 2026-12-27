@@ -29,9 +29,13 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Prisma } from "@prisma/client";
 import { notifySessionTranscriptMutationAfterCommit } from './sessionTranscriptMutationObserver';
 
-const HISTORICAL_IMPORT_NAMESPACE = "external_sessions";
+import {
+    EXTERNAL_SESSION_AUTHORITY_NAMESPACE as HISTORICAL_IMPORT_NAMESPACE,
+    EXTERNAL_LINKED_TAKEOVER_ADMISSION_KIND as TAKEOVER_ADMISSION_KIND,
+    readExternalLinkedTakeoverRuntimeBound,
+} from './externalLinkedTakeoverInputAuthority';
+import { emitPendingChanged } from './pending/publishPendingMutation';
 const HISTORICAL_IMPORT_KIND = "historical_import";
-const TAKEOVER_ADMISSION_KIND = "takeover_admission";
 
 /**
  * A durable authority row is either ABSENT or PRESENT. A present row this server cannot
@@ -127,6 +131,11 @@ type ExternalLinkedTakeoverAdmissionCommand = Extract<
     { kind: "admit_persisted_takeover"; mode: "external_linked" }
 >;
 
+type BindExternalLinkedTakeoverCommand = Extract<
+    ExternalSessionOperationSocketCommandV1, { kind: "bind_external_linked_takeover" }
+>;
+type ExternalLinkedTakeoverCommand = ExternalLinkedTakeoverAdmissionCommand | BindExternalLinkedTakeoverCommand;
+
 type PersistedTakeoverAdmission = Readonly<
     Pick<
         PersistedTakeoverAdmissionCommand,
@@ -155,6 +164,7 @@ type ExternalLinkedTakeoverAdmissionRecord = Readonly<{
     expectedSessionMetadataVersion: number;
     expectedSessionSeq: number;
     expectedPriorStableStorage: ExternalLinkedTakeoverAdmissionCommand["expectedPriorStableStorage"];
+    runtimeBound?: true;
 }>;
 
 function errorResponse(
@@ -517,7 +527,7 @@ function externalLinkedTakeoverAdmissionResponse(
 
 function readExternalLinkedTakeoverAdmissionRecord(
     value: unknown,
-    command: ExternalLinkedTakeoverAdmissionCommand,
+    command: ExternalLinkedTakeoverCommand,
 ): ExternalLinkedTakeoverAdmissionRecord | null {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
@@ -536,7 +546,9 @@ function readExternalLinkedTakeoverAdmissionRecord(
             "expectedSessionMetadataVersion",
             "expectedSessionSeq",
             "expectedPriorStableStorage",
+            "runtimeBound",
         ].includes(key))
+        || (record.runtimeBound !== undefined && record.runtimeBound !== true)
     ) {
         return null;
     }
@@ -572,6 +584,7 @@ function readExternalLinkedTakeoverAdmissionRecord(
         expectedSessionMetadataVersion: parsed.data.expectedSessionMetadataVersion,
         expectedSessionSeq: parsed.data.expectedSessionSeq,
         expectedPriorStableStorage: parsed.data.expectedPriorStableStorage,
+        ...(readExternalLinkedTakeoverRuntimeBound(record) ? { runtimeBound: true as const } : {}),
     };
 }
 
@@ -594,7 +607,7 @@ function externalLinkedTakeoverAdmissionRecordFromCommand(
 async function readExternalLinkedTakeoverAdmissionInTx(
     tx: Tx,
     actorUserId: string,
-    command: ExternalLinkedTakeoverAdmissionCommand,
+    command: ExternalLinkedTakeoverCommand,
 ): Promise<
     | Exclude<DurableAuthorityRead<ExternalLinkedTakeoverAdmissionRecord>, { kind: "valid" } | { kind: "missing" }>
     | Readonly<{ kind: "missing"; observed: ExactHostSessionSystemRecordLookup }>
@@ -696,6 +709,50 @@ function externalLinkedAdmissionAttemptMatches(
         );
 }
 
+async function bindExternalLinkedTakeoverInTx(
+    tx: Tx,
+    actorUserId: string,
+    transportMachineId: string,
+    session: Parameters<typeof externalLinkedAdmissionFencesMatch>[0] & Readonly<{ id: string }>,
+    command: BindExternalLinkedTakeoverCommand,
+): Promise<ExternalSessionOperationSocketResponseV1> {
+    const existing = await readExternalLinkedTakeoverAdmissionInTx(tx, actorUserId, command);
+    if (existing.kind === "invalid_present") return errorResponse("upgrade_required", DURABLE_AUTHORITY_UNREADABLE_MESSAGE);
+    if (existing.kind !== "valid"
+        || existing.record.machineId !== transportMachineId
+        || existing.record.attemptId !== command.attemptId
+        || existing.record.operationClaimId !== command.claim.operationClaimId) {
+        return errorResponse("invalid_state", "External-linked runtime binding has no matching takeover admission.");
+    }
+    if (!existing.record.runtimeBound) {
+        const prior = inspectPriorStableStorage(session);
+        if (prior?.state !== "snapshot_complete" || !priorStableStorageEqual(prior, existing.record.expectedPriorStableStorage)) {
+            return errorResponse("invalid_state", "External-linked runtime binding no longer matches the published snapshot.");
+        }
+        const result = await writeExternalSessionHistoricalImportRecordInTx(tx, {
+            accountId: actorUserId,
+            sessionId: session.id,
+            kind: TAKEOVER_ADMISSION_KIND,
+            localId: localIdForTakeoverAdmission(command.claim.operationId),
+            content: { ...existing.record, runtimeBound: true },
+            observed: existing.observed,
+        });
+        if (!result.ok) throw new HistoricalImportSystemRecordCreateRaceError();
+        const publication = await markAccountChanged(tx, { accountId: actorUserId, kind: "session", entityId: session.id });
+        afterTx(tx, async () => {
+            await emitPendingChanged({
+                sessionId: session.id,
+                changedByAccountId: actorUserId,
+                pendingCount: session.pendingCount,
+                pendingBlockedCount: session.pendingBlockedCount,
+                pendingVersion: session.pendingVersion,
+                recipientCursors: [{ accountId: actorUserId, cursor: publication.resolveCursor() }],
+            });
+        });
+    }
+    return { v: 1, kind: "takeover_bound", claim: command.claim, revision: command.expectedRevision, attemptId: command.attemptId };
+}
+
 async function admitExternalLinkedTakeoverInTx(input: Readonly<{
     tx: Tx;
     actorUserId: string;
@@ -732,7 +789,7 @@ async function admitExternalLinkedTakeoverInTx(input: Readonly<{
         if (externalLinkedAdmissionAttemptMatches(existing, command)) {
             return externalLinkedTakeoverAdmissionResponse(command);
         }
-        if (command.expectedRevision <= existing.operationRevision) {
+        if (existing.runtimeBound || command.expectedRevision <= existing.operationRevision) {
             return errorResponse(
                 "invalid_state",
                 "External-linked takeover attempt is superseded by canonical authority.",
@@ -1142,7 +1199,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             });
         }
         return await inTx(async (tx) => {
-        if (command.kind === "admit_persisted_takeover") {
+        if (command.kind === "admit_persisted_takeover" || command.kind === "bind_external_linked_takeover") {
             if (command.publisherPrecondition.machineId !== params.transportMachineId) {
                 return errorResponse("wrong_machine_socket", "Takeover publisher belongs to another machine.");
             }
@@ -1178,6 +1235,9 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             },
         });
         if (!session) return errorResponse("wrong_session", "Session is unavailable.");
+        if (command.kind === "bind_external_linked_takeover") {
+            return await bindExternalLinkedTakeoverInTx(tx, params.actorUserId, params.transportMachineId, session, command);
+        }
         if (
             command.kind === "admit_persisted_takeover"
             && command.mode === "external_linked"

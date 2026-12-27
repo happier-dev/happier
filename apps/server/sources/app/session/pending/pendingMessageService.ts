@@ -126,6 +126,7 @@ import {
     StoredPendingRequestEqualityEvidenceV1Schema,
     type StoredPendingRequestEqualityEvidenceV1,
 } from "./pendingRequestEqualityEvidence";
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import { isSessionTranscriptKeptOutsideHome } from '@/app/session/sessionTranscriptMessageInsert';
 import { compareSessionMessageContentAndRole } from "@/app/session/sessionTranscriptWrite";
 import {
@@ -3247,7 +3248,9 @@ export async function settlePendingInputAdmission(params: Readonly<{
             }
             const repeatsStoredContent = existing.targetExecutionRunId === null && params.decision.kind === 'admit'
                 && isDeepStrictEqual(existing.content, params.decision.finalContent);
-            const keptOutsideHome = isSessionTranscriptKeptOutsideHome(publisher.session.currentStorageState);
+            const { currentStorageState } = publisher.session;
+            const boundSessions = await readExternalLinkedInputAuthority([{ id: sessionId, currentStorageState }], undefined, tx);
+            const keptOutsideHome = isSessionTranscriptKeptOutsideHome(currentStorageState, boundSessions.has(sessionId));
             const committedAdmission = repeatsStoredContent && !keptOutsideHome
                 ? await tx.sessionMessage.findUnique({
                     where: { sessionId_localId: { sessionId, localId } },
@@ -3500,6 +3503,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 storagePolicy: policy.storagePolicy,
                 localId,
                 targetExecutionRunId: existing.targetExecutionRunId,
+                executionStorage: { currentStorageState, keptOutsideHome },
                 requestContentForEquality: requestContent,
                 content: finalContent,
                 usageTimingV1: decision.usageTimingV1,

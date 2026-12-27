@@ -3,6 +3,7 @@ import type { Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { buildSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import { isSessionTranscriptKeptOutsideHome } from '@/app/session/sessionTranscriptMessageInsert';
 import { parseStoredSessionTurn } from '@/app/session/turns/parseSessionTurnState';
 import { projectSessionMessageAccountActors } from './projectSessionMessageAccountActors';
@@ -64,7 +65,9 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
             inputAdmissionReceipt: true, authorAccountId: true, turnStartWitnessId: true, createdAt: true },
     }) : null;
     const claimedEntry = input.includeClaimedInput && !row && pending && accessDecision.access.level === 'owner'
-        && isSessionTranscriptKeptOutsideHome(sessionRow.currentStorageState)
+        && isSessionTranscriptKeptOutsideHome(sessionRow.currentStorageState,
+            (await readExternalLinkedInputAuthority([{ id: input.sessionId, currentStorageState: sessionRow.currentStorageState }],
+                undefined, tx)).has(input.sessionId))
         && pending.status === 'queued' && pending.providerAction !== null ? {
             id: pending.id, seq: 0, localId: pending.localId, sidechainId: null, messageRole: pending.messageRole,
             content: pending.content, deliveryResolution: null, acceptedTurnKind: null, acceptedTurnId: null,

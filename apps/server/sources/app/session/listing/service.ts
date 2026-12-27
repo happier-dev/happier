@@ -1,3 +1,4 @@
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import {
     createTxAccountLeavingNoticeReader,
     projectAccountLeavingSessionDeadlinesInTx,
@@ -370,7 +371,9 @@ async function listSessionRowsForAccount(params: Readonly<{
         const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
             { accountId: userId, authentication: params.authentication, rows, ruleRows: params.readSource?.ruleRows });
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
+        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
         return timing.measure("page", () => ({ ...mapV2SessionListRows({
+            externalLinkedRuntimeBound,
             rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
@@ -417,8 +420,10 @@ async function listSessionRowsForAccount(params: Readonly<{
             { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
         const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
+        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
         return {
             ...mapV2SessionListRows({
+                externalLinkedRuntimeBound,
                 rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
                 qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
                 accessMode: params.readSource?.accessMode,
@@ -508,8 +513,10 @@ async function listSessionRowsForAccount(params: Readonly<{
         { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
     const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
     const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
+    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
     return timing.measure("page", () => ({
         ...mapV2SessionListRows({
+            externalLinkedRuntimeBound,
             rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,

@@ -198,7 +198,9 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     content: SessionStoredMessageContent;
     observedAt?: number;
   }>): Promise<Readonly<{ persisted: true; delivered: boolean }>> {
-    if (isSessionTranscriptKeptOutsideHomeV1(custody.rawSession.currentStorageState)) return { persisted: true, delivered: true };
+    if (isSessionTranscriptKeptOutsideHomeV1(custody.rawSession.currentStorageState, custody.rawSession.externalLinkedRuntimeBound)) {
+      return { persisted: true, delivered: true };
+    }
     const result = await custody.outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
       sessionId: input.sessionId,
       localId: input.localId,

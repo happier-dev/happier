@@ -1,3 +1,4 @@
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import type { Prisma } from "@prisma/client";
 
 import {
@@ -275,8 +276,10 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
         : undefined;
 
     const supporterEnabled = await readSessionResponsibilitySupporterDecision(mergedRows, { tx: params.source?.discussionReader });
+    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(mergedRows, params.userId, params.source?.discussionReader);
     return measurePage(() => ({
         ...mapV2SessionListRows({
+            externalLinkedRuntimeBound,
             rows: mergedRows,
             supporterEnabled,
             userId: params.userId,

@@ -266,6 +266,7 @@ async function findV2SessionListRowsWithSelect(params: Readonly<{
 }
 
 export function mapV2SessionListRows(params: Readonly<{
+    externalLinkedRuntimeBound?: ReadonlySet<string>;
     rows: ReadonlyArray<V2SessionListRowCompat>;
     supporterEnabled?: boolean;
     userId: string;
@@ -288,6 +289,7 @@ export function mapV2SessionListRows(params: Readonly<{
                 row,
                 supporterEnabled: params.supporterEnabled,
                 recipientReadiness,
+                externalLinkedRuntimeBound: params.externalLinkedRuntimeBound?.has(row.id),
                 userId: params.userId,
                 ownerAccountMode: params.ownerAccountMode,
                 ownerAccountModes: params.ownerAccountModes,

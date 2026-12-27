@@ -18,6 +18,7 @@ import { readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, type S
 import { type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed, TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH } from '../sessionTranscriptMessageInsert';
 import { isDeepStrictEqual } from "node:util";
 import { isSameSessionInputAdmission } from '@/app/session/messages/sessionInputAdmission';
@@ -79,6 +80,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
     /** Exact recipient copied only from the server-owned Pending row. */
     targetExecutionRunId?: string | null;
     storagePolicy: SessionTranscriptStoragePolicy;
+    executionStorage?: Readonly<{ currentStorageState: string; keptOutsideHome: boolean }>;
     localId: string;
     /** Original protected request bytes retained only for terminal equality derivation. */
     requestContentForEquality?: PrismaJson.SessionMessageContent;
@@ -174,8 +176,12 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
     }
     const effectiveRequestEqualityEvidenceV1 = derivedPlainRequestEqualityEvidence
         ?? (requestEqualityEvidenceV1 === undefined ? undefined : requestEqualityEvidenceV1.data);
-    const storage = await tx.session.findUnique({ where: { id: sessionId }, select: { currentStorageState: true } });
-    if (storage && isSessionTranscriptKeptOutsideHome(storage.currentStorageState)) {
+    const storage = params.executionStorage
+        ?? await tx.session.findUnique({ where: { id: sessionId }, select: { currentStorageState: true } });
+    const keptOutsideHome = params.executionStorage?.keptOutsideHome ?? (storage !== null
+        && isSessionTranscriptKeptOutsideHome(storage.currentStorageState,
+            (await readExternalLinkedInputAuthority([{ id: sessionId, ...storage }], undefined, tx)).has(sessionId)));
+    if (keptOutsideHome) {
         const evidence = effectiveRequestEqualityEvidenceV1
             ?? (pendingRequestedAction === undefined ? undefined
                 : deriveAccountEncryptedRequestDigest({ content, requestedAction: pendingRequestedAction.data }));

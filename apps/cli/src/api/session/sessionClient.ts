@@ -674,7 +674,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly workDepth: number;
     private projectKey: Session['projectKey'];
     /** Read once, at the start: no flow changes where a running Session's conversation is kept. */
-    private readonly transcriptKeptOutsideHome: boolean;
+    private readonly currentStorageState: Session['currentStorageState'];
+    private transcriptKeptOutsideHome: boolean;
     private ownConversationAddress: OwnConversationAddress | null = null;
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 }> | null = null;
@@ -1404,7 +1405,9 @@ export class ApiSessionClient extends EventEmitter {
             this.archivedAt = session.archivedAt;
             this.workDepth = session.workDepth ?? 0;
             this.projectKey = session.projectKey;
-            this.transcriptKeptOutsideHome = isSessionTranscriptKeptOutsideHomeV1(session.currentStorageState);
+            this.currentStorageState = session.currentStorageState;
+            this.transcriptKeptOutsideHome = isSessionTranscriptKeptOutsideHomeV1(session.currentStorageState,
+                session.externalLinkedRuntimeBound);
             this.hasCommittedLaunchSnapshot = session.sessionCreationOutcome?.disposition === 'created'
                 && session.committedLaunchTuple?.rawSession.id === session.id;
             this.createdHere = session.sessionCreationOutcome?.disposition === 'created';
@@ -5680,7 +5683,10 @@ export class ApiSessionClient extends EventEmitter {
         throw new Error(`Runtime Activity publisher authority did not settle: ${settlement.status}`);
     }
 
-    async activateDurableMutationDelivery(): Promise<void> {
+    async activateDurableMutationDelivery(externalLinkedRuntimeBound?: boolean): Promise<void> {
+        if (externalLinkedRuntimeBound) {
+            this.transcriptKeptOutsideHome = isSessionTranscriptKeptOutsideHomeV1(this.currentStorageState, externalLinkedRuntimeBound);
+        }
         await this.durableMutationOutbox.activateDelivery();
         this.durableMutationDeliveryActive = true;
     }

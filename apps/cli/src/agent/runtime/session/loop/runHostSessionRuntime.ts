@@ -4761,7 +4761,7 @@ async function runHostedSessionRuntime(
       ...persistedTakeoverAdmission,
       publisherPrecondition,
     });
-    await session.activateDurableMutationDelivery();
+    await session.activateDurableMutationDelivery(persistedTakeoverAdmission.mode === 'external_linked');
   }
   // Activity publication waits for durable delivery, which takeover starts only
   // after the exact runtime binding is acknowledged.

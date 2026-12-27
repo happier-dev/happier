@@ -142,9 +142,9 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         // one custody carry onto the Message. SQLite's fence locks no rows, so it runs no lock-audience census
         // and reads no row before it. RED: 6, then 3 (HEAD 3ba6310f489).
         expect(count(settled.operations, pendingRowRead)).toBe(2);
-        // The publisher-authority read carries the owner and encryption mode the settlement decides from (the
-        // others: the mutation's own Session reads and two change-row links). RED (HEAD 3ba6310f489): 6.
-        expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(4);
+        // The publisher-authority read carries the owner, encryption mode and storage state into the commit.
+        // The remaining reads return the updated Session and link the Account change.
+        expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(3);
         // The resolved row and one custody carry. RED: 3.
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
     });

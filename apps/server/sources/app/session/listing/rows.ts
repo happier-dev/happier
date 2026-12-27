@@ -1,3 +1,4 @@
+import { isSessionTranscriptKeptOutsideHomeV1 } from "@happier-dev/protocol/sessions/external/operationV1";
 import { isServerFeatureEnabledForHome, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import type { Prisma } from "@prisma/client";
 import { readRetainedCommittedSessionInputMachineTarget, readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
@@ -413,6 +414,7 @@ type SessionRowMappingParams = Readonly<{
     omitViewer?: boolean;
     qualifiedTeamIds?: ReadonlySet<string>;
     accessMode?: "effective_access_v1" | "legacy_owner_or_direct";
+    externalLinkedRuntimeBound?: boolean;
     now?: number;
 }>;
 
@@ -435,7 +437,9 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         meaningfulActivityAt: row.meaningfulActivityAt,
         lastActiveAt: row.lastActiveAt,
     }, row);
-    const hasLiveFacts = publicationProjection.hasLiveFacts;
+    const externalLinkedRuntimeBound = receivesOwnerMetadata && params.externalLinkedRuntimeBound === true;
+    const hasLiveFacts = publicationProjection.hasLiveFacts
+        || externalLinkedRuntimeBound && isSessionTranscriptKeptOutsideHomeV1(row.currentStorageState, externalLinkedRuntimeBound);
     const lifecycleStateReason = hasLiveFacts && !row.active && "runtimeMachineTarget" in row
         ? readSessionPlacementLifecycleReason(row)
         : undefined;
@@ -580,6 +584,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         latestReadyEventSeq: publicationProjection.latestReadyEventSeq ?? null,
         latestReadyEventAt: publicationProjection.latestReadyEventAt?.getTime() ?? null,
         ...readSessionTranscriptAuthorityFields(row),
+        ...(externalLinkedRuntimeBound ? { externalLinkedRuntimeBound: true as const } : {}),
         acceptedThroughServerSeq: publicationProjection.acceptedThroughServerSeq,
         // One projector for every viewer. Access was already decided by the
         // canonical predicate that produced this row; ownership no longer
@@ -613,7 +618,7 @@ export function mapV2SessionCompactListRow(params: Omit<SessionRowMappingParams,
 export function mapV2SessionOwnerRow(
     row: V2SessionOwnerRow,
     projection?: Pick<SessionRowMappingParams,
-        "ownerAccountMode" | "discussionFacts" | "latestFailureSequences" | "ruleReadStates" | "supporterEnabled">,
+        "ownerAccountMode" | "discussionFacts" | "latestFailureSequences" | "ruleReadStates" | "supporterEnabled" | "externalLinkedRuntimeBound">,
 ): V2SessionRecord {
     const {
         rollbackEligibleTurnStarts: _rollbackEligibleTurnStarts,

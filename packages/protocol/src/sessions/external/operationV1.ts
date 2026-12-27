@@ -106,10 +106,15 @@ export type ExternalSessionStorageStateV1 = z.infer<
 
 /**
  * The conversation is kept only outside the Home, and the Session can still run: its messages and turns are
- * delivered and counted without message rows. A finished copy of an outside conversation takes neither.
+ * delivered and counted without new message rows. A bound linked takeover can also keep an older
+ * published copy; that copy does not become the transcript authority for its subsequent turns.
  */
-export function isSessionTranscriptKeptOutsideHomeV1(currentStorageState: string | undefined): boolean {
-  return currentStorageState === 'machine_only';
+export function isSessionTranscriptKeptOutsideHomeV1(
+  currentStorageState: string | undefined,
+  externalLinkedRuntimeBound?: boolean,
+): boolean {
+  return currentStorageState === 'machine_only'
+    || currentStorageState === 'snapshot_complete' && externalLinkedRuntimeBound === true;
 }
 
 const ExternalSessionOperationSourceBindingV1Schema = lazyZodSchema(() => z.strictObject({

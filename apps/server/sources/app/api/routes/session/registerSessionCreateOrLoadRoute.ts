@@ -1,3 +1,4 @@
+import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
@@ -524,11 +525,13 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         }
 
         const origin = projectStoredSessionOrigin(resolvedSession);
+        const boundSessions = await readExternalLinkedInputAuthority([resolvedSession]);
         const session = parseProjectedSessionRecord({
             id: resolvedSession.id,
             seq: applySessionTranscriptPublicationCeiling(resolvedSession.seq, resolvedSession),
             encryptionMode: resolvedSession.encryptionMode,
             currentStorageState: resolvedSession.currentStorageState,
+            ...(boundSessions.has(resolvedSession.id) ? { externalLinkedRuntimeBound: true as const } : {}),
             ...metadataProjection,
             ...(metadataProjection.metadataLayoutVersion
                 === SESSION_METADATA_LAYOUT_VERSION_V1

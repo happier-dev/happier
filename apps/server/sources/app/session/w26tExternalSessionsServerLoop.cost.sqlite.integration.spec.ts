@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -8,7 +10,13 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { executeExternalSessionHistoricalImportCommand } from './externalSessionHistoricalImportCommand';
 import { externalSessionStatusDemandHandler } from '@/app/api/socket/externalSessionStatusDemandHandler';
+import type { ExternalSessionOperationSocketCommandV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { createFakeSocket } from '@/app/api/testkit/socketHarness';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { applySessionTurnMutation } from './sessionWriteService';
+import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pending/pendingMessageService';
 
 function countTableVerb(
     summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>['summary']>,
@@ -211,6 +219,151 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
         expect(telemetry.result.kind).toBe('takeover_admitted');
         // Cost contract: read + write in admitExternalLinkedTakeoverInTx must do 1 SessionSystemRecord SELECT, not 2.
         expect(countTableVerb(telemetry.summary!, 'SELECT', 'SessionSystemRecord')).toBe(1);
+    });
+
+    it('a snapshot only exposes the owner queue after the admitted runtime binds', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        const sessionId = randomUUID();
+        const installationId = randomUUID();
+        const homeId = 'srv_01234567890123456789012345678901';
+        vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', homeId);
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId,
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+        const committedFenceMs = 1_700_000_000_000;
+        const publication = {
+            materializationPublicationId: randomUUID(),
+            materializedThroughSourceAt: committedFenceMs,
+            publishedThroughServerSeq: 4,
+        };
+        const session = await db.session.create({
+            data: {
+                id: sessionId,
+                accountId: owner.id,
+                tag: randomUUID(),
+                metadataLayoutVersion: 1,
+                metadata: JSON.stringify({ v: 1 }),
+                ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }),
+                currentStorageState: 'snapshot_complete',
+                encryptionMode: 'plain',
+                seq: 4,
+                ...publication,
+                materializedThroughSourceAt: BigInt(publication.materializedThroughSourceAt),
+                active: true,
+                thinking: false,
+                lastActiveAt: new Date(committedFenceMs),
+                publisherGeneration: 1n,
+                publisherGenerationLastActiveAt: new Date(committedFenceMs),
+                runtimeMachineTarget: { homeId, accountId: owner.id, sessionId, machineId, installationId },
+            },
+        });
+        await db.accessKey.create({ data: { accountId: owner.id, machineId, sessionId: session.id, data: '{}' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+            createdByAccountId: owner.id, accountId: recipient.id, accessLevel: 'view' } });
+        const attempt = {
+            v: 1 as const,
+            claim: { sessionId: session.id, operationId: randomUUID(), operationClaimId: randomUUID() },
+            expectedRevision: 1,
+            attemptId: randomUUID(),
+            publisherPrecondition: { machineId, committedFenceMs, publisherGeneration: '1' },
+        };
+        const execute = (command: ExternalSessionOperationSocketCommandV1) => executeExternalSessionHistoricalImportCommand({
+            actorUserId: owner.id,
+            transportMachineId: machineId,
+            limits: { maxItems: 100, maxSerializedBytes: 1_000_000 },
+            command,
+        });
+        const admitted = await execute({
+            ...attempt, kind: 'admit_persisted_takeover', mode: 'external_linked',
+            expectedSessionMetadataVersion: session.metadataVersion,
+            expectedSessionSeq: session.seq,
+            expectedPriorStableStorage: { state: 'snapshot_complete', publication },
+        });
+        expect(admitted, JSON.stringify(admitted)).toMatchObject({ kind: 'takeover_admitted' });
+        await withAuthenticatedTestApp(
+            (app) => sessionRoutes(app as Parameters<typeof sessionRoutes>[0]),
+            async (app) => {
+                const read = async (viewerId = owner.id) => {
+                    const response = await app.inject({
+                        method: 'GET', url: `/v2/sessions/${session.id}?accessProjectionVersion=1`,
+                        headers: { 'x-test-user-id': viewerId, 'x-happier-account-stored-content-protocol': '4' },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().session;
+                };
+                const bind = { ...attempt, kind: 'bind_external_linked_takeover' as const, expectedRevision: 2 };
+                expect(await execute({ ...bind, attemptId: randomUUID() })).toMatchObject({ kind: 'error', errorCode: 'invalid_state' });
+                const before = await read();
+                const recipientBefore = await read(recipient.id);
+                expect(before).not.toHaveProperty('pendingVersion');
+                expect(before).not.toHaveProperty('pendingCount');
+                expect(await execute(bind)).toMatchObject({ kind: 'takeover_bound', claim: bind.claim });
+                const after = await read();
+                expect(after).toMatchObject({ currentStorageState: 'snapshot_complete', seq: before.seq,
+                    publishedThroughServerSeq: before.publishedThroughServerSeq, pendingCount: 0, pendingVersion: 0 });
+                expect(await read(recipient.id)).toEqual(recipientBefore);
+                expect(await execute(bind)).toMatchObject({ kind: 'takeover_bound' });
+                const records = await db.sessionSystemRecord.findMany({ where: { sessionId: session.id, kind: 'takeover_admission' } });
+                expect(records.map(record => record.version)).toEqual([2]);
+            },
+        );
+
+        const binding = { accountId: owner.id, sessionId: session.id, machineId };
+        const readRecipientViews = async () => {
+            const views: Record<string, unknown> = {};
+            await withAuthenticatedTestApp(
+                (app) => sessionRoutes(app as Parameters<typeof sessionRoutes>[0]),
+                async (app) => {
+                    for (const url of [
+                        `/v2/sessions/${session.id}?accessProjectionVersion=1`,
+                        `/v1/sessions/${session.id}/turns`,
+                        `/v1/sessions/${session.id}/messages`,
+                    ]) {
+                        const response = await app.inject({
+                            method: 'GET', url,
+                            headers: { 'x-test-user-id': recipient.id, 'x-happier-account-stored-content-protocol': '4' },
+                        });
+                        expect(response.statusCode, response.body).toBe(200);
+                        views[url] = response.json();
+                    }
+                },
+            );
+            return views;
+        };
+        const recipientBeforeNewTurn = await readRecipientViews();
+        const rejoined = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (rejoined.status !== 'registered') throw new Error('Expected the linked publisher to rejoin');
+        const publisherAuthority = { ...binding, committedFence: rejoined.committedFence };
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const input = { actorUserId: owner.id, sessionId: session.id, localId: randomUUID() };
+        const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'continue the linked conversation' } } } as const;
+        const enqueued = await enqueuePendingMessage({ ...input, authentication, content, messageRole: 'user',
+            requestedAction: { v: 1, kind: 'send_now' }, reply: { mode: 'wait' } });
+        expect(enqueued, JSON.stringify(enqueued)).toMatchObject({ ok: true, didWrite: true });
+        expect(await materializeNextPendingMessage({ ...input, publisherAuthority, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
+        expect(await settlePendingInputAdmission({ ...input, publisherAuthority,
+            decision: { kind: 'admit', finalContent: content, validation: { reply: { mode: 'wait' } } } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted', localId: input.localId } });
+        const turnId = randomUUID();
+        const turn = (action: 'begin' | 'complete') => applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: {
+            v: 1, sessionId: session.id, mutationId: randomUUID(), action, turnId, observedAt: Date.now(),
+        } });
+        expect(await turn('begin')).toMatchObject({ ok: true, didApply: true });
+        expect(await resolveAcceptedPendingDelivery({ ...input, publisherAuthority, acceptedTurn: { kind: 'newTurn', turnId } }))
+            .toMatchObject({ ok: true, didResolve: true, pendingCount: 0 });
+        expect(await turn('complete')).toMatchObject({ ok: true, didApply: true, latestTurnStatus: 'completed' });
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: input.localId } },
+            select: { replyProgress: true } })).toMatchObject({ replyProgress: { acceptedTurnId: turnId, outcome: { kind: 'terminal_no_result' } } });
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { seq: true, publishedThroughServerSeq: true } }))
+            .toEqual({ seq: publication.publishedThroughServerSeq, publishedThroughServerSeq: publication.publishedThroughServerSeq });
+        expect(await readRecipientViews()).toEqual(recipientBeforeNewTurn);
     });
 
     it('POST /v2/sessions/lookup-by-tags fast-paths empty browse matches in 1 SQL SELECT', async () => {

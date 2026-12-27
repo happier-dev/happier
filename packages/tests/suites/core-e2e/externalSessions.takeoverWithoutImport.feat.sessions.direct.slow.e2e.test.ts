@@ -7,10 +7,11 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, type ExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol';
+import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, type ExternalSessionTakeoverStartInputV1, type SessionReadBatchResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { fetchJson } from '../../src/testkit/http';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createCliMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
@@ -98,15 +99,22 @@ const agents: Record<'claude' | 'opencode', (dir: string, project: string) => Pr
   },
 };
 
-describe('taking over a conversation begun outside Happier without an import', () => {
+describe('continuing a conversation begun outside Happier', () => {
   let home: ProjectDaemonFixture | undefined;
   afterEach(async () => {
     for (const cleanup of cleanups.splice(0)) await cleanup();
     await home?.stop(); home = undefined;
   });
 
-  it.each(realOpenCode ? ['claude', 'opencode'] as const : ['claude'] as const)('goes on in the same %s conversation and keeps no message on the Home', async (agentId) => {
-    const testDir = run.testDir(agentId);
+  const agentIds = realOpenCode ? ['claude', 'opencode'] as const : ['claude'] as const;
+  const cases = agentIds.flatMap(agentId => [
+    { agentId, storage: 'machine_only', encryptionMode: 'plain' },
+    { agentId, storage: 'snapshot_complete', encryptionMode: 'plain' },
+    { agentId, storage: 'snapshot_complete', encryptionMode: 'encrypted' },
+  ] as const);
+
+  it.each(cases)('$agentId $storage $encryptionMode takes input after linked takeover and preserves the Home transcript', async ({ agentId, storage, encryptionMode }) => {
+    const testDir = run.testDir(`${agentId}-${storage}-${encryptionMode}`);
     const project = join(testDir, 'project');
     await mkdir(project, { recursive: true });
     await mkdir(join(testDir, 'agent'), { recursive: true });
@@ -114,10 +122,13 @@ describe('taking over a conversation begun outside Happier without an import', (
     const agent = await agents[agentId](join(testDir, 'agent'), project);
     const { remoteSessionId, source } = agent;
 
-    home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', serverEnv: {
-      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } });
+    home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
+      ...(encryptionMode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}), serverEnv: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: encryptionMode === 'plain' ? 'plain' : 'e2ee',
+      } });
     const { server, sourceOptions } = home;
-    const account = await home.createAccount('owner', { encryptionMode: 'plain' });
+    const account = await home.createAccount('owner', encryptionMode === 'plain' ? { encryptionMode } : {});
     const machine = await home.enrollDaemon(account, { workspaceDir: project, env: agent.env });
     const machineId = machine.target.machineId;
     const database = join(server.dataDir, (await readdir(server.dataDir, { recursive: true })).map(String).find(name => name.endsWith('.sqlite'))!);
@@ -151,19 +162,54 @@ describe('taking over a conversation begun outside Happier without an import', (
     const status = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET, { machineId, sessionId, agentId, remoteSessionId, source: linked.source });
     expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: { runnerActive: false, canTakeOverDirect: true, canTakeOverPersist: true } });
 
-    type Answer = { ok: boolean; progress?: { operationId: string; revision: number } };
+    type OperationResult = { result: { progress: { operationId: string; revision: number } } };
+    const waitForCompleted = async (operationId: string, context: string) => await waitFor(async () => {
+      const { externalSessionOperationV1: current } = await account.readSessionMetadata(sessionId) as {
+        externalSessionOperationV1?: { progress: { operationId: string; status: string } };
+      };
+      if (current?.progress.operationId !== operationId) return false;
+      if (current.progress.status === 'failed') throw new Error(JSON.stringify(current.progress));
+      return current.progress.status === 'completed';
+    }, { timeoutMs: 300_000, intervalMs: 1_000, failFast: true, context });
+    const readAppSession = async () => {
+      const result = await fetchJson<SessionReadBatchResponseV1>(`${server.baseUrl}/v2/sessions/read-batch`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${account.auth.token}`,
+          'Content-Type': 'application/json',
+          'x-happier-account-stored-content-protocol': '4',
+        },
+        body: JSON.stringify({ sessionIds: [sessionId], includeSnapshot: true, includeTurns: false }),
+      });
+      expect(result.status).toBe(200);
+      const detail = result.data?.results[0]?.detail;
+      if (detail?.status !== 200) throw new Error('The imported Session is missing from the Account read');
+      return detail.body.session;
+    };
+    if (storage === 'snapshot_complete') {
+      const imported = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START, { request: {
+        v: 1, idempotencyKey: `import-${randomUUID()}`, sessionId,
+        plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null,
+      } });
+      expect(imported, JSON.stringify(imported)).toMatchObject({ ok: true, result: { ok: true, progress: { operationId: expect.any(String) } } });
+      await waitForCompleted((imported as OperationResult).result.progress.operationId, 'the outside transcript is published');
+      const snapshot = await readAppSession();
+      expect(snapshot).not.toHaveProperty('pendingVersion');
+      expect(snapshot).not.toHaveProperty('pendingCount');
+      expect(kept(sessionId).messages).toBeGreaterThan(0);
+    }
+    const originalHomeTranscript = kept(sessionId);
+    expect(originalHomeTranscript.state).toBe(storage);
+    if (storage === 'machine_only') expect(originalHomeTranscript.messages).toBe(0);
+
     const started = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START, { request: { v: 1, idempotencyKey: `takeover-${randomUUID()}`, sessionId,
       source: { machineId, remoteSessionId, qualifiedIdentity: linked.qualifiedIdentity, linkGeneration: String(linked.linkedAtMs) },
       plan: 'takeover', targetStorageMode: 'external-linked', targetDirectory: project, targetRuntimeMode: 'terminal' } satisfies ExternalSessionTakeoverStartInputV1['request'] });
-    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { ok: true } });
-    const { operationId, revision } = (started as unknown as { result: Answer }).result.progress!;
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { ok: true, progress: { operationId: expect.any(String), revision: expect.any(Number) } } });
+    const { operationId, revision } = (started as OperationResult).result.progress;
     const resumed = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME, { sessionId, operationId, revision });
     expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, result: { ok: true } });
-    await waitFor(async () => {
-      const { externalSessionOperationV1: current } = await account.readSessionMetadata(sessionId) as { externalSessionOperationV1?: { progress: { status: string } } };
-      if (current?.progress.status === 'failed') throw new Error(JSON.stringify(current.progress));
-      return current?.progress.status === 'completed';
-    }, { timeoutMs: 300_000, intervalMs: 1_000, failFast: true, context: 'taken over' });
+    await waitForCompleted(operationId, 'taken over');
 
     const page = async () => {
       const answer = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE, { machineId, agentId, remoteSessionId, source: linked.source, direction: 'older' });
@@ -176,18 +222,34 @@ describe('taking over a conversation begun outside Happier without an import', (
       await waitFor(async () => (await agent.asked()).some(entry => entry.includes(text)), { timeoutMs: 180_000, intervalMs: 1_000, context: `the Agent received ${text}` });
       words.push(text);
     };
+    if (storage === 'snapshot_complete') {
+      const row = await readAppSession();
+      const text = 'ASKED_IN_APP';
+      const sent = await account.withPersonActionClient(async (_execute, compose) => await compose(sessionId, text));
+      expect({ pendingVersion: row.pendingVersion, pendingCount: row.pendingCount, sent }).toMatchObject({
+        pendingVersion: expect.any(Number), pendingCount: 0, sent: { type: 'success' },
+      });
+      await waitFor(async () => (await agent.asked()).some(entry => entry.includes(text)),
+        { timeoutMs: 180_000, context: 'the Agent received the App message' });
+      words.push(text);
+    }
     await exchange('ASKED_AFTER');
     if (agent.writeOutside) { await agent.writeOutside('ASKED_OTHERPROGRAM'); words.push('ASKED_OTHERPROGRAM'); }
     await exchange('ASKED_AGAIN');
     expect((await cli('stop', ['session', 'stop', sessionId, '--json'])).ok).toBe(true);
     await exchange('ASKED_REOPENED');
+    if (storage === 'snapshot_complete') {
+      expect((await cli('stop-before-restart', ['session', 'stop', sessionId, '--json'])).ok).toBe(true);
+      await machine.restart();
+      await exchange('ASKED_AFTER_DAEMON_RESTART');
+    }
 
-    // One conversation holds everything, in order, and the Home none of it.
+    // One native conversation holds everything, in order. The Home retains the original publication.
     // The stand-in for Claude leaves out what our page needs to follow a conversation, so its own file decides there.
     const items = agent.kept ? (await agent.kept()).split('\n') : await page();
     const places = words.map(word => items.findIndex(item => item.includes(word)));
     expect(places.every(place => place >= 0), JSON.stringify(places)).toBe(true);
     expect(places).toEqual([...places].sort((left, right) => left - right));
-    expect(kept(sessionId)).toEqual({ state: 'machine_only', messages: 0 });
+    expect(kept(sessionId)).toEqual(originalHomeTranscript);
   }, 1_800_000);
 });

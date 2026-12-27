@@ -155,6 +155,7 @@ function buildAttachSnapshot(params: Readonly<{
     projectKey?: string | null;
     projectKeyNone?: true;
     currentStorageState?: ExternalSessionStorageStateV1;
+    externalLinkedRuntimeBound?: true;
     acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
     manager?: SessionManagerV1;
     origin?: SessionAwarenessOriginV1;
@@ -195,6 +196,7 @@ function buildAttachSnapshot(params: Readonly<{
     ...(params.rawSession.acceptedTeamCredentialBinding !== undefined
       ? { acceptedTeamCredentialBinding: params.rawSession.acceptedTeamCredentialBinding } : {}),
     ...(projectKey !== undefined ? { projectKey } : {}),
+    ...(params.rawSession.externalLinkedRuntimeBound ? { externalLinkedRuntimeBound: true as const } : {}),
     ...(params.rawSession.currentStorageState ? { currentStorageState: params.rawSession.currentStorageState } : {}),
     ...(params.rawSession.manager ? { manager: params.rawSession.manager } : {}),
     ...(params.rawSession.origin ? { origin: params.rawSession.origin } : {}),
