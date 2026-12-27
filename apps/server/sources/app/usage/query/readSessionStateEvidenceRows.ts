@@ -15,8 +15,8 @@ export interface UsageStateEvidenceStorageRow {
     machineId: unknown;
 }
 
-/** Only canonical recipient-admitted private state is selected. Arguments stay in storage. */
-export async function readSessionStateEvidenceRowsInTx(tx: Tx,
+/** Only canonical recipient-admitted private state, and the owner's document only for its owner, is selected. Arguments stay in storage. */
+export async function readSessionStateEvidenceRowsInTx(tx: Tx, accountId: string,
     subjects: readonly Readonly<{ id: string; privateState: boolean }>[]): Promise<UsageStateEvidenceStorageRow[]> {
     if (!subjects.length) return [];
     const j = sessionEvidenceSql();
@@ -38,7 +38,7 @@ export async function readSessionStateEvidenceRowsInTx(tx: Tx,
         return `(SELECT ${j.collectObject(entries.key, record)} FROM ${entries.from})`;
     };
     const rows: UsageStateEvidenceStorageRow[] = [];
-    for (const chunk of portableQueryChunks({ values: subjects, bindingsPerValue: 2 })) {
+    for (const chunk of portableQueryChunks({ values: subjects, bindingsPerValue: 2, fixedBindings: 1 })) {
         const privateIds = chunk.filter(subject => subject.privateState).map(subject => subject.id);
         const privateRead = privateIds.length ? prismaRuntime.sql`CASE WHEN ${prismaRuntime.raw(j.column('id'))} IN (${prismaRuntime.join(privateIds)})
             THEN ${prismaRuntime.raw(j.parseText(j.column('agentState')))} ELSE ${prismaRuntime.raw(j.emptyObject)} END` : prismaRuntime.raw(j.emptyObject);
@@ -46,12 +46,14 @@ export async function readSessionStateEvidenceRowsInTx(tx: Tx,
         const malformed = Object.values(sources).map(value => `(${j.type(value)} IS NOT NULL AND ${j.type(value)} NOT IN ('object','null'))`).join(' OR ');
         rows.push(...await tx.$queryRaw<UsageStateEvidenceStorageRow[]>(prismaRuntime.sql`
             WITH usage_state AS ${prismaRuntime.raw(j.dialect === 'mysql' ? '' : 'MATERIALIZED')} (
-                SELECT ${prismaRuntime.raw(j.column('id'))}, ${prismaRuntime.raw(j.column('metadataLayoutVersion'))},
+                SELECT ${prismaRuntime.raw(j.column('id'))}, ${prismaRuntime.raw(j.column('accountId'))}, ${prismaRuntime.raw(j.column('metadataLayoutVersion'))},
                     ${prismaRuntime.raw(j.parseText(j.column('ownerMetadata')))} AS ${prismaRuntime.raw(j.column('ownerMetadata'))},
                     ${prismaRuntime.raw(j.parseText(j.column('metadata')))} AS ${prismaRuntime.raw(j.column('metadata'))},
                     ${privateRead} AS ${prismaRuntime.raw(j.column('agentState'))}
                 FROM ${prismaRuntime.raw(j.column('Session'))} WHERE ${prismaRuntime.raw(j.column('id'))} IN (${prismaRuntime.join(chunk.map(subject => subject.id))}))
-            SELECT ${prismaRuntime.raw(c('id'))}, ${prismaRuntime.raw(j.machineId(metadata, c('ownerMetadata'), c('metadataLayoutVersion')))} AS ${prismaRuntime.raw(j.column('machineId'))},
+            SELECT ${prismaRuntime.raw(c('id'))},
+                CASE WHEN ${prismaRuntime.raw(c('metadataLayoutVersion'))}=1 AND ${prismaRuntime.raw(c('accountId'))}<>${accountId} THEN NULL
+                    ELSE ${prismaRuntime.raw(j.machineId(metadata, c('ownerMetadata'), c('metadataLayoutVersion')))} END AS ${prismaRuntime.raw(j.column('machineId'))},
                 CASE WHEN ${prismaRuntime.raw(known)} THEN 1 ELSE 0 END AS ${prismaRuntime.raw(j.column('known'))},
                 CASE WHEN ${prismaRuntime.raw(malformed)} THEN 1 ELSE 0 END AS ${prismaRuntime.raw(j.column('malformed'))},
                 ${prismaRuntime.raw(Object.entries(sources).map(([name, value]) => projection(value) + ' AS ' + j.column(name)).join(', '))}

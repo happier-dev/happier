@@ -115,14 +115,18 @@ async function readSessionEvidenceSubjectsInWindowInTx(tx: Tx, input: Readonly<{
         AND (${prismaRuntime.raw(c('t', 'terminalAt'))} IS NULL OR ${prismaRuntime.raw(c('t', 'terminalAt'))}>${start}))`;
     const createdOrigin = prismaRuntime.sql`(${prismaRuntime.raw(c('s', 'originKind'))} IN ('session','execution_run')
         AND ${inWindow(dateMs(c('s', 'createdAt')))})`;
-    // Content mode and owner-document encryption independently hide filter identity.
+    // Content mode and owner-document encryption independently hide filter identity. How the owner's
+    // document is stored is the owner's to see: it never decides what anybody else gets.
     const opaqueFacts = prismaRuntime.sql`(${prismaRuntime.raw(c('s', 'encryptionMode'))}<>'plain'
-        OR (${prismaRuntime.raw(c('s', 'metadataLayoutVersion'))}=1 AND ${prismaRuntime.raw(j.text(ownerEnvelope, 't'))}='encrypted'))`;
+        OR (${prismaRuntime.raw(c('s', 'metadataLayoutVersion'))}=1 AND ${prismaRuntime.raw(c('s', 'accountId'))}=${input.accountId}
+            AND ${prismaRuntime.raw(j.text(ownerEnvelope, 't'))}='encrypted'))`;
     const agentFilter = input.query.agents.length ? prismaRuntime.sql`AND (${opaqueFacts} OR EXISTS (SELECT 1 FROM ${prismaRuntime.raw(j.column('SessionTurn'))} a
         WHERE ${prismaRuntime.raw(c('a', 'sessionId'))}=${prismaRuntime.raw(c('s', 'id'))}
         AND ${prismaRuntime.raw(c('a', 'agentId'))} IN (${sqlTextSetSubquery(j.dialect, expandAgentRoutingIdAliases(input.query.agents), 'utf8mb4_unicode_ci')})))` : prismaRuntime.empty;
+    // Layout one keeps the machine in the owner's document: for anybody else it is as hidden as an encrypted one.
     const machineFilter = input.query.machines.length ? prismaRuntime.sql`AND (
         ${opaqueFacts}
+        OR (${prismaRuntime.raw(c('s', 'metadataLayoutVersion'))}=1 AND ${prismaRuntime.raw(c('s', 'accountId'))}<>${input.accountId})
         OR (${prismaRuntime.raw(j.machineId(metadata, ownerEnvelope, c('s', 'metadataLayoutVersion')))})
             IN (${sqlTextSetSubquery(j.dialect, input.query.machines, 'utf8mb4_bin')}))` : prismaRuntime.empty;
     const filters = prismaRuntime.sql`${agentFilter} ${machineFilter}`;

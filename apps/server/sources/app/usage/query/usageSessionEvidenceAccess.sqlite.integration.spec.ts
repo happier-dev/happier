@@ -206,7 +206,7 @@ describe('Usage evidence component admission', () => {
             expect(before.statusCode).toBe(200);
             expect(before.json().results[0].stateEvidence).toMatchObject({ permissions: [{ requestId: 'permission',
                 requestedAtMs: 100, decidedAtMs: 250, toolId: 'Read' }], waits: [{ startMs: 100, endMs: 250, machineId: 'machine' }] });
-            const storageRead = () => inReadSnapshot(tx => readSessionStateEvidenceRowsInTx(tx, [{ id: session.id, privateState: true }]));
+            const storageRead = () => inReadSnapshot(tx => readSessionStateEvidenceRowsInTx(tx, owner.id, [{ id: session.id, privateState: true }]));
             const storedBefore = await storageRead();
             await db.session.update({ where: { id: session.id }, data: { agentState: state('private-permission-body'.repeat(100_000)), updatedAt: session.updatedAt } });
             const after = await read();
@@ -253,6 +253,51 @@ describe('Usage evidence component admission', () => {
                     includeWorkEvidence: false }) }] } });
             expect(response.statusCode).toBe(200);
             expect(response.json().requests[0].sessionIds.sort()).toEqual([fork.id, replay.id, handoff.id].sort());
+        });
+    });
+
+    it('tells a person the Session is shared with nothing about the computer in its owner document', async () => {
+        const [owner, guest] = await Promise.all([0, 1].map(() =>
+            db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
+        const actionConfirmationsV1 = { v: 1, requests: {}, completedRequests: { permission: { tool: 'Read',
+            createdAt: 210, completedAt: 250, status: 'approved', turnId: 'turn' } } };
+        const session = await db.session.create({ data: { accountId: owner!.id, tag: randomUUID(), encryptionMode: 'plain',
+            originKind: 'session', createdAt: new Date(250), updatedAt: new Date(250), lastActiveAt: new Date(250), metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1, actionConfirmationsV1 }),
+            ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1, workspace: { machineId: 'private-computer' } } }) } });
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'turn', agentId: 'codex',
+            status: 'completed', startedAt: 200, terminalAt: 300, updatedAt: 300 } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+            accountId: guest!.id, createdByAccountId: owner!.id, accessLevel: 'view' } });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const read = async (accountId: string, machine: string, candidates = {}, agents?: string[]) => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+                    headers: { 'x-test-user-id': accountId, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { nowMs: 400, requests: [{ query: normalizeUsageQuery({ period: { startMs: 200, endMs: 400 },
+                        ...(agents ? { agents } : { machines: [machine] }), includeWorkEvidence: false }), ...candidates }] } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response;
+            };
+            for (const candidates of [{}, { candidateSessionIds: [session.id] }]) {
+                const ids = async (accountId: string, machine: string) =>
+                    (await read(accountId, machine, candidates)).json().requests[0].sessionIds;
+                expect(await ids(owner!.id, 'private-computer')).toEqual([session.id]);
+                expect(await ids(owner!.id, 'other-computer')).toEqual([]);
+                expect(await ids(guest!.id, 'other-computer')).toEqual(await ids(guest!.id, 'private-computer'));
+            }
+            const waits = (response: Awaited<ReturnType<typeof read>>) => response.json().results[0].stateEvidence.waits;
+            expect(waits(await read(owner!.id, 'private-computer'))).toMatchObject([{ startMs: 210, endMs: 250, machineId: 'private-computer' }]);
+            const shared = await read(guest!.id, 'private-computer');
+            expect(waits(shared)).toMatchObject([{ startMs: 210, endMs: 250, machineId: null }]);
+            expect(shared.json().results[0]).not.toHaveProperty('ownerMetadata');
+            expect(JSON.stringify(shared.json().results)).not.toContain('private-computer');
+
+            // Whether the owner's document is encrypted doesn't show in what the Agent filter returns either.
+            await db.session.update({ where: { id: session.id }, data: { ownerMetadata: JSON.stringify({ t: 'encrypted', c: 'opaque' }) } });
+            for (const candidates of [{}, { candidateSessionIds: [session.id] }]) {
+                expect((await read(guest!.id, '', candidates, ['claude'])).json().requests[0].sessionIds).toEqual([]);
+                expect((await read(guest!.id, '', candidates, ['codex'])).json().requests[0].sessionIds).toEqual([session.id]);
+            }
         });
     });
 

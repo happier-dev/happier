@@ -209,7 +209,7 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
                 const rows = new Map<string, UsageStateEvidenceStorageRow>();
                 const failures = new Map<string, ReturnType<typeof unavailable>>();
                 try {
-                    const captured = await inReadSnapshot(tx => readSessionStateEvidenceRowsInTx(tx,
+                    const captured = await inReadSnapshot(tx => readSessionStateEvidenceRowsInTx(tx, request.userId,
                         stateIds.map(id => ({ id, privateState: privateStateIds.has(id) }))), { singleStatementRead: true });
                     for (const row of captured) rows.set(row.id, row);
                 } catch (reason) {
