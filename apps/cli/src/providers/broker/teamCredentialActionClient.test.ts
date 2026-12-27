@@ -18,6 +18,7 @@ import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/ex
 import { ApiClient } from '@/api/api';
 import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { logger } from '@/ui/logger';
 import { executeTeamCredentialBrokerAction } from './teamCredentialActionClient';
 
 const actionInput = {
@@ -82,7 +83,8 @@ describe('finite Team broker Action client', () => {
       if (!address || typeof address === 'string') throw new Error('Missing Home listener');
       const api = await ApiClient.create({ token: 'daemon-token', encryption: null });
       const parseOpenResponse = vi.spyOn(ProviderBrokerActionOpenResponseV3Schema, 'parse');
-      const close = vi.fn(async () => {});
+      const close = vi.fn(async () => { throw new Error('test carrier teardown failure'); });
+      const diagnostic = vi.spyOn(logger, 'warnLocalFile');
       try {
         await expect(runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
           executeTeamCredentialBrokerAction({ ...actionInput, signal: new AbortController().signal,
@@ -94,8 +96,10 @@ describe('finite Team broker Action client', () => {
             fetchImpl: async () => Response.json({ ok: true, execution: { ok: true, result: {} } }),
           }))).resolves.toEqual({ ok: true, result: {} });
         expect(close).toHaveBeenCalledOnce();
+        expect(diagnostic).toHaveBeenCalledWith('[provider-broker-action]', { stage: 'close', outcome: 'failed' });
         expect(parseOpenResponse).toHaveBeenCalledTimes(1);
       } finally {
+        diagnostic.mockRestore();
         parseOpenResponse.mockRestore();
       }
       expect(requests).toEqual([{
@@ -132,7 +136,7 @@ describe('finite Team broker Action client', () => {
     await expect(executeTeamCredentialBrokerAction({ ...actionInput, signal: new AbortController().signal,
       openBroker: async () => phase === 'open' ? refusal : opened(),
       openTunnel: async () => ({ localPort: 1234, localCapability: 'capability', observedPath: 'direct',
-        retire: async () => {}, close: async () => {} }),
+        retire: async () => {}, close: async () => { throw new Error('test carrier teardown failure'); } }),
       fetchImpl: async () => Response.json(refusal, { status: 503 }),
     })).rejects.toMatchObject({ code: 'broker_unavailable', data: { failureCause } });
   });

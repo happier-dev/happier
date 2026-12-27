@@ -11,6 +11,7 @@ import type { ProviderBrokerMachineCarrierTunnel } from '@/daemon/peer/iroh/prov
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { BrokeredActionExecutionInput, ExecuteTeamCredentialBrokerAction as ExecutePurposeBrokerAction } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
+import { logger } from '@/ui/logger';
 
 export type TeamCredentialBrokerActionInput = Readonly<{
   teamId: string;
@@ -104,6 +105,7 @@ export async function executeTeamCredentialBrokerAction(input: TeamCredentialBro
   } finally {
     // A finite Action has no retained inference claim to retire. Closing the
     // carrier releases its sole stream and its cancellation lifetime.
-    await tunnel.close();
+    try { await tunnel.close(); }
+    catch { logger.warnLocalFile('[provider-broker-action]', { stage: 'close', outcome: 'failed' }); } // The Action keeps its own result.
   }
 }

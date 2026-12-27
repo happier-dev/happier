@@ -51,6 +51,8 @@ import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime'
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { createTeamCredentialBrokerActionExecutor } from './teamCredentialActionExecution';
 import { withTeamCredentialActionRuntime } from './teamCredentialActionRuntime';
+import { logger } from '@/ui/logger';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createTeamCredentialBrokerActionPurposeExecutor } from './teamCredentialActionClient';
 import { captureConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import * as installationStore from '@/daemon/identity/store';
@@ -246,6 +248,39 @@ describe('two-Account declared provisioner Action material admission', () => {
 });
 
 describe('two-Account finite broker Action through the real generic registry and native carrier', () => {
+  it.each(['success', 'refusal'] as const)('preserves the Account Action %s when disposal fails', async outcome => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'broker-account-disposal-'));
+    onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+    const native = await createAdmittedPluginRuntimeFixture({ happyHomeDir, runtimeOptions: { pluginIds: [BOAT.id] } });
+    onTestFinished(native.dispose);
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile');
+    const result = { status: 'executed', value: { available: true } };
+    const refusal = new PluginError({ code: 'operation_not_current', message: 'Operation ended' });
+    const read = vi.fn(async () => {
+      if (outcome === 'refusal') throw refusal;
+      return result;
+    });
+    const invocation = withTeamCredentialActionRuntime({ native: native.lease,
+      action: { pluginId: BOAT.id, localId: 'options' },
+      account: { happyHomeDir, pluginIds: [], accountExecution: {
+        credentials: { token: 'fixture-only', encryption: null }, serverId: 'disposal-fixture', serverUrl: 'http://127.0.0.1:1',
+        isCurrent: () => true,
+      } },
+    }, registry => {
+      expect(registry).not.toBe(native.lease.registry);
+      const dispose = registry.dispose.bind(registry);
+      vi.spyOn(registry, 'dispose').mockImplementation(async () => {
+        await dispose();
+        throw new Error('Account runtime disposal failed');
+      });
+      return read();
+    });
+    if (outcome === 'success') await expect(invocation).resolves.toBe(result);
+    else await expect(invocation).rejects.toBe(refusal);
+    expect(read).toHaveBeenCalledOnce();
+    expect(diagnostic).toHaveBeenCalledWith('[provider-broker-action]', { stage: 'dispose', outcome: 'failed' });
+  });
+
   it('executes once and refuses the same signed grant on a second carrier after withdrawal within its TTL', async () => {
     const server = '../../../../server/sources/';
     const { createLightSqliteHarness, createAccountTokenForTests }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
@@ -342,7 +377,16 @@ describe('two-Account finite broker Action through the real generic registry and
     let homeOpenAttempts = 0;
     let homeAdmissionAttempts = 0;
     let opening: { request: ProviderBrokerActionOpenRequestV3; requestHeaders: Readonly<Record<string, string>> } | undefined;
-    const brokerExecute = createTeamCredentialBrokerActionPurposeExecutor({ initiatorMachineId: shared.machine.id, openTunnel,
+    const cleanupDiagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+    onTestFinished(() => { cleanupDiagnostic.mockRestore(); });
+    const brokerExecute = createTeamCredentialBrokerActionPurposeExecutor({ initiatorMachineId: shared.machine.id,
+      openTunnel: async request => {
+        const tunnel = await openTunnel(request);
+        return { ...tunnel, close: async () => {
+          await tunnel.close();
+          throw new Error('injected tunnel cleanup failure');
+        } };
+      },
       openBroker: async (request, signal, requestHeaders) => {
         homeOpenAttempts++;
         const result = await openTeamCredentialProviderBroker({ token: recipientCredentials.token, serverBaseUrl: serverUrl,
@@ -477,6 +521,9 @@ export function activate(api) {
       homeGrantCreated: opened !== undefined, homeRefusals, requesterHandlerInvocations: count(recipient),
       custodianHandlerInvocations: count(custodian), providerRequests: brokerProvider.requests.length,
     })).toMatchObject({ status: 'executed', value: { region: 'eu', requesterVisible: true } });
+    expect(cleanupDiagnostic.mock.calls.filter(([name]) => name === '[provider-broker-action]')).toEqual([
+      ['[provider-broker-action]', { stage: 'close', outcome: 'failed' }],
+    ]);
     expect(count(recipient)).toBe(0); expect(count(custodian)).toBe(1);
     expect(brokerProvider.requests).toHaveLength(1);
     expect(brokerProvider.requests[0]?.authorization).toBe('Bearer shared-token');
