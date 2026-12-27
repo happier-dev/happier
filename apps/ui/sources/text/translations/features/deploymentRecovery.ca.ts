@@ -4,6 +4,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "imatge {image} del servei {service}",
  imageUnnamed: "imatge del servei {service}",
  folderFilesOnlyOn: "Els fitxers d’aquesta aplicació només són a {machine}.",
+ backupBusy: "Operació en curs: {operation}. Torna-ho a provar quan acabi.",
+ backupBusyUnnamed: "Hi ha una altra operació de base de dades en curs. Torna-ho a provar quan acabi.",
  remedy: {
   re_link_required: "Aquesta màquina no pot obrir el contingut xifrat del teu compte. Si és teva, torna-la a vincular. Si és d’algú altre, desplega de moment des d’una màquina teva.",
   cloudflare_build_token_missing: "Crea un testimoni de Workers Builds a Cloudflare i torna-ho a provar.",

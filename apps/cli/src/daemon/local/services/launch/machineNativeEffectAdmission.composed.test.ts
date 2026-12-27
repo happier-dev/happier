@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
+    DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createMachineNativeEffectAdmission, MACHINE_NATIVE_DATA_READ_KIND, machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectKey } from './machineNativeEffectAdmission';
 import { applyMachineSetup } from '@/machines/setup/applyMachineSetup';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
@@ -552,6 +554,36 @@ describe('Machine native effect admission', () => {
                 .rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'deploy-A' });
         } finally { deploying.resolve(); await deploy; }
     });
+
+    it.each([MACHINE_NATIVE_DATA_READ_KIND, DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1])(
+        'waits for a finite %s before starting a backup and still names a competing restore',
+        async kind => {
+            const owner = createMachineNativeEffectAdmission();
+            const keys = [project('A')];
+            const reading = deferred();
+            const read = owner.run({ operation: { operationId: 'read', kind }, keys }, () => reading.promise);
+            const observed: string[] = [];
+            const backup = owner.run({ operation: { operationId: 'backup', kind: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 }, keys },
+                async () => { observed.push('backed up'); });
+            const outcome = Promise.allSettled([backup]);
+            try {
+                await Promise.resolve();
+                expect(observed).toEqual([]);
+            } finally { reading.resolve(); await read; }
+            expect(await outcome).toEqual([{ status: 'fulfilled', value: undefined }]);
+            expect(observed).toEqual(['backed up']);
+
+            const restoring = deferred();
+            const restore = owner.run({ operation: { operationId: 'restore', kind: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 }, keys },
+                () => restoring.promise);
+            try {
+                await expect(owner.run({ operation: { operationId: 'next-backup', kind: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 }, keys },
+                    async () => {})).rejects.toMatchObject({ code: 'effect_in_progress', details: {
+                    actionOperationId: 'restore', blockingOperationKind: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
+                } });
+            } finally { restoring.resolve(); await restore; }
+        },
+    );
 
     it('uses app equality and engine scope while allowing unrelated apps and portable setup', async () => {
         const owner = createMachineNativeEffectAdmission();

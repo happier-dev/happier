@@ -4,6 +4,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "obraz {image}, usługa {service}",
  imageUnnamed: "obraz usługi {service}",
  folderFilesOnlyOn: "Pliki tej aplikacji są tylko na komputerze {machine}.",
+ backupBusy: "Trwa operacja: {operation}. Spróbuj ponownie po jej zakończeniu.",
+ backupBusyUnnamed: "Trwa inna operacja na bazie danych. Spróbuj ponownie po jej zakończeniu.",
  remedy: {
   re_link_required: "Ta maszyna nie może otworzyć zaszyfrowanej zawartości Twojego konta. Jeśli należy do Ciebie, połącz ją ponownie. Jeśli należy do kogoś innego, wdrażaj na razie ze swojej maszyny.",
   cloudflare_build_token_missing: "Utwórz token Workers Builds w Cloudflare i spróbuj ponownie.",

@@ -4,6 +4,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "image {image} for service {service}",
  imageUnnamed: "the image for service {service}",
  folderFilesOnlyOn: "This app’s files are only on {machine}.",
+ backupBusy: "{operation} is running. Try again when it finishes.",
+ backupBusyUnnamed: "Another database operation is running. Try again when it finishes.",
  remedy: {
   re_link_required: "This Machine can't open your Account's encrypted content. If the Machine is yours, link it again. If someone else owns it, deploy from a Machine of your own for now.",
   cloudflare_build_token_missing: "Create a Workers Builds token in Cloudflare, then try again.",

@@ -9,6 +9,8 @@ export type DeploymentRecoveryCopy = Readonly<{
     imageNamed: string;
     imageUnnamed: string;
     folderFilesOnlyOn: string;
+    backupBusy: string;
+    backupBusyUnnamed: string;
     remedy: Readonly<Record<Id, string>>;
     action: Readonly<Record<Id, string>>;
 }>;
@@ -22,6 +24,8 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
     return {
         deploymentRecovery: {
             folderFilesOnlyOn: fillTranslation<{ machine: string }>(copy.folderFilesOnlyOn),
+            backupBusy: fillTranslation<{ operation: string }>(copy.backupBusy),
+            backupBusyUnnamed: copy.backupBusyUnnamed,
             remedy: {
                 ...remedy,
                 docker_socket_access_denied_at: fillTranslation<{ endpoint: string }>(remedy.docker_socket_access_denied_at),

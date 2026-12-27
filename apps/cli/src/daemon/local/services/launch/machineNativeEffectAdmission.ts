@@ -1,5 +1,6 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -37,19 +38,20 @@ export type MachineNativeEffectContext = Readonly<{
 export class MachineNativeEffectAdmissionError extends Error {
     readonly code: 'effect_in_progress' | 'admission_unavailable' | 'plan_changed';
     readonly actionOperationId: string | undefined;
-    readonly details: Readonly<{ actionOperationId: string }> | undefined;
+    readonly details: Readonly<{ actionOperationId: string; blockingOperationKind: string }> | undefined;
     /** Public Action failure fields, so projection keeps the typed refusal. */
     readonly ok = false;
     readonly errorCode: MachineNativeEffectAdmissionError['code'];
     readonly error: MachineNativeEffectAdmissionError['code'];
-    constructor(code: MachineNativeEffectAdmissionError['code'], actionOperationId?: string) {
+    constructor(code: MachineNativeEffectAdmissionError['code'], blockingOperation?: MachineNativeEffectOperation) {
         super(code);
         this.name = 'MachineNativeEffectAdmissionError';
         this.code = code;
         this.errorCode = code;
         this.error = code;
-        this.actionOperationId = actionOperationId;
-        this.details = actionOperationId ? { actionOperationId } : undefined;
+        this.actionOperationId = blockingOperation?.operationId;
+        this.details = blockingOperation ? { actionOperationId: blockingOperation.operationId,
+            blockingOperationKind: blockingOperation.kind } : undefined;
     }
 }
 
@@ -208,7 +210,7 @@ export function createMachineNativeEffectAdmission() {
             const work = Promise.resolve().then(async () => {
                 if (entry.cancellation.signal.aborted || entry.parentSignal?.aborted && !protectedStage) throw cancelled();
                 if (!options?.protected || protectedStage) return stages.run({ entry, ...(protectedStage ? { protectedStage } : {}) }, effect);
-                if (entry.protectedStage) throw new MachineNativeEffectAdmissionError('effect_in_progress', context.operation.operationId);
+                if (entry.protectedStage) throw new MachineNativeEffectAdmissionError('effect_in_progress', context.operation);
                 const boundary: ProtectedStage = { active: true, pending: new Set(), onStopPending: options.onStopPending };
                 entry.protectedStage = boundary;
                 try { return await stages.run({ entry, protectedStage: boundary }, effect); }
@@ -265,9 +267,12 @@ export function createMachineNativeEffectAdmission() {
                 if (!incumbent) break;
                 // Broad setup impact is safe through serialization. Uncertain native
                 // custody still needs its producer's proof; nested work cannot wait on itself.
-                if (!(input.allNative === true || incumbent.allNative) || incumbent.state === 'unknown' && incumbent.originalFinalized
-                    || stages.getStore()?.entry === incumbent) {
-                    throw new MachineNativeEffectAdmissionError('effect_in_progress', incumbent.context.operation.operationId);
+                const blockingOperation = incumbent.context.operation;
+                const waitsForShortRead = input.operation.kind === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1
+                    && (blockingOperation.kind === MACHINE_NATIVE_DATA_READ_KIND || blockingOperation.kind === DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1);
+                if (!(input.allNative === true || incumbent.allNative || waitsForShortRead)
+                    || incumbent.state === 'unknown' && incumbent.originalFinalized || stages.getStore()?.entry === incumbent) {
+                    throw new MachineNativeEffectAdmissionError('effect_in_progress', blockingOperation);
                 }
                 await waitForChange(input.operation.signal);
             }

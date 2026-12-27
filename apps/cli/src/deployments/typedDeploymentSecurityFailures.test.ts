@@ -118,7 +118,7 @@ it.each<[string, () => unknown, Readonly<Record<string, unknown>>]>([
         credentialPrincipal: { kind: 'team', selection: { deliveryMode: 'relay' } } } as never, 'owner'),
         { errorCode: 'deployment_target_role_unavailable' }],
     ['own-server data scope', () => resolveOwnServerDataServiceDeclarationForHost({} as never, 'database'), { errorCode: 'target_mismatch' }],
-    ['native effect admission', () => { throw new MachineNativeEffectAdmissionError('plan_changed', 'operation'); },
+    ['native effect admission', () => { throw new MachineNativeEffectAdmissionError('plan_changed', { operationId: 'operation', kind: 'deployments.deploy' }); },
         { errorCode: 'plan_changed', details: { actionOperationId: 'operation' } }],
     ['requester Saved Secret custody', () => resolveRequesterSavedSecretActionCustody({
         authorization: ExternalActionExecutionAuthorizationV1Schema.parse({

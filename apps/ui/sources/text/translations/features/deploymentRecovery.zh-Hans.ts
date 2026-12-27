@@ -4,6 +4,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "服务 {service} 的镜像 {image}",
  imageUnnamed: "服务 {service} 的镜像",
  folderFilesOnlyOn: "此应用的文件只在 {machine} 上。",
+ backupBusy: "正在执行“{operation}”。请在操作完成后重试。",
+ backupBusyUnnamed: "正在执行另一项数据库操作。请在操作完成后重试。",
  remedy: {
   re_link_required: "这台机器无法打开你账户的加密内容。如果机器是你的，请重新关联。如果属于他人，请暂时从你自己的机器部署。",
   cloudflare_build_token_missing: "请在 Cloudflare 中创建 Workers Builds 令牌，然后重试。",

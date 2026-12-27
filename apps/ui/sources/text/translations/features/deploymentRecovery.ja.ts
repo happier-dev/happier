@@ -4,6 +4,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
  imageNamed: "サービス {service} のイメージ {image}",
  imageUnnamed: "サービス {service} のイメージ",
  folderFilesOnlyOn: "このアプリのファイルは {machine} にのみあります。",
+ backupBusy: "「{operation}」を実行中です。完了後にもう一度お試しください。",
+ backupBusyUnnamed: "データベースで別の操作を実行中です。完了後にもう一度お試しください。",
  remedy: {
   re_link_required: "このマシンではアカウントの暗号化されたコンテンツを開けません。自分のマシンなら、もう一度リンクしてください。ほかの人のマシンなら、当面は自分のマシンからデプロイしてください。",
   cloudflare_build_token_missing: "Cloudflare で Workers Builds トークンを作成して、もう一度お試しください。",

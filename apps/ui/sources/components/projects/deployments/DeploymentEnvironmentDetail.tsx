@@ -1,6 +1,9 @@
 import { readDeploymentMoveEligibility, showDeploymentMoveSheet } from './DeploymentMoveSheet';
 import * as React from 'react';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
@@ -2399,7 +2402,11 @@ export function DeployOutcomeBanner(
     || typedRecovery?.nextAction.destination === 'history' && outcome.code === 'database_transaction_conflict_exhausted');
   // Added records live at the DNS provider: deployment history can't say whether they arrived.
   const unconfirmedDns = props.copy === 'domainDns' && isActionOutcomeUnknownErrorCodeV1(outcome.code);
-  const recovery = leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns ? null : typedRecovery;
+  const backupBusy = props.copy === 'backupRun' && outcome.code === 'effect_in_progress';
+  const details = outcome.failure?.details;
+  const blockingAction = backupBusy && isRecord(details) && typeof details.blockingOperationKind === 'string'
+    ? findActionSpec(details.blockingOperationKind) : undefined;
+  const recovery = backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns ? null : typedRecovery;
   const recoveryMachineId = recovery?.nextAction.machineId
     ?? (recovery?.nextAction.destination === 'machines' ? props.machineId : undefined);
   const storedRemedy = failure?.technicalDetails.find(line => line.key === 'failure-remedy')?.value;
@@ -2448,7 +2455,10 @@ export function DeployOutcomeBanner(
                 : t('projects.deployments.deployFailedTitle')
       }
       description={named(
-        rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
+        backupBusy
+          ? blockingAction ? t('deploymentRecovery.backupBusy', { operation: resolveActionTitle(blockingAction.id, blockingAction) })
+            : t('deploymentRecovery.backupBusyUnnamed')
+          : rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
           : canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
@@ -2477,7 +2487,7 @@ export function DeployOutcomeBanner(
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'
-        && (rebind || unconfirmedSetting || unconfirmedDns || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
+        && (backupBusy || rebind || unconfirmedSetting || unconfirmedDns || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
         .map(line => `${line.label}: ${line.value}`) : unconfirmedSetting ? undefined : [outcome.code]}
     />
   );
