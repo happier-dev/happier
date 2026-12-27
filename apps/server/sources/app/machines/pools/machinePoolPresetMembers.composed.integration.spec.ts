@@ -6,8 +6,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MachinePoolResolveResultV1Schema, type MachinePoolMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
-import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerMachinePresetRoutes } from '@/app/api/routes/machines/managed/registerMachinePresetRoutes';
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
@@ -153,6 +155,37 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
             } } });
         expect(await db.managedMachine.findMany({ where: { machinePoolId: poolId }, select: { id: true, desired: true } }))
             .toEqual([{ id: managedId, desired: 'start' }]);
+    });
+
+    it('passes over a revoked stopped computer for both ordinary and full-Pool placement', async () => {
+        const preferred = await savePreset();
+        const fallback = await savePreset();
+        const { poolId } = await savePool([presetMember(preferred),
+            presetMember(fallback, { priorityTier: 1, sessionsPerMachine: 1 })]);
+
+        const first = await resolve(poolId);
+        if (first.kind !== 'start_preset') throw new Error('Expected the higher-tier preset');
+        const managedId = (await start(poolId, first.preset)).body.machine.id;
+        const stopped = await enroll(managedId, 'stopped');
+        const next = await resolve(poolId);
+        if (next.kind !== 'start_preset') throw new Error('Expected the lower-tier preset');
+        const running = await enroll((await start(poolId, next.preset)).body.machine.id);
+        await db.managedMachine.update({ where: { id: managedId }, data: { desired: 'stop',
+            bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' } } });
+        expect(await resolve(poolId)).toMatchObject({ kind: 'resolved', machineId: stopped.id, priorityTier: 0 });
+
+        await withAuthenticatedTestApp(machinesRoutes, async revokeApp => {
+            const reply = await revokeApp.inject({ method: 'POST', url: `/v1/machines/${stopped.id}/revoke`,
+                headers: { 'x-test-user-id': owner, ...currentAccountStoredContentCompatibilityHeaders } });
+            expect(reply.statusCode).toBe(200);
+            expect(reply.json()).toMatchObject({ machine: { id: stopped.id, revokedAt: expect.any(Number) } });
+        });
+        const { body } = await post('/v1/machines/pools/get', { poolId });
+        expect(body.pool.members[0].machines).toEqual([{ machineId: stopped.id, state: 'revoked' }]);
+        expect.soft(await resolve(poolId)).toEqual({ kind: 'resolved', poolId, machineId: running.id, priorityTier: 1 });
+
+        await runSession(running);
+        expect(await resolve(poolId)).toEqual({ kind: 'resolved', poolId, machineId: running.id, priorityTier: 1, overfull: true });
     });
 
     it('gives a busy own computer way to an existing lower-tier member with room', async () => {

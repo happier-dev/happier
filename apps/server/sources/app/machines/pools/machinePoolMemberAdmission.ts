@@ -8,12 +8,11 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type AdmissionMachine = Readonly<{ id: string; kind: MachineKind; revokedAt: Date | null; replacedByMachineId: string | null }>;
 
-function projectMemberEligibility(machineId: string, machine: AdmissionMachine | undefined): MachinePoolMemberEligibilityV1 {
-    if (!machine) return { machineId, eligible: false, reason: 'not_owned_or_missing' };
+/** Structural eligibility of an already scoped Pool Machine row. */
+export function readPoolMemberIneligibility(machine: Omit<AdmissionMachine, 'id'>) {
     const lifecycle = classifyMachineAvailabilityState(machine);
-    if (lifecycle === 'revoked' || lifecycle === 'replaced') return { machineId, eligible: false, reason: lifecycle };
-    if (!isPersistentMachine(machine)) return { machineId, eligible: false, reason: 'temporary' };
-    return { machineId, eligible: true };
+    if (lifecycle === 'revoked' || lifecycle === 'replaced') return lifecycle;
+    if (!isPersistentMachine(machine)) return 'temporary';
 }
 
 async function readMemberEligibility(client: Tx | typeof db, accountId: string, machineIds: readonly string[]): Promise<readonly MachinePoolMemberEligibilityV1[]> {
@@ -25,7 +24,11 @@ async function readMemberEligibility(client: Tx | typeof db, accountId: string, 
         });
         for (const machine of machines) machineById.set(machine.id, machine);
     }
-    return machineIds.map(machineId => projectMemberEligibility(machineId, machineById.get(machineId)));
+    return machineIds.map(machineId => {
+        const machine = machineById.get(machineId);
+        const reason = machine ? readPoolMemberIneligibility(machine) : 'not_owned_or_missing';
+        return reason ? { machineId, eligible: false, reason } : { machineId, eligible: true };
+    });
 }
 
 /** Account-scoped, non-disclosing projection of the same decision used by Pool writes. */

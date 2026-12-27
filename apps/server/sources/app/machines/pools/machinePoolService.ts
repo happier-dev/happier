@@ -1,11 +1,9 @@
 import type { Prisma } from "@prisma/client";
-import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
-import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -25,7 +23,7 @@ import { deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/pro
 import { machinePoolComputersV1 } from "@happier-dev/protocol/machines/pools";
 import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBrokerPoolReferencesInTx, readTeamCredentialBrokerPoolReferenceSummaryInTx } from "@/app/teams/credentials/resourceBrokerPoolLifecycle";
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
-import { validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
+import { readPoolMemberIneligibility, validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
 import { takesMachinePoolWork, validateMachinePoolPresetMembersInTx } from './machinePoolPresetMembers';
 import { selectMachinePoolSessionComputerInTx } from './machinePoolSessionPlacement';
 import { canReadMachinePoolTeamInTx, canSetMachinePoolAudienceInTx, CUSTODIAN_POOL_ACCESS, TEAM_POOL_ACCESS, machinePoolAudience, readableMachinePoolTeamsInTx,
@@ -145,10 +143,8 @@ function sameDefinition(
 }
 
 function classifyPoolMemberState(member: PoolMachine, inventory: MachineDaemonPresenceInventory) {
-    const lifecycle = classifyMachineAvailabilityState(member.machine);
-    if (lifecycle === "revoked") return "revoked" as const;
-    if (lifecycle === "replaced") return "replaced" as const;
-    if (!isPersistentMachine(member.machine)) return "temporary" as const;
+    const ineligible = readPoolMemberIneligibility(member.machine);
+    if (ineligible) return ineligible;
     // It still answers while it is being deleted, but takes no work.
     if (member.deleting) return 'offline' as const;
     const presence = classifyMachineDaemonPresence(inventory, member.machineId);
@@ -785,8 +781,9 @@ export async function resolveMachinePool(params: Readonly<{
         : await ('io' in params ? getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
             machineIds: computers.map(member => member.machineId) })
             : params.readMachinePresence({ accountId: params.accountId, machineIds: computers.map(member => member.machineId) }));
-    const availableMachineIds = new Set(computers.flatMap(member =>
-        classifyPoolMemberState(member, inventory) === 'connected' ? [member.machineId] : []));
+    const eligibleComputers = computers.filter(({ machine }) => !readPoolMemberIneligibility(machine));
+    const availableMachineIds = new Set(eligibleComputers.flatMap(member =>
+        !member.deleting && classifyMachineDaemonPresence(inventory, member.machineId) === 'connected' ? [member.machineId] : []));
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } };
     }
@@ -808,7 +805,7 @@ export async function resolveMachinePool(params: Readonly<{
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
+        computers: eligibleComputers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
         existingOnly: params.existingOnly,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };
