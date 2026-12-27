@@ -132,7 +132,10 @@ export function projectCliSessionListFilterFactsFromViewsV1(
     ...(ownerMetadata ? { machine: typeof ownerMetadata.machineId === 'string' && ownerMetadata.machineId.trim()
       ? { serverId: input.serverId, machineId: ownerMetadata.machineId.trim() } : null } : {}),
     ...(agentTarget ? { agent: buildBackendTargetKeyV2(agentTarget) } : {}),
-    status: readSessionAwarenessPresentationV1(projectCliSessionAwarenessFromPresentationV1(input, views.presentation)),
+    status: readSessionAwarenessPresentationV1({
+      ...projectCliSessionAwarenessFromPresentationV1(input, views.presentation),
+      viewer: row.viewer ?? null,
+    }),
     ...(ownerMetadata ? { source: linked?.ok ? linked.transcriptStorage : 'persisted' } : {}),
     workspaceRefs: input.preparedFacts?.workspaceRefs ?? input.workspaceRefs,
     ...(input.workspaceContext ? { workspaceContext: input.workspaceContext } : {}),
