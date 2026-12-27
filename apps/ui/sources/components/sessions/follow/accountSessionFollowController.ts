@@ -7,6 +7,7 @@ import type {
     SetSessionFollowResponse,
 } from '@happier-dev/protocol/sessions/follow/api';
 
+import type { SessionFollowApiResult } from '@/sync/api/session/sessionFollowApi';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { FollowEventKindV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { editFollowPolicyV1, projectFollowPolicyEditorV1, type FollowPolicyEditorEditV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
@@ -24,11 +25,8 @@ type AccountSessionFollowIntent =
     | Readonly<{ kind: 'set'; preferences: AccountSessionFollowEdit }>
     | Readonly<{ kind: 'remove' }>;
 
-type FollowTransportError = SessionFollowErrorCodeV1 | 'credential_scope_denied' | 'unavailable';
-
-export type FollowTransportResult<T> =
-    | Readonly<{ kind: 'ok'; value: T }>
-    | Readonly<{ kind: 'failed'; error: FollowTransportError }>;
+export type FollowTransportResult<T> = SessionFollowApiResult<T, SessionFollowErrorCodeV1>;
+type FollowTransportError = Extract<FollowTransportResult<unknown>, { kind: 'failed' }>['error'];
 
 export type AccountSessionFollowTransport = Readonly<{
     get(address: SessionAddress): Promise<FollowTransportResult<GetSessionFollowResponse>>;

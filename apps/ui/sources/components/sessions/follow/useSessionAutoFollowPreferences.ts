@@ -28,16 +28,17 @@ import {
  * of resurrecting the rest of a stale object.
  */
 export type SessionAutoFollowPreferencesIntent = Readonly<{ patch: SessionAutoFollowPreferencesPatchV1 }>;
+type PreferencesFailure = Extract<Awaited<ReturnType<typeof sessionAutoFollowPreferencesSet>>, { kind: 'failed' }>;
 export type SessionAutoFollowPreferencesSaveOutcome =
     | Readonly<{ kind: 'saved'; previous: SessionAutoFollowPreferencesIntent; value: SessionAutoFollowPreferencesV1 }>
-    | Readonly<{ kind: 'failed'; cause: Extract<Awaited<ReturnType<typeof sessionAutoFollowPreferencesSet>>, { kind: 'failed' }>
+    | Readonly<{ kind: 'failed'; cause: PreferencesFailure
         | Readonly<{ kind: 'exception'; cause: unknown }> }>
     | Readonly<{ kind: 'unchanged' }>;
 
 function reduceAutoFollowMutation(
-    state: SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent>,
-    event: SessionFollowMutationIntentEvent<SessionAutoFollowPreferencesIntent>,
-): SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent> {
+    state: SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']>,
+    event: SessionFollowMutationIntentEvent<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']>,
+): SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']> {
     return reduceSessionFollowMutationIntent(state, event);
 }
 
@@ -54,7 +55,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
     // and leave an error row with nothing to retry.
     const [mutation, dispatchMutation] = React.useReducer(
         reduceAutoFollowMutation,
-        createIdleSessionFollowMutationIntent<SessionAutoFollowPreferencesIntent>(),
+        createIdleSessionFollowMutationIntent<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']>(),
     );
     const preferencesRef = React.useRef(preferences);
     preferencesRef.current = preferences;
@@ -85,7 +86,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
             setPreferences(result.value);
             dispatchMutation({ kind: 'refreshed' });
         } else {
-            dispatchMutation({ kind: 'failed', error: true });
+            dispatchMutation({ kind: 'failed', error: result.error });
         }
     }, [enabled, serverId]);
 
@@ -186,7 +187,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
                     const result = await sessionAutoFollowPreferencesSet(serverId, patch);
                     if (currentOperation.current !== operation) return { kind: 'unchanged' };
                     if (result.kind !== 'ok') {
-                        dispatchMutation({ kind: 'failed', error: true });
+                        dispatchMutation({ kind: 'failed', error: result.error });
                         return { kind: 'failed', cause: result };
                     }
                     confirmed = result.value;
@@ -208,7 +209,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
                     } } });
                 return { kind: 'saved', previous, value: confirmed };
             } catch (cause) {
-                if (currentOperation.current === operation) dispatchMutation({ kind: 'failed', error: true });
+                if (currentOperation.current === operation) dispatchMutation({ kind: 'failed', error: 'unavailable' });
                 return { kind: 'failed', cause: { kind: 'exception', cause } };
             } finally {
                 if (currentOperation.current === operation) {
@@ -232,7 +233,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
         enabled,
         online,
         saving,
-        error: mutation.error !== null,
+        error: mutation.error,
         confirmed: preferences,
         failed: mutation.failed,
         // A failed intent stays with Retry; the control returns to the confirmed Home value.

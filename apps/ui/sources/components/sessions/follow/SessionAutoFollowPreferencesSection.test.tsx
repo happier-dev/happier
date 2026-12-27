@@ -239,13 +239,13 @@ it.each([false, true])('retains the latest same-field choice and retries a faile
     expect(writes).toBe(latest ? 1 : 2);
     expect(preferences).toMatchObject({ direct: true, team: true });
     expect(hook.getCurrent().displayed?.direct).toBe(true);
-    expect(hook.getCurrent().error).toBe(!latest);
+    expect(hook.getCurrent().error !== null).toBe(!latest);
     if (!latest) {
         expect(hook.getCurrent().failed?.patch.direct).toBe(false);
         rejectFollowup = false;
         await act(async () => { await hook.getCurrent().retry(); });
         expect(preferences).toMatchObject({ direct: false, team: true });
-        expect(hook.getCurrent().error).toBe(false);
+        expect(hook.getCurrent().error).toBeNull();
     }
     await hook.unmount();
 });
@@ -394,6 +394,34 @@ it('loads Account preferences on first render and preserves a failed toggle for 
     expect(preferences.direct).toBe(true);
     expect(screen.findByTestId('session-auto-follow-retry')).toBeNull();
     await screen.unmount();
+});
+
+it('explains an unreachable Home when an automatic Follow choice fails and lets Retry save it', async () => {
+    const home = await renderEnabledPreferencesSection('https://preferences-unreachable.example');
+    let preferences: SessionAutoFollowPreferencesV1 = { assigned: true, direct: false, team: false, group: false };
+    let reachable = false;
+    setPreferencesFetch(async (_url, init) => {
+        if (init?.method === 'PUT') {
+            if (!reachable) throw new TypeError('Failed to fetch');
+            preferences = applyPreferencesWrite(preferences, init.body);
+        }
+        return Response.json(preferences);
+    });
+    const screen = await renderSettingsView(<SessionAutoFollowPreferencesSection serverId={home.id} />);
+    try {
+        await vi.waitFor(() => expect(isOn(screen, 'assigned')).toBe(true));
+        await act(async () => { choose(screen, 'team', true); });
+        const { t } = await import('@/text');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('sidebarFooter.homeStartupUnreachableTitle')));
+        expect(preferences.team).toBe(false);
+
+        reachable = true;
+        await act(async () => { screen.findByTestId('session-auto-follow-retry')?.props.onPress(); });
+        expect(preferences.team).toBe(true);
+        expect(screen.findByTestId('session-auto-follow-error')).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it('does not read preferences for 1,000 unrelated detailed Account changes but refreshes Follow configuration', async () => {

@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
 import { COORDINATION_SETTINGS } from '@/components/settings/coordination/coordinationSettings';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
@@ -47,7 +48,9 @@ export function SessionAutoFollowPreferencesSection({ preferences }: Readonly<{
         </SettingAnchor>) : <Item title={t('common.loading')} loading={!error && online} mode="info" />}
         {!online || sectionError ? <Item
             testID="session-auto-follow-error"
-            title={!online ? t('session.follow.offline') : failedField && confirmed
+            title={!online ? t('session.follow.offline')
+                : error === SERVER_UNREACHABLE_ERROR_CODE ? t('sidebarFooter.homeStartupUnreachableTitle')
+                : failedField && confirmed
                 ? t('settingsCoordination.followDefaultSaveFailed', { field: t(FIELD_SETTINGS[failedField].titleKey),
                     value: confirmed[failedField] ? t('session.follow.policy.important') : t('common.off') })
                 : t('errors.unknownError')}

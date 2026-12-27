@@ -19,6 +19,7 @@ import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
 
 import { FollowPolicyEditorBinding, FollowPolicySection } from './FollowPolicyEditorBinding';
@@ -108,15 +109,17 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
                     : voiceReadiness === 'pending'
                         ? t('session.follow.voice.initialSnapshotPending')
                         : null;
-    const error = state.error === 'session_not_found'
-        ? t('session.follow.accessLost')
-        : state.error === 'credential_scope_denied'
-            ? t('errors.permissionDenied')
-            : state.error === 'session_archived'
-                ? t('session.follow.archived')
-                : state.error === 'feature_unavailable' || state.error === 'account_inactive'
-                    ? t('common.unavailable')
-                    : t('errors.unknownError');
+    const error = state.error === SERVER_UNREACHABLE_ERROR_CODE
+        ? t('sidebarFooter.homeStartupUnreachableTitle')
+        : state.error === 'session_not_found'
+            ? t('session.follow.accessLost')
+            : state.error === 'credential_scope_denied'
+                ? t('errors.permissionDenied')
+                : state.error === 'session_archived'
+                    ? t('session.follow.archived')
+                    : state.error === 'feature_unavailable' || state.error === 'account_inactive'
+                        ? t('common.unavailable')
+                        : t('errors.unknownError');
 
     const onceRow = props.notifyOnce && state.projection && !props.archived
         ? <NotifyOnceRow once={state.projection.follow?.once ?? null} disabled={disabled} {...props.notifyOnce} />

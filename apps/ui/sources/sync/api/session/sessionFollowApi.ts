@@ -54,13 +54,14 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { createServerRequestForResolvedServerScope, runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import { isHomeKnownUnreachable, resolveServerAccountRequestContext, ServerScopedTransportUnavailableError } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { HappyError } from '@/utils/errors/errors';
 
 type PersonalFollowActionExecute = (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
@@ -70,10 +71,12 @@ type SessionFollowApiError = SessionFollowSourcesErrorCodeV1 | SessionFollowRule
 
 export type SessionFollowApiResult<T, TError extends SessionFollowApiError = SessionFollowApiError> =
     | Readonly<{ kind: 'ok'; value: T }>
-    | Readonly<{ kind: 'failed'; error: TError | 'credential_scope_denied' | 'unavailable';
+    | Readonly<{ kind: 'failed'; error: TError | 'credential_scope_denied' | 'unavailable' | typeof SERVER_UNREACHABLE_ERROR_CODE;
         actionFailure?: ActionExecuteFailure }>;
 
 const UNAVAILABLE = Object.freeze({ kind: 'failed', error: 'unavailable' } as const);
+const HOME_UNREACHABLE = Object.freeze({ kind: 'failed', error: SERVER_UNREACHABLE_ERROR_CODE } as const);
+type FollowRequestFailure = typeof UNAVAILABLE | typeof HOME_UNREACHABLE;
 
 type ResolvedFollowRequestContext = Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
 type ScopedFollowRequestContext = Extract<ResolvedFollowRequestContext, { scope: 'scoped' }>;
@@ -92,9 +95,9 @@ async function withCurrentFollowRequest<T>(params: Readonly<{
         signal: AbortSignal;
         isCurrent: () => boolean;
     }>) => Promise<T>;
-}>): Promise<T | typeof UNAVAILABLE> {
+}>): Promise<T | FollowRequestFailure> {
     if (!params.serverId.trim() || params.signal?.aborted) return UNAVAILABLE;
-    return runWithServerAccountScopeRequestGuard<T | typeof UNAVAILABLE>({
+    return runWithServerAccountScopeRequestGuard<T | FollowRequestFailure>({
         scope: { serverId: params.serverId }, signal: params.signal,
         staleError: () => new Error('Follow request retired'),
     }, async ({ activeScope, signal, isCurrent, check }) => {
@@ -108,7 +111,11 @@ async function withCurrentFollowRequest<T>(params: Readonly<{
             if (areServerProfileIdentifiersEquivalent(context.targetServerId, activeScope.serverId)
                 && context.targetAccountId !== activeScope.accountId) return UNAVAILABLE;
             return await params.operation({ context, signal, isCurrent });
-        } catch {
+        } catch (error) {
+            if (isCurrent() && (readServerUnreachableFetchCode(error)
+                || (error instanceof ServerScopedTransportUnavailableError && isHomeKnownUnreachable(params.serverId)))) {
+                return HOME_UNREACHABLE;
+            }
             return UNAVAILABLE;
         } finally {
             if (context?.scope === 'scoped') await context.release?.();
@@ -496,6 +503,7 @@ export async function executeUiSessionFollowAction<TActionId extends SessionFoll
         return { kind: 'ok' as const, value: parse(result.result) };
     } catch (failure) {
         const code = failure instanceof HappyError ? failure.code : undefined;
+        if (code === SERVER_UNREACHABLE_ERROR_CODE || readServerUnreachableFetchCode(failure)) return HOME_UNREACHABLE;
         if (code === 'credential_scope_denied') return { kind: 'failed' as const, error: code };
         const actionInput = SessionFollowActionInputSchemasV1[actionId].safeParse(input);
         if (actionInput.success && 'source' in actionInput.data && actionInput.data.source?.kind === 'rule') {
