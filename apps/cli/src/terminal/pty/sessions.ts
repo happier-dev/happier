@@ -337,7 +337,7 @@ type PtySession = {
   leftInGroup?: ReturnType<typeof captureEndedProcessGroup>;
   exitObservers: Set<(observation: TerminalProcessExitEvent) => void>;
   byteStreamWakes: Set<() => void>;
-  outputObservers: Set<() => void>;
+  outputObservers: Set<(lineUnchanged?: boolean) => void>;
   processOutputObservers: Set<(chunk: PluginProcessOutput) => void>;
   outputSequence: number;
   cols: number;
@@ -423,12 +423,17 @@ function pushDecodedText(
   text: string,
   config: TerminalPtySessionManagerConfig,
   streamByteOffset?: number,
+  retainedPrefixUnchanged = false,
 ): void {
   if (!text) return;
   if (session.urlDetector) {
     pushDetectedUrls(session, session.urlDetector.ingest(text), config, streamByteOffset);
   }
-  for (const observer of session.outputObservers) observer();
+  if (session.outputObservers.size === 0) return;
+  // CR/LF and complete SGR resets cannot complete an earlier escape or
+  // contribute a visible line. Eviction and incomplete sequences use the ring.
+  const lineUnchanged = retainedPrefixUnchanged && /^(?:[\r\n]|\x1b\[0?m)+$/.test(text);
+  for (const observer of session.outputObservers) observer(lineUnchanged);
 }
 
 function latestRetainedOutputLine(byteRing: TerminalByteRing, maxLength: number): string | null {
@@ -926,21 +931,21 @@ export function createTerminalPtySessionManager(params: Readonly<{
     const consumePayloadBytes = (bytes: Buffer) => {
       if (!bytes.length) return;
       recordIo(session);
-      const before = session.byteRing.bounds().chunkCount;
+      const before = session.byteRing.bounds();
       const written = session.byteRing.write(bytes);
-      const after = session.byteRing.bounds().chunkCount;
+      const after = session.byteRing.bounds();
       if (written) {
         metrics.recordBytesWritten(written.byteLength);
       }
-      if (after < before + (written ? 1 : 0)) {
-        metrics.recordChunksDropped(before + (written ? 1 : 0) - after);
-      }
+      const dropped = before.chunkCount + (written ? 1 : 0) - after.chunkCount;
+      if (dropped > 0) metrics.recordChunksDropped(dropped);
       const decoded = session.decoder ? session.decoder.decode(bytes) : bytes.toString('utf8');
       pushDecodedText(
         session,
         decoded,
         config,
-        written ? written.byteOffset + written.byteLength : session.byteRing.bounds().totalBytesWritten,
+        written ? written.byteOffset + written.byteLength : after.totalBytesWritten,
+        before.droppedBeforeByteOffset === after.droppedBeforeByteOffset,
       );
       const chunk: PluginProcessOutput = { sequence: session.outputSequence++, stream: 'stdout', data: bytes };
       for (const observer of session.processOutputObservers) observer(chunk);
@@ -1805,7 +1810,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
     observeOutput: ({ terminalId, maxLength, onOutput }) => {
       const session = getSession(terminalId);
       if (!session) return () => {};
-      const observe = () => {
+      const observe = (lineUnchanged = false) => {
+        if (lineUnchanged) return;
         const line = latestRetainedOutputLine(session.byteRing, maxLength);
         if (line !== null) onOutput(line);
       };

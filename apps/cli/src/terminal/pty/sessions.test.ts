@@ -546,6 +546,69 @@ describe('TerminalPtySessionManager', () => {
       expect(lines).toEqual(observed);
     } finally { manager.dispose(); }
   });
+  it.each([500, 1000])('projects progress through %i quiet terminal writes using only the arriving bytes', async arrivals => {
+    const provider = new FakeByteHookProvider();
+    const manager = createTerminalPtySessionManager({
+      ptyProvider: provider, platform: 'linux', env: BASH_ENV,
+      config: defaultConfig({ bufferMaxEvents: arrivals + 10 }),
+    });
+    try {
+      const terminal = await manager.ensure({ terminalKey: 'progress', cwd: '/project' });
+      if (!terminal.ok) throw new Error(terminal.errorCode);
+      const pty = provider.spawned[0]!.pty;
+      pty.emitByteHookData(Buffer.from('previous\nworking\n'));
+      let latest = '';
+      const release = manager.observeOutput({ terminalId: terminal.terminalId, maxLength: 80, onOutput: line => { latest = line; } });
+      const quiet = Buffer.from('\u001b[0m\r');
+      const toString = Buffer.prototype.toString;
+      let decodedBytes = 0;
+      const observeDecoding = vi.spyOn(Buffer.prototype, 'toString').mockImplementation(function (
+        this: Buffer, encoding?: BufferEncoding, start?: number, end?: number,
+      ) {
+        if (encoding === 'utf8' && start === undefined && end === undefined) decodedBytes += this.length;
+        return toString.call(this, encoding, start, end);
+      });
+      try {
+        for (let i = 0; i < arrivals; i += 1) pty.emitByteHookData(quiet);
+      } finally {
+        observeDecoding.mockRestore();
+      }
+      expect(latest).toBe('working');
+
+      const unicode = Buffer.from('界');
+      pty.emitByteHookData(Buffer.from('first\rnext \u001b['));
+      pty.emitByteHookData(Buffer.concat([Buffer.from('32m'), unicode.subarray(0, 1)]));
+      pty.emitByteHookData(Buffer.concat([unicode.subarray(1), Buffer.from('\u001b[0m')]));
+      expect(latest).toBe('next 界');
+      release();
+      pty.emitByteHookData(Buffer.from('\rfinished'));
+      expect(latest).toBe('next 界');
+
+      // Each write may decode its own bytes once.
+      expect(decodedBytes).toBeLessThanOrEqual(quiet.length * arrivals);
+    } finally { manager.dispose(); }
+  });
+
+  it('updates the visible label when a quiet write evicts part of the retained line', async () => {
+    const provider = new FakeByteHookProvider();
+    const manager = createTerminalPtySessionManager({
+      ptyProvider: provider, platform: 'linux', env: BASH_ENV,
+      config: defaultConfig({ bufferMaxEvents: 2 }),
+    });
+    try {
+      const terminal = await manager.ensure({ terminalKey: 'progress-eviction', cwd: '/project' });
+      if (!terminal.ok) throw new Error(terminal.errorCode);
+      const pty = provider.spawned[0]!.pty;
+      pty.emitByteHookData(Buffer.from('loading '));
+      pty.emitByteHookData(Buffer.from('resources'));
+      let latest = '';
+      manager.observeOutput({ terminalId: terminal.terminalId, maxLength: 80, onOutput: line => { latest = line; } });
+      expect(latest).toBe('loading resources');
+      pty.emitByteHookData(Buffer.from('\u001b[0m\r'));
+      expect(latest).toBe('resources');
+    } finally { manager.dispose(); }
+  });
+
   it('refuses fresh terminal starts and restarts during drain without disturbing attached terminal custody', async () => {
     const provider = new FakePtyProvider();
     const admissionDrain = createDaemonAdmissionDrain();
