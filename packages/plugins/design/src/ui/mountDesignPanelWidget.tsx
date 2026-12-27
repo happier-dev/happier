@@ -828,12 +828,11 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             try {
                 const row = await openCandidate(outcome, session.serverId, lifetime.signal, readPreview,
                     displayed ? async () => displayed : readDisplayed, input.presentFailure);
-                if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return false;
+                if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
                 replaceRow(row);
-                return true;
+                render();
             } catch (error) {
                 if (!lifetime.signal.aborted) retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.')));
-                return false;
             }
         }
         function reopen(index: number) {
@@ -844,16 +843,16 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const outcome = outcomes.get(index);
             if (outcome?.status !== 'completed') return;
             const candidate = outcome.results.variant.variant;
-            void readDisplayed(candidate).then(async displayed => {
+            void readDisplayed(candidate).then(displayed => {
                 previews.delete(designPanelVariantRevisionKey({ ...candidate, revision: displayed.revision }));
-                if (await open(outcome, displayed)) render();
+                return open(outcome, displayed);
             }).catch(error => retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.'))));
         }
         async function observe(outcome: PanelOutcome) {
             const old = outcomes.get(outcome.index);
             if (old?.status === 'completed' && outcome.status === 'completed'
-                && designPanelVariantRevisionKey(old.results.variant.variant) === designPanelVariantRevisionKey(outcome.results.variant.variant)) return false;
-            if (old?.status === 'failed' && outcome.status === 'failed' && old.reason === outcome.reason) return false;
+                && designPanelVariantRevisionKey(old.results.variant.variant) === designPanelVariantRevisionKey(outcome.results.variant.variant)) return;
+            if (old?.status === 'failed' && outcome.status === 'failed' && old.reason === outcome.reason) return;
             outcomes.set(outcome.index, outcome);
             return open(outcome);
         }
@@ -908,10 +907,10 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
 
         async function receive(result: unknown) {
-            if (lifetime.signal.aborted) return false;
+            if (lifetime.signal.aborted) return;
             const page = WorkflowInvocationListResultV1Schema.safeParse(result);
-            if (!page.success) return false;
-            const openings: Promise<boolean>[] = [];
+            if (!page.success) return;
+            const openings: Promise<void>[] = [];
             let changed = false;
             // The latest step each variant reached: a card can open after its design was drawn.
             const reached = new Map<number, Pick<PanelRow['variant'], 'status' | 'awaitingApproval' | 'error'>>();
@@ -940,8 +939,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 rows.set(index, { ...row, variant: { ...row.variant, status, awaitingApproval, error } });
                 changed = true;
             }
-            const opened = await Promise.all(openings);
-            return changed || opened.includes(true);
+            if (changed) render();
+            await Promise.all(openings);
         }
 
         function retainCard(message: string, reload?: () => void) {
@@ -967,7 +966,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (improvement) {
                     if (ingestImprovement(result, improvement)) render();
                 } else {
-                    void receive(result).then(changed => { if (changed) render(); });
+                    void receive(result);
                 }
             }, { signal: watchSignal });
             void watch?.then(subscription => {
@@ -1123,8 +1122,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (summary.data.variants.every(row => row.status === 'failed' && row.reason === 'workflow_input_too_large')) {
                 restoreAcceptedParts();
             }
-            await Promise.all(summary.data.variants.map(observe));
             render();
+            await Promise.all(summary.data.variants.map(observe));
         }
         if (pendingRun) {
             if (improvement) render();

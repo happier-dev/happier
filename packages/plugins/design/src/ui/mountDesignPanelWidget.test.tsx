@@ -486,23 +486,40 @@ describe('mounted Design panel result', () => {
         expect(panel.element.textContent).not.toContain('invalid_parameters');
     });
 
-    it('shows two finished variants in one update after both pinned opens settle', async () => {
+    it.each(['live', 'reopened'] as const)('opens each saved preview as soon as it is ready (%s)', async entry => {
         type Opened = Awaited<ReturnType<Parameters<typeof mountDesignPanelWidget>[0]['readCandidate']>>;
         const opened = [Promise.withResolvers<Opened>(), Promise.withResolvers<Opened>()];
         const read = vi.fn((ref: DesignPanelVariantRef) => opened[ref.artifactId === centered.artifactId ? 0 : 1]!.promise);
-        const panel = await fixture(async () => get({ finished: true, output: {
-            variants: [candidate(0, centered), candidate(1, split)],
-        } }), launchInput, read);
+        const isLive = entry === 'live';
+        const variants = [candidate(0, centered), candidate(1, split)];
+        let deliver!: (result: unknown) => void;
+        const panel = await fixture(async id => id === WORKFLOW_RUN_GET_ACTION_ID_V1
+            ? get(isLive ? { inputs: { engines: [{}, {}] } } : { finished: true, output: { variants } })
+            : new Promise<unknown>(() => {}), launchInput, read,
+        async (_run, receive) => { deliver = receive; return { dispose() {} }; });
+        if (isLive) await act(async () => {
+            deliver(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1,
+                invocationDetails: variants.map(({ index, results }, sequence) => ({
+                    index: { id: `variant-${index}`, runId, sequence: String(sequence + 1), parentRecordId: null,
+                        memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: at, updatedAt: at },
+                    parentRevision: 1,
+                    progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: `variant-${index}`,
+                        invocationPath: { blockId: 'variant', scope: [{ kind: 'iteration', blockId: 'variants', index }] }, result: results.variant },
+                })),
+            }));
+        });
         expect(read.mock.calls.map(([ref]) => ref)).toEqual([centered, split]);
         const titles = () => [...panel.element.querySelectorAll('[role=tab]')]
             .map(tab => tab.getAttribute('aria-label'))
             .filter(title => title?.includes('finished preview'));
         await act(async () => opened[0]!.resolve({ artifactId: centered.artifactId, revision: centered.revision,
             title: 'First finished preview', work: createPricingHeroResult() }));
-        const firstUpdate = titles();
+        expect(titles()).toEqual([expect.stringContaining('First finished preview')]);
+        await act(async () => panel.button('Implement').click());
+        expect(panel.onImplement).toHaveBeenCalledWith(expect.objectContaining({ ref: centered, frameId: 'f1' }));
         await act(async () => opened[1]!.resolve({ artifactId: split.artifactId, revision: split.revision,
             title: 'Second finished preview', work: createPricingHeroResult() }));
-        expect([firstUpdate.length, titles().length]).toEqual([0, 2]);
+        expect(titles()).toHaveLength(2);
         expect(read).toHaveBeenCalledTimes(2);
     });
 
