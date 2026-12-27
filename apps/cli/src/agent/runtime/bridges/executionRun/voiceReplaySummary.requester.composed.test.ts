@@ -15,42 +15,23 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
 }));
 
-// An Agent's own program answers for its models; this Agent has none.
+// The Agent's own program reports the installed model.
 vi.mock('@/capabilities/probes/agentModelsProbe', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/capabilities/probes/agentModelsProbe')>(),
   probeAgentModelsBestEffort: async () => ({ provider: 'test', source: 'dynamic', supportsFreeform: false,
     availableModels: [{ id: 'summary-model', name: 'Summary model' }] }),
 }));
-// It also declares no connected service, so the asker's own default account stands here as chosen.
-vi.mock('@/session/services/agentConnectedDefaultRoutes', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/session/services/agentConnectedDefaultRoutes')>();
-  return { ...actual, readAgentConnectedDefaultRoutes: async (input: Parameters<typeof actual.readAgentConnectedDefaultRoutes>[0]) => ({
-    purposeCatalog: null, selections: new Map(), dispositions: new Map(input.agentIds.map(id => [id, { kind: 'connected' }])) }) };
-});
-
-// The summary is a Run started through the Home, as the credentials it is given.
-const { summaryStarts } = vi.hoisted(() => ({ summaryStarts: [] as Array<{ token: string; agent: unknown; model: unknown }> }));
-vi.mock('@/session/actions/createCliActionExecutorFromCredentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/session/actions/createCliActionExecutorFromCredentials')>();
-  return { ...actual, createCliActionExecutorFromCredentials: (params: Parameters<typeof actual.createCliActionExecutorFromCredentials>[0]) => {
-    const executor = actual.createCliActionExecutorFromCredentials(params);
-    return { ...executor, execute: async (...call: Parameters<typeof executor.execute>) => {
-      if (call[0] !== 'execution.run.start') return await executor.execute(...call);
-      const input = call[1] as { backendTarget: unknown; modelSelection?: { modelId: string }; modelId?: string };
-      summaryStarts.push({ token: params.credentials.token, agent: input.backendTarget, model: input.modelSelection?.modelId ?? input.modelId });
-      return { ok: true, result: { wait: { ok: true, status: 'succeeded', result: { latestToolResult: 'Summary of the blue door' } } } };
-    } };
-  } };
-});
-
-import { FeaturesResponseSchema, type SessionMessageV1 } from '@happier-dev/protocol';
+import { ExecutionRunStartResponseSchema, FeaturesResponseSchema, type ExecutionRunPublicState, type SessionMessageV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import { resolveExecutionRunLaunchAuthority } from './requesterScope';
 
 const askerId = 'guest-account';
 const askerToken = `header.${Buffer.from(JSON.stringify({ sub: askerId })).toString('base64url')}.signature`;
@@ -58,11 +39,18 @@ const agentTargetKey = 'agent:test.c42.attribution/agent';
 
 /** Auto picks among the Agents a person left on, so two people who chose differently get different summaries. */
 it.each([
-  { asks: 'a person', by: 'person', askerUsesAgent: true },
-  { asks: 'a person', by: 'person', askerUsesAgent: false },
-  { asks: 'their Agent', by: 'agent', askerUsesAgent: true },
-] as const)('summarizes earlier Voice history with the settings of the asking Account when $asks starts it (Agent on: $askerUsesAgent)', async ({ by, askerUsesAgent }) => {
-  summaryStarts.length = 0;
+  { by: 'owner', outcome: 'summary' },
+  { by: 'person', outcome: 'summary' },
+  { by: 'agent', outcome: 'summary' },
+  { by: 'person', outcome: 'disabled' },
+  { by: 'person', outcome: 'failure' },
+  { by: 'person', outcome: 'stop' },
+] as const)('replays earlier Voice history for $by with summary outcome $outcome', async ({ by, outcome }) => {
+  const isOwner = by === 'owner';
+  const askerUsesAgent = outcome !== 'disabled';
+  const previousSessionId = 'earlier-voice-carrier';
+  const transcriptReaders: Array<string | undefined> = [];
+  const published: ExecutionRunPublicState[] = [];
   const rows: SessionMessageV1[] = [{ id: 'voice-1', seq: 1, createdAt: 1, sidechainId: null, content: { t: 'plain', v: {
     role: 'user', content: { type: 'text', text: 'We agreed on the blue door.' },
     meta: { happier: { kind: 'voice_agent_turn.v1', payload: VoiceAgentTurnV1Schema.parse({
@@ -73,9 +61,32 @@ it.each([
     machineRunAgentIsolation: requester => ({
       requesterIdentity: { kind: 'isolated', requester, separationRequired: true },
       read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) }),
-    accountSettings: settings(!askerUsesAgent),
+    accountSettings: settings(isOwner || !askerUsesAgent),
+    ...(isOwner ? { agentNativeHome: true } : {}),
+    parentModel: { modelId: 'carrier-model' },
+    connectedAccounts: () => ({}),
+    observePublicRunState: state => published.push(state),
     replayTranscript: { guestToken: askerToken, rows, observeRead: () => {} },
-    registerHomeRoutes: home => {
+    registerHomeRoutes: (home, owner) => {
+      home.get(`/v2/sessions/${previousSessionId}`, async () => ({ session: createSessionRecordFixture({
+        id: previousSessionId, seq: 1, metadata: JSON.stringify({ machineId: 'earlier-machine' }), encryptionMode: 'plain',
+      }) }));
+      home.get(`/v1/sessions/${previousSessionId}/messages`, async request => {
+        transcriptReaders.push(request.headers.authorization);
+        return { messages: rows, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null };
+      });
+      home.get(`/v2/sessions/${previousSessionId}/system-records/latest`, async () => ({ record: null }));
+      home.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async request => (
+        request.headers.authorization === `Bearer ${isOwner ? owner.token : askerToken}` ? {
+          status: 'present', revision: 1, content: { t: 'plain', v: {
+            key: 'purposes', value: { v: 1, bindings: [{
+              purpose: { consumer: { pluginId: 'test.c42.attribution', localId: 'agent' }, purpose: 'upstream' },
+              target: { kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+                accountId: 'asker-provider-account' } },
+            }] },
+          } },
+        } : { status: 'absent' }
+      ));
       home.addHook('preHandler', async (request, reply) => {
         if (request.url.startsWith('/v2/account/settings') && request.headers.authorization === `Bearer ${askerToken}`) {
           return reply.send({ content: { t: 'plain', v: settings(askerUsesAgent) }, version: 1 });
@@ -86,46 +97,103 @@ it.each([
       const installed = fixture.requesterWorkAttributionV1;
       const { sessionId } = fixture.session;
       const bridge = fixture.bridge!;
-      const admitted = await admitRequesterAccountActionContext({
+      const provider = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(request => provider.open(request));
+      const requesterHomeId = 'asking-home';
+      const admitted = isOwner ? null : await admitRequesterAccountActionContext({
         authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-voice', binding: {
           accountId: askerId, custodianAccountId: installed.accountId, admittedMachineRole: 'use',
           authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId: 'fixture-home',
           machineId: installed.machineId, installationId: installed.installationId, actionId: 'execution.run.start',
           requestId: 'voice-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: installed.machineId } } }),
-        credentials: { token: askerToken, encryption: null }, serverId: installed.serverId, serverIdentityId: 'fixture-home',
+        credentials: { token: askerToken, encryption: null }, serverId: requesterHomeId, serverIdentityId: 'fixture-home',
         serverHttpBaseUrl: fixture.serverHttpBaseUrl, isCurrent: async () => true });
-      if (!admitted) throw new Error('The requester was not admitted');
-      const { executionRunStart } = createExecutionRunRpcActionDeps({ manager: bridge, isExecutionRunsEnabled: () => true, policy: resolveExecutionRunPolicy(),
-        context: { cwd: fixture.directory, sessionId, machineId: installed.machineId, serverId: installed.serverId,
-          serverUrl: fixture.serverHttpBaseUrl, runtimeAccountId: installed.accountId, readPromptCredentials: () => fixture.credentials,
+      const rpc = { manager: bridge, isExecutionRunsEnabled: () => true, policy: resolveExecutionRunPolicy(),
+        context: { cwd: fixture.directory, sessionId, machineId: installed.machineId,
+          serverId: isOwner ? installed.serverId : requesterHomeId,
+          serverUrl: isOwner ? fixture.serverHttpBaseUrl : 'http://installed-home.invalid',
+          runtimeAccountId: installed.accountId, readPromptCredentials: () => fixture.credentials,
+          readRequesterWorkAttributionV1: async () => installed,
           getServerFeaturesSnapshot: () => ({ status: 'ready',
             features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }) }),
-          resolveProjectLaunchContext: async context => context.signal && (context.callerInputAuthorization
-            || readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) ? {
-            ingress: { ...context, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
-            resolveRuntime: async () => { throw new Error('Voice prepares no Project here'); } } : null } });
+        },
+      } satisfies Parameters<typeof createExecutionRunRpcActionDeps>[0];
       const caller = by === 'person'
         ? { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' } } as const
         : { surface: 'agent', authority: 'account_automation',
           actionCaller: { kind: 'session', sessionId: 'asker-agent-session', starterDepth: 0, turnDepth: 0 } } as const;
+      const controller = new AbortController();
+      if (isOwner) {
+        vi.stubEnv('OPENAI_API_KEY', 'owner-sign-in');
+        vi.stubEnv('EXAMPLE_HOST_VALUE', 'owner-environment');
+      }
       try {
-        const started = await executionRunStart!(sessionId, {
+        const input = {
+          sessionId,
           intent: 'voice_agent', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
           instructions: 'Listen.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
           chatModelId: 'default', commitModelId: 'default', modelSelection: null, connectedServices: null,
-          replay: { kind: 'voice_session.v1', previousSessionId: sessionId, transcriptEpoch: 4,
-            strategy: 'summary_plus_recent', summaryRunner: { v: 1, mode: 'auto', permissionMode: 'read_only' } },
-        }, { ...caller, externalActionExecutionAuthorization: admitted.authorization, serverId: installed.serverId,
-          signal: new AbortController().signal });
+          replay: { kind: 'voice_session.v1', previousSessionId, transcriptEpoch: 4,
+            strategy: 'summary_plus_recent', summaryRunner: isOwner ? { v: 1, permissionMode: 'read_only',
+              modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'summary-model' } }
+              : { v: 1, mode: 'auto', permissionMode: 'read_only' } },
+        };
+        const starting = isOwner
+          ? createExecutionRunRpcActionExecutor(rpc).execute('execution.run.start', input, {
+            surface: 'rpc', authority: 'present_user', defaultSessionId: sessionId, runtimeAccountId: installed.accountId,
+            rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId }, signal: controller.signal,
+          }).then(result => result.ok ? ExecutionRunStartResponseSchema.parse(result.result) : result)
+          : createExecutionRunRpcActionDeps(rpc).executionRunStart!(sessionId, input, {
+            ...caller, externalActionExecutionAuthorization: admitted?.authorization, serverId: requesterHomeId, signal: controller.signal,
+          });
+        if (askerUsesAgent) {
+          const entered = await Promise.race([provider.waitForInputs(1).then(() => true), starting.then(() => false)]);
+          const child = published.find(run => run.intent === 'task');
+          const childRun = child ? bridge.get(child.runId) ?? undefined : undefined;
+          expect(childRun, entered ? undefined : JSON.stringify({ start: await starting,
+            intents: published.map(run => run.intent), transcriptRead: transcriptReaders.length })).toBeDefined();
+          expect(resolveExecutionRunLaunchAuthority({ run: childRun, installedAccountId: installed.accountId }))
+            .toBe(isOwner ? 'installed_account' : 'requester');
+          expect(entered).toBe(true);
+          expect(provider.inputs[0]?.input.text).toContain('We agreed on the blue door.');
+          expect(provider.opens[0]?.configuration?.model.value).toBe('summary-model');
+          expect(childRun).toMatchObject({
+            sessionId, requesterWorkAttributionV1: { accountId: isOwner ? installed.accountId : askerId,
+              serverId: isOwner ? installed.serverId : requesterHomeId, machineId: installed.machineId },
+          });
+          if (isOwner) {
+            const values = provider.opens[0]?.launchEnvironment?.values;
+            expect(values?.OPENAI_API_KEY).toBe('owner-sign-in');
+            expect(values?.EXAMPLE_HOST_VALUE).toBe('owner-environment');
+          }
+          if (outcome === 'stop') {
+            controller.abort();
+            expect(await starting).toMatchObject({ ok: false });
+            expect(bridge.getPublic(child!.runId)?.status).toBe('cancelled');
+            expect(provider.isDisposed()).toBe(true);
+            expect(published.some(run => run.intent === 'voice_agent')).toBe(false);
+            return;
+          }
+          if (outcome === 'failure') {
+            provider.fail({ code: 'fixture_summary_failed', severity: 'error' });
+          } else {
+            provider.complete('Summary of the blue door');
+          }
+        }
+        const started = await starting;
         expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
         const { runId } = started as { runId: string };
-        expect(summaryStarts).toEqual(askerUsesAgent ? [{ token: askerToken, model: 'summary-model',
-          agent: { kind: 'agent', identity: fixture.agentIdentity } }] : []);
+        expect(provider.inputs).toHaveLength(askerUsesAgent ? 1 : 0);
+        if (outcome === 'failure') {
+          expect(published.findLast(run => run.intent === 'task')?.status).toBe('failed');
+        }
         const context = bridge.get(runId)?.voiceAgentConfig?.initialContext ?? '';
         expect(context).toContain('We agreed on the blue door.');
-        expect(context.includes('Summary of the blue door')).toBe(askerUsesAgent);
+        expect(context.includes('Summary of the blue door')).toBe(outcome === 'summary');
+        expect(transcriptReaders).toEqual([`Bearer ${isOwner ? fixture.credentials.token : askerToken}`]);
       } finally {
-        await admitted.dispose();
+        controller.abort();
+        await admitted?.dispose();
       }
     } });
 }, 75_000);

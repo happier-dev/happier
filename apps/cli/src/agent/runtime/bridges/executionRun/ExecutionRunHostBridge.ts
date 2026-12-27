@@ -86,7 +86,7 @@ import {
   type ExecutionRunState,
 } from './executionRunTypes';
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
-import type { ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import type { ExecutionRunProfilePrepareStartParams, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { readBackendResumableRuntimeId } from '@/agent/executionRuns/controllers/types';
@@ -113,6 +113,7 @@ import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happier
 import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, resolveLlmTaskRunnerOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
+import type { EphemeralExecutionRunTextPromptStartAction } from './runtime/textPrompt';
 import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
@@ -405,10 +406,10 @@ async function prepareExecutionRunManagerStartParams(
   { preparedReviewScmScope, ...params }: ExecutionRunManagerStartParams,
   cwd: string,
   profileCatalog: ExecutionRunProfileContributionCatalog,
-  { engineRegistry, hasExplicitReviewRunnerBinding, readReplaySummaryCandidates }: Readonly<{
+  { engineRegistry, hasExplicitReviewRunnerBinding, replaySummaryExecution }: Readonly<{
     engineRegistry?: ExecutionRunProfileCatalogResolution['engineRegistry'];
     hasExplicitReviewRunnerBinding: boolean;
-    readReplaySummaryCandidates?: () => ReturnType<typeof readLlmTaskRunnerCandidatesOnThisMachine>;
+    replaySummaryExecution?: ExecutionRunProfilePrepareStartParams['replaySummaryExecution'];
   }>,
 ): Promise<ExecutionRunManagerStartParams> {
   const runtimeTarget = resolveExecutionRunRuntimeBackendTarget(params.backendTarget, engineRegistry?.contributions);
@@ -443,7 +444,7 @@ async function prepareExecutionRunManagerStartParams(
     sessionId: params.sessionId,
     request: omitExecutionRunRoleCompositionContext(params) as unknown as ExecutionRunStartRequest,
     hasExplicitReviewRunnerBinding,
-    ...(params.intent === 'voice_agent' ? { promptCredentials: params.promptCredentials, readReplaySummaryCandidates } : {}),
+    ...(params.intent === 'voice_agent' ? { promptCredentials: params.promptCredentials, replaySummaryExecution } : {}),
     ...(preparedReviewScmScope ? { preparedReviewScmScope } : {}),
     ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     cwd,
@@ -2083,6 +2084,94 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return readRequesterAccountActionContext(authorization)?.savedSecretOperationContext
       ?? (requesterAccountId === undefined || requesterAccountId === this.runtimeAccountId
         ? accountSnapshotResolver?.readOperationContext?.() ?? undefined : undefined);
+  }
+
+  private prepareVoiceReplaySummaryExecution(
+    current: ExecutionRunManagerStartParams,
+    accountSnapshotResolver: AccountSettingsSnapshotResolver | undefined,
+  ): NonNullable<ExecutionRunProfilePrepareStartParams['replaySummaryExecution']> {
+    const authorization = current.requesterExecutionAuthorization ?? readRunRequesterAuthorization(current.projectLaunchContext?.ingress);
+    const requesterAccountId = authorization?.binding.accountId ?? current.projectLaunchContext?.ingress?.machineAdmission?.actorAccountId
+      ?? current.requesterWorkAttributionV1?.accountId;
+    const home = current.promptCredentials?.requesterSessionCredentialScope;
+    const readOperation = () => this.readRequesterSettingsOperation(authorization, accountSnapshotResolver, requesterAccountId);
+    return {
+      signal: current.signal,
+      deps: {
+        readCandidates: async () => {
+          const operation = readOperation();
+          const settings = operation?.readSnapshot()?.settings;
+          // Without the asking person's settings nothing is chosen for them; recent messages remain.
+          if (!settings && requesterAccountId !== undefined && requesterAccountId !== this.runtimeAccountId) {
+            return { candidates: [], unavailableAgents: [] };
+          }
+          return readLlmTaskRunnerCandidatesOnThisMachine({ credentials: current.promptCredentials,
+            savedSecretOperationContext: operation, signal: current.signal }, settings);
+        },
+        executeStart: this.bindReplaySummaryStart({
+          current, authorization, serverId: home?.serverId, serverUrl: home?.serverHttpBaseUrl,
+          resolveAccountSettings: () => readOperation()?.readSnapshot()?.settings ?? null,
+        }),
+      },
+    };
+  }
+
+  private bindReplaySummaryStart({
+    current, authorization, serverId, serverUrl, resolveAccountSettings,
+  }: Readonly<{
+    current: ExecutionRunManagerStartParams;
+    authorization: ExternalActionExecutionAuthorizationV1 | undefined;
+    serverId: string | undefined;
+    serverUrl: string | undefined;
+    resolveAccountSettings: () => NonNullable<ExecutionRunManagerStartParams['accountSettings']> | null;
+  }>): EphemeralExecutionRunTextPromptStartAction {
+    return async (input, context) => {
+      const { createExecutionRunRpcActionExecutor } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
+      const { resolveExecutionRunPolicy } = await import('@/agent/executionRuns/policy/executionRunPolicy');
+      const outsideSession = current.sessionId === null;
+      let childRunId: string | undefined;
+      try {
+        return await createExecutionRunRpcActionExecutor({
+          manager: this,
+          policy: resolveExecutionRunPolicy(),
+          isExecutionRunsEnabled: () => true,
+          context: {
+            sessionId: current.sessionId,
+            cwd: current.cwd ?? this.cwd,
+            ...(this.machineId ? { machineId: this.machineId } : {}),
+            serverId,
+            serverUrl,
+            runtimeAccountId: this.runtimeAccountId,
+            attachedRequesterAuthorization: authorization,
+            admittedReplayRequester: {
+              admittedAccountId: current.admittedAccountId,
+              admittedWithoutAccount: current.admittedWithoutAccount,
+              requesterWorkAttributionV1: current.requesterWorkAttributionV1,
+              nativeRequester: current.nativeRequester,
+            },
+            ...(outsideSession && current.projectLaunchContext
+              ? { resolveProjectLaunchContext: async () => current.projectLaunchContext ?? null } : {}),
+            resolveAccountSettings,
+          },
+        }).execute('execution.run.start', outsideSession ? { ...input, sessionId: null } : input, {
+          ...context,
+          onExecutionRunStarted: runId => { childRunId = runId; context.onExecutionRunStarted?.(runId); },
+          // The transcript source can be an earlier carrier. The child belongs to this start's scope.
+          defaultSessionId: current.sessionId ?? undefined,
+          ...(outsideSession ? { callerInputAuthorization: authorization,
+            externalActionExecutionAuthorization: authorization, externalActionContinuation: true } : {}),
+        });
+      } finally {
+        if (context.signal?.aborted && childRunId) {
+          // Aborting observation leaves a generic Run alone. This summary belongs to the replay.
+          const runId = childRunId;
+          const reportStopFailure = () => logger.warnLocalFile('[EXECUTION RUN] Could not stop replay summary', { runId });
+          await this.stop(runId).then(result => {
+            if (!result.ok) reportStopFailure();
+          }, reportStopFailure);
+        }
+      }
+    };
   }
 
   private async prepareBackgroundTaskStart(
@@ -3945,19 +4034,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           engineRegistry: resolution.engineRegistry,
           hasExplicitReviewRunnerBinding: Boolean(request.runnerAgentTarget || request.teamCredentialModel
             || (request.modelSelection && isSessionModelRefSourceBound(request.modelSelection))),
-          readReplaySummaryCandidates: async () => {
-            const authorization = params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(params.projectLaunchContext?.ingress);
-            const requesterAccountId = authorization?.binding.accountId
-              ?? params.projectLaunchContext?.ingress?.machineAdmission?.actorAccountId ?? params.requesterWorkAttributionV1?.accountId;
-            const operation = this.readRequesterSettingsOperation(authorization, accountSnapshotResolver, requesterAccountId);
-            const settings = operation?.readSnapshot()?.settings;
-            // Without the asking person's settings nothing is chosen for them; recent messages remain.
-            if (!settings && requesterAccountId !== undefined && requesterAccountId !== this.runtimeAccountId) {
-              return { candidates: [], unavailableAgents: [] };
-            }
-            return readLlmTaskRunnerCandidatesOnThisMachine({ credentials: params.promptCredentials,
-              savedSecretOperationContext: operation, signal: params.signal }, settings);
-          },
+          ...(params.intent === 'voice_agent'
+            ? { replaySummaryExecution: this.prepareVoiceReplaySummaryExecution(params, accountSnapshotResolver) }
+            : {}),
         },
       ).catch((error: unknown) => {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
@@ -4109,30 +4188,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                     savedSecretOperationContext: requesterSettings,
                     signal: current.signal,
                   }, settings),
-                  executeStart: async (input, context) => {
-                    // The summary is a bounded child of the admitted ask on this host.
-                    const { createExecutionRunRpcActionExecutor } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
-                    const { resolveExecutionRunPolicy } = await import('@/agent/executionRuns/policy/executionRunPolicy');
-                    const outsideSession = current.sessionId === null;
-                    return await createExecutionRunRpcActionExecutor({
-                      manager: this,
-                      policy: resolveExecutionRunPolicy(),
-                      isExecutionRunsEnabled: () => true,
-                      context: {
-                        // Another person's Session gets no summary Run either.
-                        sessionId: current.sessionId, cwd, ...(this.machineId ? { machineId: this.machineId } : {}),
-                        serverId: authorization?.binding.serverIdentityId,
-                        serverUrl: requester.serverHttpBaseUrl,
-                        runtimeAccountId: this.runtimeAccountId,
-                        attachedRequesterAuthorization: authorization,
-                        ...(outsideSession && current.projectLaunchContext
-                          ? { resolveProjectLaunchContext: async () => current.projectLaunchContext ?? null } : {}),
-                        resolveAccountSettings: () => settings,
-                      },
-                    }).execute('execution.run.start', outsideSession ? { ...input, sessionId: null } : input,
-                      outsideSession ? { ...context, defaultSessionId: undefined, callerInputAuthorization: authorization,
-                        externalActionExecutionAuthorization: authorization, externalActionContinuation: true } : context);
-                  },
+                  executeStart: this.bindReplaySummaryStart({
+                    current, authorization, serverId: authorization?.binding.serverIdentityId,
+                    serverUrl: requester.serverHttpBaseUrl, resolveAccountSettings: () => settings,
+                  }),
                 },
               },
             } : {}),

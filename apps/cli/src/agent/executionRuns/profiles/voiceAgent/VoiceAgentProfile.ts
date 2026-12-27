@@ -21,7 +21,7 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
   intent: 'voice_agent',
   transcriptMaterialization: 'none',
   buildPrompt: (params) => params.instructions,
-  prepareStartParams: async ({ request, cwd, promptCredentials: credentials, readReplaySummaryCandidates }) => {
+  prepareStartParams: async ({ request, cwd, promptCredentials: credentials, replaySummaryExecution }) => {
     if (!isVoiceSessionReplay(request.replay)) {
       return undefined;
     }
@@ -53,8 +53,7 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
           : configuration.replaySeedMaxChars,
       candidateLimit: configuration.replaySeedCandidateLimit,
       summaryRunner: replay.summaryRunner ?? null,
-      summaryExecution: { credentials,
-        ...(readReplaySummaryCandidates ? { deps: { readCandidates: readReplaySummaryCandidates } } : {}) },
+      summaryExecution: { credentials, ...replaySummaryExecution },
     })).catch((error: unknown) => {
       // Voice starts without its history; only a sign-in the Home rejects outright stops it.
       if (readAuthenticationStatus(error) === 403) return { status: 'unavailable' } as const;

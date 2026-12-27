@@ -241,6 +241,9 @@ type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machine
   resolveOwnAccountActionExecutor?: ExecutionRunRpcHandlerContext['resolveOwnAccountActionExecutor'];
   /** In-process child of an already admitted attached Action. */
   attachedRequesterAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
+  /** Replay summary uses the containing Run's admission, before it has a Run ID. */
+  admittedReplayRequester?: Pick<Parameters<ExecutionRunHostBridgeContract['start']>[0],
+    'admittedAccountId' | 'admittedWithoutAccount' | 'requesterWorkAttributionV1' | 'nativeRequester'>;
   readRequesterNativeOfferedModel?: ExecutionRunRpcHandlerContext['readRequesterNativeOfferedModel'];
   readRequesterWorkAttributionV1?: () => Promise<import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null>;
   /** Session access owner for a Run's consented Team visibility requirement. */
@@ -721,22 +724,23 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const callingRunRequester = callingRunId
         ? readCallingRunRequester(await params.manager.getForRequest(callingRunId, sessionId, actionOptions?.requesterWorkAttributionV1),
           caller, params.context.runtimeAccountId) : undefined;
+      const admittedRequester = params.context.admittedReplayRequester ?? callingRunRequester;
       const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
         ?? (callingRunRequester ? callingRunRequester.executionAuthorization : actionOptions?.externalActionExecutionAuthorization);
       const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
       const admittedWorkflowRun = caller && readActionWorkflowOriginRunIdV1(caller);
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
-      const qualification = sessionId === null || callingRunRequester ? undefined
+      const qualification = sessionId === null || admittedRequester ? undefined
         : invocation?.requesterQualification
           ?? await qualifyAttachedRunRequester(params.context, sessionId, caller, attachedRequesterAuthorization);
       if (qualification && 'ok' in qualification) return beforeStart(qualification);
-      const nativeRequester = callingRunRequester ? callingRunRequester.nativeRequester : qualification?.nativeRequester;
+      const nativeRequester = admittedRequester ? admittedRequester.nativeRequester : qualification?.nativeRequester;
       // A detached Run belongs to the admitted requester it runs for, including a local child's
       // carried Action. The same choice selects its Account settings and defaults.
       const runRequester = readRequesterAccountActionContext(readRunRequesterAuthorization({
         callerInputAuthorization: caller?.callerInputAuthorization,
         localActionContext: { externalActionExecutionAuthorization: actionOptions?.externalActionExecutionAuthorization } }));
-      const requesterWorkAttributionV1 = callingRunRequester ? callingRunRequester.requesterWorkAttributionV1 : sessionId === null ? actionOptions?.requesterWorkAttributionV1
+      const requesterWorkAttributionV1 = admittedRequester ? admittedRequester.requesterWorkAttributionV1 : sessionId === null ? actionOptions?.requesterWorkAttributionV1
         ?? (runRequester ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: runRequester.authorization },
           params.context.serverId) : undefined)
         : qualification?.carriedRequester
@@ -752,8 +756,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           return beforeStart({ ok: false, errorCode: 'present_user_required', error: 'Only a person can ask about a Session outside it' });
         }
       }
-      const runAdmission = callingRunRequester ? { admittedAccountId: callingRunRequester.admittedAccountId,
-        admittedWithoutAccount: callingRunRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
+      const runAdmission = admittedRequester ? { admittedAccountId: admittedRequester.admittedAccountId,
+        admittedWithoutAccount: admittedRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
         attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
