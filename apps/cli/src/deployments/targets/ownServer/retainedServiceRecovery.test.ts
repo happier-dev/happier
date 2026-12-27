@@ -3,7 +3,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, get } from 'node:http';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -78,7 +78,8 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopped' | 'removed' | 'partially-removed' = 'running',
     homeInventoryMode?: 'plain' | 'e2ee' | 'plainInterruptedBuild', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources', publishedPorts = true, noHealthcheck = false,
     primaryService = 'app', appliedServiceExports: DeploymentServiceExportV1[] = [], restoration = false, prepareReadRole = false,
-    referencePublication?: Readonly<{ host: string; port: string }>, includeUnreadableEnvironment = false, readTelemetryCollectorEndpoint?: () => string | null) {
+    referencePublication?: Readonly<{ host: string; port: string }>, includeUnreadableEnvironment = false, readTelemetryCollectorEndpoint?: () => string | null,
+    nestedCompose = false) {
     const root = await mkdtemp(join(tmpdir(), 'happier-retained-service-recovery-'));
     const home = createHash('sha256').update(root).digest('hex').slice(0, 12);
     const docker = await createOwnServerDockerBoundary(join(root, 'tools'), { engineId: `recovery-${home}`, accounting: { memoryBytes: 2097152 } });
@@ -131,12 +132,17 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         ...(restoration ? { restorationForDeploymentId: sourceDeploymentId } : {}), async assertCurrent() {} };
     const source = await createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]),
         async admit() { return admission; } }).materialize({ environmentId: sourceIdentity.environmentId, deploymentId: sourceDeploymentId });
+    const composeDirectory = nestedCompose ? join(source.rootPath, 'ops') : source.rootPath;
+    if (nestedCompose) {
+        await mkdir(composeDirectory);
+        await writeFile(join(composeDirectory, 'compose.yaml'), document);
+    }
     const retained = await captureOwnServerDeploymentSource({ source, admission });
     await source.commit();
     // Create the pre-restart native inventory at the Docker boundary, without
     // registering any observation in the fresh runtime below.
     await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName,
-        '--project-directory', source.rootPath, '--file', join(source.rootPath, 'compose.yaml'), 'up', '--detach', '--no-build', '--pull', 'never']);
+        '--project-directory', composeDirectory, '--file', join(composeDirectory, 'compose.yaml'), 'up', '--detach', '--no-build', '--pull', 'never']);
     let servingSource = retained;
     let workerSourcePath: string | undefined;
     if (sourceCase === 'mixed-service-sources') {
@@ -382,7 +388,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const service = serviceFor(primaryService);
     const reads = createOwnServerDeploymentReads({ ...target, async readReceipt(request) {
         return request.deploymentId === receipt.deployment.id ? receipt : readReceipt(request.deploymentId); },
-        async readRetentionHeaders() { return { environment, deployment: receipt.deployment, link }; },
+        async readRetentionHeaders(request) { return { environment, deployment: (await readReceipt(request.deploymentId)).deployment, link }; },
         async readEnvironmentMetadata() { return { environment, targetLinks: [link] }; }, async assertCurrent() {},
         ensureServiceObservations: runtime.ensureEnvironmentServices,
     });
@@ -1042,6 +1048,25 @@ describe('retained Environment service recovery on first use', () => {
                 serviceId: fixture.service.serviceId, state: 'healthy' }] });
             expect(fixture.inventoryReads, 'Domain and Services share the same recovery attempt').toBe(1);
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
+        } finally { await fixture.dispose(); }
+    });
+
+    it('reads cold Logs and recovers an ops/compose.yaml service alongside a root-level service from another release', async () => {
+        const fixture = await createRestartedEnvironmentFixture('running', undefined, 'mixed-service-sources', true, false,
+            'app', [], false, false, undefined, false, undefined, true);
+        try {
+            expect(fixture.readHandle()).toBeNull();
+            expect(await fixture.reads('deployments.logs.read', { ...fixture.readInput,
+                deploymentId: fixture.sourceDeploymentId, kind: 'runtime' }, fixture.context))
+                .toMatchObject({ ok: true, logs: { kind: 'page', page: { text: expect.stringContaining('deployment diagnostic') } } });
+            expect(await fixture.reads('deployments.logs.read', { ...fixture.readInput,
+                service: fixture.serviceFor('worker'), kind: 'runtime' }, fixture.context))
+                .toMatchObject({ ok: true, logs: { kind: 'page' } });
+            expect(fixture.readHandle()).toBeNull();
+            expect(await fixture.list()).toMatchObject({ kind: 'snapshot', services: expect.arrayContaining([
+                expect.objectContaining({ serviceId: fixture.service.serviceId, state: 'healthy' }),
+                expect.objectContaining({ serviceId: fixture.serviceFor('worker').serviceId, state: 'healthy' }),
+            ]) });
         } finally { await fixture.dispose(); }
     });
 

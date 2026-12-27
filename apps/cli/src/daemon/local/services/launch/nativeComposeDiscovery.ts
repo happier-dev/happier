@@ -5,7 +5,7 @@ import { readNativeComposePorts } from './nativeComposePorts';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPrivateServiceContainerRelayHost } from '@/deployments/targets/ownServer/privateServiceContainerBridge';
 import { logger } from '@/ui/logger';
-import { readDeploymentSourceIdentityForHost } from '@/deployments/targets/ownServer/paths';
+import { readDeploymentSourceForComposeWorkingDirectoryForHost } from '@/deployments/targets/ownServer/paths';
 
 type TelemetryRelayCandidate = Readonly<{ host: string; networkIds: readonly string[] }>;
 
@@ -20,8 +20,10 @@ function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof p
         composeService: string }>): NativeComposeLogTarget | null {
     const selected = rows.flatMap(row => {
         if (row.oneOff || row.service !== input.composeService || !row.workingDirectory) return [];
-        const identity = readDeploymentSourceIdentityForHost({ deploymentRoot: input.deploymentRoot, sourcePath: row.workingDirectory });
-        return identity?.environmentInstanceId === input.environmentInstanceId ? [{ row, identity, sourcePath: row.workingDirectory }] : [];
+        const identity = readDeploymentSourceForComposeWorkingDirectoryForHost({
+            deploymentRoot: input.deploymentRoot, workingDirectory: row.workingDirectory,
+        });
+        return identity?.environmentInstanceId === input.environmentInstanceId ? [{ row, identity }] : [];
     });
     const first = selected[0];
     if (!first || selected.some(({ row, identity }) => row.composeProject !== first.row.composeProject
@@ -29,7 +31,7 @@ function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof p
         || identity.restorationForDeploymentId !== first.identity.restorationForDeploymentId)) return null;
     return { environmentId: input.environmentId, deploymentId: first.identity.deploymentId,
         ...(first.identity.restorationForDeploymentId ? { restorationForDeploymentId: first.identity.restorationForDeploymentId } : {}),
-        sourcePath: first.sourcePath,
+        sourcePath: first.identity.rootPath,
         project: first.row.composeProject, containerIds: selected.map(({ row }) => row.id) };
 }
 

@@ -1,6 +1,6 @@
 import type { DeploymentNativeComposeOriginV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { basename, isAbsolute, join, relative, resolve, sep, posix, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, posix, win32 } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
@@ -72,12 +72,15 @@ export function readOwnServerDeploymentEnvironmentIdForHost(homeServerIdentityId
 }
 
 /** The Environment whose release Compose runs from this folder, whichever Home deployed it. */
-export function readDeploymentEnvironmentIdFromSourcePathForHost(sourcePath: string): string | null {
-    for (const deploymentRoot of [resolve(sourcePath, '../../..'), resolve(sourcePath, '../../../..')]) {
-        const instanceId = readDeploymentSourceIdentityForHost({ deploymentRoot, sourcePath })?.environmentInstanceId;
-        if (basename(deploymentRoot) === 'deployments' && instanceId && /^[0-9a-f]{64}--./u.test(instanceId)) return instanceId.slice(66);
+export function readDeploymentEnvironmentIdFromSourcePathForHost(workingDirectory: string): string | null {
+    if (!isAbsolute(workingDirectory)) return null;
+    let environmentId: string | null = null;
+    for (let root = dirname(resolve(workingDirectory)); root !== dirname(root); root = dirname(root)) {
+        if (basename(root) !== 'deployments') continue;
+        const instanceId = readDeploymentSourceForComposeWorkingDirectoryForHost({ deploymentRoot: root, workingDirectory })?.environmentInstanceId;
+        if (instanceId && /^[0-9a-f]{64}--./u.test(instanceId)) environmentId = instanceId.slice(66);
     }
-    return null;
+    return environmentId;
 }
 
 /** The installation that adopted a Compose project keeps its original Docker identity. */
@@ -129,21 +132,39 @@ export function resolveDeploymentSourcePathForHost(admitted: Readonly<{
         : join(environmentRoot, 'restorations', admitted.restorationForDeploymentId, admitted.deploymentId);
 }
 
-/** Invert only canonical runtime placements. A native working-directory label
- * remains a routing hint and supplies no physical or executable source custody. */
+type DeploymentSourceIdentity = Readonly<{
+    environmentInstanceId: string; deploymentId: string; restorationForDeploymentId?: string;
+}>;
+
+/** Invert only exact canonical runtime placements. */
 export function readDeploymentSourceIdentityForHost(input: Readonly<{
     deploymentRoot: string; sourcePath: string;
-}>): Readonly<{ environmentInstanceId: string; deploymentId: string; restorationForDeploymentId?: string }> | null {
-    if (!isAbsolute(input.deploymentRoot) || !isAbsolute(input.sourcePath)) return null;
-    const parts = relative(resolve(input.deploymentRoot), resolve(input.sourcePath)).split(sep);
-    const identity = parts.length === 3 && parts[1] === 'releases'
+}>): DeploymentSourceIdentity | null {
+    const source = readDeploymentSourceForComposeWorkingDirectoryForHost({ deploymentRoot: input.deploymentRoot,
+        workingDirectory: input.sourcePath });
+    if (!source || source.rootPath !== resolve(input.sourcePath)) return null;
+    const { rootPath, ...identity } = source;
+    return identity;
+}
+
+/** Compose permits a working directory below its retained source root. The
+ * label provides routing only. The caller must still prove retained custody. */
+export function readDeploymentSourceForComposeWorkingDirectoryForHost(input: Readonly<{
+    deploymentRoot: string; workingDirectory: string;
+}>): (DeploymentSourceIdentity & Readonly<{ rootPath: string }>) | null {
+    if (!isAbsolute(input.deploymentRoot) || !isAbsolute(input.workingDirectory)) return null;
+    const deploymentRoot = resolve(input.deploymentRoot);
+    const location = relative(deploymentRoot, resolve(input.workingDirectory));
+    if (isAbsolute(location)) return null;
+    const parts = location.split(sep);
+    const identity = parts.length >= 3 && parts[1] === 'releases'
         ? { environmentInstanceId: parts[0]!, deploymentId: parts[2]! }
-        : parts.length === 4 && parts[1] === 'restorations'
+        : parts.length >= 4 && parts[1] === 'restorations'
             ? { environmentInstanceId: parts[0]!, restorationForDeploymentId: parts[2]!, deploymentId: parts[3]! }
             : null;
     if (!identity) return null;
     try {
-        return resolveDeploymentSourcePathForHost({ deploymentRoot: input.deploymentRoot, ...identity }) === resolve(input.sourcePath)
-            ? identity : null;
+        const rootPath = resolveDeploymentSourcePathForHost({ deploymentRoot, ...identity });
+        return { ...identity, rootPath };
     } catch { return null; }
 }
