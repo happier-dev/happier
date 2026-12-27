@@ -654,7 +654,9 @@ it.each([
             certificateRepair: { address: applicationUrl, failure: { code: 'http_bad_request' } },
         });
         if (opaque) expect(result).not.toHaveProperty('certificateRepair');
-        expect(requests).toEqual([expect.stringMatching(/^https:\/\/terminal-cert\.example\.test:8443\/v1\/auth\/request\/status\?/u)]);
+        // A dropped request is asked once more, at the same address.
+        const status = expect.stringMatching(/^https:\/\/terminal-cert\.example\.test:8443\/v1\/auth\/request\/status\?/u);
+        expect(requests).toEqual(opaque ? [status, status] : [status]);
         expect(profiles.listServerProfiles()).toEqual(profilesBefore);
         expect(refreshAuth).not.toHaveBeenCalled();
     } finally {
