@@ -67,6 +67,7 @@ export type UnregisterTerminalInput = Readonly<{
 export type TerminalProcessRegistry = Readonly<{
     registerTerminalProcesses(input: RegisterTerminalProcessesInput): void;
     unregister(input: UnregisterTerminalInput): void;
+    clearRestartTerminalKey(input: UnregisterTerminalInput): void;
     lookupByPid(pid: number): TerminalProcessRegistration | null;
     listProcesses(): readonly Readonly<TerminalProcessRegistration & { pid: number }>[];
     listTerminalRoots(): ReadonlyMap<number, string>;
@@ -143,6 +144,12 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
             dropPidsFromIndex(existing);
             recordsByKey.delete(input.terminalKey);
             invalidateProcessLaunchDiscovery(existing.sessionId ? registry : undefined);
+        },
+        clearRestartTerminalKey(input) {
+            const record = recordsByKey.get(input.terminalKey);
+            if (!record?.restartTerminalKey || record.terminalId !== input.terminalId) return;
+            delete record.restartTerminalKey;
+            invalidateProcessLaunchDiscovery(registry);
         },
         lookupByPid(pid) {
             const terminalKey = keyByPid.get(pid);

@@ -188,7 +188,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             if (!item) continue;
             const occurrence = occurrences.byRowId.get(row.id);
             programs.push(occurrence
-                ? { ...item, ...toBackgroundProgramItem(occurrence.program), id: item.id, status: item.status }
+                ? { ...item, ...toBackgroundProgramItem(occurrence.program), id: item.id, name: item.name, status: item.status }
                 : item);
         }
         for (const background of occurrences.unmatched) programs.push(toBackgroundProgramItem(background));

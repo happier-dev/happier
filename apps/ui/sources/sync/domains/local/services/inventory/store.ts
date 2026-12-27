@@ -6,10 +6,14 @@ import {
     type SessionBackgroundProgramV1,
 } from '@happier-dev/protocol/local/services/inventory/v1';
 
-const EMPTY_BACKGROUND_PROGRAMS: readonly SessionBackgroundProgramV1[] = Object.freeze([]);
+export type LocalServiceBackgroundProgram = SessionBackgroundProgramV1 & Readonly<{
+    uptimeStartedAt?: number;
+}>;
 
-function materialBackgroundProgram(program: SessionBackgroundProgramV1) {
-    const { uptimeMs: _uptimeMs, ...facts } = program;
+const EMPTY_BACKGROUND_PROGRAMS: readonly LocalServiceBackgroundProgram[] = Object.freeze([]);
+
+function materialBackgroundProgram(program: LocalServiceBackgroundProgram) {
+    const { uptimeMs: _uptimeMs, uptimeStartedAt: _uptimeStartedAt, ...facts } = program;
     return facts;
 }
 
@@ -100,7 +104,7 @@ export type LocalServiceInventoryState = Readonly<{
     refreshState: 'idle' | 'refreshing' | 'error' | 'unavailable';
     rowIds: readonly string[];
     rowsById: ReadonlyMap<string, LocalServiceInventoryRow>;
-    backgroundPrograms?: readonly SessionBackgroundProgramV1[];
+    backgroundPrograms?: readonly LocalServiceBackgroundProgram[];
     recordedProgramFailures?: LocalServiceInventorySnapshot['recordedProgramFailures'];
     diagnostics: readonly unknown[];
 }>;
@@ -281,12 +285,25 @@ export function applyLocalServiceInventorySnapshot(
         || areJsonValuesEqual(state.diagnostics, snapshot.diagnostics)
         ? state.diagnostics
         : snapshot.diagnostics;
-    const previousBg = state.backgroundPrograms ?? EMPTY_BACKGROUND_PROGRAMS;
+    const previousBg = state.machineId === snapshot.machineId ? state.backgroundPrograms ?? EMPTY_BACKGROUND_PROGRAMS : EMPTY_BACKGROUND_PROGRAMS;
     const incomingBg = snapshot.backgroundPrograms ?? EMPTY_BACKGROUND_PROGRAMS;
-    const sameBg = previousBg.length === incomingBg.length && previousBg.every((item, index) => (
-        areJsonValuesEqual(materialBackgroundProgram(item), materialBackgroundProgram(incomingBg[index]!))
-    ));
-    const backgroundPrograms = sameBg ? previousBg : incomingBg;
+    const sameProgram = (held: LocalServiceBackgroundProgram, incoming: SessionBackgroundProgramV1) =>
+        (held.uptimeStartedAt !== undefined || incoming.uptimeMs === undefined)
+        && areJsonValuesEqual(materialBackgroundProgram(held), materialBackgroundProgram(incoming));
+    const sameBg = previousBg === incomingBg
+        || previousBg.length === incomingBg.length && previousBg.every((item, index) => sameProgram(item, incomingBg[index]!));
+    let backgroundPrograms = previousBg;
+    if (!sameBg) {
+        const previousById = new Map(previousBg.map(program => [program.id, program]));
+        backgroundPrograms = incomingBg.map(program => {
+            const held = previousById.get(program.id);
+            if (held && sameProgram(held, program)) return held;
+            // The generation and uptime use the daemon's clock. Receipt time may be much later.
+            const uptimeStartedAt = held?.uptimeStartedAt
+                ?? (program.uptimeMs === undefined ? undefined : snapshot.generatedAt - program.uptimeMs);
+            return uptimeStartedAt === undefined ? program : { ...program, uptimeStartedAt };
+        });
+    }
     const sameFailures = areJsonValuesEqual(state.recordedProgramFailures, snapshot.recordedProgramFailures);
     const recordedProgramFailures = sameFailures ? state.recordedProgramFailures : snapshot.recordedProgramFailures;
     if (state.machineId === snapshot.machineId && state.generatedAt === snapshot.generatedAt

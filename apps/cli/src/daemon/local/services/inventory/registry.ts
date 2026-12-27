@@ -32,6 +32,7 @@ import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand
 import type {
     NormalizedLocalServiceInventoryEntry,
     NormalizedLocalServiceInventorySnapshot,
+    NormalizedSessionBackgroundProgram,
 } from './scanner';
 import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
 import type { SessionHeldAgentProcesses } from '../sessionHeldAgents';
@@ -167,8 +168,9 @@ export function materialEntry(entry: NormalizedLocalServiceInventoryEntry) {
     return { ...facts, endpoint: endpointFacts };
 }
 
-function materialBackgroundProgram(program: SessionBackgroundProgramV1) {
-    const { uptimeMs: _uptimeMs, ...facts } = program;
+function materialBackgroundProgram(program: NormalizedSessionBackgroundProgram) {
+    // A clock correction moves the wall-clock start; the native startedAt identifies the process.
+    const { uptimeMs: _uptimeMs, startedAtEpochMs: _startedAtEpochMs, ...facts } = program;
     return facts;
 }
 
@@ -392,7 +394,7 @@ function compactProgramLabel(command: string): string {
 /** Join Process Ownership's Session program occurrences to the same scan's listener facts. */
 export function projectSessionBackgroundPrograms(
     input: ProjectSessionBackgroundProgramsInput,
-): readonly SessionBackgroundProgramV1[] {
+): readonly NormalizedSessionBackgroundProgram[] {
     const terminals = new Map<string, TerminalSessionRecord>(
         input.terminalRegistry.listSessionTerminals().map(record => [record.terminalId, record]),
     );
@@ -424,7 +426,7 @@ export function projectSessionBackgroundPrograms(
         const parentPid = proc.ppid ?? proc.censusRow?.ppid;
         return parentPid != null && proc.censusRow?.name !== undefined && holderNameByAgentPid.get(parentPid) === proc.censusRow.name;
     };
-    const programs: SessionBackgroundProgramV1[] = [];
+    const programs: NormalizedSessionBackgroundProgram[] = [];
 
     for (const row of ownership) {
         const owner = row.owner;
@@ -470,9 +472,8 @@ export function projectSessionBackgroundPrograms(
             ? Math.max(0, Math.trunc(proc.processStartTimeMs))
             : undefined;
         const birthOrigin = input.processBirthClock?.platform === 'linux' ? input.processBirthClock.bootTimeMs : 0;
-        const uptimeMs = startedAt !== undefined && birthOrigin !== undefined
-            ? Math.max(0, now - (birthOrigin + startedAt))
-            : undefined;
+        const startedAtEpochMs = startedAt !== undefined && birthOrigin !== undefined ? birthOrigin + startedAt : undefined;
+        const uptimeMs = startedAtEpochMs === undefined ? undefined : Math.max(0, now - startedAtEpochMs);
 
         programs.push({
             id: terminalId
@@ -488,7 +489,7 @@ export function projectSessionBackgroundPrograms(
             command,
             label,
             ...(startedAt !== undefined ? { startedAt } : {}),
-            ...(uptimeMs !== undefined ? { uptimeMs } : {}),
+            ...(startedAtEpochMs !== undefined ? { startedAtEpochMs, uptimeMs } : {}),
             status: 'running',
             ports,
             ...(primaryPreviewUrl ? { previewUrl: primaryPreviewUrl } : {}),

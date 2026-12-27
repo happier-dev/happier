@@ -1,5 +1,10 @@
 import { readFile, symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
+import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerMachineTerminalRpcHandlers } from '@/api/machine/rpcHandlers.terminal';
+import { resolveDaemonTerminalLaunch } from '@/terminal/pty/launch';
 import { expect, it, vi } from 'vitest';
 
 import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
@@ -337,6 +342,131 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publis
             for (const pid of workerPids) {
                 if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
             }
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').each([
+    { savedListener: true, typedListeners: 0 },
+    { savedListener: false, typedListeners: 2 },
+    { savedListener: true, typedListeners: 1 },
+])('replays only the saved launch (saved listener: $savedListener, later listeners: $typedListeners)', async ({ savedListener, typedListeners }) => {
+    await withTempDir('session-program-replay-', async cwd => {
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const machineId = 'machine-replay';
+        const sessionId = 'session-replay';
+        const accountId = 'owner';
+        const env = { ...process.env, HAPPIER_DAEMON_TERMINAL_SHELL: '/bin/sh', PS1: '' };
+        const terminalRegistry = createTerminalProcessRegistry();
+        const ptyProvider = createPythonPtyRelayProvider({ pythonExecutable: '/usr/bin/python3' });
+        if (!ptyProvider) throw new Error('POSIX PTY relay is unavailable');
+        const manager = createTerminalPtySessionManager({
+            config: readDaemonTerminalPtyConfig({}).sessionManager, ptyProvider, terminalRegistry, env,
+        });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+        });
+        const execute = createLocalServicesDaemonRuntimeActionExecutor({
+            routes: runtime,
+            featureGate: { isEnabled: () => true, async refresh() {} },
+        });
+        const handlers = new Map<string, RpcHandler>();
+        const registration = registerMachineTerminalRpcHandlers({
+            rpcHandlerManager: { registerHandler(method, handler) { handlers.set(method, handler); } },
+            deps: { sessionManager: manager, env, requiredSessionId: sessionId,
+                serverId: 'home', resolveHostHomeServerIdentityId: async () => 'stable-home' },
+        });
+        const restart = async (recordedTerminalId: string) => DaemonTerminalEnsureResponseSchema.parse(await handlers.get(
+            RPC_METHODS.DAEMON_TERMINAL_RESTART,
+        )!({ recordedTerminalId, terminalKey: 'saved', sessionId }, {
+            signal: new AbortController().signal,
+            callerAuthority: 'present_user',
+            authorization: { kind: 'session.write', sessionId },
+            machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+        }));
+        const terminals = new Set<string>();
+        const children = new Set<number>();
+        const observed = (terminalId: string, marker: string) => {
+            const ready = Promise.withResolvers<string>();
+            const release = manager.observeOutput({ terminalId, maxLength: 4096, onOutput(line) {
+                if (line.startsWith(marker)) ready.resolve(line.slice(marker.length));
+            } });
+            return ready.promise.finally(release);
+        };
+        function listener(marker: string, background = false) {
+            const script = `const server = require('node:http').createServer((_request, reply) => reply.end('ready'));
+                server.listen(0, '127.0.0.1', () => console.log(${JSON.stringify(marker)} + JSON.stringify({
+                    pid: process.pid, port: server.address().port, cwd: process.cwd(), argv: process.argv.slice(1),
+                })));`;
+            const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+            return `${quote(process.execPath)} -e ${quote(script.replaceAll('\n', ' '))} saved-argument${background ? ' &' : ''}`;
+        }
+        function readReady(raw: string): { pid: number; port: number; cwd: string; argv: string[] } {
+            const ready = JSON.parse(raw);
+            children.add(ready.pid);
+            return ready;
+        }
+        try {
+            const saved = await manager.ensure({
+                sessionId, terminalKey: 'saved', cwd, requesterAccountId: accountId,
+                launchProcess: await resolveDaemonTerminalLaunch({
+                    kind: 'shell_command', command: savedListener ? listener('SAVED:', typedListeners > 0) : 'echo DONE:',
+                }, { env }),
+            });
+            if (!saved.ok) throw new Error(saved.errorCode);
+            terminals.add(saved.terminalId);
+            const first = savedListener ? readReady(await observed(saved.terminalId, 'SAVED:')) : undefined;
+            if (!savedListener) await observed(saved.terminalId, 'DONE:');
+            const typed = [];
+            for (let i = 0; i < typedListeners; i++) {
+                const marker = `LATER-${i}:`;
+                const ready = observed(saved.terminalId, marker);
+                expect(await manager.input({ terminalId: saved.terminalId, data: `${listener(marker, true)}\n` })).toEqual({ ok: true });
+                typed.push(readReady(await ready));
+            }
+            const programs = LocalServiceInventorySnapshotV1Schema.parse(
+                projectLocalServiceInventorySnapshotV1(await runtime.refreshInventoryNow()),
+            ).backgroundPrograms ?? [];
+            expect(programs.map(program => program.pid).sort()).toEqual([...(first ? [first.pid] : []), ...typed.map(item => item.pid)].sort());
+            if (typed.length === 0 && first) {
+                expect(programs[0]).toMatchObject({ restartTerminalKey: 'saved', workspacePath: cwd, ports: [expect.objectContaining({ port: first.port })] });
+                const replay = await restart(saved.terminalId);
+                if (!replay.ok) throw new Error(replay.errorCode);
+                terminals.add(replay.terminalId);
+                const second = readReady(await observed(replay.terminalId, 'SAVED:'));
+                expect(second).toMatchObject({ cwd: first.cwd, argv: first.argv });
+                expect(second.pid).not.toBe(first.pid);
+                expect(await waitForProcessExit(first.pid)).toBe(true);
+                return;
+            }
+            expect.soft(programs.map(program => program.restartTerminalKey)).toEqual(programs.map(() => undefined));
+            const staleReplay = await restart(saved.terminalId);
+            if (staleReplay.ok) terminals.add(staleReplay.terminalId);
+            expect(staleReplay).toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
+            for (const [index, item] of typed.entries()) {
+                const program = programs.find(program => program.pid === item.pid)!;
+                await expect(execute({
+                    actionId: 'localServices.actions.terminateDetected', context: { surface: 'ui', defaultSessionId: sessionId },
+                    input: { action: 'terminate_detected', requestId: program.id, target: { kind: 'inventory_entry', inventoryEntryId: program.id, machineId, sessionId } },
+                })).resolves.toMatchObject({ status: 'succeeded' });
+                expect(await waitForProcessExit(item.pid)).toBe(true);
+                for (const survivor of typed.slice(index + 1)) expect(isPidAlive(survivor.pid)).toBe(true);
+                if (first) expect(isPidAlive(first.pid)).toBe(true);
+            }
+        } finally {
+            for (const terminalId of terminals) {
+                const stopped = await manager.requestStop({ terminalId });
+                if (stopped.kind === 'requested') await manager.waitForExit({ terminalId });
+            }
+            await registration.dispose();
+            await runtime.stop();
+            for (const pid of children) if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
             vi.unstubAllEnvs();
         }
     });

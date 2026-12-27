@@ -1,5 +1,6 @@
 import type { SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
+import type { LocalServiceBackgroundProgram } from '@/sync/domains/local/services/inventory/store';
 import { inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
 
 import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
@@ -15,13 +16,14 @@ export function backgroundProgramStopTarget(program: SessionBackgroundProgramV1)
     return { kind: 'background_program' as const, id: program.id, sessionId: program.sessionId };
 }
 
-export function toBackgroundProgramItem(program: SessionBackgroundProgramV1): SessionRunningProgramItem {
+export function toBackgroundProgramItem(program: LocalServiceBackgroundProgram): SessionRunningProgramItem {
     return {
         id: program.id,
         name: program.label,
         command: program.command,
         pid: program.pid,
-        ...(program.uptimeMs !== undefined ? { uptimeMs: program.uptimeMs } : {}),
+        ...(program.uptimeStartedAt !== undefined ? { uptimeStartedAt: program.uptimeStartedAt }
+            : program.uptimeMs !== undefined ? { uptimeMs: program.uptimeMs } : {}),
         status: program.status,
         ...(readBackgroundProgramRestartTarget(program) ? { canRestart: true } : {}),
         ports: [...new Set(program.ports?.map(binding => binding.port))],
@@ -30,19 +32,19 @@ export function toBackgroundProgramItem(program: SessionBackgroundProgramV1): Se
 
 /** `rows` folds each program into one; `byRowId` keeps every port's row, and only its `lead` carries Restart and Stop. */
 export function projectBackgroundProgramOccurrences(
-    programs: readonly SessionBackgroundProgramV1[],
+    programs: readonly LocalServiceBackgroundProgram[],
     rows: readonly ServiceRow[],
 ) {
-    const byRowId = new Map<string, { program: SessionBackgroundProgramV1; supervised: boolean; lead: boolean }>();
+    const byRowId = new Map<string, { program: LocalServiceBackgroundProgram; supervised: boolean; lead: boolean }>();
     if (programs.length === 0) return { rows, byRowId, unmatched: programs };
-    const byInventoryId = new Map<string, SessionBackgroundProgramV1>();
+    const byInventoryId = new Map<string, LocalServiceBackgroundProgram>();
     for (const program of programs) {
         for (const binding of program.ports) {
             if (binding.inventoryId) byInventoryId.set(binding.inventoryId, program);
         }
     }
 
-    const programsByRowId = new Map<string, SessionBackgroundProgramV1>();
+    const programsByRowId = new Map<string, LocalServiceBackgroundProgram>();
     const representatives = new Map<string, { row: ServiceRow; supervised: boolean }>();
     for (const row of rows) {
         if (row.internal) continue;

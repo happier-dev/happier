@@ -36,6 +36,7 @@ export type SessionRunningProgramItem = Readonly<{
     pid?: number;
     /** Elapsed uptime in milliseconds. */
     uptimeMs?: number;
+    uptimeStartedAt?: number;
     status: SessionRunningProgramStatus;
     canRestart?: boolean;
     canStop?: boolean;
@@ -332,6 +333,7 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
     const isStopping = program.status === 'stopping';
     const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
     const metaParts: string[] = [];
+    const uptimeMs = program.uptimeStartedAt === undefined ? program.uptimeMs : Math.max(0, Date.now() - program.uptimeStartedAt);
     if (props.sessionTitle) metaParts.push(props.sessionTitle);
     if (typeof program.pid === 'number' && Number.isInteger(program.pid) && program.pid > 0) {
         metaParts.push(t('localServices.runningPrograms.pid', { pid: program.pid }));
@@ -340,8 +342,8 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
         metaParts.push(t('localServices.runningPrograms.offlineState'));
     } else if (isStopping) {
         metaParts.push(t('localServices.rowStatus.stopping'));
-    } else if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
-        metaParts.push(formatElapsedDuration(program.uptimeMs));
+    } else if (typeof uptimeMs === 'number' && Number.isFinite(uptimeMs)) {
+        metaParts.push(formatElapsedDuration(uptimeMs));
     }
     const stopPending = props.stopOutcome === 'pending' || runner.pendingId === 'stop';
     const stopFailure = stopPending ? null : props.stopOutcome;

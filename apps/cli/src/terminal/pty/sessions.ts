@@ -318,6 +318,7 @@ type SequencedTerminalControlFrame = Readonly<{
 
 type PtySession = {
   recordedRestart?: TerminalPtyEnsureInput;
+  hasPostLaunchInput?: boolean;
   terminalId: string;
   terminalKey: string;
   /** Set when a tab opened this finite command; what the tab lists it under. */
@@ -368,6 +369,10 @@ type PtySession = {
   /** The size each viewer last asked for. */
   viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
 };
+
+function canReplayRecordedLaunch(session: PtySession): boolean {
+  return !!session.recordedRestart && !session.hasPostLaunchInput;
+}
 
 function isRecordedProgramFailure(session: PtySession): boolean {
   const exit = session.exit;
@@ -716,7 +721,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
           terminalKey: storageKey, workspacePath: legacy.cwd, pids: [legacy.pid], terminalId: legacy.terminalId,
           sessionId: legacy.sessionId, foregroundPid: legacy.pty?.ownedProcessGroupId ?? undefined,
           requesterAccountId,
-          ...(legacy.recordedRestart ? { restartTerminalKey: legacy.terminalKey } : {}),
+          ...(canReplayRecordedLaunch(legacy) ? { restartTerminalKey: legacy.terminalKey } : {}),
         });
         notifyLiveWorkChanged();
       }
@@ -1098,7 +1103,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         terminalId,
         foregroundPid: foregroundPid ?? undefined,
         requesterAccountId,
-        ...(recordedRestart ? { restartTerminalKey: input.terminalKey } : {}),
+        ...(canReplayRecordedLaunch(session) ? { restartTerminalKey: input.terminalKey } : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       });
       if (params.ownerRemainder) {
@@ -1148,7 +1153,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       }
     }
     if (input.launchProcess?.initialInput) {
-      const sent = await inputData({ terminalId, data: input.launchProcess.initialInput }, { signal: input.signal });
+      const sent = await inputData({ terminalId, data: input.launchProcess.initialInput }, { signal: input.signal }, true);
       if (!sent.ok) {
         closeById(terminalId);
         return sent.errorCode === 'terminal_forbidden' ? sent : okDisabled('terminal_spawn_failed');
@@ -1433,7 +1438,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
     return { ok: true };
   };
 
-  const inputData = async (input: Readonly<{ terminalId: string; data: string }>, options?: TerminalPtyInputOptions): Promise<SimpleOk | ErrorResult> => {
+  const inputData = async (input: Readonly<{ terminalId: string; data: string }>, options?: TerminalPtyInputOptions,
+    isLaunchInput = false): Promise<SimpleOk | ErrorResult> => {
     const session = sessionsById.get(input.terminalId);
     // A first command may exit the shell. Retain its actual native birth before
     // making it writable, using the same witness already owned by retirement.
@@ -1454,7 +1460,14 @@ export function createTerminalPtySessionManager(params: Readonly<{
     } catch {
       return okDisabled('terminal_not_found');
     }
-    if (input.data) recordIo(session);
+    if (input.data) {
+      // Once the shell accepts later input, replay can close unrelated work it started.
+      if (!isLaunchInput && canReplayRecordedLaunch(session)) {
+        session.hasPostLaunchInput = true;
+        terminalRegistry?.clearRestartTerminalKey({ terminalKey: session.storageKey, terminalId: session.terminalId });
+      }
+      recordIo(session);
+    }
     return { ok: true };
   };
 
@@ -1732,7 +1745,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
     ensure,
     getRecordedRestartInput: terminalId => {
       const terminal = getSession(terminalId);
-      return terminal?.recordedRestart && { ...terminal.recordedRestart, cols: terminal.cols, rows: terminal.rows };
+      if (!terminal?.recordedRestart || (!canReplayRecordedLaunch(terminal) && !isRecordedProgramFailure(terminal))) return;
+      return { ...terminal.recordedRestart, cols: terminal.cols, rows: terminal.rows };
     },
     readRecordedProgramFailures: accountId => allSessions()
       .filter(session => session.requesterAccountId === accountId && isRecordedProgramFailure(session))

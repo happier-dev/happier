@@ -82,6 +82,10 @@ export type NormalizedLocalServiceInventoryEntry = Readonly<{
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
 }>;
 
+export type NormalizedSessionBackgroundProgram = SessionBackgroundProgramV1 & Readonly<{
+    startedAtEpochMs?: number;
+}>;
+
 export type NormalizedLocalServiceInventorySnapshot = Readonly<{
     v: 1;
     machineId: string;
@@ -89,7 +93,7 @@ export type NormalizedLocalServiceInventorySnapshot = Readonly<{
     previewChangedAt?: number;
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly NormalizedLocalServiceInventoryEntry[];
-    backgroundPrograms?: readonly SessionBackgroundProgramV1[];
+    backgroundPrograms?: readonly NormalizedSessionBackgroundProgram[];
     recordedProgramFailures?: readonly DaemonTerminalListEntryV1[];
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
 }>;

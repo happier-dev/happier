@@ -7,6 +7,7 @@ import { LocalServiceInventoryUpdateEventV1Schema } from '@happier-dev/protocol/
 import { createLocalServiceInventoryAnnotationsFileStore } from './annotationsFile';
 import { normalizeLocalServiceScan } from './scanner';
 import { createLocalServiceInventoryRoutes } from './routes';
+import { projectLocalServiceInventorySnapshotDeltaV1, projectLocalServiceInventorySnapshotV1 } from './wire';
 
 import {
     createLocalServiceInventoryRegistry,
@@ -80,23 +81,26 @@ describe('createLocalServiceInventoryRegistry', () => {
 
     it('replaces only the changed background program when a sibling changes', () => {
         const registry = createLocalServiceInventoryRegistry();
-        const api: SessionBackgroundProgramV1 = {
+        const api = {
             id: 'api', sessionId: 'session', workspacePath: '/project', pid: 101, command: 'api',
             label: 'API', uptimeMs: 1_000, status: 'running', ports: [],
-        };
+            startedAtEpochMs: 1_000,
+        } satisfies SessionBackgroundProgramV1 & { startedAtEpochMs: number };
         const worker: SessionBackgroundProgramV1 = {
             ...api, id: 'worker', pid: 102, command: 'worker', label: 'Worker',
         };
-        registry.replaceSnapshot({ ...snapshot, backgroundPrograms: [api, worker] });
-        const before = registry.getSnapshot().backgroundPrograms!;
+        registry.replaceSnapshot({ ...snapshot, generatedAt: 2_000, backgroundPrograms: [api, worker] });
+        const base = registry.getSnapshot();
+        const before = base.backgroundPrograms!;
         let published = 0;
         registry.subscribe(() => { published++; });
 
-        registry.replaceSnapshot({ ...snapshot, backgroundPrograms: [
+        registry.replaceSnapshot({ ...snapshot, generatedAt: 3_000, backgroundPrograms: [
             { ...api, uptimeMs: 2_000 },
             { ...worker, label: 'Worker ready' },
         ] });
-        const after = registry.getSnapshot().backgroundPrograms!;
+        const next = registry.getSnapshot();
+        const after = next.backgroundPrograms!;
         expect(after.map(program => program.label)).toEqual(['API', 'Worker ready']);
         expect({ published, replacedPrograms: after.filter((program, index) => program !== before[index]).length })
             .toEqual({ published: 1, replacedPrograms: 1 });
@@ -107,6 +111,9 @@ describe('createLocalServiceInventoryRegistry', () => {
         ] });
         expect(registry.getSnapshot().backgroundPrograms).toBe(after);
         expect(published).toBe(1);
+        expect(projectLocalServiceInventorySnapshotV1(base).backgroundPrograms?.[0]?.uptimeMs).toBe(1_000);
+        expect(projectLocalServiceInventorySnapshotV1(next).backgroundPrograms?.[0]?.uptimeMs).toBe(2_000);
+        expect(projectLocalServiceInventorySnapshotDeltaV1(base, next).backgroundPrograms?.[0]?.uptimeMs).toBe(2_000);
     });
 
     it('uses the latest silent observation for disappearance, gone and removal deadlines', () => {

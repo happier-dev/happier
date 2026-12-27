@@ -8,11 +8,16 @@ import type {
     LocalServiceInventorySnapshotV1,
 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { materialEntry } from './registry';
-import type { NormalizedLocalServiceInventoryEntry, NormalizedLocalServiceInventorySnapshot } from './scanner';
+import type { NormalizedLocalServiceInventoryEntry, NormalizedLocalServiceInventorySnapshot, NormalizedSessionBackgroundProgram } from './scanner';
 
 function projectEntry({ establishedConnections: _internalConnectionFact, listenerCommand: _listenerCommand,
     ...entry }: NormalizedLocalServiceInventoryEntry) {
     return entry;
+}
+
+function projectProgram({ startedAtEpochMs, ...program }: NormalizedSessionBackgroundProgram, generatedAt: number) {
+    // Program references survive sibling changes, so compute age at this snapshot's time.
+    return startedAtEpochMs === undefined ? program : { ...program, uptimeMs: Math.max(0, generatedAt - startedAtEpochMs) };
 }
 
 /** Local guard and Provider discovery observations stay private on every Inventory V1 egress. */
@@ -24,7 +29,7 @@ export function projectLocalServiceInventorySnapshotV1(
         previewChangedAt: snapshot.previewChangedAt ?? 0,
         entries: snapshot.entries.map(projectEntry),
         ...(snapshot.backgroundPrograms && snapshot.backgroundPrograms.length > 0
-            ? { backgroundPrograms: snapshot.backgroundPrograms }
+            ? { backgroundPrograms: snapshot.backgroundPrograms.map(program => projectProgram(program, snapshot.generatedAt)) }
             : {}),
     });
 }
@@ -60,7 +65,7 @@ export function projectLocalServiceInventorySnapshotDeltaV1(
         ...(sameOrder ? {} : { order: next.entries.map(entry => entry.id) }),
         // The registry retains the program list reference until its material facts change.
         ...(next.backgroundPrograms !== base.backgroundPrograms
-            ? { backgroundPrograms: next.backgroundPrograms ?? [] }
+            ? { backgroundPrograms: next.backgroundPrograms?.map(program => projectProgram(program, next.generatedAt)) ?? [] }
             : {}),
         ...(next.recordedProgramFailures !== base.recordedProgramFailures
             ? { recordedProgramFailures: next.recordedProgramFailures ?? [] }
