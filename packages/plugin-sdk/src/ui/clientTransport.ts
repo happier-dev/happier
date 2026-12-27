@@ -2,6 +2,8 @@ import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, 
     PluginUiPresenceSnapshotV1Schema, type PluginUiHostSubscriptionMethodV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiExpressionPickV1Schema,
+    PluginUiQuickReactionsRequestV1Schema,
+    PluginUiQuickReactionsResultV1Schema,
     PluginUiSuggestExpressionsRequestV1Schema,
     PluginUiSuggestExpressionsResultV1Schema,
     PluginUiResolveExpressionRequestV1Schema,
@@ -1058,6 +1060,14 @@ export async function createPluginUiHostApiClientFromTransport(
             const result = await request('mutateDiscussionReaction', input, options?.signal);
             const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Discussion reaction result is invalid.');
+            return parsed.data;
+        },
+        quickReactions: async (input, options) => {
+            const payload = PluginUiQuickReactionsRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Quick reaction request is invalid.');
+            const result = await request('quickReactions', payload.data, options?.signal);
+            const parsed = PluginUiQuickReactionsResultV1Schema.safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Quick reaction choices are invalid.');
             return parsed.data;
         },
         suggestExpressions: async (input, options) => {

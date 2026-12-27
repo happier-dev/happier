@@ -9,6 +9,7 @@ export function createDesignExpressionHost(
 ): DesignCommentExpressionHost {
     const methods = hostApi.version?.().methods ?? [];
     const pick = methods.includes('openExpressionPicker') ? hostApi.openExpressionPicker?.bind(hostApi) : undefined;
+    const quick = methods.includes('quickReactions') ? hostApi.quickReactions?.bind(hostApi) : undefined;
     const suggest = methods.includes('suggestExpressions') ? hostApi.suggestExpressions?.bind(hostApi) : undefined;
     const resolve = methods.includes('resolveExpression') ? hostApi.resolveExpression?.bind(hostApi) : undefined;
     const openResource = methods.includes('openResource') ? hostApi.openResource?.bind(hostApi) : undefined;
@@ -16,6 +17,12 @@ export function createDesignExpressionHost(
 
     return {
         postedGifAvailability,
+        ...(quick ? {
+            readQuickReactions: async requestSignal => await quick({ op: 'read' }, {
+                signal: AbortSignal.any([signal, requestSignal]),
+            }) ?? undefined,
+            recordQuickReaction: async reaction => { await quick({ op: 'record', reaction }, { signal }); },
+        } : {}),
         ...(suggest ? { suggestExpressions: (request, requestSignal) => suggest({ ...request, includeItemType: true }, {
             signal: AbortSignal.any([signal, requestSignal]),
         }) } : {}),

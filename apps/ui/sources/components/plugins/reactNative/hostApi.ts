@@ -1,5 +1,7 @@
 import {
     PluginUiExpressionPickV1Schema,
+    PluginUiQuickReactionsRequestV1Schema,
+    PluginUiQuickReactionsResultV1Schema,
     PluginUiSuggestExpressionsRequestV1Schema,
     PluginUiSuggestExpressionsResultV1Schema,
     PluginUiResolveExpressionRequestV1Schema,
@@ -1234,6 +1236,16 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('mutateDiscussionReaction');
             const result = await transport.request('mutateDiscussionReaction', input, options?.signal ? { signal: options.signal } : undefined);
             const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
+            if (!parsed.success) throwHostApiError('invalid_response');
+            return parsed.data;
+        },
+        quickReactions: async (input, options) => {
+            assertActive(options?.signal);
+            assertInstalled('quickReactions');
+            const payload = PluginUiQuickReactionsRequestV1Schema.safeParse(input);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            const result = await transport.request('quickReactions', payload.data, options?.signal ? { signal: options.signal } : undefined);
+            const parsed = PluginUiQuickReactionsResultV1Schema.safeParse(result);
             if (!parsed.success) throwHostApiError('invalid_response');
             return parsed.data;
         },

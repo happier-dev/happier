@@ -21,15 +21,14 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
-import { isEmojiPack, projectExpressionPackBrowse } from '@/components/expressions/expressionCatalog';
+import { projectQuickReactions } from '@/components/expressions/expressionCatalog';
 import { recordExpressionRecent, useExpressionRecents } from '@/components/expressions/expressionRecents';
-import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
 import { formatMessageReactionLabel, MessageReactionGlyph, type ReactionAssetUriResolver } from './MessageReactions';
-import { messageReactionKey, type MessageReactionPillModel } from './messageReactionSummary';
+import type { MessageReactionPillModel } from './messageReactionSummary';
 
 const REACTOR_AVATAR_PX = 28;
 const REACTOR_LIST_WIDTH_PX = 320;
@@ -66,24 +65,10 @@ export function MessageQuickReactionPopover(
     [recents],
   );
   const packs = useInstalledAssetPacks(props.open, lifetime, recentPackIds);
-  const choices = React.useMemo(() => {
-    const { installed } = projectExpressionPackBrowse(packs.filter(isEmojiPack));
-    const entries = new Map<string, Readonly<{ reaction: MessageReactionV1; assetUri?: string }>>();
-    for (const recent of recents) {
-      if (recent.kind === 'unicode') {
-        entries.set(messageReactionKey(recent), { reaction: recent });
-      } else {
-        const item = installed.get(packAssetKey(recent));
-        if (item) entries.set(messageReactionKey(item.ref), { reaction: item.ref, assetUri: item.uri });
-      }
-    }
-    for (const emoji of props.quickReactions) {
-      const reaction = { kind: 'unicode', emoji } as const;
-      const key = messageReactionKey(reaction);
-      if (!entries.has(key)) entries.set(key, { reaction });
-    }
-    return [...entries].slice(0, props.quickReactions.length);
-  }, [packs, props.quickReactions, recents]);
+  const choices = React.useMemo(
+    () => projectQuickReactions(recents, packs, props.quickReactions),
+    [packs, props.quickReactions, recents],
+  );
   return (
     <Popover
       open={props.open}

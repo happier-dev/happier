@@ -1041,6 +1041,15 @@ export const PluginUiExpressionPickV1Schema = lazyZodSchema(() => {
 });
 export type PluginUiExpressionPickV1 = z.infer<typeof PluginUiExpressionPickV1Schema>;
 
+export const PluginUiQuickReactionsRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('op', [
+    z.strictObject({ op: z.literal('read') }),
+    z.strictObject({ op: z.literal('record'), reaction: MessageReactionV1Schema }),
+]));
+export type PluginUiQuickReactionsRequestV1 = z.infer<typeof PluginUiQuickReactionsRequestV1Schema>;
+
+export const PluginUiQuickReactionsResultV1Schema = lazyZodSchema(() => z.nullable(z.array(MessageReactionV1Schema)));
+export type PluginUiQuickReactionsResultV1 = z.infer<typeof PluginUiQuickReactionsResultV1Schema>;
+
 export const PluginUiSuggestExpressionsRequestV1Schema = lazyZodSchema(() => z.strictObject({
     text: z.string(),
     selection: z.strictObject({ start: z.int().check(z.nonnegative()), end: z.int().check(z.nonnegative()) }),

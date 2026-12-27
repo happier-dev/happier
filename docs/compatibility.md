@@ -14066,6 +14066,13 @@ draft and Discussion reply. Clients negotiated at generation 1.9 keep their
 existing method vocabulary. The wire epoch, stored expressions and released
 0.2 contracts keep their existing formats.
 
+In unreleased 0.3, mounted Plugin UI Host API generation 1.11 adds
+`quickReactions`. Studio reads and records quick picks in the App's device-local
+expression history for the mount's Home and Account. An App that does not
+advertise the method leaves Studio's bundled quick choices available. Earlier
+negotiated method sets, the wire epoch and persisted expressions keep their
+existing formats.
+
 In unreleased 0.3, a projected Action can carry the optional `secretInputPaths`
 its manifest lists, so the App's own confirmation hides those values. The
 projection is closed, and an App from before the field refuses a whole reply

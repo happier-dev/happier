@@ -20,6 +20,7 @@ import { Modal } from '@/modal';
 import type { ModalShowConfig } from '@/modal/types';
 import { renderScreen } from '@/dev/testkit';
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
+import { readExpressionRecents, recordExpressionRecent } from '@/components/expressions/expressionRecents';
 import { buildPluginsHomeRoute, buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -108,7 +109,7 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
             textScale: 1, reducedMotion: false, screenReaderEnabled: false,
             safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},
         } satisfies PluginUiHostApiSurfaceContextV1;
-        const methods = ['mutateDiscussionReaction', 'openExpressionPicker'] as const;
+        const methods = ['mutateDiscussionReaction', 'openExpressionPicker', 'quickReactions'] as const;
         const bridge = createPluginHostedWebHostApiBridgeHandler({
             identity, surface, requestIdPrefix: 'studio',
             canonicalHostApi: { identity, surface: context, methods, activity: { active: false } },
@@ -126,6 +127,9 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
             wireVersion: 1, identity, kind: 'request', requestId, method: 'openExpressionPicker',
             payload,
         });
+        const quick = (requestId: string, payload: PluginHostedWebBridgeEnvelopeV1['payload']) => send('hostApi', {
+            wireVersion: 1, identity, kind: 'request', requestId, method: 'quickReactions', payload,
+        });
         const showModal = vi.fn((_config: ModalShowConfig) => 'studio-picker');
         cleanups.push(Modal.registerProvider({ isRoot: true, showModal, updateCustomModalProps: () => {}, hideModal: () => {}, hideAllModals: () => {} }));
         await send('ready', { ready: true });
@@ -134,6 +138,7 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
         const inactive = { payload: { kind: 'error', error: { code: 'inactive_surface' } } };
         await expect(mutate('inactive-reaction')).resolves.toMatchObject(inactive);
         await expect(pick('inactive-picker')).resolves.toMatchObject(inactive);
+        await expect(quick('inactive-quick', { op: 'read' })).resolves.toMatchObject(inactive);
         expect(home.requests.filter(row => row.path === reactionPath)).toHaveLength(0);
         expect(showModal).not.toHaveBeenCalled();
 
@@ -141,6 +146,20 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
         await expect(readPluginResourceStoreSnapshot(summary)).resolves.toMatchObject({ value: expect.anything() });
         const beforeReactions = home.httpRequests.length;
         bridge.pushSurfaceContext(context, { active: true });
+        const recent = { kind: 'unicode', emoji: '🌊' } as const;
+        const studioPick = { kind: 'unicode', emoji: '🧭' } as const;
+        const otherScope = { ...lifetime.scope, accountId: 'other-reaction-account' };
+        const otherPick = { kind: 'unicode', emoji: '🪁' } as const;
+        recordExpressionRecent(lifetime.scope, recent);
+        recordExpressionRecent(otherScope, otherPick);
+        const firstQuick = await quick('quick-read', { op: 'read' });
+        expect(firstQuick).toMatchObject({ payload: { kind: 'result', result: expect.any(Array) } });
+        expect(firstQuick?.payload).toMatchObject({ result: [recent, expect.anything(), expect.anything(),
+            expect.anything(), expect.anything(), expect.anything()] });
+        await expect(quick('quick-record', { op: 'record', reaction: studioPick }))
+            .resolves.toMatchObject({ payload: { kind: 'result', result: null } });
+        expect(readExpressionRecents(lifetime.scope)[0]).toEqual(studioPick);
+        expect(readExpressionRecents(otherScope)).toEqual([otherPick]);
         const added = { payload: { kind: 'result', result: { ok: true, reactions: [{ actorId: accountId, reaction }] } } };
         await expect(mutate('add')).resolves.toMatchObject(added);
         await expect(mutate('remove', { operation: 'remove', equalityToken: facts[0]!.equalityToken }))

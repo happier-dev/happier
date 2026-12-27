@@ -1,4 +1,6 @@
 import type { PackAssetExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
+import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { messageReactionKey } from '@happier-dev/plugin-ui/presentation';
 
 import {
   packAssetKey,
@@ -53,6 +55,30 @@ export function projectExpressionPackBrowse(packs: readonly ExpressionInstalledP
     return { packId: pack.packId, title: pack.title, items, uri: items[0]?.uri ?? null };
   });
   return { installed, groups };
+}
+
+/** The quick row uses installed emoji recents first, then fills from the surface's defaults. */
+export function projectQuickReactions(
+  recents: readonly MessageReactionV1[],
+  packs: readonly ExpressionInstalledPack[],
+  defaults: readonly string[],
+) {
+  const { installed } = projectExpressionPackBrowse(packs.filter(isEmojiPack));
+  const entries = new Map<string, Readonly<{ reaction: MessageReactionV1; assetUri?: string }>>();
+  for (const recent of recents) {
+    if (recent.kind === 'unicode') {
+      entries.set(messageReactionKey(recent), { reaction: recent });
+    } else {
+      const item = installed.get(packAssetKey(recent));
+      if (item) entries.set(messageReactionKey(item.ref), { reaction: item.ref, assetUri: item.uri });
+    }
+  }
+  for (const emoji of defaults) {
+    const reaction = { kind: 'unicode', emoji } as const;
+    const key = messageReactionKey(reaction);
+    if (!entries.has(key)) entries.set(key, { reaction });
+  }
+  return [...entries].slice(0, defaults.length);
 }
 
 /** Custom emoji live in emoji packs; every other image pack the picker offers is a sticker pack. */

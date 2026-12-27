@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { PluginUiBrowseMediaRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { PluginUiExpressionPickV1 } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiResolveExpressionRequestV1Schema, PluginUiSuggestExpressionsRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiQuickReactionsRequestV1Schema, PluginUiResolveExpressionRequestV1Schema, PluginUiSuggestExpressionsRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { DiscussionReactionMutationInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -11,6 +11,10 @@ import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions }
 
 import { readDiscussionAssetMembers } from '@/components/discussions/readDiscussionAssetMember';
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
+import { DISCUSSION_QUICK_REACTIONS } from '@happier-dev/protocol/expressions/quickReactionsV1';
+import { projectQuickReactions } from '@/components/expressions/expressionCatalog';
+import { readExpressionRecents, recordExpressionRecent } from '@/components/expressions/expressionRecents';
+import { readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import type { ComposeExpressionChoice, ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { browseMediaSources } from '@/components/plugins/mediaSources/browseMediaSources';
 import { resolveLinkedGif, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
@@ -80,6 +84,24 @@ export function createHostedExpressionHandlers(input: Readonly<{
         const result = await browseMediaSources(parsed.data, { accountLifetime, readMediaContext }, options?.signal);
         return canRespond() ? result : createPluginSurfaceHostApiError('inactive_surface');
     };
+    const quickReactions: PluginSurfaceHostApiHandlers['quickReactions'] = async (request, options) => {
+        if (!canRespond() || !options?.activeHostedWebUi || options.signal?.aborted) {
+            return createPluginSurfaceHostApiError('inactive_surface');
+        }
+        const parsed = PluginUiQuickReactionsRequestV1Schema.safeParse(request.payload);
+        if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+        if (parsed.data.op === 'record') {
+            recordExpressionRecent(accountLifetime.scope, parsed.data.reaction);
+            return null;
+        }
+        const recents = readExpressionRecents(accountLifetime.scope);
+        const packIds = recents.flatMap(recent => recent.kind === 'pack_asset' ? [recent.packId] : []);
+        const packs = await readInstalledAssetPacks(options.signal, undefined, packIds, accountLifetime, 'emoji');
+        if (!canRespond() || options.signal?.aborted) return createPluginSurfaceHostApiError('inactive_surface');
+        return projectNativeJsonValueForTransport(
+            projectQuickReactions(recents, packs, DISCUSSION_QUICK_REACTIONS).map(([, choice]) => choice.reaction),
+        );
+    };
     const suggestExpressions: PluginSurfaceHostApiHandlers['suggestExpressions'] = async (request, options) => {
         const parsed = PluginUiSuggestExpressionsRequestV1Schema.safeParse(request.payload);
         if (!parsed.success || parsed.data.selection.end > parsed.data.text.length || parsed.data.selection.start > parsed.data.selection.end) {
@@ -145,6 +167,6 @@ export function createHostedExpressionHandlers(input: Readonly<{
         return projectNativeJsonValueForTransport({ ok: true, reactions: outcome.value });
     };
     return { handlers: {
-        openExpressionPicker, browseMedia, suggestExpressions, resolveExpression, mutateDiscussionReaction,
+        openExpressionPicker, browseMedia, suggestExpressions, resolveExpression, mutateDiscussionReaction, quickReactions,
     }, dispose: () => closePicker?.() };
 }

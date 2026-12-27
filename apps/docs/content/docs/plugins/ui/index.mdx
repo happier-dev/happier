@@ -384,6 +384,15 @@ choice returned for the selected row to update the draft. The App reads the
 installed expressions for the mounted Home and Account. Save pack choices as
 portable references through the existing comment or reply Action.
 
+### Share quick reaction recents (0.3 development)
+
+Host API 1.11.0 can advertise `quickReactions` to a mounted hosted page.
+Call it with `{ op: 'read' }` when opening a quick reaction menu. The App
+returns portable reaction choices in display order. After the person picks
+one, send `{ op: 'record', reaction }` to record it in the device history
+shared with the App's picker for the mounted Home and Account. The full
+expression picker already records its own selections.
+
 ### Browse installed media (0.3 development)
 
 Host API 1.9.0 can advertise `browseMedia` to a hosted page. Check the mounted

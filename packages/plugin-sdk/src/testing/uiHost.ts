@@ -14,7 +14,7 @@ import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schem
 import { PluginUiReadAuthorityReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiPageBackRequestV1Schema, PluginUiSuggestExpressionsRequestV1Schema, PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiPageBackRequestV1Schema, PluginUiQuickReactionsRequestV1Schema, PluginUiSuggestExpressionsRequestV1Schema, PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiPickWorkspaceFileRequestV1Schema, PluginUiPickWorkspaceFileResultV1Schema, type PluginUiPickWorkspaceFileResultV1 } from '@happier-dev/protocol/plugins/ui';
@@ -610,6 +610,10 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openExpressionPicker']>>;
     mutateDiscussionReaction?: (input: Readonly<{ request: DiscussionReactionMutationInputV1; signal: AbortSignal }>) =>
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['mutateDiscussionReaction']>>;
+    quickReactions?: (input: Readonly<{
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiQuickReactionsRequestV1;
+        signal: AbortSignal;
+    }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['quickReactions']>>;
     suggestExpressions?: (input: Readonly<{
         request: import('@happier-dev/protocol/plugins/ui/client').PluginUiSuggestExpressionsRequestV1;
         signal: AbortSignal;
@@ -773,6 +777,7 @@ const hostMethodPolicies = {
     mutateDiscussionReaction: 'mutateDiscussionReaction',
     resolveExpression: 'resolveExpression',
     suggestExpressions: 'suggestExpressions',
+    quickReactions: 'quickReactions',
     openSideChat: 'openSideChat',
     openAutomationEvent: 'openAutomationEvent',
     settleEphemeralInput: 'settleEphemeralInput',
@@ -1533,6 +1538,12 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const payload = DiscussionReactionMutationInputV1Schema.safeParse(message.payload);
                 if (!payload.success) throw fixtureError('invalid_payload', 'Discussion reaction request is invalid.');
                 return handlers.mutateDiscussionReaction({ request: payload.data, signal });
+            }
+            case 'quickReactions': {
+                if (!handlers.quickReactions) throw fixtureError('unsupported_method', 'quickReactions is not installed.');
+                const payload = PluginUiQuickReactionsRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Quick reaction request is invalid.');
+                return handlers.quickReactions({ request: payload.data, signal });
             }
             case 'suggestExpressions': {
                 if (!handlers.suggestExpressions) throw fixtureError('unsupported_method', 'suggestExpressions is not installed.');

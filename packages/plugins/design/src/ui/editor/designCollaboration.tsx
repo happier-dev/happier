@@ -16,6 +16,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignDraftDevice } from './designMarkupDrafts.js';
 import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
+import { messageReactionKey } from '@happier-dev/plugin-ui/presentation';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -135,6 +136,8 @@ export type DesignCommentExpressionHost = Readonly<{
         subscribe(listener: () => void): () => void;
     }>;
     openExpressionPicker?: (signal: AbortSignal, mode?: 'react') => Promise<DesignCommentExpressionPick>;
+    readQuickReactions?: (signal: AbortSignal) => Promise<readonly DesignCommentReaction['reaction'][] | undefined>;
+    recordQuickReaction?: (reaction: DesignCommentReaction['reaction']) => Promise<void>;
     suggestExpressions?: ReadDesignCommentShortcodes;
     mutateDiscussionReaction?: MutateDiscussionReaction;
 }>;
@@ -413,6 +416,35 @@ function designReactors(actorIds: readonly string[], viewerAccountId: string | n
     return { named, you, rest, label };
 }
 
+const DEFAULT_DESIGN_QUICK_REACTIONS = DISCUSSION_QUICK_REACTIONS.map(emoji => ({ kind: 'unicode', emoji } as const));
+
+function DesignQuickReactionChoices({ expressionHost, ownKeys, onPick }: {
+    expressionHost?: DesignCommentExpressionHost;
+    ownKeys: ReadonlySet<string>;
+    onPick(reaction: DesignCommentReaction['reaction']): void;
+}) {
+    const readQuickReactions = expressionHost?.readQuickReactions;
+    const [choices, setChoices] = useState<readonly DesignCommentReaction['reaction'][]>(DEFAULT_DESIGN_QUICK_REACTIONS);
+    useEffect(() => {
+        if (!readQuickReactions) return;
+        const request = new AbortController();
+        void readQuickReactions(request.signal).then(result => {
+            if (result && !request.signal.aborted) setChoices(result);
+        }).catch(() => undefined);
+        return () => request.abort();
+    }, [readQuickReactions]);
+    return choices.map(reaction => {
+        const key = messageReactionKey(reaction);
+        const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
+        return <button key={key} type="button" aria-label={label} aria-pressed={ownKeys.has(key)}
+            onClick={() => {
+                void expressionHost?.recordQuickReaction?.(reaction).catch(() => undefined);
+                onPick(reaction);
+            }}>{reaction.kind === 'unicode' ? label
+                : <DesignCommentPartView part={{ text: label, expression: reaction, expressionItemType: 'emoji' }} expressionHost={expressionHost} />}</button>;
+    });
+}
+
 function DesignCommentReactions({ reactions, viewerAccountId, people, expressionHost, changeReaction, pickReaction }: {
     reactions: readonly DesignCommentReaction[];
     viewerAccountId: string | null;
@@ -471,11 +503,9 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
                     trigger={<DesignIcon name="react" size={14} />}>
                     {(close) => <>
                         <div className="quick" role="group" aria-label={say('plugins.design.ui.quickReactions', 'Quick reactions')}>
-                            {DISCUSSION_QUICK_REACTIONS.map((emoji) => {
-                                const own = pills.find(pill => pill.mine && pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji);
-                                return <button key={emoji} type="button" aria-label={emoji} aria-pressed={Boolean(own)}
-                                    onClick={() => { close(); void run(() => toggle({ kind: 'unicode', emoji })); }}>{emoji}</button>;
-                            })}
+                            <DesignQuickReactionChoices expressionHost={expressionHost}
+                                ownKeys={new Set(pills.filter(pill => pill.mine).map(pill => pill.key))}
+                                onPick={reaction => { close(); void run(() => toggle(reaction)); }} />
                             {pickReaction ? <button type="button" className="more" aria-label={say('plugins.design.ui.moreReactions', 'More reactions')} aria-haspopup="dialog" onClick={() => {
                                 close();
                                 void run(async () => {
