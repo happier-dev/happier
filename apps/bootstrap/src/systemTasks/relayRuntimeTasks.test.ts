@@ -1,9 +1,10 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RelayHostEngine } from '@happier-dev/cli-common/systemTasks';
+import { installVersionedPayload, resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
 
 const { preparePayloadMock, createRelayHostEngineMock, createLocalPersonalHomeHostMock, personalHomeSystemTaskOperationsStub } = vi.hoisted(() => {
     const personalHomeSystemTaskOperationsStub = { inspect: vi.fn(async () => ({ purpose: 'personal-home' })) };
@@ -31,6 +32,7 @@ vi.mock('../../../../packages/cli-common/src/firstPartyRuntime/prepareFirstParty
     return {
         ...actual,
         prepareFirstPartyComponentPayloadFromGitHubRelease: preparePayloadMock,
+        resolveFirstPartyComponentRelease: async () => { throw new Error('Release lookup is offline in bootstrap tests'); },
     };
 });
 
@@ -58,6 +60,7 @@ import {
 
 afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
 });
 
 describe('Personal Home operation composition', () => {
@@ -207,6 +210,47 @@ function withPatchedPath<T>(binDir: string, run: () => Promise<T>): Promise<T> {
 }
 
 describe('installOrUpdateRelayRuntimeDefault', () => {
+    it.each([false, true])('records the selected local server version (external override: %s)', async (external) => {
+        const root = mkdtempSync(join(tmpdir(), 'hsetup-relay-selection-'));
+        const osHome = join(root, 'home');
+        const previousCwd = process.cwd();
+        try {
+            vi.stubEnv('HOME', osHome);
+            vi.stubEnv('USERPROFILE', osHome);
+            vi.stubEnv('HAPPIER_HOME_DIR', join(root, 'happier'));
+            vi.stubEnv('PATH', '');
+            process.chdir(root);
+            const component = { componentId: 'happier-server' as const, processEnv: process.env };
+            const layout = resolveInstalledFirstPartyComponentPaths(component);
+            const relativeBinary = relative(layout.currentPath, layout.binaryPath);
+            const payloadRoot = join(root, 'payload');
+            const incumbent = join(payloadRoot, relativeBinary);
+            const unrelated = join(layout.versionsDir, '2.0.0', relativeBinary);
+            const externalCommand = join(root, 'external', basename(relativeBinary));
+            for (const [file, contents] of [[incumbent, 'incumbent'], [externalCommand, 'external']]) {
+                mkdirSync(dirname(file), { recursive: true });
+                writeFileSync(file, `#!/bin/sh\n# ${contents}\nexit 0\n`, { mode: 0o755 });
+            }
+            await installVersionedPayload({ ...component, versionId: '1.0.0', payloadRoot });
+            mkdirSync(dirname(unrelated), { recursive: true });
+            writeFileSync(unrelated, 'unrelated', { mode: 0o755 });
+            vi.stubEnv('HAPPIER_BOOTSTRAP_SELF_HOST_SERVER_PATH', external ? externalCommand : undefined);
+
+            await installOrUpdateRelayRuntimeDefault({
+                target: { kind: 'local' }, channel: 'stable', mode: 'user',
+            }, { runLocalServiceCommands: false, skipLocalHealthCheck: true });
+
+            const installRoot = join(osHome, '.happier', 'self-host');
+            const state = JSON.parse(readFileSync(join(installRoot, 'self-host-state.json'), 'utf8'));
+            expect(readFileSync(join(installRoot, 'bin', basename(relativeBinary)), 'utf8'))
+                .toContain(external ? '# external' : '# incumbent');
+            expect(state.version ?? null).toBe(external ? null : '1.0.0');
+        } finally {
+            process.chdir(previousCwd);
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it('installs the local relay runtime without requiring `hstack self-host install`', async () => {
         const rootDir = mkdtempSync(join(tmpdir(), 'hsetup-local-relay-runtime-install-'));
         const happyHomeDir = join(rootDir, '.happier-home');

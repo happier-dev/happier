@@ -14,7 +14,6 @@ import {
   type SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
 import {
-  listInstalledVersionIdsNewestFirst,
   type PersonalHomeRelocationDestinationOwner,
   type PersonalHomeOperations,
 } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -118,16 +117,7 @@ export async function installOrUpdateRelayRuntimeDefault(
       runServiceCommands: options.runLocalServiceCommands !== false,
       skipHealthCheck: options.skipLocalHealthCheck === true,
     },
-    resolveLocalInstallVersion: async () => {
-      if (params.selfHostRelayBinaryOverride) {
-        return null;
-      }
-      return (await listInstalledVersionIdsNewestFirst({
-        componentId: 'happier-server',
-        processEnv: process.env,
-        releaseRing,
-      })).at(0) ?? null;
-    },
+    resolveLocalInstallVersion: async () => selected.versionId,
   }));
 
   if (params.target.kind === 'ssh') {
@@ -138,8 +128,8 @@ export async function installOrUpdateRelayRuntimeDefault(
     });
   }
 
-  const serverBinaryPath = params.selfHostRelayBinaryOverride
-    ? params.selfHostRelayBinaryOverride
+  const selected = params.selfHostRelayBinaryOverride
+    ? { command: params.selfHostRelayBinaryOverride, versionId: null }
     : await ensureLocalRelayServerInstallCommand({
         processEnv: process.env,
         envVarNames: ['HAPPIER_BOOTSTRAP_SELF_HOST_SERVER_PATH'],
@@ -152,7 +142,7 @@ export async function installOrUpdateRelayRuntimeDefault(
     ...params,
     mode,
     channel,
-    selfHostRelayBinaryOverride: serverBinaryPath,
+    selfHostRelayBinaryOverride: selected.command,
   });
 }
 

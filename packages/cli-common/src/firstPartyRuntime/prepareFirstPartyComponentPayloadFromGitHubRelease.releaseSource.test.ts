@@ -133,7 +133,10 @@ describe('development first-party release mirror', () => {
     const command = ensureLocalRelayServerInstallCommand({ ...target, mode: 'user' });
     // The mirror cannot sign, so reaching verification proves the newer release was fetched.
     if (result === 'fetches') await expect(command).rejects.toMatchObject({ code: 'cli_acquisition_verifying_failed' });
-    else await expect(command).resolves.toBe(resolveInstalledLocalFirstPartyCommand(target)?.command);
+    else await expect(command).resolves.toEqual({
+      command: resolveInstalledLocalFirstPartyCommand(target)?.command,
+      versionId: '0.3.1',
+    });
   });
 
   it('resolves through loopback without forwarding GitHub credentials and keeps official signature verification', async () => {

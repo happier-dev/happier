@@ -1,7 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { installVersionedPayload, resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
+import type { RelayHostEngineDeps } from '@happier-dev/cli-common/systemTasks';
 
 // The live adapter's contract is delegation to the canonical cli-common relay
 // host engine; the engine facade is the genuine system boundary this adapter
@@ -71,7 +73,9 @@ function createHarness(): AdapterHarness {
       control: vi.fn(async () => undefined),
     },
     engineFactoryDeps: [],
-    ensureLocalRelayServerInstallCommand: vi.fn(async (_params: Record<string, unknown>) => '/resolved/happier-server'),
+    ensureLocalRelayServerInstallCommand: vi.fn(async (_params: Record<string, unknown>) => ({
+      command: '/resolved/happier-server', versionId: null,
+    })),
     checkRelayRuntimeHealth: vi.fn(async (_params: Record<string, unknown>) => healthResult()),
     createLocalPersonalHomeHost: vi.fn((_target: Record<string, unknown>) => ({
       releaseRing: 'stable' as const,
@@ -259,6 +263,35 @@ describe('liveRelayRuntime adapter delegation', () => {
       env: { PORT: '4123' },
       selfHostRelayBinaryOverride: '/resolved/happier-server',
     }));
+  });
+
+  it.each([false, true])('passes the selected server version to the engine (external override: %s)', async (external) => {
+    patchEnv('HAPPIER_HOME_DIR', tempHomeDir);
+    const component = { componentId: 'happier-server' as const, processEnv: process.env };
+    const layout = resolveInstalledFirstPartyComponentPaths(component);
+    const relativeBinary = path.relative(layout.currentPath, layout.binaryPath);
+    const payloadRoot = path.join(tempHomeDir, 'payload');
+    const incumbent = path.join(payloadRoot, relativeBinary);
+    const unrelated = path.join(layout.versionsDir, '2.0.0', relativeBinary);
+    const externalCommand = path.join(tempHomeDir, 'external', path.basename(relativeBinary));
+    for (const [file, contents] of [[incumbent, 'incumbent'], [externalCommand, 'external']]) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, contents, { mode: 0o755 });
+    }
+    await installVersionedPayload({ ...component, versionId: '1.0.0', payloadRoot });
+    await mkdir(path.dirname(unrelated), { recursive: true });
+    await writeFile(unrelated, 'unrelated', { mode: 0o755 });
+    patchEnv('HAPPIER_SELF_HOST_SERVER_BINARY', external ? externalCommand : undefined);
+    const actual = await vi.importActual<typeof import('@happier-dev/cli-common/systemTasks')>('@happier-dev/cli-common/systemTasks');
+    harness.ensureLocalRelayServerInstallCommand.mockImplementationOnce(actual.ensureLocalRelayServerInstallCommand);
+
+    await adapter.installOrUpdateLiveRelayRuntime({ target: { kind: 'local' }, channel: 'stable', mode: 'user' });
+
+    const [{ selfHostRelayBinaryOverride: serverBinaryPath }] = harness.engine.installOrUpdate.mock.calls[0];
+    const [engineDeps] = harness.engineFactoryDeps as RelayHostEngineDeps[];
+    expect(serverBinaryPath).toBe(external ? externalCommand : layout.binaryPath);
+    await expect(engineDeps.resolveLocalInstallVersion?.({ serverBinaryPath, channel: 'stable', mode: 'user' }))
+      .resolves.toBe(external ? null : '1.0.0');
   });
 
   it('probes health at the engine-resolved base URL instead of reconstructed defaults', async () => {

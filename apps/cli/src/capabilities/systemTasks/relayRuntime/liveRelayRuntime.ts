@@ -10,7 +10,6 @@ import {
   type RelayRuntimeTaskChannel,
 } from '@happier-dev/cli-common/systemTasks';
 import {
-  listInstalledVersionIdsNewestFirst,
   type RelayRuntimeHealthResult,
   type PersonalHomeRelocationDestinationOwner,
   type PersonalHomeOperations,
@@ -132,29 +131,21 @@ export async function uninstallRelayRuntime(params: RelayRuntimeTaskParams): Pro
 export async function installOrUpdateRelayRuntime(params: RelayRuntimeTaskParams): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
   const localParams = requireLocalRelayRuntimeParams(params);
   const releaseRing = normalizePublicReleaseRingId(localParams.channel) || 'stable';
+  const binaryOverride = localParams.selfHostRelayBinaryOverride;
   const engine = createLocalRelayHostEngine({
-    resolveLocalInstallVersion: async () => {
-      if (localParams.selfHostRelayBinaryOverride) {
-        return null;
-      }
-      return (await listInstalledVersionIdsNewestFirst({
-        componentId: 'happier-server',
-        processEnv: process.env,
-        releaseRing,
-      })).at(0) ?? null;
-    },
+    resolveLocalInstallVersion: async () => selected.versionId,
   });
-  const selfHostRelayBinaryOverride = localParams.selfHostRelayBinaryOverride
-    ? localParams.selfHostRelayBinaryOverride
+  const selected = binaryOverride
+    ? { command: binaryOverride, versionId: null }
     : await ensureLocalRelayServerInstallCommand({
-        processEnv: process.env,
-        envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],
-        releaseRing,
-        mode: localParams.mode === 'system' ? 'system' : 'user',
-        installedVersion: localParams.purpose ? undefined : (await engine.readStatus(localParams)).version,
-      });
+      processEnv: process.env,
+      envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],
+      releaseRing,
+      mode: localParams.mode === 'system' ? 'system' : 'user',
+      installedVersion: localParams.purpose ? undefined : (await engine.readStatus(localParams)).version,
+    });
 
-  return await engine.installOrUpdate({ ...localParams, selfHostRelayBinaryOverride });
+  return await engine.installOrUpdate({ ...localParams, selfHostRelayBinaryOverride: selected.command });
 }
 
 export const readLiveRelayRuntimeStatus = readRelayRuntimeStatus;

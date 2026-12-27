@@ -300,7 +300,7 @@ describe('resolveExplicitOrInstalledLocalFirstPartyCommand provenance', () => {
           HAPPIER_HOME_DIR: happierHomeDir,
           HAPPIER_STACK_REPO_DIR: join(rootDir, 'elsewhere'),
         },
-      })).toEqual({ command: managedPath, provenance: 'managed' });
+      })).toEqual({ command: managedPath, provenance: 'managed', versionId: '0.3.0' });
 
       // The binary alone is not enough: with the install record removed the very same runnable
       // payload is `override`, because nothing here recorded an install that was verified.
@@ -350,7 +350,7 @@ describe('resolveExplicitOrInstalledLocalFirstPartyCommand provenance', () => {
         releaseRing: 'stable',
         processEnv,
       });
-      expect(resolve()).toEqual({ command: managedPath, provenance: 'managed' });
+      expect(resolve()).toEqual({ command: managedPath, provenance: 'managed', versionId: '0.3.0' });
 
       // "Keep my own": that CLI wins even over a managed copy still on disk.
       await writeHappierCliChoice({ choice: { mode: 'own', command: npmHappier }, processEnv });
