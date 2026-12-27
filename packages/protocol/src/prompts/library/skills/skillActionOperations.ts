@@ -760,7 +760,15 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             const sourceFolderName = input.source.kind !== 'upload' || previews.length > 1 ? item.path.split('/').at(-1) : undefined;
             return { ...item, ...(sourceFolderName ? { sourceFolderName } : {}) };
           }), caller, input.where, signal, held); break; }
-        case 'skills.export': { const input = inputs[actionId].parse(raw); const items = await Promise.all(input.skillIds.map(async id => { const opened = await read(id, signal); return { name: opened.content.frontmatter.name, files: projectPromptBundleActionEntriesV1(opened.content.body.entries) }; })); result = await exportSkillBundlesAsZipV1(items); break; }
+        case 'skills.export': {
+          const input = inputs[actionId].parse(raw);
+          const items = await Promise.all(input.skillIds.map(async id => {
+            const opened = await read(id, signal);
+            return { name: opened.content.frontmatter.name, sourceFolderName: opened.lock.sourceFolderName,
+              files: projectPromptBundleActionEntriesV1(opened.content.body.entries) };
+          }));
+          result = await exportSkillBundlesAsZipV1(items); break;
+        }
         case 'skills.updates.diff': { const input = inputs[actionId].parse(raw);
           const opened = input.candidate ? await read(input.skillId, signal, []) : await current(input.skillId, signal);
           const diff = input.candidate ? candidatePreview(opened, input.candidate) : await upstream(opened);

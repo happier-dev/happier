@@ -1,5 +1,6 @@
 import { openZipEntriesV1 } from '../../../archives/zipEntriesV1.js';
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
+import { createPortablePathCollisionRegistry } from '../../../filesystem/portablePathSegment.js';
 import type { SkillFileInputV1 } from './skillActionSchemasV1.js';
 
 export function skillFileFromBytesV1(path: string, bytes: Uint8Array, unixMode?: number): SkillFileInputV1 {
@@ -20,15 +21,15 @@ export async function readSkillZipFilesV1(bytes: Uint8Array): Promise<SkillFileI
 }
 
 /** One portable archive producer for both UI downloads and CLI exports. */
-export async function exportSkillBundlesAsZipV1(items: readonly Readonly<{ name: string; files: readonly SkillFileInputV1[] }>[]) {
+export async function exportSkillBundlesAsZipV1(items: readonly Readonly<{ name: string; sourceFolderName?: string; files: readonly SkillFileInputV1[] }>[]) {
   const { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new Uint8ArrayWriter());
-  const names = new Set<string>();
+  const folders = createPortablePathCollisionRegistry();
   for (const item of items) {
-    if (names.has(item.name)) throw Object.assign(new Error('duplicate_skill_name'), { code: 'duplicate_skill_name' });
-    names.add(item.name);
+    const folderName = item.sourceFolderName ?? item.name;
+    if (folders.add(folderName, 'directory')) throw Object.assign(new Error('duplicate_skill_name'), { code: 'duplicate_skill_name' });
     for (const file of item.files) {
-      await writer.add(`${item.name}/${file.path}`, new Uint8ArrayReader(decodeBase64(file.contentBase64, 'base64')),
+      await writer.add(`${folderName}/${file.path}`, new Uint8ArrayReader(decodeBase64(file.contentBase64, 'base64')),
         { level: 0, useWebWorkers: false, externalFileAttributes: ((0o100000 | (file.unixMode ?? 0o644)) << 16) >>> 0, msDosCompatible: false });
     }
   }
