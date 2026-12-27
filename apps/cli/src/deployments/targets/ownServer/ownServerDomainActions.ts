@@ -46,7 +46,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareCloudflareDomainForHost, disableCloudflareDomainForHost, cloudflareDomainConnectorForTarget,
     readCloudflareDomainAccount, resolveCloudflareDomainTunnelOwnership } from './cloudflareDomainPreparation';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, readHomeStorageWriteRefusal } from '@/deployments/deploymentFailure';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, MACHINE_RPC_TIMEOUT_ERROR_CODE,
     readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -474,7 +474,7 @@ export function createOwnServerDomainContentWriter(host: Readonly<{
         request: Readonly<{ method: string; path: string; body?: unknown }>): Promise<Readonly<Record<string, string>>>;
 }>) {
     return (input: Readonly<{ domain: DeploymentDomainHeaderV1; capture: DeploymentDomainPlacementV1;
-        content: DeploymentDomainContentV1; context: ActionExecutorContext;
+        content: DeploymentDomainContentV1; context: ActionExecutorContext; priorEffectAttempted?: true;
         createdTunnel?: NonNullable<NonNullable<DeploymentEnvironmentDetailV1['content']>['cloudflareTunnels']>[number] }>): Promise<DeploymentDomainHeaderV1> =>
         runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
             const { domain, capture, content, context } = input;
@@ -533,6 +533,8 @@ export function createOwnServerDomainContentWriter(host: Readonly<{
                     projectActionFailureCauseV1(error, 'deployment.domain.prepared_content', { allowUnknownErrorCode: false }));
                 return refuse('outcome_unknown');
             }
+            const storageRefusal = readHomeStorageWriteRefusal(response, input.priorEffectAttempted);
+            if (storageRefusal) throw createActionExecuteFailureError(storageRefusal);
             const result = DeploymentActionOutputSchemasV1[actionId].safeParse(response.data);
             if (!result.success) return refuse('outcome_unknown');
             if (!result.data.ok) return refuse(result.data.error);
@@ -890,6 +892,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                 issued = true;
                 const response = await axios.request<unknown>({ method: 'POST', url: `${host.serverHttpBaseUrl}${path}`,
                     headers, data: body, ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true });
+                const storageRefusal = readHomeStorageWriteRefusal(response, true);
+                if (storageRefusal) return storageRefusal;
                 const settled = DeploymentDomainMutationResultV1Schema.safeParse(response.data);
                 if (!settled.success) return failure('outcome_unknown', nativeScope);
                 if (settled.data.ok && (isDeploymentDomainAddActionIdV1(actionId) || actionId === 'deployments.domains.verify')) {

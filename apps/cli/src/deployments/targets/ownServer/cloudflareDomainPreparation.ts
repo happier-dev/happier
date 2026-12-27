@@ -14,7 +14,7 @@ import { readEnvironmentDomainSecretLaunchAdmissionForHost,
     bindMachineConnectorSecretsForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { createOwnServerDomainContentWriter } from './ownServerDomainActions';
-import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 const refuse = (code: string, details?: Readonly<{ requiredFact: string }>): never => {
@@ -151,9 +151,12 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
                         dnsOwnership: [...(prepared?.dnsOwnership ?? previous?.dnsOwnership ?? selected.controller.dnsOwnership)],
                         connectors: [...(previous?.connectors ?? []).filter(old => !connectors.some(current =>
                             old.machineId === current.machineId && old.installationId === current.installationId)), ...connectors] } };
-                updated = await host.persistPreparedContent({ domain, capture, context, content: preparedContent,
+                updated = await host.persistPreparedContent({ domain, capture, context, content: preparedContent, priorEffectAttempted: true,
                     ...(createdTunnel ? { createdTunnel } : {}) });
             } catch (error) {
+                const failure = parseActionExecuteFailure(error);
+                if (failure?.failureCause) throw createActionExecuteFailureError({ ...failure,
+                    details: { ...(isRecord(failure.details) ? failure.details : {}), tunnelId } });
                 const failureCause = projectActionFailureCauseV1(error, 'deployment.domain.cloudflare_preparation');
                 return refuseCloudflare(failureCause.errorCode ?? 'outcome_unknown', 'preparation', { failureCause, tunnelId });
             }

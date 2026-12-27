@@ -17,7 +17,7 @@ import { readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
 import type { HostReviewedChildInvocationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { projectDeploymentException, projectDeploymentFailure } from '../deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, readHomeStorageWriteRefusal } from '../deploymentFailure';
 import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import type { createOwnServerDomainActions, ObservedDomainReview } from './ownServer/ownServerDomainActions';
@@ -77,6 +77,9 @@ export function createDeploymentProviderDomainSettlementForHost(host: Pick<Nativ
         context.signal?.throwIfAborted();
         const response = await axios.request<unknown>({ method: 'POST', url: `${host.serverHttpBaseUrl}${path}`,
             headers, data: wire, ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true });
+        const storageRefusal = readHomeStorageWriteRefusal(response, true);
+        if (storageRefusal) return { ...storageRefusal, details: { ...(isRecord(storageRefusal.details) ? storageRefusal.details : {}),
+            environmentId: domain.environmentId, domainId: domain.id } };
         const settled = DeploymentActionOutputSchemasV1['deployments.domains.add'].parse(response.data);
         if (settled.ok && prepared?.ok) await prepared.afterCommit();
         return settled;
@@ -102,8 +105,9 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
         const observation = DeploymentTargetDomainResultV1ProtocolSchema.parse(result.result);
         const assignedHostname = isRecord(child.input) && isRecord(child.input.domain) && child.input.domain.providerAssigned === true
             && typeof child.input.domain.hostname === 'string' ? child.input.domain.hostname : undefined;
-        return { ok: true, result: await settleProvider({ domain, content, serverId: input.serverId,
-            actionId, context, observation, ...(assignedHostname ? { assignedHostname } : {}) }) };
+        const settled = await settleProvider({ domain, content, serverId: input.serverId,
+            actionId, context, observation, ...(assignedHostname ? { assignedHostname } : {}) });
+        return 'errorCode' in settled ? settled : { ok: true, result: settled };
     }
     async function retire(request: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
         context: ActionExecutorContext }>): Promise<Awaited<ReturnType<NativeHost['storage']>>> {

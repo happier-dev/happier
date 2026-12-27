@@ -20,7 +20,30 @@ import { createDeploymentProviderDomainSettlementForHost } from '../contributedD
 
 const unexpected = async (): Promise<never> => { throw new Error('Provider Domain retirement must not reach this port'); };
 
-it('saves the private address of an app with the HTTPS port Tailscale serves it on', async () => {
+const domainSettlementScenarios = ['saved', 'rolled back', 'ambiguous timeout'] as const;
+type DomainSettlementScenario = typeof domainSettlementScenarios[number];
+
+function domainSettlementResponse(scenario: DomainSettlementScenario, saved: unknown) {
+    return scenario === 'saved' ? { status: 200, data: saved } : {
+        status: 503,
+        data: { error: 'database_transaction_timeout', statusCode: 503,
+            ...(scenario === 'rolled back' ? { transactionOutcome: 'rolled_back' } : {}) },
+    };
+}
+
+function expectDomainSettlementRefusal(result: unknown, scenario: Exclude<DomainSettlementScenario, 'saved'>) {
+    expect(result).toMatchObject({ ok: false, effectAttempted: true,
+        errorCode: scenario === 'rolled back' ? 'database_transaction_timeout' : 'outcome_unknown',
+        failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 },
+        details: { environmentId: 'environment', domainId: 'domain' } });
+    if (scenario === 'rolled back') {
+        expect(result).toMatchObject({ details: { requiredFact: 'transaction_commit', remedy: expect.stringMatching(/retry|try again/i) } });
+    } else {
+        expect(result).not.toMatchObject({ details: { remedy: expect.stringMatching(/retry|try again/i) } });
+    }
+}
+
+it.each(domainSettlementScenarios)('settles the Tailscale HTTPS address through the provider transition: %s', async scenario => {
     const reference = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
     const machine = { machineId: 'machine', installationId: 'installed' };
     const provider = { kind: 'builtin' as const, id: 'tailscaleServe' as const };
@@ -35,8 +58,8 @@ it('saves the private address of an app with the HTTPS port Tailscale serves it 
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: machine.installationId, publicKey: Buffer.alloc(32).toString('base64url'),
         privateKey: Buffer.alloc(64, 7).toString('base64url'), createdAt: 1 });
-    const transition = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200,
-        data: { ok: true, environmentId: 'environment', revision: 1, domain: { ...domain, state: 'active', revision: 2 } } });
+    const transition = vi.spyOn(axios, 'request').mockResolvedValue(domainSettlementResponse(scenario,
+        { ok: true, environmentId: 'environment', revision: 1, domain: { ...domain, state: 'active', revision: 2 } }));
     let saved: Record<string, unknown> | undefined;
     const settleProviderDomain = createDeploymentProviderDomainSettlementForHost({ machineId: machine.machineId,
         serverHttpBaseUrl: 'https://home.test', headers: async () => ({}), artifacts: { readForUpdate: async () => ({ artifact,
@@ -54,14 +77,16 @@ it('saves the private address of an app with the HTTPS port Tailscale serves it 
             dispatch: async () => ({ kind: 'ready', route: { provider, url: 'https://home.tailnet.ts.net:24430',
                 audience: 'tailnet', testOnly: false } }),
         });
-        expect(await actions('deployments.domains.verify', { serverId: 'home', environmentId: 'environment', domainId: 'domain',
-            expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'verify' }, {})).toMatchObject({ ok: true, domain: { state: 'active' } });
+        const result = await actions('deployments.domains.verify', { serverId: 'home', environmentId: 'environment', domainId: 'domain',
+            expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'verify' }, {});
+        if (scenario === 'saved') expect(result).toMatchObject({ ok: true, domain: { state: 'active' } });
+        else expectDomainSettlementRefusal(result, scenario);
         expect(DeploymentDomainContentV1Schema.parse(saved)).toMatchObject({ hostname: 'home.tailnet.ts.net:24430',
             providerObservation: { state: 'active' }, temporaryProviderObservation: { audience: 'tailnet' } });
     } finally { transition.mockRestore(); installation.mockRestore(); }
 });
 
-it('returns native DNS operands from attached Verify outside the Home transition and header', async () => {
+it.each(domainSettlementScenarios)('settles native Verify and keeps DNS operands out of the Home transition: %s', async scenario => {
     const content = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
     const input = { serverId: 'home', environmentId: 'environment', domainId: 'domain',
         expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'verify' };
@@ -79,7 +104,7 @@ it('returns native DNS operands from attached Verify outside the Home transition
         const body = DeploymentDomainTransitionInputV1Schema.parse(request?.data);
         expect(body.observations[0]).toMatchObject({ capture, state: 'warning' });
         expect(JSON.stringify(body)).not.toMatch(/93\.184\.216\.34|192\.0\.2\.1/);
-        return { status: 200, data: { ok: true, environmentId: input.environmentId, revision: 1, domain: settled } };
+        return domainSettlementResponse(scenario, { ok: true, environmentId: input.environmentId, revision: 1, domain: settled });
     });
     try {
         const actions = createOwnServerDomainActions({ serverId: input.serverId, machineId: 'machine',
@@ -97,7 +122,9 @@ it('returns native DNS operands from attached Verify outside the Home transition
                     proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') } };
             },
         });
-        expect(await actions('deployments.domains.verify', input, {})).toMatchObject({ ok: true, domain: settled, dnsComparison });
+        const result = await actions('deployments.domains.verify', input, {});
+        if (scenario === 'saved') expect(result).toMatchObject({ ok: true, domain: settled, dnsComparison });
+        else expectDomainSettlementRefusal(result, scenario);
         expect(transition).toHaveBeenCalledOnce();
     } finally { transition.mockRestore(); }
 });

@@ -31,7 +31,7 @@ import type { DeploymentBindingsSetStorageInputV1 } from '@happier-dev/protocol/
 import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { isDeploymentPromoteActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalEnvironmentResultV1Schema, type DeploymentApprovalEnvironmentResultV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
-import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isDeploymentDomainNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -43,7 +43,7 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MACHINE_ACTIVITY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { DeploymentEnvironmentContentPreparation, DeploymentEnvironmentContentPreparationResult, PreparedEnvironmentBindingContent } from './prepareEnvironmentContentForHost';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -508,12 +508,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       const response = await axios.request<unknown>({ url: `${params.serverHttpBaseUrl}${path}`,
         method, headers, ...(body === undefined ? {} : { data: body }),
         ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true }).catch(homeTransportFailure);
-      const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
-      if (rollback) return withProviderEffect({ ok: false, errorCode: rollback.code, error: rollback.code, effectAttempted: false,
-        details: { ...rollback.details, requiredFact: 'transaction_commit',
-          remedy: 'Retry the action; the Home rolled back its database transaction.' },
-        failureCause: projectActionFailureCauseV1({ code: rollback.code, status: response.status }, 'home.database.transaction') });
-      const storageRefusal = method === 'GET' ? readHomeStorageRefusal(response) : readHomeStorageWriteRefusal(response);
+      const storageRefusal = method === 'GET' ? readHomeStorageRefusal(response) : readHomeStorageWriteRefusal(response, Boolean(providerVariables));
       if (storageRefusal) return withProviderEffect(storageRefusal);
       let responseData = response.data;
       if (observers?.onPreviewArtifactReads && actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
@@ -608,7 +603,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           const acknowledged = await axios.request<unknown>({ url: `${params.serverHttpBaseUrl}${path}`,
             method, headers: activationHeaders, data: activationBody, signal: context.signal,
             validateStatus: () => true }).catch(homeTransportFailure);
-          const activationRefusal = readHomeStorageWriteRefusal(acknowledged);
+          const activationRefusal = readHomeStorageWriteRefusal(acknowledged, Boolean(providerVariables));
           if (activationRefusal) return withProviderEffect(activationRefusal);
           const settled = DeploymentActionOutputSchemasV1['deployments.bindings.set'].safeParse(acknowledged.data);
           if (!settled.success) return withProviderEffect(acknowledged.status === 401 || acknowledged.status === 403
