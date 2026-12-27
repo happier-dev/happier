@@ -153,6 +153,19 @@ describe('Add machine Connect and Create entry', () => {
             expect(harness.requests.some(request => request.path.endsWith('/acquire'))).toBe(false);
         } finally { await screen.unmount(); }
     });
+    it('comes back to the connection a person was filling in, not to Create one', async () => {
+        const target = await harness.addHome({ name: 'Build', serverUrl: 'https://resume-connect.example', accountId: 'owner' });
+        harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
+        const { updateMachineAddFlowDraft, readMachineAddFlowDraft } = await import('./machineAddFlowStore');
+        updateMachineAddFlowDraft(current => ({ ...current, serverId: target, path: 'ssh', sshDraft: { ...current.sshDraft, host: 'keep-this-host.example' } }));
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const screen = await renderScreen(<MachineAddDraftScreen />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.choice:create').length).toBeGreaterThan(0));
+            await flushHookEffects({ cycles: 10 });
+            expect(readMachineAddFlowDraft()).toMatchObject({ creating: false, path: 'ssh', sshDraft: { host: 'keep-this-host.example' } });
+        } finally { await screen.unmount(); }
+    });
     it('retains the explicitly chosen controller as the open Create way crosses to phone width', async () => {
         const serverId = await harness.addHome({ name: 'Build', serverUrl: 'https://resize-add.example',
             serverIdentityId: 'srv_resize_add', accountId: 'owner', currentAccount: true });
