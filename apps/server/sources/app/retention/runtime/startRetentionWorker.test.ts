@@ -159,6 +159,24 @@ describe('startRetentionWorker', () => {
         worker?.stop();
     });
 
+    it('waits the whole 30-day interval before the next sweep', async () => {
+        const intervalMs = 30 * 24 * 60 * 60 * 1000;
+        readRetentionPolicyFromEnv.mockReturnValue(createPolicy(intervalMs));
+        const { startRetentionWorker } = await import('./startRetentionWorker');
+        const worker = startRetentionWorker({ readEnv });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(runRetentionSweep).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(intervalMs - 60_001);
+        expect(runRetentionSweep).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(runRetentionSweep).toHaveBeenCalledTimes(2);
+
+        worker.stop();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('starts the Automation retention sweep when global retention is disabled', async () => {
         const policy = { ...createPolicy(15_000), enabled: false };
         readRetentionPolicyFromEnv.mockReturnValue(policy);

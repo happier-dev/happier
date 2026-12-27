@@ -1,5 +1,6 @@
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 
 import { maybeCaptureSentryMonitorCheckIn } from '@/app/monitoring/sentryMonitors';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
@@ -35,7 +36,7 @@ export function startRetentionWorker(params: Readonly<{
 }>): { stop: () => void } {
     const readEnv = params.readEnv;
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelTimer: (() => void) | null = null;
     /** The interval the last successful policy read set; the registry default until one succeeds. */
     let intervalMs: number | null = null;
 
@@ -82,10 +83,10 @@ export function startRetentionWorker(params: Readonly<{
 
     const scheduleNext = () => {
         if (stopped) return;
-        timer = setTimeout(() => {
+        const delayMs = intervalMs ?? readRetentionPolicyFromEnv({}).intervalMs;
+        cancelTimer = armDeadlineTimer(Date.now() + delayMs, () => {
             void run('interval').then(scheduleNext);
-        }, intervalMs ?? readRetentionPolicyFromEnv({}).intervalMs);
-        timer.unref?.();
+        }, { unref: true });
     };
 
     void run('startup').then(scheduleNext);
@@ -93,7 +94,7 @@ export function startRetentionWorker(params: Readonly<{
     return {
         stop: () => {
             stopped = true;
-            if (timer) clearTimeout(timer);
+            cancelTimer?.();
         },
     };
 }
