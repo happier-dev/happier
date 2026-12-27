@@ -133,30 +133,37 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
     const selectAccount = React.useCallback((value: SessionModelPickerProps['connectedServices']) => {
         setSelection(previous => ({ ...clearExecutionRunChildSelection(previous), connectedServices: value }));
     }, [setSelection]);
+    const models = (
+        <>
+            {props.signInNeeded ? <SurfaceStateCard testID="execution-run-sign-in-needed" size="line" kind="warning" title={props.signInNeeded} /> : null}
+            <ExactModelChoicePicker
+                agentTargetKey={buildBackendTargetKeyV2(props.choice.backendTarget)}
+                agentId={props.choice.agentId}
+                machineId={props.machineId}
+                cwd={props.cwd}
+                serverId={props.serverId}
+                selected={props.selected}
+                includeProviderConnectedAccounts
+                connectedServices={connectedServices}
+                providerProtocols={props.providerProtocols}
+                teamModelChoice={team.pickerProps}
+                modelOptionOverrides={optionValues}
+                onSelectOptionControlValue={selectOptionValue}
+                title={t('agentInput.model.title')}
+                fallbackLabel={t('runPage.menu.selectionChoose')}
+                onSelect={(ref, binding) => setSelection(previous => ref
+                    ? applyExecutionRunChildSelection(previous, ref, binding) : clearExecutionRunChildSelection(previous))}
+            />
+        </>
+    );
     return <View style={styles.panel}>
-    {catalog?.connectedAccounts.length ? <SessionAuthoringConnectedServicesField agentId={props.choice.agentId} agentIdentity={catalog.identity}
-        nativeAgentTargetKey={props.choice.targetKey} connectedAccounts={catalog.connectedAccounts}
-        context={{ serverId: props.serverId }} value={connectedServices}
-        onChange={selectAccount} chipRenderContext={chipRenderContext} trigger="select" testID="execution-run-native-account" /> : null}
-    {props.signInNeeded ? <SurfaceStateCard testID="execution-run-sign-in-needed" size="line" kind="warning" title={props.signInNeeded} /> : null}
-    <ExactModelChoicePicker
-        agentTargetKey={buildBackendTargetKeyV2(props.choice.backendTarget)}
-        agentId={props.choice.agentId}
-        machineId={props.machineId}
-        cwd={props.cwd}
-        serverId={props.serverId}
-        selected={props.selected}
-        includeProviderConnectedAccounts
-        connectedServices={connectedServices}
-        providerProtocols={props.providerProtocols}
-        teamModelChoice={team.pickerProps}
-        modelOptionOverrides={optionValues}
-        onSelectOptionControlValue={selectOptionValue}
-        title={t('agentInput.model.title')}
-        fallbackLabel={t('runPage.menu.selectionChoose')}
-        onSelect={(ref, binding) => setSelection(previous => ref
-            ? applyExecutionRunChildSelection(previous, ref, binding) : clearExecutionRunChildSelection(previous))}
-    /></View>;
+        {catalog?.connectedAccounts.length ? <SessionAuthoringConnectedServicesField agentId={props.choice.agentId} agentIdentity={catalog.identity}
+            nativeAgentTargetKey={props.choice.targetKey} connectedAccounts={catalog.connectedAccounts}
+            context={{ serverId: props.serverId }} value={connectedServices}
+            onChange={selectAccount} chipRenderContext={chipRenderContext} trigger="select" testID="execution-run-native-account">
+            {models}
+        </SessionAuthoringConnectedServicesField> : models}
+    </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -47,7 +47,7 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
     const profile = AccountProfileSchema.parse({ id: accountId,
         connectedAccountsV4: [{ revisionSemantics: 'legacy_unfenced', ref: { service, accountId: 'work' },
             status: 'connected', authenticationModeId: null, configurationReady: true, configurationRevision: null,
-            credentialRevision: null, kind: 'oauth', expiresAt: null, lastUsedAt: null, providerIdentity: {} }],
+            credentialRevision: null, kind: 'oauth', expiresAt: null, lastUsedAt: null, displayName: 'Work account', providerIdentity: {} }],
     });
     const http = createHomeHubArtifactHttpBoundary(accountId, profile);
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'team-codex', teamId: 'engineering',
@@ -121,7 +121,7 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
             expect(picker?.getTextContent()).toContain('Team Codex');
         });
         await act(async () => { await connected.onSelect(); });
-        expect(onChange).toHaveBeenLastCalledWith({ v: 2, bindingsByServiceId: {
+        expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ v: 2, bindingsByServiceId: {
             [serviceKey]: { source: 'connected', selection: 'profile', profileId: 'work' },
         } });
         expect(screen.findHostByTestId('new-session-connected-services-auth-chip')?.props.dataSet?.authSource).toBe('connected');
@@ -129,6 +129,12 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
         if (!authored) throw new Error('The pick must remain an explicit authored binding');
         onChange.mockClear();
         await screen.update(renderField(authored));
+        expect(screen.getTextContent()).toContain(t('connectedServices.authChip.runsThrough', { source: 'Codex · Work account' }));
+        await screen.update(renderField({ v: 2, bindingsByServiceId: {
+            [serviceKey]: { source: 'connected', selection: 'profile', profileId: 'removed' },
+        } }));
+        expect(screen.getTextContent()).toContain(t('common.unavailable'));
+        expect(screen.getTextContent()).not.toContain(t('connectedServices.authChip.runsThroughOwnSignIn'));
         expect(onChange).not.toHaveBeenCalled();
         await screen.update(renderField(undefined));
         expect(screen.findHostByTestId('new-session-connected-services-auth-chip')?.props.dataSet?.authSource).toBe('unknown');

@@ -1748,7 +1748,7 @@ describe('useNewSessionConnectedServices', () => {
         await hook.unmount();
     });
 
-    it('preserves a stale default group identity while presenting native availability', async () => {
+    it('keeps a removed default group selected without advertising native sign-in', async () => {
         const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
         publishLegacyTestPurposeBindings({ v: 1, bindings: [{
             purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
@@ -1800,7 +1800,8 @@ describe('useNewSessionConnectedServices', () => {
             },
         });
         expect(requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).label)
-            .toBe(en.connectedServices.authChip.runsThroughOwnSignIn);
+            .toBe('common.unavailable');
+        expect(hook.getCurrent().nativeSourceLabel).toBe('common.unavailable');
 
         const popoverRenderer = requireCollapsedContentPopover(
             hook.getCurrent().connectedServicesAuthChip,

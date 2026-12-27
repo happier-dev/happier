@@ -17,6 +17,7 @@ import type {
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import { SessionModelNativeSourceLabelContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { SessionAuthoringChipDescriptorTrigger, type SessionAuthoringChipHostTrigger } from './SessionAuthoringFieldSelectTrigger';
 import { useNewSessionConnectedServices } from '@/components/sessions/new/modules/useNewSessionConnectedServices';
 import { getConnectedServicesAuthActionChipPlacement } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
@@ -78,7 +79,7 @@ export type SessionAuthoringConnectedServicesChipParams = Readonly<{
  * a value-in, `onChange`-out contract. A form hosts it through `SessionAuthoringConnectedServicesField`; a Composer
  * passes it to `AgentInput`, whose overlay owner then hosts its popover.
  */
-export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoringConnectedServicesChipParams) {
+function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedServicesChipParams) {
     const { onChange, setupAccounts } = props;
     const router = useRouter();
     const settings = useSettingsSelector((settings) => ({
@@ -170,7 +171,7 @@ export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoring
         ]);
     }, [agentIdentity, connectedAccounts, setupAccounts, setupValue]);
 
-    const { connectedServicesBindingsPayload, connectedServicesAuthChip } = useNewSessionConnectedServices({
+    const { connectedServicesBindingsPayload, connectedServicesAuthChip, nativeSourceLabel } = useNewSessionConnectedServices({
         placementId: getConnectedServicesAuthActionChipPlacement({ scoped: true }).id,
         placementPending: props.pending ?? (props.value !== undefined || setupValue !== undefined),
         mixedLabel: props.mixedLabel ?? (setupOptions?.unavailable ? t('common.unavailable') : undefined),
@@ -209,7 +210,11 @@ export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoring
         onChange?.(connectedServicesBindingsPayload);
     }, [connectedServicesBindingsPayload, onChange]);
 
-    return connectedServicesAuthChip;
+    return { connectedServicesAuthChip, nativeSourceLabel };
+}
+
+export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoringConnectedServicesChipParams) {
+    return useSessionAuthoringConnectedServices(props).connectedServicesAuthChip;
 }
 
 export function SessionAuthoringConnectedServicesField(props: Readonly<{
@@ -223,8 +228,9 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     /** `select`: the bordered field select of the `selects` presentation; the composer chip otherwise. */
     trigger?: SessionAuthoringChipHostTrigger;
     testID: string;
+    children?: React.ReactNode;
 }> & AuthoredAccountsField): React.ReactElement | null {
-    const connectedServicesAuthChip = useSessionAuthoringConnectedServicesChip(props);
+    const { connectedServicesAuthChip, nativeSourceLabel } = useSessionAuthoringConnectedServices(props);
 
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
@@ -234,9 +240,8 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
         toggleCollapsedPopover: () => setOpen((current) => !current),
     }), [props.chipRenderContext]);
 
-    if (connectedServicesAuthChip === null) return null;
-    const popover = connectedServicesAuthChip.collapsedContentPopover;
-    return (
+    const popover = connectedServicesAuthChip?.collapsedContentPopover;
+    const field = connectedServicesAuthChip === null ? null : (
         // Never wider than its row: a long account name ellipsizes inside the field (WF-ACCEPT-1118B item 1, Auth).
         <View testID={props.testID} style={{ alignSelf: props.trigger === 'field' ? 'stretch' : 'flex-start', maxWidth: '100%' }}>
             <SessionAuthoringChipDescriptorTrigger chip={connectedServicesAuthChip} renderContext={renderContext} trigger={props.trigger}
@@ -253,5 +258,11 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
                 />
             )}
         </View>
+    );
+    return props.children === undefined ? field : (
+        <SessionModelNativeSourceLabelContext.Provider value={nativeSourceLabel}>
+            {field}
+            {props.children}
+        </SessionModelNativeSourceLabelContext.Provider>
     );
 }

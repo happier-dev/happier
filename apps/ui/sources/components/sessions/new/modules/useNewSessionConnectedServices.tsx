@@ -592,9 +592,18 @@ export function useNewSessionConnectedServices(params: Readonly<{
     return {};
   }, [authLabel]);
 
-  const nativeAuthSource = connectedAccountDefaultsStatus !== 'ready' ? 'unknown' as const
-    : authLabel.connectedCount === 0 ? 'native' as const
-    : authLabel.connectedCount === supportedConnectedServiceIds.length ? 'connected' as const : 'mixed' as const;
+  const nativeRoute = React.useMemo(() => {
+    const unavailable = authLabel.warningCodes.length > 0;
+    const waiting = connectedAccountDefaultsStatus !== 'ready';
+    const authSource = unavailable || waiting ? 'unknown' as const
+      : authLabel.connectedCount === 0 ? 'native' as const
+      : authLabel.connectedCount === supportedConnectedServiceIds.length ? 'connected' as const : 'mixed' as const;
+    const label = unavailable ? t('common.unavailable')
+      : waiting && authLabel.connectedCount === 0
+        ? t(connectedAccountDefaultsStatus === 'loading' ? 'common.loading' : 'common.unavailable')
+        : authLabel.label;
+    return { label, authSource, connectedCount: authLabel.connectedCount, unavailable };
+  }, [authLabel, connectedAccountDefaultsStatus, supportedConnectedServiceIds.length]);
   // The account this start would use names its route, exactly as the Session it starts will.
   const routeBinding = React.useMemo(() => readConnectedAccountRouteBindings({
     selection: params.modelSelection, bindings: connectedServicesBindingsPayload ?? authoredConnectedServices,
@@ -609,9 +618,9 @@ export function useNewSessionConnectedServices(params: Readonly<{
     connectedAccountTargetLabels: routeBinding && routeName
       ? [{ target: routeBinding.target, label: connectedAccountRouteLabel(routeName) }] : undefined,
     answerPending: routeBinding ? routeNames.loading : params.providerSourcesPending,
-    native: { label: authLabel.label, connectedCount: authLabel.connectedCount, authSource: nativeAuthSource },
+    native: nativeRoute,
     teamSources: params.modelRouteTeamSources,
-  }), [params.modelSelection, params.providerSources, params.providerSourcesPending, params.modelRouteTeamSources, authLabel, nativeAuthSource,
+  }), [params.modelSelection, params.providerSources, params.providerSourcesPending, params.modelRouteTeamSources, nativeRoute,
     routeBinding, routeName, routeNames.loading]);
 
   // Direct delivery says where agents run on the selected Machine now (MI-2), from facts its record holds.
@@ -723,24 +732,22 @@ export function useNewSessionConnectedServices(params: Readonly<{
         if (supportedConnectedServiceIds.length === 0 && !(connectedAccountModel && routePresentation.applied.kind === 'provider')) return null;
         // "Runs through …" names the route the draft would start with; while account defaults load,
         // the incumbent loading/unavailable label stays rather than a guessed route.
-        const routeChip = presentSessionRouteChip(routePresentation, { label: authLabel.label, authSource: nativeAuthSource });
+        const routeChip = presentSessionRouteChip(routePresentation, nativeRoute);
         // A field select names "Runs through" itself, so it shows the source alone (WF-ACCEPT-1118B item 5).
-        const routeSource = presentSessionRouteSource(routePresentation, { label: authLabel.label, authSource: nativeAuthSource });
+        const routeSource = presentSessionRouteSource(routePresentation, nativeRoute);
         return createConnectedServicesAuthActionChip({
             placementId: params.placementId,
             // A Setup names whose account each starter uses, never the route this person's own Session would take.
             ...(params.mixedLabel !== undefined ? {} : authorsSetupAccounts ? { fieldValue: authLabel.label }
                 : routeSource && routeSource.kind !== 'armed' ? { fieldValue: routeSource.source } : {}),
             pending: params.placementPending === true || setupAccountLabel !== null || authLabel.warningCodes.length > 0 || connectedAccountDefaultsStatus === 'unavailable',
-            label: params.mixedLabel ?? setupAccountLabel ?? (authorsSetupAccounts ? authLabel.label : routeChip?.label) ?? (connectedAccountDefaultsStatus !== 'ready' && authLabel.connectedCount === 0
-                ? t(connectedAccountDefaultsStatus === 'loading' ? 'common.loading' : 'common.unavailable')
-                : authLabel.label),
+            label: params.mixedLabel ?? setupAccountLabel ?? (authorsSetupAccounts ? authLabel.label : routeChip?.label) ?? nativeRoute.label,
             connectedCount: authLabel.connectedCount,
-            authSource: nativeAuthSource,
+            authSource: nativeRoute.authSource,
             popoverContent: connectedServicesAuthPopoverContent,
             agentId: defaultAuthAgentId,
         });
-    }, [authLabel, authorsSetupAccounts, connectedAccountDefaultsStatus, connectedAccountModel, connectedServicesAuthPopoverContent, defaultAuthAgentId, nativeAuthSource, routePresentation, supportedConnectedServiceIds, params.placementId, params.placementPending, params.mixedLabel, setupAccountLabel]);
+    }, [authLabel, authorsSetupAccounts, connectedAccountDefaultsStatus, connectedAccountModel, connectedServicesAuthPopoverContent, defaultAuthAgentId, nativeRoute, routePresentation, supportedConnectedServiceIds, params.placementId, params.placementPending, params.mixedLabel, setupAccountLabel]);
 
   const selectedCredentialMachineAgent = React.useMemo(() => projectMachineAgentForCredential(params.machineAgent, {
     credentialBindings: connectedServicesBindingsPayload,
@@ -792,7 +799,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     accountGroupsFeatureEnabled, recoveryDefaultBindings, resolveServiceTitle, setBindingForService, router, connectedServicesRegistry.entries]);
 
   const nativeSourceLabel = supportedConnectedServiceIds.length > 0
-    ? presentNativeRouteSourceLabel({ label: authLabel.label, authSource: nativeAuthSource }) : null;
+    ? nativeRoute.unavailable ? nativeRoute.label : presentNativeRouteSourceLabel(nativeRoute) : null;
 
   return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
     selectedCredentialMachineAgent, connectedServicesRecoveryAction };

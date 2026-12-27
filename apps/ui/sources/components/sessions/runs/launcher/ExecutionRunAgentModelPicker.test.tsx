@@ -39,12 +39,19 @@ it.each([
     const cwd = untrusted ? '/workspace/untrusted' : '/workspace/reviewed';
     const machineId = 'c0329a49-e01b-467a-a6d2-8e61c220132c';
     const pluginId = `happier.agent.${agent}`;
+    const serviceIdentity = { pluginId, localId: service };
     const connectedServices = { v: 2, bindingsByServiceId: {
         [`${pluginId}/${service}`]: { source: 'connected', selection: 'profile', profileId: 'review-account' },
     } };
     rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
     installBundledProviderDeclarationsRpcBoundary(rpc);
-    const { serverId } = await account.restore({ waivedActions: ['agents.models.list', 'providers.models.refresh'] });
+    const profile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{
+        revisionSemantics: 'legacy_unfenced', ref: { service: serviceIdentity, accountId: 'review-account' },
+        status: 'connected', authenticationModeId: null, configurationReady: true, configurationRevision: null,
+        credentialRevision: null, kind: 'token', expiresAt: null, lastUsedAt: null, displayName: 'Pinned Review account', providerIdentity: {},
+    }] });
+    const { serverId } = await account.restore({ waivedActions: ['agents.models.list', 'providers.models.refresh'],
+        httpAnswers: { '/v1/account/profile': { body: profile } } });
     const expected = { id: `cli.${agent}`, method: 'probeModels', params: { cwd, connectedServices } };
     rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, ({ payload }) => {
         const request = payload as CapabilitiesInvokeRequest;
@@ -65,7 +72,9 @@ it.each([
     const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
     const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}><ModalProvider>
         <ExecutionRunAgentModelPicker choice={choice} sessionId={null} serverId={serverId} machineId={machineId}
-            cwd={cwd} providerProtocols={[]} actionInput={{ connectedServices }} selected={null} inheritedTeamCredentialModel={null}
+            cwd={cwd} providerProtocols={[]} actionInput={{ connectedServices }}
+            selected={untrusted ? null : { agentTargetKey: buildBackendTargetKeyV2(choice.backendTarget), providerConnectionId: null, modelId: 'vendor-review-model' }}
+            inheritedTeamCredentialModel={null}
             selectBackend={() => undefined} setActionInput={() => undefined} />
     </ModalProvider></InjectedAuthProvider>);
     await waitForHomeGovernance(() => {
@@ -74,6 +83,10 @@ it.each([
             ? t('session.startFailure.cause.cursor_workspace_trust_required')
             : 'Vendor review model');
     });
+    if (agent === 'droid') {
+        const band = screen.findByTestId('model-picker-runs-through:value');
+        expect(band?.props.children).toContain('Pinned Review account');
+    }
 });
 
 it('keeps an engine runner account editable without a standalone reviewer installation', async () => {
