@@ -187,7 +187,7 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
     const services = restoreServices(input);
     const readDatabaseWriters = async (targetService: string): Promise<string[]> => {
         const writers = await services.readRunning(input.activation.services.filter(name => name !== targetService));
-        if (!writers) throw new PluginError({ code: 'outcome_unknown', message: 'A database writer has unknown native state' });
+        if (!writers) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A database writer has unknown native state' });
         return writers;
     };
     let hasPrimaryError = false;
@@ -209,7 +209,7 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                 const writers = input.render.review.services.filter(service => service.mounts.some(mount =>
                     mount.type === mounted.type && mount.source === mounted.source && !mount.readOnly));
                 const writerServices = await services.readRunning(writers.map(service => service.name));
-                if (!writerServices) throw new PluginError({ code: 'outcome_unknown', message: 'A SQLite writer has unknown native state' });
+                if (!writerServices) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A SQLite writer has unknown native state' });
                 return createNativeSqliteRestore(input, async () => unsupported()).observe(target, { ...capture, writerServices });
             }
             const target = capture.target;
@@ -223,7 +223,7 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                     throw error;
                 });
                 if (answer.kind !== 'completed' || answer.exitCode !== 0 || answer.stdoutTruncated) {
-                    throw new PluginError({ code: 'outcome_unknown', message: 'The destination database observation did not settle' });
+                    throw new PluginError({ code: 'deployment_operation_not_started', message: 'The destination database observation did not settle' });
                 }
                 return answer.stdout;
             };
@@ -277,7 +277,7 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
             const runningServices = await services.readRunning(input.render.review.services.map(service => service.name));
-            if (!runningServices) throw new PluginError({ code: 'outcome_unknown', message: 'A volume consumer has unknown native state' });
+            if (!runningServices) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A volume consumer has unknown native state' });
             const running = new Set(runningServices);
             const writerServices = input.render.review.services.filter(service => running.has(service.name) && service.mounts.some(mount =>
                 mount.type === 'volume' && mount.source === binding.volume && !mount.readOnly)).map(service => service.name);
@@ -566,7 +566,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
             const preflights = await Promise.all(preflightChecks.map(({ service, tool }) =>
                 execute({ kind: 'service', mode: 'exec', service, argv: [tool, '--version'] })));
             for (const preflight of preflights) {
-                if (preflight.kind !== 'completed') throw new PluginError({ code: 'outcome_unknown', message: 'Native restore tool preflight did not settle' });
+                if (preflight.kind !== 'completed') throw new PluginError({ code: 'deployment_operation_not_started', message: 'Native restore tool preflight did not settle' });
                 if (preflight.exitCode !== 0) return unsupported();
             }
         }

@@ -9,9 +9,15 @@ import { backupOperationFailureV1, executeBackupOperationStepV1, type Deployment
 export async function testDeploymentBackupDestinationV1(input: DeploymentBackupReadInputV1 & Readonly<{
     operationId: string; initializeIfMissing?: boolean;
 }>): Promise<DeploymentBackupTestResultV1> {
-    const uncertain = () => repositoryUncertainV1(input.signal);
+    const initial = await executeRepositoryRequestV1(input, { kind: 'config' }).catch(error => {
+        if (error && typeof error === 'object' && 'details' in error) throw error;
+        return repositoryUncertainV1(input.signal);
+    });
+    if (initial.kind === 'failed' && initial.reason === 'outcome_unknown') {
+        return backupOperationFailureV1('deployment_operation_not_started', 'repository');
+    }
     try {
-        let result = await executeRepositoryRequestV1(input, { kind: 'config' });
+        let result = initial;
         const initializing = result.kind === 'failed' && result.reason === 'repository_missing' && input.initializeIfMissing === true;
         if (initializing) result = await executeRepositoryRequestV1(input, { kind: 'init' });
         if (result.kind === 'failed') return result;
@@ -21,7 +27,7 @@ export async function testDeploymentBackupDestinationV1(input: DeploymentBackupR
         return await probeDestination(input, config.repositoryId);
     } catch (error) {
         if (error && typeof error === 'object' && 'details' in error) throw error;
-        return uncertain();
+        return repositoryUncertainV1(input.signal);
     }
 }
 

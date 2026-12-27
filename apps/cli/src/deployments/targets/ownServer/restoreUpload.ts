@@ -113,7 +113,7 @@ export async function admitOwnServerRestoreUpload(input: Readonly<{
         await admitVolumeArchiveMembers(input.upload, input.signal);
         const result = await input.execute({ kind: 'volumeArchive', mode: 'list', source: { kind: 'upload',
             transferId: input.upload.transferId, sizeBytes: input.upload.sizeBytes, sha256: input.upload.sha256 } });
-        if (result.kind !== 'completed') throw new PluginError({ code: 'outcome_unknown', message: 'The archive preflight did not settle' });
+        if (result.kind !== 'completed') throw new PluginError({ code: 'deployment_operation_not_started', message: 'The archive preflight did not settle' });
         if (result.exitCode !== 0) throw new PluginError({ code: 'backup_integrity_failed', message: 'The native TAR reader refused the archive',
             details: projectNativeJsonValueForTransport({ nativeFailure: { exitCode: result.exitCode, stderr: result.stderr, stderrTruncated: result.stderrTruncated } }) });
         return 'volumeTar';
@@ -139,7 +139,7 @@ export async function admitOwnServerRestoreUpload(input: Readonly<{
         const result = await input.execute({ kind: 'restoreUpload', source: { kind: 'upload',
             transferId: input.upload.transferId, sizeBytes: input.upload.sizeBytes, sha256: input.upload.sha256 },
             consumer: { mode: 'exec', service: input.destination.service, argv: ['pg_restore', '--list'], environmentOverrides: {} } });
-        if (result.kind !== 'completed') throw new PluginError({ code: 'outcome_unknown',
+        if (result.kind !== 'completed') throw new PluginError({ code: 'deployment_operation_not_started',
             message: 'The archive format preflight did not settle' });
         if (result.exitCode !== 0) throw new PluginError({ code: 'backup_integrity_failed',
             message: 'The native archive reader refused the uploaded archive',

@@ -195,6 +195,13 @@ describe('selected repository backup operations', () => {
         expect(probe?.argv).not.toContain('env:environment-a');
     });
 
+    it('reports an interrupted initial repository read as a test that did not start', async () => {
+        const native = boundary({ unknown: 'config' });
+        await expect(operation('testDeploymentBackupDestinationV1')({ ...input(native), initializeIfMissing: true }))
+            .rejects.toMatchObject({ code: 'deployment_operation_not_started' });
+        expect(native.requests.map(request => request.argv.at(-1))).toEqual(['config']);
+    });
+
     it.each(['read', 'cleanup', 'unknownWrite', 'cancelled'] as const)('retains exact owned probe cleanup evidence after %s failure', async mode => {
         const requests: ResticRequestV1[] = [];
         const controller = new AbortController();

@@ -990,7 +990,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
-  it.each(['restore_prepare_required', 'artifact_read_unavailable'])(
+  it.each(['restore_prepare_required', 'artifact_read_unavailable', 'deployment_operation_not_started'])(
     'checks again after %s instead of replaying the failed confirmation', async (errorCode) => {
     let preparation = 0;
     const view = await renderRestore((input) => {
@@ -1023,6 +1023,12 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       expect(
         view.screen.findByTestId('project-deployments.restore.check'),
       ).not.toBeNull();
+      if (errorCode === 'deployment_operation_not_started') {
+        const { readDeploymentFailureRecoveryText } = await import('./deploymentRecoveryText');
+        const { remedy, nextAction } = readDeploymentFailureRecoveryText(errorCode);
+        expect(view.screen.getTextContent()).toContain(remedy);
+        expect(view.screen.getTextContent()).toContain(nextAction.label);
+      }
       if (errorCode === 'artifact_read_unavailable') {
         await view.screen.pressByTestIdAsync('project-deployments.restore.refused-details-toggle');
         expect(view.screen.getTextContent()).toContain('home.database.transaction');

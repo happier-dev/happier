@@ -9,7 +9,7 @@ import { Header } from 'tar';
 import { describe, expect, it } from 'vitest';
 import { admitOwnServerRestoreUpload } from './restoreUpload';
 
-it.each(['database', 'corrupt'] as const)('admits a SQLite upload only after native integrity succeeds: %s', async mode => {
+it.each(['database', 'corrupt', 'interrupted write'] as const)('admits a SQLite upload only after native integrity succeeds: %s', async mode => {
     const root = await mkdtemp(join(tmpdir(), 'happier-upload-integrity-'));
     try {
         const filePath = join(root, 'upload.sqlite');
@@ -31,6 +31,10 @@ it.each(['database', 'corrupt'] as const)('admits a SQLite upload only after nat
                 // Substitute only Docker's filesystem/SQLite boundary, keeping
                 // the real uploaded bytes and SQLite integrity implementation.
                 const staged = join(root, request.destination.stagingVolume);
+                if (mode === 'interrupted write') {
+                    await writeFile(staged, bytes.subarray(0, 16));
+                    return { kind: 'outcome_unknown' };
+                }
                 await writeFile(staged, await upload.readChunk({ offset: 0, length: request.source.sizeBytes }));
                 let database: DatabaseSync | undefined;
                 try {
@@ -43,7 +47,9 @@ it.each(['database', 'corrupt'] as const)('admits a SQLite upload only after nat
                 } finally { database?.close(); }
             } });
         if (mode === 'database') await expect(result).resolves.toBe('sqlite');
-        else await expect(result).rejects.toMatchObject({ code: 'backup_integrity_failed' });
+        else await expect(result).rejects.toMatchObject({
+            code: mode === 'interrupted write' ? 'outcome_unknown' : 'backup_integrity_failed',
+        });
     } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -65,7 +71,7 @@ describe('volume archive member admission', () => {
         { path: 'data/nested/sibling', type: 'SymbolicLink', linkpath: '../nested/./fixture.db' },
         { path: 'data/hard.db', type: 'Link', linkpath: 'data/nested/fixture.db' },
     ];
-    const admitArchive = async (members: readonly Member[], gzip = false) => {
+    const admitArchive = async (members: readonly Member[], gzip = false, interrupted = false) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-upload-archive-'));
         try {
             const filePath = join(root, 'upload.tar');
@@ -83,6 +89,7 @@ describe('volume archive member admission', () => {
                 async execute(request) {
                     if (request.kind !== 'volumeArchive') throw new Error('Expected the native archive reader');
                     requests.push(request.mode);
+                    if (interrupted) return { kind: 'outcome_unknown' };
                     const listed = spawnSync('tar', ['-tf', filePath]);
                     return { kind: 'completed', exitCode: listed.status ?? 1, stdout: listed.stdout.toString(), stdoutTruncated: false,
                         stderr: listed.stderr.toString(), stderrTruncated: false };
@@ -90,6 +97,12 @@ describe('volume archive member admission', () => {
             return { result, requests };
         } finally { await rm(root, { recursive: true, force: true }); }
     };
+
+    it('reports interrupted archive listing as a restore that did not start', async () => {
+        await expect(admitArchive(legitimate, false, true)).resolves.toMatchObject({
+            result: { error: { code: 'deployment_operation_not_started' } }, requests: ['list'],
+        });
+    });
 
     it.each([false, true])('admits confined nested archive links (gzip: %s)', async (gzip) => {
         await expect(admitArchive(legitimate, gzip)).resolves.toEqual({ result: { format: 'volumeTar' }, requests: ['list'] });

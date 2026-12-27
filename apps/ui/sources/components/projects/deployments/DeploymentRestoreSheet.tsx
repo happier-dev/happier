@@ -339,6 +339,9 @@ function DeploymentRestoreSheet(
   const cancelDisabled = busy && !uploadController.current;
   const showContinueWithoutSnapshot = Boolean(snapshotStopped && lastConfirmation.current);
   const checkDisabled = busy || !target;
+  const preflightRecovery = refusal?.code === 'deployment_operation_not_started'
+    ? readDeploymentRefusalRecovery(refusal.code) : null;
+  const checkTitle = preflightRecovery?.nextAction.label ?? t('projects.deployments.restoreCheck');
   const stepKind = step.kind;
   const footer = React.useMemo(
     () =>
@@ -373,13 +376,13 @@ function DeploymentRestoreSheet(
               size="normal"
               loading={busy}
               disabled={checkDisabled}
-              title={t('projects.deployments.restoreCheck')}
+              title={checkTitle}
               onPress={onCheck}
             />
           )}
         </ModalCardFooterActions>
       ),
-    [stepKind, onClose, onCancelRestore, cancelDisabled, showContinueWithoutSnapshot, busy, onContinueWithoutSnapshot, freshRestore, onReplace, checkDisabled, onCheck],
+    [stepKind, onClose, onCancelRestore, cancelDisabled, showContinueWithoutSnapshot, busy, onContinueWithoutSnapshot, freshRestore, onReplace, checkDisabled, checkTitle, onCheck],
   );
   const { setChrome } = props;
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
@@ -655,7 +658,7 @@ function DeploymentRestoreSheet(
                   ? t('projects.deployments.restoreBackupUnusable')
                   : t('projects.deployments.restoreRefused')
             }
-            reason={refusalRecovery?.remedy}
+            reason={preflightRecovery?.remedy ?? refusalRecovery?.remedy}
             action={refusalRecovery?.action}
             diagnosticCode={refusal.code}
             diagnosticDetail={refusal.failure ? presentActionFailureOutcome(refusal.failure, 'deployment')

@@ -56,7 +56,7 @@ export function createNativeSqliteRestore(input: Input, admitRestic: (request: R
             writerServices: readonly string[] }>): Promise<DeploymentRestoreSqliteDestinationV1> {
             const exists = await executeAdmittedServiceCommand(await project.admitResticCommand({ ...common(),
                 runtimeImage: await resticImage(), file: { mode: 'exists', ...target } }));
-            if (exists.kind !== 'completed') return fail('outcome_unknown');
+            if (exists.kind !== 'completed') return fail('deployment_operation_not_started');
             if (exists.exitCode !== 0 && exists.exitCode !== 1) return fail('restore_failed');
             if (exists.exitCode === 0) await integrity(target, 'live');
             return { adapter: 'sqlite-v1', ...target, environmentId: facts.environmentId, revision: facts.revision,

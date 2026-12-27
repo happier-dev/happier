@@ -195,7 +195,7 @@ describe('native restore adapter', () => {
             expect([...concurrent].sort()).toEqual(['worker', 'writer']);
             expect(cleanupBeforeSibling).toEqual([]);
             expect(countsAtCleanup).toEqual([2]);
-            if (unknownState) expect(outcome).toMatchObject({ error: { code: 'outcome_unknown' } });
+            if (unknownState) expect(outcome).toMatchObject({ error: { code: 'deployment_operation_not_started' } });
             else expect(outcome).toMatchObject({ value: { runningServices: render.services, writerServices: ['worker'] } });
         }, { nativeExecutableIo: true, namedVolume: true, writerService: true });
     }, 60_000);
