@@ -15,7 +15,8 @@ import { PushableAsyncIterable } from '@/utils/PushableAsyncIterable';
 import { recordToolTraceEvent } from '@/agent/tools/trace/toolTrace';
 
 import type { EnhancedMode } from '@/backends/claude/loop';
-import { mapToClaudeMode, resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '@/backends/claude/utils/permissionMode';
+import { getToolDescriptor } from '@/backends/claude/utils/getToolDescriptor';
+import { mapToClaudeMode, readClaudeSetModeUpdate, resolveClaudePermissionReplyUpdates, resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '@/backends/claude/utils/permissionMode';
 import { resolveClaudeSettingSources } from '@/backends/claude/utils/resolveClaudeSettingSources';
 import type { ClaudeRemotePermissionOptions } from '@/backends/claude/utils/permissionHandler';
 import { getDefaultClaudeCodePathForAgentSdk } from '@/backends/claude/sdk/utils';
@@ -593,7 +594,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         const result = await opts.canCallTool(toolName, input, resolvedMode, options);
 
         const normalizedToolName = typeof toolName === 'string' ? toolName.trim() : '';
-        const isExitPlanMode = normalizedToolName === 'ExitPlanMode' || normalizedToolName === 'exit_plan_mode';
+        const isExitPlanMode = getToolDescriptor(normalizedToolName).exitPlan;
         if (isExitPlanMode && result.behavior === 'allow') {
             // Claude starts in permissionMode=plan when agentModeId=plan.
             // Exiting plan mode happens inside the same assistant turn, before the next user message
@@ -617,7 +618,15 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             }
         }
 
-        return result;
+        if (result.behavior !== 'allow' || !readClaudeSetModeUpdate(result.updatedPermissions)) return result;
+        await runtimeSettingsUpdate;
+        const updatedPermissions = resolveClaudePermissionReplyUpdates(
+            lastAppliedRuntimeSettings.permissionMode, normalizedToolName, result.updatedPermissions,
+        );
+        // Claude changes its own mode from this reply, so a later choice must be compared with that mode.
+        const permissionMode = readClaudeSetModeUpdate(updatedPermissions);
+        if (permissionMode) lastAppliedRuntimeSettings = { ...lastAppliedRuntimeSettings, permissionMode };
+        return { ...result, updatedPermissions };
     };
 
     const canUseTool = (
