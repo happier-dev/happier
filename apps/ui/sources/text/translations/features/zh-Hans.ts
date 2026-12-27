@@ -19675,8 +19675,8 @@ const shareSheetTranslations = { 'zh-Hans': {
         folders: {
             title: "文件夹共享",
             description: "此文件夹中的所有内容，包括以后添加的。以后添加的内容也会以同样方式共享。",
-            levels: { canComment: "可评论", canEdit: "可编辑", admin: "管理员" },
-            help: { view: "打开其中所有内容", comment: "打开其中所有内容并添加评论", edit: "更改其中所有内容", admin: "更改其中所有内容并管理共享" },
+            levels: { canEdit: "可编辑", admin: "管理员" },
+            help: { view: "打开其中所有内容并添加评论", edit: "更改其中所有内容", admin: "更改其中所有内容并管理共享" },
             notes: { higherWins: "每个项目都会授予这里指定的角色。如果某个项目共享得更广，则以更高的角色为准。", sealed: "由此设备在后台用每个人的密钥封存。" },
             via: ({ name }) => `通过 ${name}`,
             changeOnFolder: "在文件夹上更改",

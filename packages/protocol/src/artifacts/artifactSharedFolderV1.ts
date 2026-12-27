@@ -4,8 +4,10 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ProjectAccountOrganizationKeyV1Schema } from '../projects/projectAccountRowsV1.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
-import { ResourceAccessGrantRowV1Schema, ResourceCallerAccessV1Schema,
-  ResourceContributedAccessLevelV1Schema } from '../teams/resourceGrantAccessV1.js';
+import {
+  ResourceAccessGrantRowV1Schema, ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema,
+  ResourceContributedAccessLevelV1Schema, type ResourceAccessLevelV1, type ResourceContributedAccessLevelV1,
+} from '../teams/resourceGrantAccessV1.js';
 
 const id = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const name = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
@@ -37,6 +39,13 @@ export type ArtifactSharedFolderListResponseV1 = z.infer<typeof ArtifactSharedFo
 export const ArtifactSharedFolderParentInputV1Schema = lazyZodSchema(() => z.strictObject({ parentId: z.nullable(id) }));
 
 export const ArtifactSharedFolderGrantRemoveInputV1Schema = lazyZodSchema(() => z.strictObject({ principal: PrincipalRefV1Schema }));
+export const ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1: readonly ResourceAccessLevelV1[] = ResourceAccessLevelV1Schema.options;
+
+/** Present legacy grants as View while preserving the original level on the wire and in storage. */
+export function presentArtifactSharedFolderGrantLevelV1(level: ResourceContributedAccessLevelV1): ResourceAccessLevelV1 {
+  return level === 'comment' ? 'view' : level;
+}
+
 export const ArtifactSharedFolderGrantSetInputV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderGrantRemoveInputV1Schema, {
   accessLevel: ResourceContributedAccessLevelV1Schema,
 }));

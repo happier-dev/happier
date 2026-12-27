@@ -19784,8 +19784,8 @@ const shareSheetTranslations = { pt: {
         folders: {
             title: "Partilha da pasta",
             description: "Tudo nesta pasta, agora e depois. O que for adicionado depois é partilhado da mesma forma.",
-            levels: { canComment: "Pode comentar", canEdit: "Pode editar", admin: "Administrador" },
-            help: { view: "abrir tudo o que contém", comment: "abrir tudo o que contém e adicionar comentários", edit: "alterar tudo o que contém", admin: "alterar tudo o que contém e gerir a partilha" },
+            levels: { canEdit: "Pode editar", admin: "Administrador" },
+            help: { view: "abrir tudo o que contém e adicionar comentários", edit: "alterar tudo o que contém", admin: "alterar tudo o que contém e gerir a partilha" },
             notes: { higherWins: "Cada item dá às pessoas o papel indicado aqui. Se um item for partilhado mais amplamente, vale o papel mais alto.", sealed: "Selado com a chave de cada pessoa por este dispositivo, em segundo plano." },
             via: ({ name }) => `Via ${name}`,
             changeOnFolder: "Alterar na pasta",

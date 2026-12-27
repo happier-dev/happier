@@ -19735,8 +19735,8 @@ const shareSheetTranslations = { ja: {
         folders: {
             title: "フォルダーの共有",
             description: "このフォルダー内のすべて（今後追加されるものも含む）。後から追加したものも同じように共有されます。",
-            levels: { canComment: "コメント可", canEdit: "編集可", admin: "管理者" },
-            help: { view: "中のすべてを開く", comment: "中のすべてを開き、コメントを追加する", edit: "中のすべてを変更する", admin: "中のすべてを変更し、共有を管理する" },
+            levels: { canEdit: "編集可", admin: "管理者" },
+            help: { view: "中のすべてを開き、コメントを追加する", edit: "中のすべてを変更する", admin: "中のすべてを変更し、共有を管理する" },
             notes: { higherWins: "各項目には、ここで指定したロールが付与されます。項目ごとにより広く共有されている場合は、上位のロールが優先されます。", sealed: "このデバイスがバックグラウンドで各ユーザーの鍵に封印します。" },
             via: ({ name }) => `${name} 経由`,
             changeOnFolder: "フォルダーで変更",

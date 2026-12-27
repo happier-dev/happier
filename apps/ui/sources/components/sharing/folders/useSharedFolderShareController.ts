@@ -1,7 +1,13 @@
 import * as React from 'react';
-import type { ArtifactSharedFolderGrantsV1, ArtifactSharedFolderPersonV1, ArtifactSharedFolderPlacementPreviewV1Schema } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import {
+  ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1,
+  presentArtifactSharedFolderGrantLevelV1,
+  type ArtifactSharedFolderGrantsV1,
+  type ArtifactSharedFolderPersonV1,
+  type ArtifactSharedFolderPlacementPreviewV1Schema,
+} from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { ResourceContributedAccessLevelV1Schema, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { ResourceAccessLevelV1, ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import type { z } from 'zod/mini';
 import { Modal } from '@/modal';
@@ -32,7 +38,6 @@ import type {
 const NO_TEAMS: readonly [] = [];
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const EMPTY_OPERATIONS: Readonly<Record<string, ShareOperationModel>> = {};
-const EDITABLE_LEVELS = ResourceContributedAccessLevelV1Schema.options;
 
 /** One sentence per typed folder refusal; the API owner keeps the codes. */
 export function presentSharedFolderFailure(
@@ -94,10 +99,9 @@ export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPers
 export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
 
-function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
+function accessLevelLabel(access: ResourceAccessLevelV1): string {
   switch (access) {
     case 'view': return t('shareSheet.levels.canView');
-    case 'comment': return t('shareSheet.folders.levels.canComment');
     case 'edit': return t('shareSheet.folders.levels.canEdit');
     case 'admin': return t('shareSheet.folders.levels.admin');
   }
@@ -109,8 +113,13 @@ export function confirmSharedFolderAccessChange(
 ): Promise<boolean> {
   const losses = [
     ...preview.accessLost.map(person => listSharedFolderPeople([person])),
-    ...(preview.accessDowngraded ?? []).map(person =>
-      `${listSharedFolderPeople([person])} (${accessLevelLabel(person.fromAccess)} → ${accessLevelLabel(person.toAccess)})`),
+    ...(preview.accessDowngraded ?? []).flatMap(person => {
+      const from = presentArtifactSharedFolderGrantLevelV1(person.fromAccess);
+      const to = presentArtifactSharedFolderGrantLevelV1(person.toAccess);
+      return from === to ? [] : [
+        `${listSharedFolderPeople([person])} (${accessLevelLabel(from)} → ${accessLevelLabel(to)})`,
+      ];
+    }),
   ];
   if (!preview.losesAccess && losses.length === 0) return Promise.resolve(true);
   return Modal.confirm(
@@ -354,8 +363,8 @@ export function useSharedFolderShareController(
           principal,
           level: {
             kind: 'editable',
-            value: grant.accessLevel,
-            options: EDITABLE_LEVELS,
+            value: presentArtifactSharedFolderGrantLevelV1(grant.accessLevel),
+            options: ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1,
           },
           removal:
             principal.key === confirmingRemoval

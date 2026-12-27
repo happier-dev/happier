@@ -19812,8 +19812,8 @@ const shareSheetTranslations = { ca: {
         folders: {
             title: "Compartició de la carpeta",
             description: "Tot el que hi ha en aquesta carpeta, ara i més endavant. El que s’hi afegeixi després es comparteix igual.",
-            levels: { canComment: "Pot comentar", canEdit: "Pot editar", admin: "Admin" },
-            help: { view: "obrir tot el que conté", comment: "obrir tot el que conté i afegir comentaris", edit: "canviar tot el que conté", admin: "canviar tot el que conté i gestionar la compartició" },
+            levels: { canEdit: "Pot editar", admin: "Admin" },
+            help: { view: "obrir tot el que conté i afegir comentaris", edit: "canviar tot el que conté", admin: "canviar tot el que conté i gestionar la compartició" },
             notes: { higherWins: "Cada element dona a les persones el rol indicat aquí. Si un element es comparteix més, guanya el rol més alt.", sealed: "Segellat amb la clau de cada persona per aquest dispositiu, en segon pla." },
             via: ({ name }) => `Via ${name}`,
             changeOnFolder: "Canvia a la carpeta",

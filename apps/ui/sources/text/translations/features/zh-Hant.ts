@@ -19695,8 +19695,8 @@ const shareSheetTranslations = { 'zh-Hant': {
         folders: {
             title: "資料夾共用",
             description: "此資料夾中的所有內容，包括之後加入的。之後加入的內容也會以相同方式共用。",
-            levels: { canComment: "可留言", canEdit: "可編輯", admin: "管理員" },
-            help: { view: "開啟其中所有內容", comment: "開啟其中所有內容並新增留言", edit: "變更其中所有內容", admin: "變更其中所有內容並管理共用" },
+            levels: { canEdit: "可編輯", admin: "管理員" },
+            help: { view: "開啟其中所有內容並新增留言", edit: "變更其中所有內容", admin: "變更其中所有內容並管理共用" },
             notes: { higherWins: "每個項目都會授予這裡指定的角色。如果某個項目共用得更廣，則以較高的角色為準。", sealed: "由此裝置在背景以每個人的金鑰封存。" },
             via: ({ name }) => `透過 ${name}`,
             changeOnFolder: "在資料夾上變更",

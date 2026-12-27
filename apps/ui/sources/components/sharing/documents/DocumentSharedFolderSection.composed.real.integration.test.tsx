@@ -94,7 +94,22 @@ describe('Document shared-folder Actions through the real folder route and SQLit
     });
     try {
       const currentParent = async () => (await db.artifactSharedFolder.findUniqueOrThrow({ where: { id: child.id } })).parentId;
-      expect((await exact(pat.id)).statusCode).toBe(200);
+      const readPatAccess = async () => {
+        const response = await exact(pat.id);
+        expect(response.statusCode).toBe(200);
+        return response.json().access;
+      };
+      expect(await readPatAccess()).toBe('comment');
+      const parentSheet = await renderScreen(
+        <SharedFolderShareSheet scope={{ serverId: home.homes.owner!.id, accountId: owner.id }} folderId={parent.id} />,
+      );
+      try {
+        const role = `shared-folder-share:shared-folder-share-level:account:${pat.id}`;
+        await vi.waitFor(() => expect(parentSheet.findByTestId(role)?.props.accessibilityLabel).toContain('Can view'));
+        expect(await readPatAccess()).toBe('comment');
+      } finally {
+        await parentSheet.unmount();
+      }
       const preview = await app.inject({
         method: 'POST', url: parentRoute, headers: headersFor(owner.id), payload: { parentId: null },
       });

@@ -7,6 +7,7 @@ import { createActionExecutor, getActionSpec, listActionCliCommandDeclarations }
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { resolveActionDynamicOptionsForCliCompletion } from '@/cli/commands/completionDynamicOptions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
@@ -107,6 +108,31 @@ it('advertises the Session grant permission choices in projected help', () => {
   expect(help.help.options).toContainEqual(expect.objectContaining({
     label: '--can-approve-permissions [yes|no], --no-can-approve-permissions',
   }));
+});
+
+it('advertises current folder levels and still sends an explicit legacy folder grant', async () => {
+  const actionId = SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant;
+  const path = actionId.split('.');
+  const command = findCompiledActionCliCommand(path);
+  if (!command) throw new Error('Missing folder grant command');
+  const principal = { kind: 'account', accountId: 'recipient' };
+  const parsed = parseActionCliCommandInput(command, [...path, '--folder-id', 'folder-1',
+    '--principal-json', JSON.stringify(principal), '--access-level', 'comment']);
+  if (!parsed.ok) throw new Error(parsed.message);
+  expect(composeActionCliInput({
+    parsed, canonicalSchema: command.spec.inputSchema, callerSchema: command.callerSchema,
+    wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
+    context: { actionId, invocationId: 'legacy-folder-grant', commandPath: path },
+  })).toMatchObject({ ok: true, input: { folderId: 'folder-1', principal, accessLevel: 'comment' } });
+  expect(command.fields.find(field => field.path === 'accessLevel')?.choices).toEqual(['view', 'edit', 'admin']);
+  const { printPublishedActionCliHelp } = await import('./publishedHelp');
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await printPublishedActionCliHelp(path, { exactOnly: true })).toBe(true);
+    expect(output).toHaveBeenCalledWith(expect.stringContaining('Access level (view | edit | admin)'));
+  } finally {
+    output.mockRestore();
+  }
 });
 
 it('admits explicit managed Delete flags with the required dependency confirmation', () => {

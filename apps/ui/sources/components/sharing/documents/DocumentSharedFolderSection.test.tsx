@@ -731,7 +731,7 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('opens the folder share sheet from Change on folder, changes Comment access and moves the folder into another', async () => {
+  it('shows an existing folder Comment grant as View, changes access and moves the folder into another', async () => {
     const writes: ServedHomeRequest[] = [];
     const folder = { id: 'folder-1', name: 'Team Docs', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
     const parent = { id: 'folder-2', name: 'Launches', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
@@ -770,25 +770,25 @@ describe('DocumentSharedFolderSection', () => {
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
       await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
-      // The folder's own audience and Comment role, from the folder grant owner.
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Lena Park'));
       const roleControl = 'shared-folder-share:shared-folder-share-level:account:acct-lena';
-      expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can comment');
+      expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can view');
+      expect(writes).toHaveLength(0);
       expect(screen.findByTestId(`${roleControl}:lock`)).toBeNull();
       await screen.pressByTestIdAsync(roleControl);
-      expect(screen.findByTestId(`${roleControl}:comment`)).not.toBeNull();
+      expect(screen.findByTestId(`${roleControl}:comment`)).toBeNull();
       // Choosing a role applies it at once, so the open row says what each one allows.
-      for (const role of ['view', 'comment', 'edit', 'admin'] as const) {
+      for (const role of ['view', 'edit', 'admin'] as const) {
         expect(screen.getTextContent()).toContain(` — ${t(`shareSheet.folders.help.${role}`)}`);
       }
       await screen.pressByTestIdAsync(`${roleControl}:edit`);
       await vi.waitFor(() => expect(writes).toHaveLength(1));
       expect(writes[0]!.body).toEqual({ principal: grant.principal, accessLevel: 'edit' });
       await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can edit'));
-      await screen.pressByTestIdAsync(`${roleControl}:comment`);
+      await screen.pressByTestIdAsync(`${roleControl}:view`);
       await vi.waitFor(() => expect(writes).toHaveLength(2));
-      expect(writes[1]!.body).toEqual({ principal: grant.principal, accessLevel: 'comment' });
-      await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can comment'));
+      expect(writes[1]!.body).toEqual({ principal: grant.principal, accessLevel: 'view' });
+      await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can view'));
       const parentChoice = 'shared-folder-share.parent.folder-2';
       const done = 'shared-folder-share:shared-folder-share-done';
       await vi.waitFor(() => expect(screen.findHostByTestId(parentChoice)).not.toBeNull());
