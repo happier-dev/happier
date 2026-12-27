@@ -33,6 +33,7 @@ const PROBE_PARSER_TITLE_KEYS = {
 export const CustomProviderAdvancedFields = React.memo(function CustomProviderAdvancedFields(props: Readonly<{
     draft: CustomProviderDraft;
     baseUrlFieldRef: React.RefObject<React.ComponentRef<typeof FieldTextInput> | null>;
+    invalidEndpointProtocols?: ReadonlySet<string>;
     onChange: React.Dispatch<React.SetStateAction<CustomProviderDraft>>;
 }>) {
     const [credentialMenu, setCredentialMenu] = React.useState<string | null>(null);
@@ -87,6 +88,7 @@ export const CustomProviderAdvancedFields = React.memo(function CustomProviderAd
                         placeholder={t('settingsProviders.authoring.baseUrlPlaceholder')}
                         keyboardType="url"
                         monospace
+                        error={props.invalidEndpointProtocols?.has(endpoint.protocol) ? t('settingsProviders.authoring.baseUrlInvalid') : undefined}
                         onChangeText={(baseUrl) => update(endpoint.protocol, { baseUrl })}
                     />
                     <ProviderFieldRow

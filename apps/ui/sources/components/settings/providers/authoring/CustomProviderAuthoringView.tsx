@@ -28,6 +28,8 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     presets: readonly DropdownMenuItem[];
     presetOpen: boolean;
     invalidField: 'name' | 'baseUrl' | 'apiKey' | null;
+    baseUrlInvalid?: boolean;
+    invalidEndpointProtocols?: ReadonlySet<string>;
     localEndpoint: string | null;
     enableAfterSaving: boolean;
     draftRequiresApiKey: boolean;
@@ -155,7 +157,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     testID: 'settings-provider-authoring-save',
                     title: t('common.save'),
                     loading: model.savePending && !model.pendingApproval,
-                    disabled: saveBlocked || Boolean(model.pendingApproval),
+                    disabled: saveBlocked || Boolean(model.pendingApproval) || model.baseUrlInvalid === true || (model.invalidEndpointProtocols?.size ?? 0) > 0,
                     onPress: actions.onSave,
                 },
                 cancelAction: {
@@ -234,7 +236,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                         placeholder={t('settingsProviders.authoring.baseUrlPlaceholder')}
                         keyboardType="url"
                         monospace
-                        error={model.invalidField === 'baseUrl' ? t('settingsProviders.errors.connectionInvalidDescription') : undefined}
+                        error={model.baseUrlInvalid || model.invalidField === 'baseUrl' ? t('settingsProviders.authoring.baseUrlInvalid') : undefined}
                         onChangeText={actions.onBaseUrlChange}
                     />
                 ) : null}
@@ -258,7 +260,8 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     rightElementOutsidePressable
                 />
             </ItemGroup>
-            {draft.advanced ? <CustomProviderAdvancedFields draft={draft} baseUrlFieldRef={model.baseUrlFieldRef} onChange={actions.onDraftChange} /> : null}
+            {draft.advanced ? <CustomProviderAdvancedFields draft={draft} baseUrlFieldRef={model.baseUrlFieldRef}
+                invalidEndpointProtocols={model.invalidEndpointProtocols} onChange={actions.onDraftChange} /> : null}
 
             <ItemGroup title={t('settingsProviders.authoring.catalogTitle')} description={t('settingsProviders.authoring.catalogFooter')}>
                 {!draft.advanced && draft.protocol !== 'anthropic' ? (

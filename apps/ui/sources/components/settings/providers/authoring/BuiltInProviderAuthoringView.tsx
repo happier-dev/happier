@@ -54,6 +54,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
         protocol: ProviderWireProtocol;
     }>[];
     endpointValues: Readonly<Record<string, string>>;
+    invalidEndpointIds?: ReadonlySet<string>;
     endpointPublicHeaders?: Readonly<Record<string, Readonly<Record<string, string>>>>;
     secretSelected: boolean;
     selectedSecretName?: string | null;
@@ -225,6 +226,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
                                 title={endpointProtocolLabel(endpoint.protocol)}
                                 value={props.endpointValues[endpoint.id] ?? ''}
                                 placeholder={t('settingsProviders.authoring.baseUrlPlaceholder')}
+                                error={props.invalidEndpointIds?.has(endpoint.id) ? t('settingsProviders.authoring.baseUrlInvalid') : undefined}
                                 keyboardType="url"
                                 monospace
                                 onChangeText={(baseUrl) => props.onEndpointChange(endpoint.id, baseUrl)}

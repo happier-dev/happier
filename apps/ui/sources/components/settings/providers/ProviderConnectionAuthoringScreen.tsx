@@ -6,6 +6,7 @@ import { Redirect, useNavigation, useRouter } from '@/components/appShell/worksp
 import { useUnistyles } from 'react-native-unistyles';
 import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderEndpointUrlSyntaxSchema } from '@happier-dev/protocol/providers/endpoint-url';
 import { findLocalProviderAddress, turnOnWhereLocalAddressCounts } from '@/providers/connection/enableMutation';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import type { DaemonProviderConnectionsDescribeResponseV1, DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
@@ -68,6 +69,10 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
+
+function isInvalidEnteredProviderAddress(value: string) {
+    return value.trim() !== '' && !ProviderEndpointUrlSyntaxSchema.safeParse(value).success;
+}
 
 type AuthoringDescription = Readonly<{
     serverId: string | null;
@@ -345,6 +350,14 @@ export function useProviderConnectionEditor(
     const contributionEndpointPublicHeaders = endpointDraft.publicHeaders;
     const contributionEndpointOverrides = endpointDraft.overrides;
     const endpointEditPending = endpointDraft.unsettledBaseUrls.size > 0;
+    const invalidContributionEndpoints = React.useMemo(() => new Set(contributionEndpointOverrides
+        .filter(({ baseUrl }) => baseUrl !== undefined && isInvalidEnteredProviderAddress(baseUrl))
+        .map(({ endpointTemplateId }) => endpointTemplateId)), [contributionEndpointOverrides]);
+    const invalidCustomEndpoints = React.useMemo(() => new Set(draft.advanced ? draft.endpoints
+        .filter(({ enabled, baseUrl }) => enabled && isInvalidEnteredProviderAddress(baseUrl))
+        .map(({ protocol }) => protocol) : []), [draft.advanced, draft.endpoints]);
+    const customBaseUrlInvalid = !draft.advanced && isInvalidEnteredProviderAddress(draft.baseUrl);
+    const invalidAddress = invalidContributionEndpoints.size > 0 || invalidCustomEndpoints.size > 0 || customBaseUrlInvalid;
     const contributionEndpointOverridesKey = JSON.stringify(contributionEndpointOverrides);
     const draftRequiresApiKey = draft.advanced
         ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.requiresApiKey)
@@ -523,8 +536,9 @@ export function useProviderConnectionEditor(
             setAuthoringPreviewLoading(false);
             return;
         }
-        if (!accountStillCurrent() || !enabled || !props.contributionKey || managed) {
-            setAuthoringDescription(null);
+        if (!accountStillCurrent() || !enabled || !props.contributionKey || managed || invalidAddress) {
+            // The described fields stay while an address among them is being corrected.
+            if (!invalidAddress) setAuthoringDescription(null);
             setAuthoringPreview(null);
             setAuthoringPreviewError(null);
             setAuthoringPreviewLoading(false);
@@ -570,7 +584,7 @@ export function useProviderConnectionEditor(
             authoringPreviewGenerationRef.current += 1;
             controller.abort();
         };
-    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, bundledDefinition, connectionId, contributionDisplayName === null, contributionEndpointOverridesKey, enabled, focused, managed, previewDefinition, previewMachineId, props.contributionKey, selectedCandidateId, serverId]);
+    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, bundledDefinition, connectionId, contributionDisplayName === null, contributionEndpointOverridesKey, enabled, focused, invalidAddress, managed, previewDefinition, previewMachineId, props.contributionKey, selectedCandidateId, serverId]);
     const retryAuthoringPreview = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
         setAuthoringPreviewRefreshNonce((current) => current + 1);
@@ -610,6 +624,7 @@ export function useProviderConnectionEditor(
 
     const canValidateDraft = React.useCallback(() => accountStillCurrent() && !endpointEditPending, [accountStillCurrent, endpointEditPending]);
     const validateDraft = React.useCallback((reportErrors: boolean) => {
+        if (invalidAddress) return null;
         const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
         const contributionSecretId = effectiveSecretId;
         const manualModels = parseProviderManualModelInput(draft.manualModelsText);
@@ -677,7 +692,7 @@ export function useProviderConnectionEditor(
             }
         }
         return { contributionSecretId, contextWindowTokens, manualModels, template };
-    }, [authoringPreview, contribution?.credential, draft, draftRequiresApiKey, effectiveSecretId, managed, managedCanCreate, props.contributionKey, props.edit]);
+    }, [authoringPreview, contribution?.credential, draft, draftRequiresApiKey, effectiveSecretId, invalidAddress, managed, managedCanCreate, props.contributionKey, props.edit]);
     const canSave = React.useCallback(() => canValidateDraft() && validateDraft(false) !== null, [canValidateDraft, validateDraft]);
 
     const executeSave = React.useCallback(async (signal: AbortSignal): Promise<boolean> => {
@@ -838,11 +853,11 @@ export function useProviderConnectionEditor(
             title: t('common.discardChanges'),
             message: t('settingsProviders.authoring.unsavedDescription'),
             discardText: t('common.discard'),
-            saveText: t('common.save'),
+            ...(canSave() ? { saveText: t('common.save') } : {}),
             keepEditingText: t('common.keepEditing'),
         });
         return accountStillCurrent() ? decision : 'keepEditing';
-    }, [accountStillCurrent]);
+    }, [accountStillCurrent, canSave]);
     const continueNavigation = React.useCallback((action: unknown) => {
         if (!accountStillCurrent()) return;
         if (action) (navigation as { dispatch?: (value: unknown) => void } | null)?.dispatch?.(action);
@@ -867,13 +882,13 @@ export function useProviderConnectionEditor(
     })), []);
     const leaveDraft = React.useCallback(() => {
         if (!accountStillCurrent()) return;
-        discardAuthoringDraft();
+        // The page's or the dialog's own guard asks first and clears the draft on Discard.
         const result = runGuardedNavigation(() => {
             if (props.onDiscard) props.onDiscard();
             else router.replace('/(app)/settings/providers' as never);
         });
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionAuthoringScreen.discard' });
-    }, [accountStillCurrent, discardAuthoringDraft, props.onDiscard, router]);
+    }, [accountStillCurrent, props.onDiscard, router]);
     // While Connect or Save waits for its approval the page says so and reopens that approval; the
     // request's continuation then lands on the saved provider.
     const pendingApprovalHref = mutation.pendingApproval?.href;
@@ -989,11 +1004,12 @@ export function useProviderConnectionEditor(
                 previewCredential={previewCredential}
                 endpointTemplates={managed ? [] : contributionEndpointTemplates}
                 endpointValues={contributionEndpointValues}
+                invalidEndpointIds={invalidContributionEndpoints}
                 endpointPublicHeaders={contributionEndpointPublicHeaders}
                 secretSelected={selectedSecretObservation?.status === 'present'}
                 selectedSecretName={selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null}
                 savedSecretSelectionEnabled={selectedTargetServerMatchesActiveAccount}
-                preview={endpointEditPending ? null : authoringPreview}
+                preview={endpointEditPending || invalidAddress ? null : authoringPreview}
                 previewLoading={authoringPreviewLoading}
                 savePending={saveInProgress}
                 pendingApproval={pendingApproval}
@@ -1037,6 +1053,8 @@ export function useProviderConnectionEditor(
                 presets,
                 presetOpen,
                 invalidField,
+                baseUrlInvalid: customBaseUrlInvalid,
+                invalidEndpointProtocols: invalidCustomEndpoints,
                 localEndpoint,
                 enableAfterSaving,
                 editing: props.edit !== undefined,

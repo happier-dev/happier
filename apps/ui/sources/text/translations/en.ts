@@ -7633,6 +7633,7 @@ const enSettingsProviders = {
     namePlaceholder: 'Company gateway',
     baseUrl: 'Base URL',
     baseUrlPlaceholder: 'https://gateway.example.com/v1',
+    baseUrlInvalid: 'Enter a full address, starting with https:// or http://.',
     modelsPath: 'Models path',
     modelsPathPlaceholder: '/v1/models',
     credentialsTitle: 'Credentials',

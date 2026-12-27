@@ -473,6 +473,41 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
     });
 
+    it('asks before Cancel leaves typed text behind, and offers no Save for an address that is none', async () => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" />);
+        const endpoint = () => screen.findAllByType(FieldTextInput)
+            .find(field => field.props.testID === 'settings-provider-authoring-endpoint-chat');
+        await waitForHomeGovernance(() => expect(endpoint()).toBeDefined());
+        describeProviderConnections.mockClear();
+        await React.act(async () => { endpoint()!.props.onChangeText('broken-url'); });
+        await React.act(async () => { endpoint()!.props.onBlur?.(); await flushHookEffects(); });
+        expect(endpoint()!.props.error).toBe('settingsProviders.authoring.baseUrlInvalid');
+        expect(describeProviderConnections).not.toHaveBeenCalled();
+        expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(true);
+
+        const cancel = async () => {
+            modalAlert.mockClear();
+            await React.act(async () => {
+                screen.findByTestId('settings-provider-authoring-cancel')?.props.onPress?.();
+                await flushHookEffects({ cycles: 1, turns: 2 });
+            });
+            return modalAlert.mock.calls.at(-1)?.[2] as Array<{ text?: string; style?: string; onPress?: () => void }>;
+        };
+        const press = async (buttons: Awaited<ReturnType<typeof cancel>>, style: string) => React.act(async () => {
+            buttons.find(button => button.style === style)?.onPress?.();
+            await flushHookEffects({ cycles: 1, turns: 2 });
+        });
+        const first = await cancel();
+        expect(first?.map(button => button.text)).toEqual(['common.discard', 'common.keepEditing']);
+        await press(first, 'cancel');
+        expect(routerReplace).not.toHaveBeenCalled();
+        expect(endpoint()!.props.value).toBe('broken-url');
+        await press(await cancel(), 'destructive');
+        expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
+        expect(run).not.toHaveBeenCalled();
+    });
+
     it.each(['discard', 'create'] as const)('P8 gateway draft checklist · %s uses the shared authoring owner without a Machine', async intent => {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
@@ -587,7 +622,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(stored.writes).toBe(0);
     });
 
-    it('keeps a named gateway draft open, saving nothing, when Save is chosen while leaving before any account is', async () => {
+    it('offers no Save when a named gateway draft is left before any account is chosen, and keeps it open', async () => {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
         await seedConnectedAccounts([CODEX_SERVICE]);
@@ -611,7 +646,8 @@ describe('ProviderConnectionAuthoringScreen', () => {
         });
         const buttons = modalAlert.mock.calls.at(-1)?.[2] as Array<{ text?: string; onPress?: () => void }>;
         await React.act(async () => {
-            buttons.find(button => button.text === 'common.save')!.onPress?.();
+            expect(buttons.map(button => button.text)).toEqual(['common.discard', 'common.keepEditing']);
+            buttons.find(button => button.text === 'common.keepEditing')!.onPress?.();
             await navigationResult;
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
@@ -1502,6 +1538,42 @@ describe('ProviderConnectionAuthoringScreen', () => {
             },
         }), 'save'));
         expect(probeProviderDraft).not.toHaveBeenCalled();
+    });
+
+    it.each(['built-in', 'custom'] as const)('marks an invalid %s address and allows valid addresses', async kind => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const builtIn = kind === 'built-in';
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen
+            contributionKey={builtIn ? state.contributionKey : undefined} />);
+        const fieldId = builtIn ? 'settings-provider-authoring-endpoint-chat' : 'settings-provider-authoring-base-url';
+        const actionId = builtIn ? 'settings-provider-authoring-connect' : 'settings-provider-authoring-save';
+        const address = () => screen.findAllByType(FieldTextInput).find(field => field.props.testID === fieldId)!;
+        const disabled = () => screen.findByTestId(actionId)?.props.disabled;
+        const enter = async (value: string) => {
+            await React.act(async () => { address().props.onChangeText(value); });
+            await React.act(async () => { address().props.onBlur?.(); });
+        };
+        if (!builtIn) {
+            await React.act(async () => {
+                screen.findAllByType(FieldTextInput)
+                    .find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.name')!.props.onChangeText('Gateway');
+                screen.findAllByType(Item).find(item => item.props.title === 'settingsProviders.authoring.requiresApiKey')!
+                    .props.rightElement.props.onValueChange(false);
+            });
+        }
+        for (const url of ['http://192.168.1.20', 'https://models.example:8443', 'https://models.example/gateway/v1']) {
+            await enter(url);
+            await waitForHomeGovernance(() => expect(disabled()).toBe(false));
+            expect(address().props.error).toBeFalsy();
+        }
+
+        await enter('invalid-address');
+        expect(disabled()).toBe(true);
+        expect(address().props.error).toBeTruthy();
+
+        await enter('https://models.example/v1');
+        await waitForHomeGovernance(() => expect(disabled()).toBe(false));
+        expect(address().props.error).toBeFalsy();
     });
 
     it('reviews a configured endpoint without requiring overrides for unused protocol families', async () => {
