@@ -13,6 +13,8 @@ import {
     type DesignFrameV1, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignParameterV1, type DesignWorkV1,
 } from './designWorkV1.js';
 
+const DISPLAY_BEFORE_FILL = 'data-design-param-display';
+
 const assetInput = z.strictObject({ kind: z.literal('asset'), assetId: designId, alt: z.string().optional() });
 const inlineAssetInput = z.strictObject({ kind: z.literal('base64'), mime: z.enum(DESIGN_RASTER_MIME_TYPES),
     data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/u), alt: z.string().optional() });
@@ -221,8 +223,10 @@ function layerBindingEffect(tree: DesignLayerTreeV1, layer: DesignElement, bindi
         if (isDesignLayerEditLocked(lock, false)) return;
         const display = layer.styles.display;
         if (binding.visible && display === 'none') {
-            const baselineDisplay = baseline?.kind === 'element' ? baseline.styles.display : undefined;
-            return { kind: 'style', property: 'display', value: baselineDisplay === 'none' ? null : baselineDisplay ?? null };
+            const authoredDisplay = layer.attributes[DISPLAY_BEFORE_FILL]
+                ?? (baseline?.kind === 'element' ? baseline.styles.display : undefined);
+            return { kind: 'style', property: 'display', value: authoredDisplay && authoredDisplay !== 'none'
+                && isDesignCssValue(authoredDisplay) ? authoredDisplay : null };
         }
         if (!binding.visible && display !== 'none') return { kind: 'style', property: 'display', value: 'none' };
         return;
@@ -513,6 +517,20 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
         styles,
         layerTree: tree,
     };
+    const baselines = new Map<string, DesignLayerTreeV1['nodes'][string]>();
+    if (activeNodeIds.some(id => {
+        const layer = nodes[id] as DesignElement;
+        if (layer.styles.display !== 'none' || layer.attributes[DISPLAY_BEFORE_FILL]) return false;
+        const key = designBlockParameterKey(layer);
+        const binding = key === undefined ? undefined : row.bindings.get(key);
+        return binding?.kind === 'boolean' && binding.visible;
+    })) {
+        for (const layer of Object.values(nodes)) {
+            const baseline = readDesignBlockBaseline(layer);
+            if (!baseline) continue;
+            for (const [layerId, authored] of Object.entries(baseline.tree.nodes)) baselines.set(layerId, authored);
+        }
+    }
     const textBindings = new Set<string>();
     for (const id of activeNodeIds) {
         const original = nodes[id] as DesignElement;
@@ -543,15 +561,21 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
         if (binding === undefined) continue;
         if (binding.kind === 'style' && !binding.placementScoped && binding.replaceText
             && directParameterTextIds(tree, original).length > 0) textBindings.add(key);
-        const effect = layerBindingEffect(tree, original, binding, lock, key, rowIndex);
+        const effect = layerBindingEffect(tree, original, binding, lock, key, rowIndex, baselines.get(id));
         if (effect?.kind === 'text') replaceText(tree, mutable(), effect.text);
         else if (effect?.kind === 'image') {
             const nextLayer = mutable();
             nextLayer.assetId = effect.assetId;
             if (effect.alt !== undefined) nextLayer.attributes.alt = effect.alt;
         } else if (effect?.kind === 'style') {
-            if (effect.value === null) delete mutable().styles[effect.property];
-            else mutable().styles[effect.property] = effect.value;
+            const nextLayer = mutable();
+            if (binding.kind === 'boolean') {
+                const display = original.styles.display;
+                if (binding.visible) delete nextLayer.attributes[DISPLAY_BEFORE_FILL];
+                else if (display) nextLayer.attributes[DISPLAY_BEFORE_FILL] = display;
+            }
+            if (effect.value === null) delete nextLayer.styles[effect.property];
+            else nextLayer.styles[effect.property] = effect.value;
         }
     }
     for (const [key, binding] of row.bindings) {

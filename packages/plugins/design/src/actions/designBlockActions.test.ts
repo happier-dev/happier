@@ -766,6 +766,44 @@ it('reports edited visibility that a library update drops, without reporting unt
     expect(updated.nodes[root.children[1]!]).toMatchObject({ tag: 'section', styles: { display: 'none' } });
 });
 
+it('keeps a sibling Bulk slide editable with its original field after refreshing one placement', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { applyDesignParameters, planDesignPlacementParameterEdit, projectDesignPlacementParameters } = await import('../artifacts/designParameters.js');
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        layerTree: importDesignHtml('<article><span data-design-param="badge">Badge</span></article>') };
+    seed('system', { ...system, blocks: [{ ...block, parameters: [{ kind: 'boolean', label: 'Show badge', key: 'badge' }] }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    const [filled] = applyDesignParameters(readWork('target'), undefined, { rows: [{ values: {} }, { values: {} }] });
+    seed('target', filled!.work);
+    const [first, second] = filled!.frames.map(frame => frame.frameId);
+    const root = (work: ReturnType<typeof readWork>, frameId: string) => work.frames[frameId]!.layerTree.roots[1]!;
+    const fields = (work: ReturnType<typeof readWork>, frameId: string) =>
+        projectDesignPlacementParameters(work, frameId, root(work, frameId));
+    const before = readWork('target');
+    expect(fields(before, first!)).toMatchObject([{ parameter: { kind: 'boolean' }, value: true }]);
+    expect(fields(before, second!)).toMatchObject([{ parameter: { kind: 'boolean' }, value: true }]);
+
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, parameters: [{ kind: 'text', label: 'Caption', key: 'badge' }] }] });
+    const refreshed = await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: first!, nodeId: root(before, first!), systemRef: ref('system') }] });
+    const reopened = readWork('target');
+    expect(fields(reopened, first!)).toMatchObject([{ parameter: { kind: 'text' }, value: 'Badge' }]);
+    const siblingFields = fields(reopened, second!);
+    expect(siblingFields).toMatchObject([{ parameter: { kind: 'boolean' }, value: true }]);
+    const { operations } = planDesignPlacementParameterEdit(reopened, second!, root(reopened, second!), siblingFields[0]!.parameter.key, false);
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'hide-sibling-badge', edits: [{ frameId: second!, operations }] }, context);
+    expect(fields(readWork('target'), second!)).toMatchObject([{ parameter: { kind: 'boolean' }, value: false }]);
+
+    const { frames } = refreshed as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'undo-first-slide-update', edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    const undone = readWork('target');
+    expect(fields(undone, first!)).toMatchObject([{ parameter: { kind: 'boolean' }, value: true }]);
+    expect(fields(undone, second!)).toMatchObject([{ parameter: { kind: 'boolean' }, value: false }]);
+});
+
 it('names an edited color or number whose layer a library update removes', async () => {
     const { rows, seed, invoke, readWork, context } = setup();
     const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');

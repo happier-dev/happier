@@ -39,7 +39,7 @@ import {
     normalizePluginWorkflowContributionV1,
     materializeWorkflowAcceptedSnapshotV1,
 } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
-import { DiscussionCreateInputV1Schema, SESSION_BOARD_ACTION_IDS_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionCreateInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, SESSION_BOARD_ACTION_IDS_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { buildAcpPromptContentBlocks } from '../../../../../apps/cli/src/agent/acp/runtime/publicSession/buildAcpPromptContentBlocks';
 import { resolveExecutionRunRuntimeBackendTarget } from '../../../../../apps/cli/src/agent/runtime/bridges/executionRun/backendTargets';
@@ -107,6 +107,7 @@ function loadPanelWidgetCandidates() {
 
 it.each([
     { judge: 'absent', allFailed: false },
+    { judge: 'setup_widths_changed', allFailed: false },
     { judge: 'arriving', allFailed: false },
     { judge: 'cancelled_while_followed', allFailed: false },
     { judge: 'parts_oversize', allFailed: true },
@@ -138,6 +139,12 @@ it.each([
     { judge: 'improve_note_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
     const runId = randomUUID();
+    let boardRunId = runId;
+    const changingWidths = judge === 'setup_widths_changed';
+    const originalWidths = [400, 1100];
+    const changedWidths = [500, 1250];
+    let projectWidths = originalWidths;
+    const firstSaved = Promise.withResolvers<void>();
     const signedReplay = judge === 'signed_replay';
     const signedImprovement = judge === 'signed_improve';
     const signedHome = judge === 'signed' || signedReplay || signedImprovement ? await createSignedJudgeHome(runId) : undefined;
@@ -196,7 +203,7 @@ it.each([
     seed.viewports = [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
     seed.frames.hero!.viewportId = 'phone';
     seed.frames.hero!.modeId = 'light';
-    seed.breakpoints = [1024];
+    if (!changingWidths) seed.breakpoints = [1024];
     seed.designSystem = { serverId: 'home', artifactId: 'brand-system', bodyVersion: 2 };
     if (signedImprovement) expect(await signedHome!.save(target.ref.artifactId,
         { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed' }, seed)).toEqual(target.revision);
@@ -373,6 +380,10 @@ it.each([
                 accountScope: { serverId: context.serverId, accountId: context.expectedAccountId },
                 services: { storage: { account: { kv: { get: async () => ({ value: { breakpoints: [390], alwaysIncludePersonalBreakpoints: true } }) } } }, actions: { async execute(id: string | { pluginId: string; localId: string }, value: unknown) {
                     expect(context.expectedAccountId).toBe(accountId);
+                    if (id === PROJECT_SOURCE_READ_ACTION_ID_V1 && changingWidths) {
+                        expect(value).toEqual({ serverId: 'home', sourceId: 'project-source' });
+                        return { ok: true, source: { id: 'project-source', designBreakpoints: projectWidths } };
+                    }
                     if (id === 'artifact.create') {
                         const create = ArtifactActionInputSchemasV1[id].parse(value);
                         if (!('body' in create)) throw new Error('Expected the inline Design variant');
@@ -382,6 +393,10 @@ it.each([
                         const body = DesignWorkV1Schema.parse(JSON.parse(create.body));
                         if (signedHome) expect(await signedHome.save(artifactId, create.header, body)).toEqual(savedRevision);
                         saved.set(artifactId, { header: create.header, body });
+                        if (changingWidths && nextVariantId === 1) {
+                            projectWidths = changedWidths;
+                            firstSaved.resolve();
+                        }
                         return { artifactId, revision: savedRevision };
                     }
                     if (id === 'artifact.update' && improving) {
@@ -420,7 +435,8 @@ it.each([
                         const revision = read.revision ?? improvementHead;
                         const work = improvementWorks.get(revision.bodyVersion);
                         return { artifact: work ? { artifactId: read.artifactId, revision,
-                            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed' }, body: JSON.stringify(work) } : null };
+                            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed',
+                                ...(changingWidths ? { projectSourceId: 'project-source' } : {}) }, body: JSON.stringify(work) } : null };
                     }
                     candidateReads.push({ id, input: value });
                     if (judge === 'unreadable') throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
@@ -511,7 +527,7 @@ it.each([
             if (!destination) throw new Error('Expected the published Board placement');
             if (!('item' in request) || request.item.source.kind !== 'widget') throw new Error('Expected a Widget');
             expect(resolveConfiguredWidgetInputs({ instance: request.item.source.instance, descriptor,
-                providedContext: {}, viewerValues: {} })).toMatchObject({ status: 'ready', input: { session, panelRunId: runId } });
+                providedContext: {}, viewerValues: {} })).toMatchObject({ status: 'ready', input: { session, panelRunId: boardRunId } });
             requests.push(request);
             return { v: 1, serverId: 'home', sessionId: originSessionId,
                 result: { operation: 'upsert_item', itemId: request.itemId, outcome: 'created',
@@ -729,7 +745,7 @@ it.each([
     const parallel = new Promise<void>(resolve => { bothStarted = resolve; });
     let releaseRemaining!: () => void;
     const remaining = new Promise<void>(resolve => { releaseRemaining = resolve; });
-    const coordinator = createTestWorkflowCoordinator({
+    const coordinatorDeps: Parameters<typeof createTestWorkflowCoordinator>[0] = {
         store,
         resolveWorkspace: async () => ({ ok: true, workspace }),
         async executeStep(params) {
@@ -820,7 +836,8 @@ it.each([
             if (launches.length === engines.length || oversizedParts) bothStarted();
             await parallel;
             if (arriving && params.item!.index > 0) await remaining;
-            if (allFailed || (!rendered && params.item!.index > 0)) return { kind: 'failed', code: 'provider_unavailable' };
+            if (changingWidths && params.item!.index > 0) await firstSaved.promise;
+            if (allFailed || (!rendered && !changingWidths && params.item!.index > 0)) return { kind: 'failed', code: 'provider_unavailable' };
             // The provider returns a draft or an old-style reference without invoking any tools.
             const reply = refOnly ? {
                 variant: { serverId: 'home', artifactId: judge === 'seed_reference' ? target.ref.artifactId : 'missing',
@@ -848,7 +865,8 @@ it.each([
             }),
             observeRun: async () => { throw new Error('Unexpected Run observer'); },
         },
-    });
+    };
+    let coordinator = createTestWorkflowCoordinator(coordinatorDeps);
     const contribution = improving ? DESIGN_PANEL_IMPROVE_WORKFLOW : DESIGN_PANEL_WORKFLOW;
     const { definition } = normalizePluginWorkflowContributionV1(contribution, DESIGN_PLUGIN_ID);
     // Fixture port from the portable Action host to the real coordinator. Other
@@ -1445,7 +1463,7 @@ it.each([
     } } }, context)).rejects.toMatchObject({ code: 'session_target_unavailable' });
     expect(store.list()).toEqual([]);
     const request = { ...start,
-        ...(keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : largeSeed ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
+        ...(keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : largeSeed || changingWidths ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
     };
     const result = designPanelStartAction.run(request, context);
     await expect(result).resolves.toBeDefined();
@@ -1488,6 +1506,22 @@ it.each([
     expect(outcome, JSON.stringify({ outcome, steps: store.list()
         .map(({ blockId, lifecycle, reason, reasonMessage }) => ({ blockId, lifecycle, reason, reasonMessage })) }))
         .toMatchObject({ state: 'succeeded' });
+    if (changingWidths) {
+        expect([...saved.values()].map(({ body }) => body.breakpoints)).toEqual([originalWidths, originalWidths]);
+        requests.length = 0;
+        launches.length = 0;
+        saved.clear();
+        boardRunId = randomUUID();
+        // This memory fixture keeps one Run's frontier, so a new Run gets a fresh journal.
+        const nextRunStore = createInMemoryWorkflowCoordinatorStore();
+        coordinator = createTestWorkflowCoordinator({ ...coordinatorDeps, store: nextRunStore });
+        const nextRound = await designPanelStartAction.run({ ...request, runId: boardRunId }, context);
+        expect(nextRound, JSON.stringify({ outcome: nextRound, steps: nextRunStore.list()
+            .map(({ blockId, lifecycle, reason, reasonMessage }) => ({ blockId, lifecycle, reason, reasonMessage })) }))
+            .toMatchObject({ state: 'succeeded' });
+        expect([...saved.values()].map(({ body }) => body.breakpoints)).toEqual([changedWidths, changedWidths]);
+        return;
+    }
     if (largeSeed) {
         expect([...approvals.values()], JSON.stringify({ reasons: unavailableReasons,
             steps: store.list().map(({ blockId, reason }) => ({ blockId, reason })) })).toHaveLength(1);

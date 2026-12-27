@@ -88,9 +88,27 @@ describe('applyDesignParameters', () => {
                 expect.objectContaining({ text: 'Legal' }),
                 expect.objectContaining({ text: 'compact' }),
                 expect.objectContaining({ attributes: { 'data-design-target': frames[row * 2 + 1]!.frameId } }),
-                expect.objectContaining({ attributes: { 'data-design-param': 'visible' }, styles: { display: row ? 'grid' : 'none' } }),
+                expect.objectContaining({ attributes: expect.objectContaining({ 'data-design-param': 'visible' }), styles: { display: row ? 'grid' : 'none' } }),
                 expect.objectContaining({ assetId: original.assetId, attributes: expect.objectContaining({ alt: 'Original image' }) }),
             ]));
+        }
+    });
+
+    it.each(['grid', 'flex', undefined])('restores display %s when a later Fill shows a hidden layer', display => {
+        let work = template();
+        work.parameters = work.parameters!.filter(parameter => parameter.key === 'visible');
+        let frameId = 'og';
+        work.frames[frameId]!.layerTree = importDesignHtml(
+            `<section data-design-param="visible"${display ? ` style="display:${display}"` : ''}><p>Badge</p></section>`,
+        );
+        for (const [visible, expected] of [[false, 'none'], [true, display]] as const) {
+            const [filled] = applyDesignParameters(work, media, { frameIds: [frameId], rows: [{ values: { visible } }] });
+            frameId = filled!.frames[0]!.frameId;
+            work = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(filled!.work)));
+            const { layerTree } = work.frames[frameId]!;
+            const layer = layerTree.nodes[layerTree.roots[0]!];
+            if (layer?.kind !== 'element') throw new Error('Expected the visibility target');
+            expect(layer.styles.display).toBe(expected);
         }
     });
 
@@ -186,6 +204,13 @@ describe('placed Design parameters', () => {
             const { operations } = planDesignPlacementParameterEdit(work, 'og', root, key, visible);
             work = editDesignWorkLayers(work, 'og', operations, revision + 1).work;
             expect(currentDisplay()).toBe(expected);
+            if (!visible) {
+                const restored = applyDesignParameters(DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work))), media, {
+                    frameIds: ['og'], rows: [{ values: { [key]: true } }],
+                })[0]!;
+                const placedLayer = restored.work.frames[restored.frames[0]!.frameId]!.layerTree.nodes[root];
+                expect(placedLayer?.kind === 'element' && placedLayer.styles.display).toBe(display);
+            }
         }
     });
 });

@@ -6,6 +6,7 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignBreakpointProjectionSchema } from '../artifacts/designSystemV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designId, importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
@@ -46,6 +47,7 @@ export const DesignPanelTargetSchema = z.strictObject({
 const variantSaveInput = DesignPanelVariantDraftSchema.extend({
     hypothesis: DesignPanelCandidateSchema.shape.hypothesis,
     target: DesignPanelTargetSchema,
+    breakpoints: DesignBreakpointProjectionSchema.shape.breakpoints.optional(),
 });
 
 const [completedVariant, failedVariant] = DesignPanelVariantOutcomesSchema.element.options;
@@ -143,7 +145,7 @@ export const designPanelResultActions = {
                 const targetFrame = target.frames[0]!;
                 const opened = await openDesignWorkRevision(context, target.ref, target.revision);
                 const { work: seed, artifact: { header } } = opened;
-                const { breakpoints } = await readWorkBreakpoints(context, serverId, opened);
+                const breakpoints = input.breakpoints ?? (await readWorkBreakpoints(context, serverId, opened)).breakpoints;
                 const scene = resolveDesignRenderScene(seed, targetFrame, { breakpoints, personalBreakpoints: [] });
                 if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The Panel target frame is unavailable.' });
                 const work: DesignWorkV1 = {

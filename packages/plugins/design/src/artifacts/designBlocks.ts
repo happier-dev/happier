@@ -8,7 +8,7 @@ import type { DesignParameterV1 } from './designParameterSchema.js';
 import type { DesignBlockV1 } from './designSystemV1.js';
 import { inlineDesignCascade } from './designCode.js';
 import { projectDesignFrameHandoff } from './designExport.js';
-import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerIds, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1 } from './designWorkV1.js';
+import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerCopy, remapDesignLayerIds, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1 } from './designWorkV1.js';
 
 const { system: systemAttribute, block: blockAttribute, revision: revisionAttribute, base: baseAttribute } = designBlockProvenanceAttribute;
 const parameterAttribute = 'data-design-param';
@@ -400,7 +400,9 @@ export function refreshDesignBlockInstance(
     oldRootId: string,
     latestBlock: DesignBlockV1,
     systemId: string,
-    { preserveParameters = true, editedVisibility = new Map() }: { preserveParameters?: boolean; editedVisibility?: EditedVisibility } = {},
+    { preserveParameters = true, editedVisibility = new Map(), separateParameters = false }: {
+        preserveParameters?: boolean; editedVisibility?: EditedVisibility; separateParameters?: boolean;
+    } = {},
 ) {
     const location = designLayerLocation(workTree, oldRootId);
     if (!location) throw new PluginError({ code: 'design_invalid_edit', message: 'The selected block instance is missing.' });
@@ -486,12 +488,28 @@ export function refreshDesignBlockInstance(
     }
     const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId);
     for (const key of merged) preserved.add(key);
+    let replacementTree = replacement;
+    let nextParameters = parameters;
+    let parameterCopies: Record<string, string> | undefined;
+    if (separateParameters && parameters.length) {
+        // Existing Works can have several frame copies with this root's placement keys.
+        const root = globalThis.crypto.randomUUID();
+        const ids = Object.keys(replacement.nodes);
+        replacementTree = remapDesignLayerCopy(replacement, index => {
+            const id = ids[index];
+            return id === oldRootId ? root : id ?? allocateId();
+        }).layerTree;
+        const oldSuffix = designPlacementScopedKey('', oldRootId);
+        parameterCopies = Object.fromEntries(parameters.map(({ key }) =>
+            [key, designPlacementScopedKey(key.slice(0, -oldSuffix.length), root)]));
+        nextParameters = copyDesignLayerParameters(parameters, parameterCopies);
+    }
     const operations: DesignLayerEditV1[] = [
         { op: 'delete', nodeId: oldRootId },
-        { op: 'insert_layers', ...location, layerTree: replacement },
+        { op: 'insert_layers', ...location, layerTree: replacementTree },
     ];
     return {
-        operations, parameters, refreshedRootIds: replacement.roots,
+        operations, parameters: nextParameters, parameterCopies, refreshedRootIds: replacementTree.roots,
         localChangesKept: base ? localChangesKept + preserved.size - merged.size : preserved.size,
         preservedSlots: [...preserved].sort(),
         droppedSlots: [...slots.keys()].filter(name => !preserved.has(name)).map(name => editedVisibility.get(name)?.label ?? name).sort(),

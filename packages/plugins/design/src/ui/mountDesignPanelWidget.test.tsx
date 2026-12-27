@@ -21,7 +21,7 @@ import {
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import { designPanelStartAction } from '../actions/designPanelActions.js';
+import { designPanelRegenerationInput, designPanelStartAction } from '../actions/designPanelActions.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
@@ -295,7 +295,9 @@ it('drops earlier parts for an empty new round while Try again carries them to o
     original = admitted;
     await designPanelStartAction.run({ runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', sessionId: session.sessionId,
         previous: { runId, round: 1 } }, context);
-    expect(admitted).toMatchObject({ request: { brief: 'Explain the plans', references: [], content: [], partLines: [] }, mode: 'styles' });
+    expect(admitted).toMatchObject({ request: { brief: 'Explain the plans', references: [], content: [], partLines: [] },
+        mode: 'styles', judgeSelection: [agents[0]],
+    });
 
     const panel = await fixture(async (id, value) => {
         if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: original, output: outcome });
@@ -322,6 +324,9 @@ it('drops earlier parts for an empty new round while Try again carries them to o
         engines: [(original!.engines as unknown[])[1]],
     });
     expect(admitted).toMatchObject({ request: { brief: expect.stringContaining(`Designs already drawn: ${hypothesis}, Pricing comparison.`) } });
+
+    await designPanelStartAction.run(designPanelRegenerationInput(admitted, session.sessionId), context);
+    expect(admitted).toMatchObject({ judgeSelection: [], engines: [(original!.engines as unknown[])[1]] });
 });
 
 describe('mounted Design panel result', () => {

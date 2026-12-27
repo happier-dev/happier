@@ -86,7 +86,7 @@ export function readDesignPanelAcceptedInput(accepted: unknown) {
     const note = typeof accepted.note === 'string' ? accepted.note : undefined;
     const keep = request?.references;
     return { brief, ...(note === undefined ? {} : { note }), ...(mode === undefined ? {} : { mode }), target, ...(system == null ? {} : { system }), ...(evidence === undefined ? {} : { evidence }), engines,
-        ...(judgeEngine === undefined ? {} : { judgeEngine }), ...(previous === undefined ? {} : { previous }), ...(keep === undefined ? {} : { keep }) };
+        judgeEngine: judgeEngine ?? null, ...(previous === undefined ? {} : { previous }), ...(keep === undefined ? {} : { keep }) };
 }
 
 export function designPanelRegenerationInput(accepted: unknown, sessionId: string) {

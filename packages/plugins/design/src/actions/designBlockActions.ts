@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { designPlacementResetAssetIds, designBlockParameters, projectDesignBlockLayer, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
+import { designPlacementResetAssetIds, designBlockParameterKey, designBlockParameters, projectDesignBlockLayer, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { projectDesignPlacementParameters } from '../artifacts/designParameters.js';
@@ -12,7 +12,7 @@ import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.j
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designBlockAssetIds, designLibraryCreationHeader, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
-import { collectDesignLayerSubtree, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignLayerSubtree, designPlacementScopedKey, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
     completed, conflict, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
@@ -121,13 +121,7 @@ function workFrame(work: DesignWorkV1, frameId: string) {
     return frame;
 }
 
-function reconcilePlacementParameters(
-    work: DesignWorkV1,
-    frameId: string,
-    nodeId: string,
-    nextPlacementFields: readonly DesignParameterV1[],
-): DesignParameterV1[] | undefined {
-    const existing = work.parameters ?? [];
+function placementParameterUsage(work: DesignWorkV1, frameId: string, nodeId: string) {
     const frame = work.frames[frameId];
     const oldSubtree = frame && Object.hasOwn(frame.layerTree.nodes, nodeId)
         ? collectDesignLayerSubtree(frame.layerTree, nodeId)
@@ -136,12 +130,12 @@ function reconcilePlacementParameters(
     if (oldSubtree) {
         for (const layer of Object.values(oldSubtree.nodes)) {
             if (layer.kind !== 'element') continue;
-            const key = layer.attributes['data-design-param']?.trim();
+            const key = designBlockParameterKey(layer);
             if (key) oldSubtreeKeys.add(key);
         }
     }
-    const suffix = `-${nodeId.replace(/[^a-zA-Z0-9_-]/gu, '_')}`;
-    for (const field of existing) {
+    const suffix = designPlacementScopedKey('', nodeId);
+    for (const field of work.parameters ?? []) {
         if (field.key.endsWith(suffix)) oldSubtreeKeys.add(field.key);
     }
     // Never remove a parameter key that is still referenced outside this placement.
@@ -150,10 +144,18 @@ function reconcilePlacementParameters(
         for (const [layerId, layer] of Object.entries(candidateFrame.layerTree.nodes)) {
             if (id === frameId && oldSubtree && Object.hasOwn(oldSubtree.nodes, layerId)) continue;
             if (layer.kind !== 'element') continue;
-            const key = layer.attributes['data-design-param']?.trim();
-            if (key) referencedElsewhere.add(key);
+            const key = designBlockParameterKey(layer);
+            if (key && oldSubtreeKeys.has(key)) referencedElsewhere.add(key);
         }
     }
+    return { oldSubtreeKeys, referencedElsewhere };
+}
+
+function reconcilePlacementParameters(
+    existing: readonly DesignParameterV1[],
+    { oldSubtreeKeys, referencedElsewhere }: ReturnType<typeof placementParameterUsage>,
+    nextPlacementFields: readonly DesignParameterV1[],
+): DesignParameterV1[] | undefined {
     const nextByKey = new Map(nextPlacementFields.map(field => [field.key, field]));
     const placed = new Set<string>();
     const reconciled: DesignParameterV1[] = [];
@@ -219,7 +221,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
     const inverses: { frameId: string; inverse: DesignLayerEditV1[] }[] = [];
     const droppedSlots = new Set<string>();
     let localChangesKept = 0;
-    let detail: Omit<ReturnType<typeof refreshDesignBlockInstance>, 'operations' | 'parameters' | 'localChangesKept'> | undefined;
+    let detail: Omit<ReturnType<typeof refreshDesignBlockInstance>, 'operations' | 'parameters' | 'parameterCopies' | 'localChangesKept'> | undefined;
     for (const { frameId, nodeId, systemRef, systemBodyVersion } of placements) {
         const frame = workFrame(work, frameId);
         const provenance = readDesignBlockProvenance(frame.layerTree.nodes[nodeId]);
@@ -227,6 +229,8 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
         let operations: DesignLayerEditV1[];
         let edits: ReturnType<typeof projectDesignPlacementParameters> = [];
         let source: SystemBasis | undefined;
+        let refreshedRootId = nodeId;
+        let fieldCopies: Record<string, string> | undefined;
         if (mode === 'detach') {
             operations = [detachDesignBlockInstance(nodeId)];
         } else {
@@ -243,25 +247,28 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             const editedVisibility = new Map(edits.flatMap(({ parameter, value }) =>
                 parameter.kind === 'boolean' && typeof value === 'boolean'
                     ? [[parameter.key, { label: parameter.label, visible: value }] as const] : []));
+            const usage = placementParameterUsage(work, frameId, nodeId);
             const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, block, systemRef.artifactId, {
-                preserveParameters: mode !== 'reset', editedVisibility,
+                preserveParameters: mode !== 'reset', editedVisibility, separateParameters: usage.referencedElsewhere.size > 0,
             });
-            const { operations: refreshOperations, parameters: placementParameters, localChangesKept: kept, ...metadata } = refreshed;
+            const { operations: refreshOperations, parameters: placementParameters, parameterCopies, localChangesKept: kept, ...metadata } = refreshed;
+            refreshedRootId = metadata.refreshedRootIds[0]!;
+            fieldCopies = parameterCopies;
             localChangesKept += kept;
             const labels = new Map(edits.map(({ parameter }) => [parameter.key, parameter.label]));
             for (const name of metadata.droppedSlots) droppedSlots.add(labels.get(name) ?? name);
             detail = metadata;
             operations = refreshOperations;
-            const parameters = reconcilePlacementParameters(work, frameId, nodeId, placementParameters);
+            const parameters = reconcilePlacementParameters(work.parameters ?? [], usage, placementParameters);
             if (parameters !== undefined) operations = [...operations, { op: 'set_parameters', parameters }];
         }
         const edited = editDesignWorkLayers(work, frameId, operations, writeRevision);
         work = edited.work;
         // Colors, numbers and choices live on their layer: name an edited one that the new version no longer carries.
-        const fields = new Map(edits.length ? projectDesignPlacementParameters(work, frameId, nodeId).map(field => [field.parameter.key, field]) : []);
+        const fields = new Map(edits.length ? projectDesignPlacementParameters(work, frameId, refreshedRootId).map(field => [field.parameter.key, field]) : []);
         for (const { parameter, value } of edits) {
             if (parameter.kind !== 'color' && parameter.kind !== 'range' && parameter.kind !== 'enum') continue;
-            const field = fields.get(parameter.key);
+            const field = fields.get(fieldCopies?.[parameter.key] ?? parameter.key);
             if (!field?.edited && field?.value !== value) droppedSlots.add(parameter.label);
         }
         if (source) ({ work, media } = prepareEditedWork(media, source, work, operations));

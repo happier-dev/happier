@@ -4,6 +4,43 @@ import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/des
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 
+it.each([true, false])('checks nested locks when Keep improving reorders sibling branches (%s)', async swap => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const source = pinned('destination');
+    const selection = { ref: source.ref, revision: source.revision, frameId, rounds: 1 };
+    const head = work('Original copy', source);
+    const tree = head.frames[frameId]!.layerTree;
+    const card = tree.nodes.card!;
+    if (card.kind !== 'element') throw new Error('Expected the card element');
+    card.attributes['data-design-lock'] = 'full';
+    tree.nodes.intro = { kind: 'element', namespace: 'html', tag: 'main', children: ['card'], attributes: {}, styles: {} };
+    tree.nodes.closing = { kind: 'element', namespace: 'html', tag: 'aside', children: ['footer'], attributes: {}, styles: {} };
+    tree.nodes.footer = { kind: 'element', namespace: 'html', tag: 'footer', children: [], attributes: { 'data-design-lock': 'content' }, styles: {} };
+    tree.roots = ['intro', 'closing'];
+    home.advance(source.ref.artifactId, head);
+    const saveRevision = home.revisions.get(source.ref.artifactId)!;
+    const id = designRepoMarkup.layerIdAttribute;
+    const intro = `<main ${id}="intro"><section ${id}="card" data-design-lock="full" style="font-size:20px"><!--${designRepoMarkup.repoTextPrefix}"copy"-->Original copy</section></main>`;
+    const closing = `<aside ${id}="closing"><footer ${id}="footer" data-design-lock="content"></footer></aside>`;
+    const html = `<div ${designRepoMarkup.repoFrameAttribute}="">${swap ? closing : intro}<p>New help</p>${swap ? intro : closing}</div>`;
+    const best = { ref: source.ref, revision: source.revision, scene: work('Original copy', source) };
+    const prepared = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
+        source: selection, best, draft: { html, title: 'Reviewed layout', hypothesis: 'Add help beside the header.' },
+    }) as { draft: ReturnType<typeof work> };
+    const saved = home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+        source: selection, bestRef: best.ref, bestRevision: best.revision, saveRevision, draft: prepared.draft, title: 'Reviewed layout',
+        decision: { consumedImageCount: 0, value: { decision: 'done', better: true, reason: 'Easier to scan.', notes: [] } },
+    });
+    if (swap) {
+        await expect(saved).rejects.toMatchObject({ code: 'design_layer_locked', details: { nodeId: 'footer' } });
+        expect(home.revisions.get(source.ref.artifactId)).toEqual(saveRevision);
+        expect(home.rows.get(source.ref.artifactId)).toEqual(head);
+    } else {
+        await expect(saved).resolves.toMatchObject({ best: { ref: source.ref } });
+    }
+});
+
 it.each(['remove', 'change-copy', 'change-style', 'keep', 'edit-content'] as const)(
     'checks the current Work lock when Keep improving would %s', async change => {
         const home = await createDesignMixFixture();
