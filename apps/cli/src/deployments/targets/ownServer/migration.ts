@@ -11,6 +11,7 @@ export const MIGRATION_STEP = 'own-server-migration';
 export const MIGRATION_PENDING_CHECK_STEP = 'own-server-migration-pending-check';
 // The reviewed project command normalizes its tool's verified pending result.
 const MIGRATION_PENDING_EXIT_CODE = 7;
+const quoteShell = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 
 /** The admitted receipt owns whether this operation may dispatch a command.
@@ -27,6 +28,13 @@ export function admitOwnServerMigration(steps: readonly Step[]): boolean {
     return true;
 }
 
+/** The migration runs before anything is created, so it stands there in the planned steps too. */
+export function recordOwnServerMigrationStep(steps: readonly Step[], step: Step): Step[] {
+    const others = steps.filter(value => value.id !== step.id);
+    const create = others.findIndex(value => value.id === 'create');
+    return create < 0 ? [...others, step] : [...others.slice(0, create), step, ...others.slice(create)];
+}
+
 /** One first-runtime-Machine command sequence, recorded in the existing receipt.
  * A lost command result is not permission to replay a migration.
  */
@@ -37,8 +45,10 @@ export async function executeOwnServerMigration(input: Readonly<{
     context: MachineNativeEffectContext;
     signal: AbortSignal;
     directUrlBound: boolean;
+    /** A Railpack image starts through `bash -c`, which takes one string and drops every further argument. */
+    shellEntrypoint?: boolean;
     writeStep(step: Step): Promise<void>;
-    /** Lazily acquire the existing backup phase only after pending work is known. */
+    /** Lazily acquire the existing backup phase only after pending work is known. Absent when no backup is possible, as the review says. */
     prepareBackup?(): Promise<Readonly<{
         input: OwnServerNativeRestoreInput;
         capture: Parameters<typeof runOwnServerNativePreMigrationBackup>[1];
@@ -48,11 +58,11 @@ export async function executeOwnServerMigration(input: Readonly<{
     const migration = input.configuration.migration;
     if (!migration) return;
     const record = (id: string, state: Step['state']) => input.writeStep({ id,
-        label: id === MIGRATION_STEP ? 'Run candidate migration' : 'Check candidate migration', state });
+        label: id === MIGRATION_STEP ? 'Run migration' : 'Check for pending migrations', state });
     await input.project.prepareRuntimeImages({ render: input.render, context: input.context, signal: input.signal });
     const run = async (argv: readonly string[]) => {
         const command = await input.project.admitServiceCommand({ render: input.render, context: input.context,
-            service: migration.service, command: { mode: 'run', argv }, signal: input.signal,
+            service: migration.service, command: { mode: 'run', argv: input.shellEntrypoint ? [argv.map(quoteShell).join(' ')] : argv }, signal: input.signal,
             // Native Compose interpolates the ordinary P42 runtime attachment;
             // no connection value leaves its protected carrier/redaction custody.
             ...(input.directUrlBound ? { environmentOverrides: { DATABASE_URL: '${DIRECT_URL}' } } : {}) });
@@ -75,8 +85,7 @@ export async function executeOwnServerMigration(input: Readonly<{
             return;
         }
     }
-    if (input.configuration.backupBeforeMigration !== false) {
-        if (!input.prepareBackup) return refuse('backup_required');
+    if (input.configuration.backupBeforeMigration !== false && input.prepareBackup) {
         const backup = await input.prepareBackup();
         try {
             await runOwnServerNativePreMigrationBackup(backup.input, backup.capture);

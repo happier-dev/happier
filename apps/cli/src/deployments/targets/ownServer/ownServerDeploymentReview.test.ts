@@ -256,5 +256,12 @@ describe('own-server deployment review reference changes', () => {
         delete noMigration.environment.content.ownServer!.migration;
         expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(noMigration.base)))
             .not.toHaveProperty('preMigrationBackup');
+
+        // Only other services deploy: the migration doesn't run, so nothing is said about it.
+        const otherService = DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview({ ...available.base, selectedServices: ['db'] }));
+        expect(otherService).not.toHaveProperty('preMigrationBackup');
+        expect(otherService.ownServer).not.toHaveProperty('migration');
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview({ ...available.base, selectedServices: ['app'] })))
+            .toHaveProperty('ownServer.migration');
     });
 });

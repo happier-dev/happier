@@ -62,13 +62,19 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     // A whole deploy or rollback removes the services its Compose project no longer has.
     const stoppedServices = input.selectedServices ? []
         : (servingReceipt?.content.ownServer?.approvedInputBasis.services ?? []).filter(service => !inputBasis.services.includes(service));
-    const preMigrationBackup = environmentContent.ownServer?.migration
+    let ownServer = environmentContent.ownServer;
+    if (ownServer?.migration && input.selectedServices && !input.selectedServices.includes(ownServer.migration.service)) {
+        // A deploy of other services leaves the migration out, so the review does too.
+        const { migration: _leftOut, ...withoutMigration } = ownServer;
+        ownServer = withoutMigration;
+    }
+    const preMigrationBackup = ownServer?.migration
         ? resolveOwnServerPreMigrationBackupReview({
             environmentId: environment.environment.id,
             configuration: environmentContent.backup,
             data: environmentContent.template?.data,
             bindings: inputBasis.bindings,
-            backupBeforeMigration: environmentContent.ownServer.backupBeforeMigration !== false,
+            backupBeforeMigration: ownServer.backupBeforeMigration !== false,
             hasServingDeployment: servingReceipt !== null,
         })
         : undefined;
@@ -93,7 +99,7 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         rollbackStorage: { keepPreviousDeployments: environmentContent.retainPreviousDeployments },
         ...(input.storage ? { storage: { warnings: [...input.storage.warnings] } } : {}),
         ...(input.receivingImageStagingDisk ? { receivingImageStagingDisk: input.receivingImageStagingDisk } : {}),
-        ...(environmentContent.ownServer ? { ownServer: environmentContent.ownServer } : {}),
+        ...(ownServer ? { ownServer } : {}),
         ...(preMigrationBackup ? { preMigrationBackup } : {}),
         target: input.target };
 }

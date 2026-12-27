@@ -15,14 +15,22 @@ import { createNativeComposeImageIdentity } from '@/daemon/local/services/launch
 import { nativeRestic0191 } from '@/daemon/local/services/launch/nativeResticRegistry.testkit';
 import { withFiniteComposeFixture } from '@/daemon/local/services/launch/serviceExec.testkit';
 import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
-import { executeOwnServerMigration, MIGRATION_PENDING_CHECK_STEP, MIGRATION_STEP } from './migration';
+import { executeOwnServerMigration, MIGRATION_PENDING_CHECK_STEP, MIGRATION_STEP, recordOwnServerMigrationStep } from './migration';
 import type { OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import { archive, database, installRestoreBoundary } from './nativeRestore.testkit';
 import { createOwnServerDatabaseUsernameReaderForHost } from './backupDestination';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 describe('own-server migration native backup consumer', () => {
-    it.each(['backup', 'backupDisposeFailure', 'zero', 'pending', 'pendingWithoutBackup', 'postgresCheckFailure', 'ambiguousPrismaStatus', 'unknown', 'cancel', 'dumpFailure', 'dumpFailureDisposeFailure', 'unconfigured'] as const)(
+    it('shows the migration where it runs, before the containers are created', () => {
+        const step = (id: string, state: 'pending' | 'running' | 'succeeded') => ({ id, label: id, state });
+        const planned = [step('build', 'succeeded'), step('create', 'pending'), step('start', 'pending'), step('health', 'pending')];
+        const running = recordOwnServerMigrationStep(planned, step(MIGRATION_STEP, 'running'));
+        expect(running.map(({ id }) => id)).toEqual(['build', MIGRATION_STEP, 'create', 'start', 'health']);
+        expect(recordOwnServerMigrationStep(running, step(MIGRATION_STEP, 'succeeded'))[1]).toMatchObject({ id: MIGRATION_STEP, state: 'succeeded' });
+    });
+
+    it.each(['backup', 'backupDisposeFailure', 'zero', 'pending', 'pendingWithoutBackup', 'postgresCheckFailure', 'ambiguousPrismaStatus', 'unknown', 'cancel', 'dumpFailure', 'dumpFailureDisposeFailure', 'unconfigured', 'shellEntrypoint'] as const)(
         'settles migration with native recovery custody: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io, envPort }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -87,15 +95,16 @@ describe('own-server migration native backup consumer', () => {
                     await machineNativeEffectAdmission.run({ operation: { operationId: `migration-${mode}`, kind: 'deploy', signal: controller.signal },
                         keys: render.keys, settleNative: project.settleNative }, async context => {
                         const execute = executeOwnServerMigration({ configuration: { rollout: 'recreate', autoRestorePreviousRelease: true,
-                            migration: { service: 'worker', argv: ['migrate'],
+                            migration: { service: 'worker', argv: mode === 'shellEntrypoint' ? ['npx', 'migrate', "it's 7"] : ['migrate'],
                             ...(pendingCheck ? { pendingCheck: { argv: ['pending'] } } : {}) }, migrationFailurePolicy: 'ask',
                             ...(mode === 'pendingWithoutBackup' ? { backupBeforeMigration: false } : {}) },
                             project: candidate, render: candidateRender, context, signal: controller.signal, directUrlBound: false,
+                            ...(mode === 'shellEntrypoint' ? { shellEntrypoint: true } : {}),
                             async writeStep(step) {
                                 receipt = { ...receipt, content: { ...receipt.content,
                                     steps: [...receipt.content.steps.filter(previous => previous.id !== step.id), step] } };
                                 if (step.id === MIGRATION_PENDING_CHECK_STEP && step.state !== 'running') await docker.setCommandOutcome({});
-                                if (step.id === MIGRATION_STEP && step.state === 'running' && mode !== 'pendingWithoutBackup') {
+                                if (step.id === MIGRATION_STEP && step.state === 'running' && mode !== 'pendingWithoutBackup' && mode !== 'unconfigured' && mode !== 'shellEntrypoint') {
                                     // A command must never become reachable before its verified recovery capture is persisted.
                                     expect(receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId).toBe('d'.repeat(64));
                                     const events = await readFile(boundary.eventsFile, 'utf8');
@@ -103,7 +112,7 @@ describe('own-server migration native backup consumer', () => {
                                     expect(events).toContain('"snapshots"');
                                 }
                             },
-                            ...(mode === 'unconfigured' ? {} : { async prepareBackup() {
+                            ...(mode === 'unconfigured' || mode === 'shellEntrypoint' ? {} : { async prepareBackup() {
                                 const preparation = { environmentId: source.environmentId, machineId: source.machineId,
                                     installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings,
                                     backupDestinationUses: bindings, grants, backupConfigBaseDir: root, assertCurrent: source.assertCurrent };
@@ -132,12 +141,13 @@ describe('own-server migration native backup consumer', () => {
                         if (checkFailed) await expect(execute).rejects.toMatchObject({ code: 'deployment_failed' });
                         else if (mode === 'unknown') await expect(execute).rejects.toMatchObject({ code: 'outcome_unknown' });
                         else if (dumpFailed) await expect(execute).rejects.toMatchObject({ code: 'backup_failed' });
-                        else if (mode === 'unconfigured') await expect(execute).rejects.toMatchObject({ code: 'backup_required' });
                         else if (mode === 'cancel') await expect(execute).rejects.toBeDefined();
                         else await execute;
                     });
-                    const migrated = ['backup', 'backupDisposeFailure', 'pending', 'pendingWithoutBackup'].includes(mode);
+                    const migrated = ['backup', 'backupDisposeFailure', 'pending', 'pendingWithoutBackup', 'unconfigured'].includes(mode);
                     expect(await docker.readCompletedCommand(['migrate'])).toBe(migrated ? 0 : null);
+                    // A Railpack image starts through `bash -c`: only its first argument is the command, the rest would be dropped.
+                    if (mode === 'shellEntrypoint') expect(await docker.readCompletedCommand([`'npx' 'migrate' 'it'\\''s 7'`])).toBe(0);
                     if (checkFailed) expect(receipt.content.steps).toEqual([
                         expect.objectContaining({ id: MIGRATION_PENDING_CHECK_STEP, state: 'failed' }),
                     ]);

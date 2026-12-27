@@ -58,7 +58,7 @@ import { recordDeploymentSourceProgress } from './sourceOperationLog';
 import { createOwnServerSourceRetention, projectOwnServerUnsettledDeploymentIds } from './releaseRetention';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '@/deployments/deploymentUniformProof';
 import { logger } from '@/ui/logger';
-import { admitOwnServerMigration, executeOwnServerMigration, MIGRATION_STEP } from './migration';
+import { admitOwnServerMigration, executeOwnServerMigration, MIGRATION_STEP, recordOwnServerMigrationStep } from './migration';
 import { isOwnServerPreviewDataEnvironment, readOwnServerPreviewCleanup } from './teardownVolumes';
 import { captureOwnServerDeploymentSource, createOwnServerSourceCustodyReader, replaceOwnServerDeploymentSource } from './sourceProvenance';
 import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination, observeOwnServerNativeVolumeRestoreDestination, prepareOwnServerNativeRestore,
@@ -73,7 +73,8 @@ import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
 import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
 import { createOwnServerExpectedDownPublisher, createOwnServerExpectedStops } from './expectedDown';
 import { createOwnServerDatabaseUsernameReaderForHost, hasOwnServerBackupDataOperands, isOwnServerBackupRunOperands,
-    isOwnServerPreMigrationBackupOperands, resolveOwnServerDatabaseRestoreTargetForHost } from './backupDestination';
+    isOwnServerPreMigrationBackupOperands, resolveOwnServerDatabaseRestoreTargetForHost,
+    resolveOwnServerPreMigrationBackupReview } from './backupDestination';
 export { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
 import { executeOwnServerRollout, recordOwnServerCandidateCleanup, projectOwnServerCandidateCleanupFailure, OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID } from './ownServerRollout';
 import type { OwnServerDeploymentRequest, OwnServerDeploymentReviewRequest, OwnServerDeploymentRuntimeRequest, OwnServerDeploymentResult, OwnServerDeploymentReview,
@@ -1827,12 +1828,20 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             }
                         }
                     }
+                    // What the review said about a backup holds here too. One the person set up but that lost its binding still stops the deploy.
+                    const migrationBackup = migrationConfiguration && migrationRender ? resolveOwnServerPreMigrationBackupReview({
+                        environmentId: receipt.deployment.environmentId, configuration: selectedSnapshot.environment.content.backup,
+                        data: selectedSnapshot.environment.content.template?.data, bindings: selectedSnapshot.environment.content.bindings,
+                        backupBeforeMigration: migrationConfiguration.backupBeforeMigration !== false,
+                        hasServingDeployment: Boolean(snapshot.link.activeDeploymentId) }) : undefined;
+                    const noMigrationBackup = migrationBackup?.status === 'unavailable' && migrationBackup.reason !== 'missing_binding';
                     if (migrationConfiguration && migrationRender) await executeOwnServerMigration({
                         configuration: migrationConfiguration, project: prepared.project, render: migrationRender,
                         context, signal: snapshot.signal,
+                        shellEntrypoint: receipt.content.sourceIntent.kind === 'repository' && receipt.content.sourceIntent.railpack !== undefined,
                         directUrlBound: selectedSnapshot.environment.content.bindings.some(binding => binding.purpose === 'variable'
                             && binding.phase === 'runtime' && binding.name === 'DIRECT_URL'),
-                        async prepareBackup() {
+                        ...(noMigrationBackup ? {} : { async prepareBackup() {
                             const operands = await prepared.runtime.preparePreMigrationBackupOperands?.();
                             if (!operands) return refuse('backup_required');
                             try {
@@ -1869,14 +1878,15 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 await settleCleanup('Pre-migration backup operands dispose', () => operands.dispose());
                                 throw error;
                             }
-                        },
+                        } }),
                         async writeStep(step) {
                             if (step.state === 'running') {
                                 await markCommit();
                                 await prepared.stageOutput?.beginStep({ stepId: step.id });
+                                if (noMigrationBackup && step.id === MIGRATION_STEP) await prepared.stageOutput?.appendRedacted('stdout',
+                                    Buffer.from('No backup was possible before this migration.\n'));
                             }
-                            const content = { ...receipt.content, steps: [...receipt.content.steps.filter(value => value.id !== step.id), step] };
-                            await publishContent(content);
+                            await publishContent({ ...receipt.content, steps: recordOwnServerMigrationStep(receipt.content.steps, step) });
                         },
                     });
                     // Compose can stream several phase events during one native command.

@@ -442,6 +442,11 @@ is up to date and `7` when it has confirmed pending migrations. Other exit codes
 fail the check and stop the deployment before backup or migration. A confirmed
 pending result runs the configured migration after any required backup.
 
+**Back up the database before migrating** needs a database backup set up for the
+app and a version that already runs. When there is none, for example on the first
+deploy, the review says **No pre-migration backup is possible** and the migration
+runs without one.
+
 Use the migration tool's documented result to produce these exit codes. For
 example, a Flyway check can read `Pending` from a successful JSON `info` result.
 Prisma `migrate status` exit `1` also signals connection, history, and migration
