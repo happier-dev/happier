@@ -112,7 +112,8 @@ export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:stri
     }
     const response=await ctx.http.getJson(`https://api.github.com/repos/${repo.owner}/${repo.repo}`);
     if (!response.ok && response.status.state === 'rate_limited') throw new RegistryFetchErrorV1(response.status);
-    if(!response.ok) return {unsupported:response.status.state==='auth_failed'?'needs_token':'unreachable'};
+    if (!response.ok) return { unsupported: response.status.state === 'auth_failed'
+      || response.status.state === 'github_account_required' ? 'needs_token' : 'unreachable' };
     return {format:'git',kinds:['skill'],title:repo.repo};
   }
   if (kind === 'designSystem') return { unsupported: 'unknown_format' };
@@ -404,7 +405,11 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     // through its canonical detector before a format-specific fetch plan.
     if (request.op === 'detect') {
       try {
-        const detected = await detectRegistrySourceV1(operationCtx, normalized, request.kind);
+        const scopedCtx = deps.host === 'native' && readGitHubRepositoryV1(normalized)
+          ? await admitSource({ id: deriveRegistrySourceIdV1(normalized), title: normalized, url: normalized,
+            format: 'git', kinds: ['skill'], enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true }, operationCtx)
+          : operationCtx;
+        const detected = await detectRegistrySourceV1(scopedCtx, normalized, request.kind);
         return { op: 'detect', detected: 'unsupported' in detected ? detected : { ...detected, kinds: [...detected.kinds] } };
       } catch (error) {
         if (error instanceof RegistryTransportFailureV1 && deps.host === 'web' && deps.daemonFetch) return viaDaemon(request);
@@ -601,10 +606,14 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           ...(design ? { format: 'design-md', kinds: ['designSystem'] } : { format: 'git', kinds: ['skill'] }),url,
           enabled:true,addedAt:0,token:args.token}:undefined;
         let detected: Awaited<ReturnType<typeof detectAdmitted>> | undefined;
-        // The App checks a private registry at its own address; GitHub and what the App can't reach need a computer.
-        if (!args.token || deps.host === 'node' || !readGitHubRepositoryV1(url)) {
+        const githubPlan = tokenSource && readGitHubRepositoryV1(url)
+          ? resolveRegistryFetchPlanV1({ host: deps.host, adapter: adapterFor(tokenSource), source: tokenSource })
+          : undefined;
+        if (githubPlan?.[0] !== 'daemon') {
           try { detected = await detectAdmitted(url, design, tokenSource); }
-          catch (error) { if (!args.token || deps.host === 'node' || !(error instanceof RegistryTransportFailureV1)) throw error; }
+          catch (error) {
+            if (!args.token || deps.host === 'node' || githubPlan || !(error instanceof RegistryTransportFailureV1)) throw error;
+          }
         }
         if (detected === undefined) {
           if (!deps.createSourceOnDaemon) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
@@ -612,7 +621,12 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           break;
         }
         if (!detected) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        if ('unsupported' in detected) throw new Error(detected.unsupported);
+        if ('unsupported' in detected) {
+          if (githubPlan?.[0] === 'direct' && deps.host === 'native' && detected.unsupported === 'needs_token') {
+            throw new RegistryFetchErrorV1({ state: 'auth_failed' });
+          }
+          throw new Error(detected.unsupported);
+        }
         if (args.kinds?.some(kind => !detected.kinds.includes(kind))) throw new Error('invalid_source_kind');
         if(args.npmRegistryProfileId && detected.format!=='happier-catalog')throw new Error('invalid_source_profile');
         const sourceUrl = detected.format === 'happier-catalog' ? normalizeMarketplaceSourceUrlV1(url) : url;

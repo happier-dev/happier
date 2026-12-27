@@ -73,10 +73,16 @@ describe('a private registry with a saved token', () => {
     expect(await registry.fetchRequest({ op: 'list', kind: 'app', sourceId: 'private' })).toMatchObject({ op: 'error', status: { state: 'needs_machine' } });
   });
 
-  it('leaves a GitHub token to a computer, because GitHub answers at another address than the registry', async () => {
-    const { registry, asked } = hostFor('web', privateSource('https://github.com/account/private', 'git'), async () => ({}));
-    expect(await registry.fetchRequest({ op: 'list', kind: 'skill', sourceId: 'private' })).toMatchObject({ op: 'error', status: { state: 'needs_machine' } });
-    expect(asked).toEqual([]);
+  it.each(['web', 'native'] as const)('places a GitHub source with a saved token on %s', async host => {
+    const { registry, asked } = hostFor(host, privateSource('https://github.com/account/private', 'git'), async () => ({ sha: 'fixture-tree', tree: [] }));
+    const response = await registry.fetchRequest({ op: 'list', kind: 'skill', sourceId: 'private' });
+    if (host === 'web') {
+      expect(response).toEqual({ op: 'error', status: { state: 'needs_machine' } });
+      expect(asked).toEqual([]);
+    } else {
+      expect(response).toMatchObject({ op: 'list', page: { status: { state: 'ok' } } });
+      expect(asked[0]).toBe('https://api.github.com/repos/account/private/commits/HEAD');
+    }
   });
 
   it('is added from the App without a computer', async () => {

@@ -30,6 +30,7 @@ import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema,
     ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -117,16 +118,85 @@ const { useSkillDetail } = await import('@/components/settings/skills/detail/use
 const { useRegistrySources } = await import('./useRegistrySources');
 
 /** The Home's answer for the person's own Saved Secret "requester-secret". */
-const requesterSecretMaterials = (ownerAccountId: string) => Response.json({ resources: [{ resourceId: 'requester-secret',
+const requesterSecretEntry = (ownerAccountId: string) => ({
+    ref: 'happier:shared-secret:v1:requester-secret', source: 'shared_resource', relationship: 'owner', ownerAccountId,
+    name: 'Registry token', kind: 'token', revision: 1, materialStatus: 'ready',
+    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+});
+const requesterSecretMaterials = (ownerAccountId: string, value = 'requester-registry-token') => Response.json({ resources: [{ resourceId: 'requester-secret',
     encryptionMode: 'plain', recipientEnvelope: null,
-    storedContent: { t: 'plain', v: { v: 1, name: 'Registry token', kind: 'token', value: 'requester-registry-token' } },
-    entry: { ref: 'happier:shared-secret:v1:requester-secret', source: 'shared_resource', relationship: 'owner', ownerAccountId,
-        name: 'Registry token', kind: 'token', revision: 1, materialStatus: 'ready',
-        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+    storedContent: { t: 'plain', v: { v: 1, name: 'Registry token', kind: 'token', value } },
+    entry: requesterSecretEntry(ownerAccountId) }] });
 /** What the Home says about a computer that `accountId` holds. */
 const heldBy = (accountId: string) => ({ access: { custodian: { accountId, displayName: accountId }, role: 'manage' as const,
     resourceMode: 'plain' as const, accessState: 'ready' as const } });
 const SAVED_SECRET_MATERIALS_PATH = '/v1/account/saved-secrets/resources/materials';
+
+it('adds and reads a private GitHub Store source on native with zero computers', async () => {
+    transport.platform = 'ios';
+    onTestFinished(() => { transport.platform = 'web'; });
+    const url = 'https://github.com/requester/private/tree/main/SKILL.md';
+    const commit = 'a'.repeat(40);
+    let savedToken = 'invented-wrong-token';
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, sources: [], disabledSourceIds: [] } }] });
+    const fixture = await createArtifactInventoryDemandHarness({
+        serverIdentityId: 'srv_native_private_registry',
+        handleRequest: async (target, init) => {
+            if (target.pathname === '/v1/account/saved-secrets/resources') {
+                return Response.json({ resources: [requesterSecretEntry(storage.getState().settingsScope!.accountId)] });
+            }
+            if (target.pathname === SAVED_SECRET_MATERIALS_PATH) {
+                return requesterSecretMaterials(storage.getState().settingsScope!.accountId, savedToken);
+            }
+            if (target.origin === 'https://api.github.com' || target.origin === 'https://raw.githubusercontent.com') {
+                if (new Headers(init?.headers).get('authorization') !== 'Bearer requester-registry-token') {
+                    return new Response(null, { status: 404 });
+                }
+                if (target.origin === 'https://raw.githubusercontent.com') {
+                    expect(target.pathname).toBe(`/requester/private/${commit}/SKILL.md`);
+                    return new Response('---\nname: Fixture skill\n---\nPrivate instructions');
+                }
+                if (target.pathname.includes('/git/trees/')) {
+                    return Response.json({ sha: 'root-tree', truncated: false,
+                        tree: [{ path: 'SKILL.md', mode: '100644', type: 'blob', sha: 'skill-blob', size: 44 }] });
+                }
+                return Response.json({ sha: commit });
+            }
+            return catalog.handle(`${target.pathname}${target.search}`, init);
+        },
+    });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    const scope = storage.getState().settingsScope!;
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    onTestFinished(() => account.dispose());
+    await publishMachineInventoryForTest(account.accountLifetime.scope, []);
+    transport.calls.length = 0;
+    const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
+    const actions = createActionExecutor({ registryActionExecute: createUiRegistryActionExecuteV1(account, port) });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const add = () => actions.execute('registries.sources.create',
+        { url, token: { secretRef: 'happier:shared-secret:v1:requester-secret' } }, context);
+    await expect(actions.execute('registries.sources.detect', { url }, context))
+        .resolves.toMatchObject({ ok: true, result: { detected: { unsupported: 'needs_token' } } });
+    await expect(add()).resolves.toMatchObject({
+        ok: false, errorCode: 'auth_failed', details: { registryStatus: { state: 'auth_failed' } },
+    });
+    savedToken = 'requester-registry-token';
+    const added = await add();
+    expect(added).toMatchObject({ ok: true });
+    if (!added.ok) throw new Error('Expected the retried Add to succeed');
+    const { source } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create'].parse(added.result);
+    await expect(actions.execute('registries.items.list', { kind: 'skill', sourceIds: [source.id], refresh: true }, context))
+        .resolves.toMatchObject({ ok: true, result: {
+            pages: [{ status: { state: 'ok' }, items: [{ itemId: '', version: commit }] }],
+        } });
+    await expect(actions.execute('registries.items.read', { kind: 'skill', sourceId: source.id, itemId: '', version: commit }, context))
+        .resolves.toMatchObject({ ok: true, result: {
+            item: { payload: { kind: 'skill', skill: { skillMarkdown: '---\nname: Fixture skill\n---\nPrivate instructions' } } },
+        } });
+    expect(transport.calls).toEqual([]);
+});
 
 it.each(['public', 'private'] as const)('checks installed %s theme header provenance through the captured Account without reading face bodies', async visibility => {
     const themeSource: RegistrySourceV1 = { id: 'private-theme-headers', title: 'Private themes', enabled: true, addedAt: 0,

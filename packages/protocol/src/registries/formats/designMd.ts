@@ -61,7 +61,7 @@ export async function detectDesignMdGitHubSourceV1(
     return index.items.size ? { format, kinds, title: source.title, itemCount: index.items.size } : { unsupported: 'unknown_format' };
   } catch (error) {
     if (!(error instanceof RegistryFetchErrorV1) || error.status.state === 'rate_limited') throw error;
-    return { unsupported: error.status.state === 'auth_failed' ? 'needs_token'
+    return { unsupported: error.status.state === 'auth_failed' || error.status.state === 'github_account_required' ? 'needs_token'
       : error.status.state === 'invalid_source' ? 'unknown_format' : 'unreachable' };
   }
 }

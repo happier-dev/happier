@@ -10,7 +10,7 @@ not a second copy of your library or permission to run its contents.
 ## Availability
 
 This guide describes **0.3 development source**, not a released stable version.
-The shared registry controls and their consumer pages are being validated. When a registry asks for a token, press **Add token** in the registry form, or use the CLI. Browsing it and adding a pack from it needs no connected Machine. Skill readers include Git, `skills.sh` and Claude marketplace catalogs. MCP and ACP registries feed their own add flows; plugin browsing reads Happier catalogs and community npm. Happier picks appear first when the curated catalog supplies entries.
+The shared registry controls and their consumer pages are being validated. When a registry asks for a token, press **Add token** in the registry form, or use the CLI. Skill readers include Git, `skills.sh` and Claude marketplace catalogs. MCP and ACP registries feed their own add flows; plugin browsing reads Happier catalogs and community npm. Happier picks appear first when the curated catalog supplies entries.
 
 ## Before you begin
 
@@ -278,11 +278,13 @@ happier registries add https://github.com/owner/private --token-secret registry-
 ```
 
 The secret value comes from a hidden prompt or stdin, never a command-line value.
-The source stores the Saved Secret's reference. The App opens
-your own Saved Secret and sends the token only to the registry's own address, so
-you can browse a private registry without a connected machine. A connected
-machine is used when the App can't reach the registry, for example inside a
-private network, and always for private GitHub repositories.
+The source stores the Saved Secret's reference. The App opens your Saved Secret
+and sends the token only to the registry's own address. A connected machine is
+used when the App can't reach a registry, for example inside a private network.
+
+On the phone, you can add and browse a private GitHub source with a Saved Secret
+without a connected machine. The web App uses a connected machine for these
+sources. The App sends the token only to that repository on GitHub.
 Private Saved Secrets do not require Teams.
 
 A bound token prevents deletion of its Saved Secret. Clear or replace the binding

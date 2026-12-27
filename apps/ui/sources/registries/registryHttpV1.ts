@@ -1,6 +1,7 @@
 import type { RegistryHttpV1, RegistryHttpResultV1 } from '@happier-dev/protocol/registries';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, isGitHubRegistryRepositoryRequestV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type RegistryFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -24,22 +25,24 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         return token;
     };
     const repo = configuredGitHubUrl ? readGitHubRepositoryV1(configuredGitHubUrl) : null;
-    const repoPath = repo ? `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}` : undefined;
     const read = async <T>(url: string, opts: { source?: RegistrySourceV1 } | undefined,
         decode: (response: Response) => Promise<T>, request: Readonly<{
             signal?: AbortSignal; init?: RequestInit; communityExact?: boolean; jsonPost?: boolean;
         }> = {}): Promise<RegistryHttpResultV1<T>> => {
         const requestSignal = request.signal ?? signal;
         requestSignal?.throwIfAborted();
-        const { origin, pathname } = new URL(url);
+        const target = new URL(url);
+        const { origin } = target;
         const source = opts?.source;
-        // The token goes to the registry's own address only. Other addresses the catalog names are read without it.
+        const tokenRepo = source?.token ? readGitHubRepositoryV1(source.url) : null;
+        const githubRepo = tokenRepo ?? repo;
+        const githubTarget = githubRepo !== null && isGitHubRegistryRepositoryRequestV1(target, githubRepo);
         let tokenHeader: ReturnType<typeof registryTokenHeaderV1> | null = null;
-        if (source?.token) {
+        if (source?.token && (!tokenRepo || githubTarget)) {
             const token = await tokenFor(source, requestSignal);
             requestSignal?.throwIfAborted();
             if (!token) return { ok: false, status: { state: 'auth_failed' } };
-            if (new URL(source.url).origin === origin) {
+            if (tokenRepo || new URL(source.url).origin === origin) {
                 try { tokenHeader = registryTokenHeaderV1(source, token); }
                 catch { return { ok: false, status: { state: 'auth_failed' } }; }
             }
@@ -50,10 +53,25 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         }
         // TypeError stays intact: only protocol's ordered fetch plan may move to a daemon.
         const communityExact = request.communityExact ?? isCommunityIndexExactReadUrlV1(url, opts?.source);
-        const response = await fetch(url, { ...request.init,
-            // A redirect could carry the token to another address.
-            ...(tokenHeader ? { redirect: 'error' as const, headers: { ...request.init?.headers as Record<string, string> | undefined, [tokenHeader.name]: tokenHeader.value } } : {}),
-            credentials: 'omit', ...(communityExact ? { cache: 'no-cache' } : {}), ...(requestSignal ? { signal: requestSignal } : {}) });
+        const init: RequestInit = { ...request.init,
+            ...(tokenHeader ? { redirect: 'error', headers: { ...request.init?.headers as Record<string, string> | undefined, [tokenHeader.name]: tokenHeader.value } } : {}),
+            credentials: 'omit', ...(communityExact ? { cache: 'no-cache' } : {}), ...(requestSignal ? { signal: requestSignal } : {}) };
+        const authenticatedGitHub = !!(tokenRepo && tokenHeader);
+        let response: Response;
+        if (authenticatedGitHub) {
+            try {
+                const headers = new Headers(init.headers);
+                // Expo Fetch forwards HTTP headers without the browser's RequestInit.cache handling.
+                headers.set('cache-control', 'no-store');
+                response = await fetchWithCredentialRedirectRefusal(url, { ...init, headers, cache: 'no-store' }, fetch);
+            } catch {
+                requestSignal?.throwIfAborted();
+                // Credentialed transport errors may retain request details. Return only the registry status.
+                return { ok: false, status: { state: 'unreachable' } };
+            }
+        } else {
+            response = await fetch(url, init);
+        }
         requestSignal?.throwIfAborted();
         if (!response.ok) {
             const rateLimit = readRegistryHttpRateLimitV1({ status: response.status, headers: response.headers, nowMs: nowMs() });
@@ -61,10 +79,10 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
                 if (rateLimit.retryAt !== undefined) rateLimitedUntil.set(origin, rateLimit.retryAt);
                 return { ok: false, status: rateLimit };
             }
-            if (repoPath && (response.status === 401 || response.status === 403 || response.status === 404)
-                && ((origin === 'https://api.github.com' && (pathname === `/repos${repoPath}` || pathname.startsWith(`/repos${repoPath}/`)))
-                    || (origin === 'https://raw.githubusercontent.com' && pathname.startsWith(`${repoPath}/`)))) {
-                return { ok: false, status: { state: 'github_account_required' } };
+            if (githubTarget && (response.status === 401 || response.status === 403 || response.status === 404)) {
+                if (!source?.token) return { ok: false, status: { state: 'github_account_required' } };
+                // The repository API also masks denied access as 404. Raw content can genuinely be missing.
+                if (tokenHeader && origin === 'https://api.github.com') return { ok: false, status: { state: 'auth_failed' } };
             }
             if (request.jsonPost) {
                 const refusal = await readCommunityIndexUpdatePostRefusalV1(url, opts?.source, response);
@@ -87,6 +105,7 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         } catch (error) {
             requestSignal?.throwIfAborted();
             if (error instanceof SyntaxError) return { ok: false, status: { state: 'invalid_source' } };
+            if (authenticatedGitHub) return { ok: false, status: { state: 'unreachable' } };
             throw error;
         }
     };

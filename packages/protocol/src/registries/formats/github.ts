@@ -10,6 +10,16 @@ export function readGitHubRepositoryV1(url: string): Readonly<{ owner: string; r
   return match ? { owner: match[1]!, repo: match[2]!, url: `https://github.com/${match[1]}/${match[2]}`,
     ...(match[3]?{ref:decodeURIComponent(match[3]),path:decodeURIComponent(match[4]??'').replace(/\/+$/,'').replace(/(?:^|\/)SKILL\.md$/,'')}: {}) } : null;
 }
+/** The destinations a repository credential may address over GitHub HTTP. */
+export function isGitHubRegistryRepositoryRequestV1(
+  target: URL,
+  repository: Readonly<{ owner: string; repo: string }>,
+): boolean {
+  const repositoryPath = `/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
+  const apiPath = `/repos${repositoryPath}`;
+  return (target.origin === 'https://api.github.com' && (target.pathname === apiPath || target.pathname.startsWith(apiPath + '/')))
+    || (target.origin === 'https://raw.githubusercontent.com' && target.pathname.startsWith(repositoryPath + '/'));
+}
 export function registryRelativePathV1(path: string): string {
   if (path.startsWith('/') || path.includes('\\') || path.split('/').some(p => p === '..' || p === '.' || p.includes('\0'))) throw new RegistryFetchErrorV1({state:'invalid_source'});
   return path.replace(/\/+$/, '');

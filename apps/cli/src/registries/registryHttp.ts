@@ -1,5 +1,5 @@
 import type { RegistryHttpV1,RegistryHttpResultV1,RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, isGitHubRegistryRepositoryRequestV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
 import { createHash } from 'node:crypto';
 type Memo=Readonly<{bytes:Uint8Array;etag?:string;lastModified?:string;fetchedAt:number}>;
@@ -38,8 +38,7 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
       if(seen.has(target.href))return {ok:false,status:{state:'unreachable'}};seen.add(target.href);
       const headers=new Headers();const credentialHeaderNames=new Set<string>();
       if (rawPath && target.href === original.href) headers.set('accept', 'application/vnd.github.raw+json');
-      const githubTarget=repo&&(target.origin==='https://api.github.com'&&(target.pathname==='/repos'+repo||target.pathname.startsWith('/repos'+repo+'/'))
-        ||target.origin==='https://raw.githubusercontent.com'&&target.pathname.startsWith(repo+'/'));
+      const githubTarget=githubSource && isGitHubRegistryRepositoryRequestV1(target,githubSource);
       const allowed=scopedCredential
         ?target.origin===scopedCredential.origin&&(target.origin===sourceOrigin||githubTarget)
         :target.origin===sourceOrigin||githubTarget;

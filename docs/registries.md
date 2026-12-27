@@ -118,8 +118,11 @@ Saved Secret through the Saved Secret catalog and sends the declared header only
 to the registry's own origin, refusing redirects. Other addresses named by the
 catalog are read without the token. When the App can't reach the registry (a
 private network, or a browser refused by CORS), the read falls back to a
-computer. Tokened GitHub sources always use a computer, because GitHub answers
-from other origins than the source URL. `registryFetchPlanV1` owns that choice.
+computer. The native App reads a GitHub source with an explicitly saved token
+directly. The web App uses a computer for that source. `registryFetchPlanV1` owns
+placement. The App sends the saved GitHub token only to that repository's paths
+on `api.github.com` and `raw.githubusercontent.com` and refuses redirects from
+those requests.
 
 Registry reads for another Account take their custody from the SCM owner
 (`selectScmRequesterCustody`). Their Git runs through the host
