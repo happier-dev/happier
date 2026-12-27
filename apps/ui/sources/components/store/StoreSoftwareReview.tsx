@@ -45,8 +45,9 @@ type InstallReviewProps = Readonly<{
   prepared: Extract<MachineSetupPreparedApply, { ok: true }>;
   machines: SoftwareMachines;
   apply: StoreSoftwareEntryState['apply'];
-  /** Plans the same install again with another Machine running it. */
+  /** Plans the install again when the person changes where it runs. */
   prepareOn?: (selectedMachineId: string) => Promise<MachineSetupPreparedApply>;
+  retargetOnHostChange?: boolean;
   scope: ServerAccountScope;
 }>;
 type RemoveReviewProps = Readonly<{
@@ -97,8 +98,8 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const { serverId, accountId } = props.scope;
   const apply = 'apply' in props ? props.apply : undefined;
   const prepareOn = 'prepareOn' in props ? props.prepareOn : undefined;
-  // Changing where it runs re-plans the same install; the review shows the latest plan.
   const [prepared, setPrepared] = React.useState<Prepared | null>('prepared' in props ? props.prepared : null);
+  const retargetOnHostChange = 'retargetOnHostChange' in props && props.retargetOnHostChange;
   const allMachines = useSoftwareMachines();
   const machines = 'machines' in props ? props.machines : allMachines;
   const row = props.intent === 'remove' ? props.row : null;
@@ -156,7 +157,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [machines.targets],
   );
   const [pending, setPending] = React.useState(false);
-  const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
+  const [error, setError] = React.useState<string | ActionExecuteFailure | { plan: ActionExecuteFailure } | null>(null);
   const approval = useActionApprovalContinuation({
     scopeKey: JSON.stringify([
       props.scope.serverId,
@@ -233,14 +234,14 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     if (outcome.kind === 'completed') opened(outcome.result);
   }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, requestApproval, serverId, setupUnavailableReason]);
   const changeHost = React.useCallback(async (machineId: string) => {
-    if (!prepareOn || replanning || hostUnavailableReason(machineId)) return;
+    if (!prepareOn || replanning || (!retargetOnHostChange && hostUnavailableReason(machineId))) return;
     setReplanning(true);
     setError(null);
     const next = await prepareOn(machineId);
     setReplanning(false);
     if (next.ok) setPrepared(next);
-    else setError(describeMachineSetupPlanFailure(next, nameOf));
-  }, [hostUnavailableReason, prepareOn, replanning, nameOf]);
+    else setError({ plan: next });
+  }, [hostUnavailableReason, prepareOn, replanning, retargetOnHostChange]);
   const reviewSelection = React.useCallback(async (
     machineId: string, removeItemKeys?: string[], selectedHost?: string,
   ) => {
@@ -288,13 +289,13 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         return;
       }
       if (next.ok) setPrepared(next);
-      else setError(describeMachineSetupPlanFailure(next, nameOf));
+      else setError({ plan: next });
     } catch {
       if (!controller.signal.aborted && binding.isCurrent()) setError('managed_request_failed');
     } finally {
       if (preparation.current === controller) { preparation.current = null; setReplanning(false); }
     }
-  }, [binding, composedSetup, effectivePreset, hasComposedApp, nameOf, onClose, pickingSetupMachine, prepared,
+  }, [binding, composedSetup, effectivePreset, hasComposedApp, onClose, pickingSetupMachine, prepared,
     props.scope.accountId, props.scope.serverId, recipe, recipeMachineId, row, selectedId, selectedIds]);
   React.useEffect(() => {
     if ((row || recipe) && selectedId) void reviewSelection(selectedId);
@@ -342,7 +343,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [footer, pickingSetupMachine, props.name, props.intent],
   );
   useModalCardChrome(props.setChrome, chrome);
-  const actionFailure = error && typeof error !== 'string' ? error : null;
+  const typedFailure = typeof error === 'string' ? null : error;
+  const planFailure = typedFailure && 'plan' in typedFailure ? typedFailure : null;
+  const actionFailure = typedFailure && ('plan' in typedFailure ? typedFailure.plan : typedFailure);
   const failurePresentation = actionFailure ? presentActionExecutionFailure(actionFailure, '') : null;
   return (
     <ItemList presentation="grouped" keyboardShouldPersistTaps="handled">
@@ -423,7 +426,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
             if (prepareOn) void changeHost(machineId);
             else if (selectedId && !hostUnavailableReason(machineId)) void reviewSelection(selectedId, undefined, machineId);
           },
-          hostUnavailableReason,
+          ...(retargetOnHostChange ? {
+            hostMachines: machines.targets.map(({ machine }) => ({ machineId: machine.machineId, online: machine.online === true })),
+          } : { hostUnavailableReason }),
         } : {})}
         {...(row || pickingSetupMachine ? {
           onChangeRemoval: (machineId: string, keys: string[]) => {
@@ -437,7 +442,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           kind="error"
           size="line"
           title={t(props.intent === 'remove' ? 'capabilities.store.softwarePage.removeFailed' : 'capabilities.store.softwarePage.applyFailed')}
-          reason={failurePresentation?.reason}
+          reason={planFailure ? describeMachineSetupPlanFailure(planFailure.plan, nameOf) : failurePresentation?.reason}
           diagnosticCode={actionFailure?.errorCode ?? (typeof error === 'string' ? error : null)}
           diagnosticDetail={failurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
             .map(detail => detail.value).join(' · ')}

@@ -834,9 +834,16 @@ it('prepares one full-target review then submits one public Apply without execut
         custodyBinding: { serverId: homeId, installationId: 'test-installation' }, resolveAccountId: async () => 'alice' });
     const setupPreparation = createCombinedMachineSetupActionDeps({ readDeps: () => receiverDeps,
         targetPlan: receiverDeps.machineSetupPlan!, orchestrationDirectory: process.cwd(),
-        readHostFacts: async () => ({ machines: [{ machineId: target.machine.machineId, online: true },
-            { machineId: 'machine-1', online: !secondTargetUnavailable }],
-            offlineMachineIds: secondTargetUnavailable ? ['machine-1'] : [] }),
+        readHostFacts: async (context, selectedMachineId, targetIds) => {
+            const receivingTarget = context.externalActionTarget;
+            const machineId = receivingTarget?.kind === 'machine' ? receivingTarget.machineId : undefined;
+            // Direct single-Machine planning has only the receiving daemon's own host facts.
+            if (machineId && selectedMachineId === machineId && targetIds?.every(id => id === machineId))
+                return { machines: [{ machineId, online: true }], offlineMachineIds: [] };
+            return { machines: [{ machineId: target.machine.machineId, online: true },
+                { machineId: 'machine-1', online: !secondTargetUnavailable }],
+                offlineMachineIds: secondTargetUnavailable ? ['machine-1'] : [] };
+        },
         startCombined: async () => { throw new Error('The remote OS effect boundary must not start a local Workflow'); },
         waitForRun: async () => { throw new Error('The remote OS effect boundary must not observe a local Workflow'); },
     });
@@ -1065,13 +1072,70 @@ it('prepares one full-target review then submits one public Apply without execut
         pushed={false} onClose={() => {}} />);
     const secondSwitch = () => screen.root.findByProps({ testID: 'store.software.listing.target.machine-1' }).findByType(Switch);
     await waitForHomeGovernance(() => expect(secondSwitch().props.disabled).toBe(false));
-    await act(async () => { secondSwitch().props.onValueChange(true); });
+    const firstSwitch = () => screen.root.findByProps({ testID: 'store.software.listing.target.machine-0' }).findByType(Switch);
     const primary = 'store.software.listing:primary';
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const hostPicker = () => review.root.findAllByType(DropdownMenu)
+        .find(node => node.props.itemTrigger?.itemProps?.testID === 'store.software.review.host');
+    const chooseHost = async (machineId: string) => {
+        const picker = hostPicker();
+        expect(picker?.props.items).toContainEqual(expect.objectContaining({ id: machineId, disabled: false }));
+        // The native test renderer cannot anchor the menu. Use its selection event.
+        await act(async () => { picker!.props.onSelect(machineId); });
+    };
+    const planEnvelopesSince = (start: number) => planRequests().slice(start).map(request =>
+        ExternalActionRequestEnvelopeV1Schema.parse(request.input));
+    const exactPlanFor = (machineId: string) => ({
+        target: { kind: 'machine', machineId },
+        input: { machineId, selectedMachineId: machineId, targets: [{ machineId }] },
+    });
+    firstTargetRecipe = recipe;
+    await act(async () => {
+        firstSwitch().props.onValueChange(false);
+        secondSwitch().props.onValueChange(true);
+    });
+    expect(network.requests.slice(readCount)).toHaveLength(0);
+    const beforeSecondCheck = planRequests().length;
+    await screen.pressByTestIdAsync(primary);
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.target.machine-1')).not.toBeNull());
+    expect.soft(planEnvelopesSince(beforeSecondCheck)).toMatchObject([exactPlanFor('machine-1'), exactPlanFor('machine-1')]);
+    await review.pressByTestIdAsync('store.software.review.cancel');
+    await waitForHomeGovernance(() => expect(hostPicker()).toBeUndefined());
+
+    await act(async () => {
+        secondSwitch().props.onValueChange(false);
+        firstSwitch().props.onValueChange(true);
+    });
+    await screen.pressByTestIdAsync(primary);
+    await waitForHomeGovernance(() => expect(hostPicker()?.props.selectedId).toBe('machine-0'));
+    expect(review.findByTestId('store.software.review.target.machine-0')).not.toBeNull();
+    const beforeSwitch = planRequests().length;
+    await chooseHost('machine-1');
+    await waitForHomeGovernance(() => expect(hostPicker()?.props.selectedId).toBe('machine-1'));
+    expect.soft(planEnvelopesSince(beforeSwitch)).toMatchObject([exactPlanFor('machine-1'), exactPlanFor('machine-1')]);
+    expect.soft(review.findByTestId('store.software.review.target.machine-0') === null).toBe(true);
+    expect.soft(review.findByTestId('store.software.review.target.machine-1')).not.toBeNull();
+    const hostName = hostPicker()?.props.items.find((item: { id: string }) => item.id === 'machine-1')?.title;
+    const { t } = await import('@/text');
+    expect.soft(review.getTextContent()).toContain(t('capabilities.store.softwarePage.installOnOne', { machine: hostName! }));
+    expect(applied).toHaveLength(2);
+
+    firstTargetRecipe = { ...recipe, definition: { ...recipe.definition, revision: '2' } };
+    await chooseHost('machine-0');
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.error')).not.toBeNull());
+    expect.soft(review.getTextContent()).toContain('Couldn’t read this recipe.');
+    expect(hostPicker()?.props.selectedId).toBe('machine-1');
+    expect(review.findByTestId('store.software.review.target.machine-1')).not.toBeNull();
+    await review.pressByTestIdAsync('store.software.review.cancel');
+    await waitForHomeGovernance(() => expect(hostPicker()).toBeUndefined());
+
+    const beforeMultiSelection = network.requests.length;
+    await act(async () => { secondSwitch().props.onValueChange(true); });
     await waitForHomeGovernance(() => {
         expect(screen.findHostByTestId(primary)).not.toBeNull();
         expect(screen.findHostByTestId(primary)?.props.accessibilityState?.disabled).not.toBe(true);
     });
-    expect(network.requests.slice(readCount)).toHaveLength(0);
+    expect(network.requests.slice(beforeMultiSelection)).toHaveLength(0);
     await screen.pressByTestIdAsync(primary);
     await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).not.toBeNull());
     expect(review.findByTestId('store.software.review.target.machine-0')).toBeNull();

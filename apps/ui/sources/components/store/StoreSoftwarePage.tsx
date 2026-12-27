@@ -356,14 +356,21 @@ function SoftwareListingBody(
                 ? t('capabilities.store.softwarePage.configLabel')
                 : undefined;
   const review = async () => {
-    const request = {
-      inputs: toolchain ? config : packageInputs,
-      targets: selectedTargets,
+    const singleTarget = selectedTargets.length === 1;
+    const prepare = (machineId?: string) => {
+      const selected = machineId === undefined
+        ? (singleTarget ? selectedTargets[0] : undefined)
+        : props.machines.targets.find(({ machine }) => machine.machineId === machineId)?.target;
+      const planningMachine = singleTarget || machineId !== undefined
+        ? selected?.machine ?? null
+        : props.machines.targets.find(({ machine }) => machine.online === true && chosen.has(machine.machineId))?.target.machine ?? null;
+      return state.prepare({
+        inputs: toolchain ? config : packageInputs,
+        targets: singleTarget && selected ? [selected] : selectedTargets,
+        planningMachine,
+        selectedMachineId: selected?.machine?.machineId,
+      });
     };
-    const prepare = (selectedMachineId?: string) => state.prepare({
-      ...request, selectedMachineId,
-      planningMachine: props.machines.targets.find(({ machine }) => machine.online === true && chosen.has(machine.machineId))?.target.machine ?? null,
-    });
     const prepared = await prepare();
     if (!prepared.ok) {
       const nameOf = (machineId: string) => {
@@ -378,6 +385,7 @@ function SoftwareListingBody(
       machines: props.machines,
       apply: state.apply,
       prepareOn: prepare,
+      retargetOnHostChange: singleTarget,
       scope: props.target.scope!,
     });
     return null;

@@ -71,6 +71,8 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
     previouslyFailedMachineId?: string;
     /** Re-plans on another host Machine; absent when where it runs can't be changed here. */
     onChangeHost?: (machineId: string) => void;
+    /** Alternate destinations for a single-Machine install. Plan still owns the displayed host. */
+    hostMachines?: NonNullable<MachineSetupPreparedReview['review']>['machines'];
     hostUnavailableReason?: (machineId: string) => string | undefined;
     /**
      * Re-plans one Machine with these removals chosen; the fresh Plan's removal plans are what Apply then carries.
@@ -184,6 +186,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
   const host =
     prepared.review ?? (single ? prepared.facts[0]?.review?.host : undefined);
   const hostId = host?.machineId ?? null;
+  const hostMachines = props.hostMachines ?? host?.machines ?? [];
   const [hostOpen, setHostOpen] = React.useState(false);
   const presence = (online: boolean) =>
     online ? t('status.online') : t('status.offline');
@@ -199,8 +202,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
   const canChangeHost = Boolean(
     props.onChangeHost &&
     hostId &&
-    host &&
-    host.machines.some((machine) => machine.machineId !== hostId),
+    hostMachines.some((machine) => machine.machineId !== hostId),
   );
   return (
     <>
@@ -406,7 +408,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
           mode="info"
           showChevron={false}
         />
-        {canChangeHost && host && hostId ? (
+        {canChangeHost && hostId ? (
           <DropdownMenu
             open={hostOpen}
             onOpenChange={setHostOpen}
@@ -426,7 +428,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
                 disabled: props.disabled,
               },
             }}
-            items={host.machines.map((machine) => {
+            items={hostMachines.map((machine) => {
               const reason = props.hostUnavailableReason?.(machine.machineId);
               return {
                 id: machine.machineId,
