@@ -11,6 +11,7 @@ import type { storage as notificationStorage } from '@/sync/domains/state/storag
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -217,8 +218,8 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
         readRecord: () => record, readRaw: () => raw,
         refuseCatalogWrites: (reason: typeof catalogRefusal) => { catalogRefusal = reason; },
         deferNextCatalogWrite: () => {
-            const started = Promise.withResolvers<void>();
-            const released = Promise.withResolvers<void>();
+            const started = createDeferred<void>();
+            const released = createDeferred<void>();
             takeCatalogWriteGate = () => {
                 started.resolve();
                 return released.promise;
