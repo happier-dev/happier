@@ -6135,14 +6135,13 @@ it('renders the Environment page Server header fact with plain prefix and clicka
       deploy={null}
       review={noReview}
       onOpenReceipt={() => {}}
-      describeMachineCaretaker={(id) => (id === machineId ? 'Happier Cloud' : null)}
     />,
   );
   try {
     const linkTestID = `project-deployments.environment.server.${machineId}`;
     await waitForContent(screen, linkTestID);
     expect(screen.getTextContent()).toContain('Server:');
-    expect(screen.getTextContent()).toContain('vps-1 · looked after by Happier Cloud');
+    expect(screen.getTextContent()).toContain('vps-1');
     const serverNode = screen.findByTestId(linkTestID)!;
     const pressable = typeof serverNode.props?.onPress === 'function'
       ? serverNode

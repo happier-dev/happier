@@ -79,6 +79,8 @@ import { useSessionListRelativeNowMs } from '@/hooks/session/sessionListRuntimeC
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { isMachineLookedAfterByHome } from '@/sync/ops/plans/alwaysOnLookAfter';
 import { DeploymentServiceHealthNotice } from './DeploymentServiceHealthNotice';
 import { environmentHealthObservationKey, refreshRetainedEnvironmentChecks } from './observeEnvironmentHealth';
 import { readDeploymentNativeServiceRoster } from './databasePresentation';
@@ -283,8 +285,6 @@ export const DeploymentEnvironmentDetail = React.memo(
       referenceEnvironments?: React.ComponentProps<typeof DeploymentVariablesPanelType>['referenceEnvironments'];
       /** The captured Home/Account the Variables draft writes under; absent while it is not current. */
       lifetime?: ServerAccountScopeLifetime | null;
-      /** Optional caretaker name for a server ("Happier Cloud", home name, or machine name) shown in header (f-g1). */
-      describeMachineCaretaker?: (machineId: string) => string | null;
       workspaceRef?: WorkspaceRefV1 | null;
       sourceRead?: ReturnType<typeof useProjectSource>;
       /** Outside a Project page, the Project the hosting route carries: named in the meta line and opened from it. */
@@ -452,6 +452,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       () => runtime?.machines ?? [],
       [runtime?.machines],
     );
+    const homeOffer = useActiveHomeAlwaysOnOffer(props.serverId, { enabled: machineIds.length > 0 });
     // Build and controller Machines are named too, so Settings still names them while nothing is linked.
     const controllerMachineId = detail?.environment.controllerMachineId ?? null;
     const environmentSourceId = detail?.environment.projectSourceId;
@@ -824,8 +825,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       ...machineIds.flatMap((machineId) => {
         const name = knownMachine(machineId);
         if (!name) return [];
-        const caretaker = props.describeMachineCaretaker?.(machineId) ?? null;
-        const text = caretaker ? t('newApp.deploy.serverLookedAfterBy', { server: name, caretaker }) : name;
+        // Lab f-g1: a server the Home looks after says so; without an offer to read, nothing is said about it.
+        const text = homeOffer.kind !== 'unavailable' && isMachineLookedAfterByHome(homeOffer, machineId)
+          ? t('newApp.deploy.serverLookedAfterBy', { server: name, caretaker: homeOffer.homeName }) : name;
         const prefix = t('newApp.deploy.serverPrefix');
         return [{
           key: `machine:${machineId}`,
