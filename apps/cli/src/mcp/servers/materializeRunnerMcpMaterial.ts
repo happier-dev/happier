@@ -26,6 +26,7 @@ export async function materializeRunnerMcpMaterial(input: Readonly<{
     // permits optional servers. Let the canonical materializer own refusal.
     resolved: { directory: input.directory, strictMode: true, serversByName },
     processEnv: input.processEnv,
+    expandLiteralValues: false,
     session: { sessionId: input.sessionId },
     tmpDir: input.tmpDir,
     strictMode: true,

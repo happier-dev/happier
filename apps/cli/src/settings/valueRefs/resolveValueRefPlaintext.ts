@@ -35,6 +35,8 @@ export function resolveValueRefPlaintext(params: Readonly<{
   valueRef: ValueRefV1;
   savedSecretMaterializer?: SavedSecretValueReader;
   processEnv: NodeJS.ProcessEnv;
+  /** Reviewed material already carries the exact literal bytes. */
+  expandLiteralValues?: boolean;
   session?: Readonly<{ sessionId: string; attestedContext?: SessionAttestedContextV1 }>;
   /** Owner-local diagnostics capture; values never leave the materialization lifetime. */
   onResolvedValue?: (value: string) => void;
@@ -50,6 +52,7 @@ export function resolveValueRefPlaintext(params: Readonly<{
       ? ready(value) : { status: 'session_attested_unavailable' };
   }
   if (params.valueRef.t === 'literal') {
+    if (params.expandLiteralValues === false) return ready(params.valueRef.v);
     const expanded = expandEnvironmentVariables({ __VALUE__: params.valueRef.v }, params.processEnv, {
       warnOnUndefined: false, onResolvedValue: params.onResolvedValue,
     })
