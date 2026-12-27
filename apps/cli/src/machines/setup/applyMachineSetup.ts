@@ -530,7 +530,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       if (signal.aborted) return fail('cancelled');
     }
     const produced = await prepareProjectNativeToolchain({ selection: { kind: 'toolchain', tool: adapter.id, configPath: targetPath.basename(configPath) },
-      ...(input.boundTarget ? { configurationContent: toolchain.config } : {}),
+      configurationContent: toolchain.config,
       root: targetPath.dirname(configPath), cwd: input.userHomeDirectory, env: hostEnv, platform, signal,
       io: { ...environmentIo, run: async request => {
         signal.throwIfAborted();

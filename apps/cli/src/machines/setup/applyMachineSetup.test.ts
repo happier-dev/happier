@@ -1,5 +1,5 @@
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import * as nativeFs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -290,10 +290,21 @@ describe('applyMachineSetup', () => {
     expect(f.spawned[2]!.launch.options.env).toMatchObject({ B_ONLY: 'private-value' });
     expect(f.spawned[2]!.launch.options.env).not.toHaveProperty('A_ONLY');
   });
-  it('activates the retained toolchain for a changed preset command without reinstalling it', async () => {
+  it.skipIf(process.platform === 'win32')('activates a linked global toolchain on initial apply and on a script-only update without reinstalling', async () => {
     const f = await fixture(true);
     const toolchain = f.input.setup.toolchain;
-    expect(await applyMachineSetup({ ...f.input, setup: { toolchain } })).toMatchObject({ ok: true });
+    const configDirectory = join(f.home, '.config', 'mise');
+    const configPath = join(configDirectory, 'config.toml');
+    const dotfiles = join(f.home, 'dotfiles');
+    const linkedConfig = join(dotfiles, 'mise.toml');
+    await mkdir(configDirectory, { recursive: true });
+    await mkdir(dotfiles);
+    await writeFile(linkedConfig, '[env]\n');
+    await symlink(linkedConfig, configPath, 'file');
+    expect.soft(await applyMachineSetup(f.input)).toMatchObject({ ok: true });
+    expect(await readFile(linkedConfig, 'utf8')).toBe(toolchain.config);
+    expect(await realpath(configPath)).toBe(await realpath(linkedConfig));
+    expect.soft(f.spawned.at(-1)?.launch.options.env?.PATH).toBe('/native');
     const prior = { kind: 'accountPreset' as const, presetId: 'preset', presetRevision: 1,
       contentEncryptionMode: 'plain' as const, setup: { toolchain, scripts: [{ body: 'echo old', affects: 'none' as const }] } };
     const direct = { kind: 'direct' as const, setup: {} };
@@ -303,7 +314,7 @@ describe('applyMachineSetup', () => {
     expect(await applyMachineSetup({ ...f.input, setup: sources.map(source => source.setup),
       sourceChange: { currentSources, sources, currentExclusions: [], mode: 'update', candidateSourceIndex: 0 },
     })).toMatchObject({ ok: true });
-    expect(f.spawned.map(process => process.launch.args.at(-1))).toEqual(['install', 'echo updated']);
+    expect(f.spawned.map(process => process.launch.args.at(-1))).toEqual(['install', 'echo setup', 'echo updated']);
     expect(f.spawned.at(-1)?.launch.options.env?.PATH).toBe('/native');
   });
 
