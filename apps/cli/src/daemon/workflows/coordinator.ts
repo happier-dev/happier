@@ -2309,12 +2309,12 @@ async function executeBlock(
 }
 
 type WorkflowAlertRecovery = Readonly<{
-  state: WorkflowAlertConditionStateV1; message: string; unreached: readonly HealthCheckAlertChannelV1[];
+  state: WorkflowAlertConditionStateV1; message: string; reached?: readonly HealthCheckAlertChannelV1[];
 }>;
 
-/** A channel that is gone names no destination, so it missed the alarm for all of them. */
-function missedWorkflowAlert(missed: readonly HealthCheckAlertChannelV1[], { channelId, destination }: HealthCheckAlertChannelV1): boolean {
-  return missed.some(entry => entry.channelId === channelId
+/** A channel without destinations of its own names none. */
+function gotWorkflowAlert(reached: readonly HealthCheckAlertChannelV1[], { channelId, destination }: HealthCheckAlertChannelV1): boolean {
+  return reached.some(entry => entry.channelId === channelId
     && (entry.destination === undefined || isDeepStrictEqual(entry.destination, destination)));
 }
 
@@ -2359,7 +2359,7 @@ async function executeBlockBody(
           if (observation.latestValue === undefined) throw new WorkflowInputResolutionError('invalid_condition');
           recovery = { state: decision.state, message: `Back to normal for ${formatWorkflowMetricAlertPeriod(
             decision.state.lastObservedPeriodTo, observation.latestValue,
-          )}`, unreached: prior?.unreachedDestinations ?? [] };
+          )}`, reached: prior?.reachedDestinations };
         } else if (decision.kind !== 'skip') {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
             alertConditionStates: { [block.id]: decision.state } });
@@ -2453,12 +2453,11 @@ async function executeBlockBody(
         const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
           blockId: '$root', scope: [], attempt: 0 }));
         if (!root) throw new WorkflowInputResolutionError('invalid_condition');
-        const earlier = deliveredAlertState.unreachedDestinations;
-        const unreachedDestinations = (receipt.data.notReached ?? [])
-          .map(({ channelId, destination }) => ({ channelId, ...(destination === undefined ? {} : { destination }) }))
-          .filter(missed => !earlier || missedWorkflowAlert(earlier, missed));
+        const earlier = deliveredAlertState.reachedDestinations ?? [];
+        const reached = receipt.data.reached?.filter(destination => !gotWorkflowAlert(earlier, destination));
         await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-          alertConditionStates: { [block.id]: { ...deliveredAlertState, lastDeliveredAt: Date.now(), unreachedDestinations } } });
+          alertConditionStates: { [block.id]: { ...deliveredAlertState, lastDeliveredAt: Date.now(),
+            ...(reached ? { reachedDestinations: [...earlier, ...reached] } : {}) } } });
       }
     }
     return;
@@ -3504,11 +3503,12 @@ async function executeActionBlock(
         delete input[field];
       }
     }
-    if (recovery?.unreached.length) {
+    const reached = recovery?.reached;
+    if (recovery && reached) {
       // Only who heard the alarm hears that it is over. The default channels aren't named here, so they all hear it.
       const chosen = NotificationsNotifyMeInputV1Schema.safeParse(input).data;
-      const channelDestinations = chosen?.channelDestinations?.filter(choice => !missedWorkflowAlert(recovery.unreached, choice));
-      const channels = chosen?.channels?.filter(channelId => !missedWorkflowAlert(recovery.unreached, { channelId }));
+      const channelDestinations = chosen?.channelDestinations?.filter(choice => gotWorkflowAlert(reached, choice));
+      const channels = chosen?.channels?.filter(channelId => gotWorkflowAlert(reached, { channelId }));
       if ((channelDestinations ?? channels)?.length === 0) {
         await commitWorkflowAlertRecovery(leaf.id, recovery, context);
         await skipWorkflowBlock(leaf, scope, context, parentKey, memberOrdinal, 'condition_false');

@@ -1234,7 +1234,7 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
 });
 
 it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
-  'partial delivery', 'partial delivery with removed recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
+  'partial delivery', 'partial delivery with removed recipient', 'partial delivery with added recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
 ] as const)('carries alert observations through a later interruption (%s)', async scenario => {
   const { randomUUID } = await import('node:crypto');
   const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
@@ -1393,6 +1393,9 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     }
     unavailableRoutes = [];
     if (scenario === 'partial delivery with removed recipient') selectedDestinations = routedDestinations.slice(1);
+    if (scenario === 'partial delivery with added recipient') {
+      selectedDestinations = [...routedDestinations, { channelId: 'fixture.alerts/mail', destination: { roomId: 'room-c' } }];
+    }
     const beforeRecovery = send.mock.calls.length;
     const { storage } = await runAt(period++, 10, false);
     const destinations = send.mock.calls.slice(beforeRecovery).map(([{ destination, title }]) => {
@@ -1404,7 +1407,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       expect(storage.rows().some(({ index }) => index.lifecycle === 'skipped')).toBe(true);
     } else if (repeatAfterCooldown) expect(destinations).toEqual([{ roomId: 'room-a' }, { roomId: 'room-b' }]);
     else expect(destinations).toEqual([{ roomId: 'room-a' }]);
-    selectedDestinations = routedDestinations;
+    if (scenario !== 'partial delivery with added recipient') selectedDestinations = routedDestinations;
     await runAt(period, 10, false);
     expect(send).toHaveBeenCalledTimes(beforeRecovery + destinations.length);
     return;

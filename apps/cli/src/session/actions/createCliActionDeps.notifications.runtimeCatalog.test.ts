@@ -176,7 +176,7 @@ describe('CLI Notify me host composition', () => {
       const requesterContext = { ...context, externalActionExecutionAuthorization: custody!.authorization };
       await expect(deps.notificationChannelsList?.(requesterContext)).resolves.toMatchObject({ items: [{ value: 'builtin:expo_push' }] });
       await expect(deps.notificationsNotifyMe?.(input, requesterContext))
-        .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+        .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1, reached: [{ channelId: 'builtin:expo_push' }] });
       const reads = boundary.get.mock.calls.filter(([url]) => String(url).startsWith(home));
       expect(reads.some(([url]) => String(url).includes('/v2/sessions/'))).toBe(true);
       expect(reads.some(([url]) => String(url).endsWith('/v1/push-tokens'))).toBe(true);
@@ -436,7 +436,7 @@ describe('CLI Notify me host composition', () => {
       await expect(deps.notificationChannelsList?.({ surface: 'cli' }))
         .resolves.toEqual({ items: [{ value: channelId, label: channelId, disabled: false }] });
       await expect(deps.notificationsNotifyMe?.({ message: 'Private Workflow content', channels }, { surface: 'cli' }))
-        .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+        .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1, reached: [{ channelId: 'webhook:retained-workflow' }] });
       expect(observed).toHaveLength(1);
       expect(JSON.parse(observed[0]!.body.toString('utf8'))).toMatchObject({ channelId, topic: 'notify_me', content: { body: '' } });
       expect(observed[0]!.signature).toBe(`sha256=${createHmac('sha256', signingBytes).update(observed[0]!.body).digest('hex')}`);
@@ -458,7 +458,7 @@ describe('CLI Notify me host composition', () => {
     ] });
     const input = { message: 'Deployment ready', title: 'Deploy', channels: ['builtin:expo_push'] };
     const context = { surface: 'cli' as const, actionRequestId: 'notification-host-replay-1' };
-    await expect(deps.notificationsNotifyMe?.(input, context)).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    await expect(deps.notificationsNotifyMe?.(input, context)).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1, reached: [{ channelId: 'builtin:expo_push' }] });
     await expect(deps.notificationsNotifyMe?.(input, context)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ title: 'Deploy', body: 'Deployment ready' }]);
     expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ data: { accountId: 'account', topic: 'notify_me' } }]);
@@ -495,7 +495,7 @@ describe('CLI Notify me host composition', () => {
       createExecutor: () => createCliActionExecutor({ ...hostParams(), sessionId }) });
     await expect(allowed({ kind: 'action.execute', requestId: 'session-notify-allowed',
       actionId: 'notifications.notify_me', input: { message: 'ready', channels: ['builtin:expo_push'] }, witness }, authority))
-      .resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1, reached: [{ channelId: 'builtin:expo_push' }] } });
     await expect(allowed({ kind: 'action.execute', requestId: 'missing-depth',
       actionId: 'workflow.trigger.add', input: {}, witness: { turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 1, userMessageSeqs: [1] } }, authority))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
@@ -677,7 +677,7 @@ describe('CLI Notify me host composition', () => {
         principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const,
       } } };
     await expect(executor.execute('notifications.notify_me', input, context))
-      .resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1, reached: [{ channelId: 'builtin:expo_push' }] } });
     await expect(executor.execute('notifications.notify_me', input, context))
       .resolves.toEqual({ ok: true, result: { attemptedChannels: 0, deliveredChannels: 0 } });
     expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ title: 'You have a new notification', body: '', data: { runId } }]);
@@ -688,7 +688,7 @@ describe('CLI Notify me host composition', () => {
     expect(boundary.send).toHaveBeenCalledTimes(1);
   });
 
-  it('lists configured channels and ignores a channel removed since authoring', async () => {
+  it('lists configured channels and names a channel removed since authoring as not reached', async () => {
     const deps = host(accountSettingsParse({ attentionDeliveryPolicyV1: {
       v: 1, channels: { expo_push: { enabled: false }, webhook: { enabled: true } },
     }, notificationChannelsV1: [
@@ -699,7 +699,10 @@ describe('CLI Notify me host composition', () => {
       { value: 'builtin:expo_push', label: 'Push notifications', disabled: true },
       { value: 'webhook:deploy', label: 'webhook:deploy', disabled: false },
     ] });
-    await expect(deps.notificationsNotifyMe?.({ message: 'ready', channels: ['removed'] }, { surface: 'cli' })).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
+    await expect(deps.notificationsNotifyMe?.({ message: 'ready', channels: ['removed'] }, { surface: 'cli' })).resolves.toMatchObject({
+      ok: false, errorCode: 'notification_delivery_unavailable',
+      details: { notReached: [{ channelId: 'removed', reason: 'notification_channel_unavailable' }] },
+    });
     expect(boundary.send).not.toHaveBeenCalled();
   });
 
@@ -725,7 +728,7 @@ describe('CLI Notify me host composition', () => {
       } },
     });
     await expect(manager.invokeLocal('notifications.notify_me', { message: 'RPC ready', title: 'Ready', channels: ['builtin:expo_push'] }))
-      .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+      .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1, reached: [{ channelId: 'builtin:expo_push' }] });
     await expect(manager.invokeLocal('action.options.resolve', { actionId: 'notifications.notify_me', fieldPath: 'channels' }))
       .resolves.toMatchObject({ options: [{ value: 'builtin:expo_push', label: 'Push notifications' }] });
     expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ title: 'Ready', body: 'RPC ready' }]);

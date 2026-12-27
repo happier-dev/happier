@@ -260,6 +260,7 @@ function createCliNotificationActionDepsForHost(
       const channels = input.channelDestinations?.map(selection => selection.channelId) ?? input.channels;
       let missingDestination = false;
       const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
+      const reached: NonNullable<NotificationsNotifyMeResultV1['reached']> = [];
       const counts = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
         actionContext: context,
@@ -272,9 +273,8 @@ function createCliNotificationActionDepsForHost(
         onChannelSuppressed: (_channelId, reason) => {
           if (reason === 'destination_required') missingDestination = true;
         },
-        onChannelNotReached: (channelId, reason, destination) => {
-          notReached.push({ channelId, reason, ...(destination === undefined ? {} : { destination }) });
-        },
+        onChannelNotReached: (channelId, reason) => { notReached.push({ channelId, reason }); },
+        onDestinationReached: destination => { reached.push(destination); },
         event: { topic: 'notify_me', message: input.message,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.html !== undefined ? { html: input.html } : {}),
@@ -282,7 +282,8 @@ function createCliNotificationActionDepsForHost(
           ...(input.open ? { open: input.open } : {}),
           ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
       });
-      const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}) };
+      const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}),
+        ...(channels && reached.length > 0 ? { reached } : {}) };
       if (delivery.deliveredChannels === 0 && (delivery.attemptedChannels > 0 || notReached.length > 0 || (channels?.length && missingDestination))) {
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',

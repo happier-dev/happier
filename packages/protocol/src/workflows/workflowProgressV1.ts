@@ -708,8 +708,8 @@ export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictO
   signal: z.enum(['active', 'recovered']),
   lastDeliveredAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   lastObservedPeriodTo: z.number().check(z.int(), z.nonnegative()),
-  /** Destinations that missed every delivery of the active alarm. */
-  unreachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
+  /** Chosen destinations that got the active alarm. Left out when none were chosen. */
+  reachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }));
 export type WorkflowAlertConditionStateV1 = z.infer<typeof WorkflowAlertConditionStateV1Schema>;
 export const WorkflowAlertConditionStatesV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), WorkflowAlertConditionStateV1Schema));

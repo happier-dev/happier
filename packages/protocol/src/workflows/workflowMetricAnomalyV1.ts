@@ -324,8 +324,8 @@ export function decideWorkflowMetricAlertObservation(input: Readonly<{
   }
   return { kind: 'deliver', state: {
     conditionFingerprint, signal: 'active', lastObservedPeriodTo: periodTo, lastDeliveredAt: null,
-    ...(previous?.signal === 'active' && previous.unreachedDestinations !== undefined
-      ? { unreachedDestinations: previous.unreachedDestinations } : {}),
+    ...(previous?.signal === 'active' && previous.reachedDestinations !== undefined
+      ? { reachedDestinations: previous.reachedDestinations } : {}),
   } };
 }
 
