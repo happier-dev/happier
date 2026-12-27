@@ -23,7 +23,7 @@ import {
     normalizeServerSelectionSettingsForProfileScopeIds,
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
 import { resolveActiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
-import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serverSelectionTypes';
+import type { ServerSelectionGroup, ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuth } from '@/auth/context/AuthContext';
 import { Modal } from '@/modal';
@@ -96,7 +96,7 @@ export type ServerSettingsController = Readonly<{
     editedServerGroupName: string | null;
     selectedGroupServerIds: ReadonlySet<string>;
     onEditGroupMembers: (profile: ServerSelectionGroup) => void;
-    onSelectGroupPresentation: (presentation: ServerSelectionGroup['presentation']) => void;
+    onSelectGroupPresentation: (presentation: ServerSelectionPresentation) => void;
     onToggleGroupServer: (serverId: string) => void;
 }>;
 

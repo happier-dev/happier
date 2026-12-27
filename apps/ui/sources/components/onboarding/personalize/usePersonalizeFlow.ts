@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import type { ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { useApplyThemeSelection } from '@/components/settings/appearance/useApplyThemeSelection';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getThemeTryOnOwner } from '@/theme/profiles/themeTryOnRuntime';
@@ -142,15 +143,16 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         const reference = readThemeProfileReferenceSelection(storage.getState().localSettings.themeProfileSelection)[mode];
         const owner = getThemeTryOnOwner();
         // This page shows the preview's controls itself, so the shared Keep/Revert bar stays away.
-        const hold = (choice: Pick<Parameters<typeof owner.begin>[0], 'document' | 'selection'>) => {
-            const { previewRef } = owner.begin({ ...choice, mode, origin: { kind: 'editor' } });
+        const hold = (document: ThemeProfileDocument | null) => {
+            const { previewRef } = owner.begin({ mode, origin: { kind: 'editor' },
+                ...(document ? { document, selection: reference } : { document: null, selection: null }) });
             const leave = previewLeave.current;
             previewReceipt.current = previewRef;
             previewLeave.current = owner.present(previewRef);
             leave?.();
         };
         if (!reference) {
-            hold({ document: null, selection: null });
+            hold(null);
             return;
         }
         const controller = new AbortController();
@@ -159,7 +161,7 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
             const document = await library.get(reference);
             if (controller.signal.aborted) return;
             // A deleted theme shows its mode's base, as everywhere else.
-            hold(document ? { document, selection: reference } : { document: null, selection: null });
+            hold(document);
         }, { expectedScope: launchingScope, signal: controller.signal }).catch(() => {
             if (!controller.signal.aborted && isCurrent()) setStatus('failed');
         });
