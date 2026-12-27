@@ -49,6 +49,7 @@ async function renderStoredEnvironment(serverId: string, detail: ReturnType<type
     await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
         header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
     for (const { targetLink, content } of detail.targetLinks) {
+        if (targetLink.contentArtifactId === null) throw new Error('Expected a target link content artifact');
         await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
             header: { kind: 'deployment-target-link.v1', title: 'Native runtime' }, body: JSON.stringify(content) });
     }

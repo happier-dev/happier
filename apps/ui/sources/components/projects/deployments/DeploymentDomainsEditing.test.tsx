@@ -156,6 +156,7 @@ async function seedArtifact(artifactId: string, kind: string, title: string, bod
 
 async function seedDomains(environmentId: string, items: readonly DeploymentDomainReadItemV1[]) {
   for (const { domain: header, content, title } of items) {
+    if (header.contentArtifactId === null) throw new Error('Expected a domain content artifact');
     await seedArtifact(header.contentArtifactId, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, title, content);
   }
   homes.answer(scope.serverId, `GET /v1/deployments/environments/${environmentId}/domains`, {
@@ -220,12 +221,16 @@ async function renderDomains(
   } });
   await seedArtifact(environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, 'Staging', detail.content);
   for (const { targetLink, content } of detail.targetLinks) {
-    if (content) await seedArtifact(targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'Runtime target', content);
+    if (content) {
+      if (targetLink.contentArtifactId === null) throw new Error('Expected a target link content artifact');
+      await seedArtifact(targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'Runtime target', content);
+    }
   }
   await seedDomains(environment.id, items);
   homes.answer(serverId, `GET /v1/deployments/receipts/${receipt.deployment.id}`, {
     body: { ok: true, deployment: receipt.deployment },
   });
+  if (receipt.deployment.contentArtifactId === null) throw new Error('Expected a receipt content artifact');
   await seedArtifact(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Serving deployment', receipt.content);
   const controller = createController();
   const actions = await connectDomainActions(environment, boundary);
