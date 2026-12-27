@@ -10879,6 +10879,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.openedBy'
     | 'plugins.triage.surface.detail.permission.allowForSession'
     | 'plugins.triage.surface.detail.permission.allowOnce'
+    | 'plugins.triage.surface.detail.permission.answerWaitsForComputer'
     | 'plugins.triage.surface.detail.permission.deny'
     | 'plugins.triage.surface.detail.permission.notYours'
     | 'plugins.triage.surface.detail.permission.refused'
@@ -22645,6 +22646,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.openedBy",
   "plugins.triage.surface.detail.permission.allowForSession",
   "plugins.triage.surface.detail.permission.allowOnce",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer",
   "plugins.triage.surface.detail.permission.deny",
   "plugins.triage.surface.detail.permission.notYours",
   "plugins.triage.surface.detail.permission.refused",

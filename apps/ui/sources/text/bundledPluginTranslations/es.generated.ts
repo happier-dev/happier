@@ -10880,6 +10880,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.openedBy": "Abierto {age} · {author}",
   "plugins.triage.surface.detail.permission.allowForSession": "Siempre en esta sesión",
   "plugins.triage.surface.detail.permission.allowOnce": "Permitir una vez",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "El agente la recibirá cuando su ordenador esté encendido",
   "plugins.triage.surface.detail.permission.deny": "Denegar",
   "plugins.triage.surface.detail.permission.notYours": "Tiene que responder alguien que pueda aprobar esta sesión.",
   "plugins.triage.surface.detail.permission.refused": "Esa respuesta no llegó a la sesión. Puede que ya se haya respondido.",

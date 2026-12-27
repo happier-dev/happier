@@ -10880,6 +10880,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.openedBy": "{author}が{age}に作成",
   "plugins.triage.surface.detail.permission.allowForSession": "このセッションでは常に許可",
   "plugins.triage.surface.detail.permission.allowOnce": "一度だけ許可",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "エージェントのコンピューターが起動すると届きます",
   "plugins.triage.surface.detail.permission.deny": "拒否",
   "plugins.triage.surface.detail.permission.notYours": "このセッションを承認できる人が回答する必要があります。",
   "plugins.triage.surface.detail.permission.refused": "回答はセッションに届きませんでした。すでに回答済みの可能性があります。",
