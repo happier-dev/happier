@@ -273,6 +273,22 @@ export const SessionSpawnNewMachineActionInputV2Schema: typeof SessionSpawnNewAc
 ));
 export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
 
+/** Project the target and its placement onto one address for the same Home. */
+export function projectSessionSpawnHomeV2(input: SessionSpawnNewActionAuthoringInputV2,
+  executionTarget: SessionExecutionTargetV1, isSameHome: (serverId: string) => boolean): SessionSpawnNewActionAuthoringInputV2 {
+  const placement = input.sessionPlacement;
+  if (placement?.kind === 'in_place') {
+    return { ...input, executionTarget,
+      sessionPlacement: { ...placement, workspace: { ...placement.workspace, serverId: executionTarget.serverId } } };
+  }
+  if (placement?.kind !== 'machine') return { ...input, executionTarget };
+  const source = placement.projectFilesSource;
+  return { ...input, executionTarget, sessionPlacement: { ...placement,
+    target: { ...placement.target, serverId: executionTarget.serverId },
+    ...(source && 'target' in source && source.target.serverId !== executionTarget.serverId && isSameHome(source.target.serverId)
+      ? { projectFilesSource: { ...source, target: { ...source.target, serverId: executionTarget.serverId } } } : {}) } };
+}
+
 /** The receiving Home supplies its own identity when it admits Cloud execution. */
 export const SessionSpawnNewHomePlacementV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('home') }));
 export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {

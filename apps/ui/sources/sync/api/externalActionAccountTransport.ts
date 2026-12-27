@@ -21,7 +21,7 @@ import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/d
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
@@ -198,18 +198,10 @@ type DeploymentReviewTransport = Readonly<{
 }>;
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
-/** Portable transport placement keeps the prepared Machine selection on the same Home as its target. */
 export function projectSessionSpawnHome(input: SessionSpawnNewActionAuthoringInputV2,
     executionTarget: { serverId: string; machineId: string }) {
-    const placement = input.sessionPlacement;
-    if (placement?.kind !== 'machine') return { ...input, executionTarget };
-    const source = placement.projectFilesSource;
-    const projectFilesSource = source && 'target' in source && source.target.serverId !== executionTarget.serverId
-        && areServerProfileIdentifiersEquivalent(source.target.serverId, executionTarget.serverId)
-        ? { ...source, target: { ...source.target, serverId: executionTarget.serverId } } : source;
-    return { ...input, executionTarget, sessionPlacement: { ...placement,
-        target: { ...placement.target, serverId: executionTarget.serverId },
-        ...(projectFilesSource ? { projectFilesSource } : {}) } };
+    return projectSessionSpawnHomeV2(input, executionTarget,
+        serverId => areServerProfileIdentifiersEquivalent(serverId, executionTarget.serverId));
 }
 
 export function readOriginalAccountActionAuthentication(token: string) {

@@ -690,6 +690,7 @@ import {
   SessionSpawnNewActionAgentAuthoringInputV2Schema,
   admitSessionSpawnNewActionInputV2,
   projectSessionSpawnNewActionInputV2,
+  projectSessionSpawnHomeV2,
   type SessionSpawnNewActionAuthoringInputV2,
   type SessionSpawnNewActionInputV2,
   type SessionSpawnNewInputV2,
@@ -2880,8 +2881,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const operands = readRecord(input);
       const replayAddress = <T extends Readonly<{ serverId: string }>>(address: T) => ({ ...address, serverId: replayServerId });
       if (appOwnedSessionStart && replayedActionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
-        const target = readRecord(operands.executionTarget);
-        return target.serverId === originServerId ? { ...input, executionTarget: { ...target, serverId: replayServerId } } : input;
+        const start = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
+        const target = start.success ? start.data.executionTarget : undefined;
+        if (!start.success || !target || target.serverId !== originServerId) return input;
+        return { ...input, ...projectSessionSpawnHomeV2(start.data, replayAddress(target),
+          serverId => serverId === originServerId) };
       }
       if (replayedActionId.startsWith('machines.') || replayedActionId === 'deployments.bindings.set'
         || isProjectSourceActionIdV1(replayedActionId)) {

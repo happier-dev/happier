@@ -785,6 +785,64 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing).toEqual([]);
     });
 
+    it('starts a reviewed guest Session when its asking computer and App use different names for the same Home', async () => {
+        const artifactId = 'guest-app-start-profile';
+        await seedFinishedSessionAsk({ artifactId: 'guest-context', online: true, withoutSignIn: true, role: 'use' });
+        const { executionOriginV1, approval } = ApprovalRequestV2Schema.parse(persistedApproval('guest-context'));
+        const target = { serverId: 'asking-computer-profile', machineId: 'machine-exact' };
+        const skillId = '5a64fb13-c2f1-4c24-a5c6-f6c7a3e92d05';
+        const actionArgs = {
+            creationKey: 'action-request:guest-start-profile',
+            executionTarget: target,
+            sessionPlacement: { kind: 'machine', target },
+            directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+            initialInput: { text: 'ECHO FIRST REVIEWED MESSAGE' },
+            capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [skillId], forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
+        };
+        await seedApproval(artifactId, ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: 's1' },
+            requestedSurface: 'agent', approval, executionOriginV1: { ...executionOriginV1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+                externalActionExecutionAuthorization: undefined, requesterSessionMachineId: undefined, serverId: target.serverId,
+                target: { kind: 'machine', machineId: target.machineId } },
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionArgs, summary: 'Start on this computer',
+            preview: { requesterCredentialDisclosure: { disposition: 'ordinary_requester', accountId: 'account-a',
+                machineId: target.machineId } },
+        }));
+        answerHomeQueue(artifactId);
+        homes.answer(homeId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
+        rpcResponder = request => {
+            if (request.method.endsWith(`:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`)) {
+                return { ok: true, directory: '/repo', directoryKind: 'path', directoryCreationRequired: false, checkout: null };
+            }
+            return rpcResult;
+        };
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const start = vi.fn(async () => ({
+            type: 'success', disposition: 'created', sessionId: 'reviewed-child', executionTarget: { ...target, serverId: 'srv_approval_home' },
+            organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'first-input' },
+        }));
+        await answerExternalActionAccountForHome(homes, homeId, {
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, machineId: target.machineId, tokenEpoch: 0,
+            custodian: { accountId: 'account-b', displayName: 'Owner' }, sharedMachineRole: 'use', accessClass: 'full',
+            sessionStart: 'scoped', requesterInvocation: 'none', execute: start,
+        });
+
+        // Accept the ordinary first-use disclosure at the mounted App boundary.
+        vi.mocked(Modal.alertAsync).mockImplementationOnce(async (_title, _message, buttons) => {
+            await buttons?.at(-1)?.onPress?.();
+        });
+        const result = await sendAgain(artifactId);
+
+        expect(start, JSON.stringify(result)).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            initialInput: actionArgs.initialInput,
+            executionTarget: { serverId: 'srv_approval_home', machineId: target.machineId },
+            sessionPlacement: { kind: 'machine', target: { serverId: 'srv_approval_home', machineId: target.machineId } },
+        }), expect.anything());
+        expect(result).toMatchObject({ ok: true, result: { status: 'executed',
+            execution: { ok: true, result: { sessionId: 'reviewed-child' } } } });
+    });
+
     it('does not accept a caller-authored initial approval body', async () => {
         expect(await executor.execute('approval.request.decide', {
             artifactId: 'artifact-missing', decision: 'approve', initialRead: { request: approvalRequest() },
