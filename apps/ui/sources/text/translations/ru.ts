@@ -3440,6 +3440,7 @@ export const ru: TranslationStructure = {
       sendLabel: "Отправить",
       sendingLabel: "Отправка…",
       failedToSend: "Не удалось отправить",
+      commandUnavailable: ({ command }: { command: string }) => `${command} недоступна в запуске.`,
     },
     delivery: {
       title: "Доставка",

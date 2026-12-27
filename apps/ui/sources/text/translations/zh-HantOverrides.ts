@@ -3645,6 +3645,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             sendLabel: '傳送',
             sendingLabel: '正在傳送…',
             failedToSend: '傳送失敗',
+            commandUnavailable: ({ command }: { command: string }) => `執行中無法使用 ${command}。`,
         },
         delivery: {
             title: '傳送方式',

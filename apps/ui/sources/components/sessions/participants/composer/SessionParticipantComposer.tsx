@@ -12,6 +12,7 @@ import type {
     PendingMessageRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { parseSpecialCommand, type SpecialCommandType } from '@happier-dev/protocol/sessions/messages/special-commands';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -330,6 +331,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         onDocumentChange: () => notifyComposerPresentationTargetChanged(composerRef),
     });
     const detachedRunComposer = props.sessionId === null && props.requestsOfRunId !== undefined && props.submitPreparedMessage !== undefined;
+    const runRecipientId = detachedRunComposer ? props.requestsOfRunId : runDraftAddress?.kind === 'run' ? runDraftAddress.runId : undefined;
+    const [commandRefusal, setCommandRefusal] = React.useState<{
+        runId: string;
+        draftRevision: number;
+        command: SpecialCommandType;
+    } | null>(null);
     const readSubmittedCount = () => detachedRunComposer ? participantComposerDocumentOwner.readSubmitted?.().size ?? 0 : 0;
     const submittedCount = React.useSyncExternalStore(participantComposerDocumentOwner.observe, readSubmittedCount, readSubmittedCount);
     const { onDraftRetentionChange } = props;
@@ -726,7 +733,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         removeComposerAttachment,
     ]);
 
-    const handleParticipantSend = React.useCallback(async (sendOptions?: AgentInputSendOptions) => {
+    const handleParticipantSend = React.useCallback(async (sendOptions?: AgentInputSendOptions, fromSendControl = false) => {
         if (!props.canSendMessages) {
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
             return;
@@ -744,6 +751,14 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 ...currentDocument,
                 text: liveComposerText,
             }, true);
+        }
+
+        if (fromSendControl && runRecipientId !== undefined) {
+            const { type } = parseSpecialCommand(typedText);
+            if (type !== null && typedText === `/${type}`) {
+                setCommandRefusal({ runId: runRecipientId, draftRevision: participantComposerDocumentOwner.read().revision, command: type });
+                return;
+            }
         }
 
         const currentSnapshot = readParticipantComposerSnapshot();
@@ -1065,6 +1080,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         participantComposerDocumentOwner,
         participantComposerPresentation.scopeSignal,
         readParticipantComposerSnapshot,
+        runRecipientId,
         transferDraftManager.applyDraftPatch,
         transferDraftManager.getDraftsSnapshot,
         transferDraftManager.hasSendableAttachments,
@@ -1073,6 +1089,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         updateParticipantComposerDocument,
     ]);
     participantSendRef.current = handleParticipantSend;
+    const handleSendControl = React.useCallback((options?: AgentInputSendOptions) => (
+        handleParticipantSend(options, true)
+    ), [handleParticipantSend]);
 
     const transferAttachmentChip = React.useMemo(() => attachmentsUploadsShown
         ? createAttachmentActionChip({
@@ -1102,6 +1121,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     if (props.inputHidden) return null;
     const initialSendFailure = initialLocalId !== null && draftIdentity.pendingLocalId === initialLocalId
         && (document.text.trim() || document.attachments.length > 0) ? props.initialSendFailure : undefined;
+    const sendFailure = commandRefusal && commandRefusal.runId === runRecipientId
+        && commandRefusal.draftRevision === participantComposerDocumentOwner.read().revision
+        ? t('runs.send.commandUnavailable', { command: `/${commandRefusal.command}` })
+        : initialSendFailure;
     return (
         <PluginContextualResourceStoreProvider>
             {participantComposerPresentation.beforeComposer}
@@ -1112,12 +1135,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     </UserMessageBubble>
                 </View>
             )) : null}
-            {initialSendFailure !== undefined ? (
+            {sendFailure !== undefined ? (
                 <SurfaceStateCard testID="execution-run-first-send-error" kind="error" size="line"
                     title={t('common.error')} accessibilitySemantics="alert"
-                    reason={typeof initialSendFailure === 'string' ? initialSendFailure
-                        : resolveActionExecutionErrorMessage(initialSendFailure, t('errors.failedToSendMessage'))}
-                    diagnosticCode={typeof initialSendFailure === 'string' ? undefined : initialSendFailure.errorCode} />
+                    reason={typeof sendFailure === 'string' ? sendFailure
+                        : resolveActionExecutionErrorMessage(sendFailure, t('errors.failedToSendMessage'))}
+                    diagnosticCode={typeof sendFailure === 'string' ? undefined : sendFailure.errorCode} />
             ) : null}
             <ParticipantAgentInput
                 requestsOfRunId={props.sessionId === null ? undefined : props.requestsOfRunId}
@@ -1160,7 +1183,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 }}
                 sessionId={props.sessionId ?? undefined}
                 sessionAddress={participantSessionAddress}
-                onSend={handleParticipantSend}
+                onSend={handleSendControl}
                 submitAccessibilityLabel={props.submitAccessibilityLabel}
                 submitLabel={props.submitLabel}
                 autocompleteKinds={props.sessionId === null ? [] : autocompleteKinds}

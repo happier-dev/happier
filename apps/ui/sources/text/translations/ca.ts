@@ -3435,6 +3435,7 @@ export const ca: TranslationStructure = {
             sendLabel: 'Envia',
             sendingLabel: 'S\'està enviant…',
             failedToSend: 'No s\'ha pogut enviar',
+            commandUnavailable: ({ command }: { command: string }) => `${command} no està disponible en una execució.`,
         },
         delivery: {
             title: 'Lliurament',

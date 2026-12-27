@@ -3633,6 +3633,7 @@ export const pt: TranslationStructure = {
       sendLabel: "Enviar",
       sendingLabel: "Enviando…",
       failedToSend: "Falha ao enviar",
+      commandUnavailable: ({ command }: { command: string }) => `${command} não está disponível numa execução.`,
     },
     delivery: {
       title: "Entrega",

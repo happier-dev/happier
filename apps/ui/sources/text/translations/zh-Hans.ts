@@ -3413,6 +3413,7 @@ export const zhHans: TranslationStructure = {
       sendLabel: "发送",
       sendingLabel: "正在发送…",
       failedToSend: "发送失败",
+      commandUnavailable: ({ command }: { command: string }) => `运行中无法使用 ${command}。`,
     },
     delivery: {
       title: "发送方式",

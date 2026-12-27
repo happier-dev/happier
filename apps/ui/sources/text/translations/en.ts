@@ -2671,6 +2671,7 @@ const enRuns = {
     sendLabel: 'Send',
     sendingLabel: 'Sending…',
     failedToSend: 'Failed to send',
+    commandUnavailable: ({ command }: { command: string }) => `${command} isn't available in a Run.`,
   },
   delivery: {
     title: 'Delivery',

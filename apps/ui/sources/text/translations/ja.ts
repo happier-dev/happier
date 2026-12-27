@@ -3579,6 +3579,7 @@ export const ja: TranslationStructure = {
       sendLabel: "送信",
       sendingLabel: "送信中…",
       failedToSend: "送信に失敗しました",
+      commandUnavailable: ({ command }: { command: string }) => `実行では ${command} を使用できません。`,
     },
     delivery: {
       title: "送信方法",

@@ -990,6 +990,56 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(bridge.getPublic(runId)?.turnInFlight).toBe(true);
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
     });
+    it.each([
+        { scope: 'detached', frame: { vendorGot: ['/compact'] } },
+        { scope: 'attached', frame: { vendorGot: ['/clear'] } },
+    ] as const)('keeps a refused special command in the $scope Run composer', async ({ scope, frame }) => {
+        const [command] = frame.vendorGot;
+        const detached = scope === 'detached';
+        runState = liveRun({ intent: 'agent', turnInFlight: false });
+        await mount(detached ? { sessionId: null, workspace: { machineId: 'm1' } } : {});
+        await loaded();
+
+        const inputId = detached ? 'new-session-composer-input' : 'session-composer-input';
+        const sendId = detached ? 'new-session-composer-send' : 'session-composer-send';
+        const sent = () => detached
+            ? calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND).map(([, request]) => ExecutionRunSendRequestSchema.parse(request).message)
+            : sentMessages.map(({ message }) => message);
+        const pressSend = async (text: string) => {
+            const input = screen.findAllByTestId(inputId).find(node => typeof node.props.onChangeText === 'function')!;
+            await act(async () => input.props.onChangeText(text));
+            await screen.pressByTestIdAsync(sendId);
+        };
+        // Prove ordinary input reaches this same Run before trying the command.
+        await pressSend('Continue this conversation');
+        await vi.waitFor(() => expect(sent()).toHaveLength(1));
+
+        await pressSend(command);
+        const refusal = () => screen.findByTestId('execution-run-first-send-error');
+        await vi.waitFor(() => expect(refusal() !== null || sent().length > 1).toBe(true));
+        expect(sent()).toHaveLength(1);
+        expect(refusal()).not.toBeNull();
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(command);
+
+        const prose = `${command} in this conversation`;
+        await pressSend(prose);
+        await vi.waitFor(() => expect(sent()).toEqual(['Continue this conversation', prose]));
+        expect(refusal()).toBeNull();
+
+        const { requestRegisteredComposerSubmit } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const ref = screen.findByType(AgentInput).props.composerRef!;
+        await act(async () => {
+            const submission = requestRegisteredComposerSubmit({
+                ref, scope: { serverId, accountId: 'account-1' },
+                options: { inputTextOverride: command, preserveDraft: true },
+            });
+            expect(submission).not.toBeNull();
+            await submission;
+        });
+        await vi.waitFor(() => expect(sent()).toEqual(['Continue this conversation', prose, command]));
+        expect(refusal()).toBeNull();
+    });
+
     it('keeps the detached Run composer Unicode-only while sending ordinary text to the exact Run', async () => {
         runState = liveRun();
         await mount({ sessionId: null, workspace: { machineId: 'm1' } });

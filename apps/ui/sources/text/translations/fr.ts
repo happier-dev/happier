@@ -3425,6 +3425,7 @@ export const fr: TranslationStructure = {
       sendLabel: "Envoyer",
       sendingLabel: "Envoi…",
       failedToSend: "Échec de l’envoi",
+      commandUnavailable: ({ command }: { command: string }) => `${command} n’est pas disponible dans une exécution.`,
     },
     delivery: {
       title: "Mode d’envoi",

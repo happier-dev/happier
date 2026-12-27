@@ -3415,6 +3415,7 @@ export const it: TranslationStructure = {
       sendLabel: "Invia",
       sendingLabel: "Invio…",
       failedToSend: "Invio non riuscito",
+      commandUnavailable: ({ command }: { command: string }) => `${command} non è disponibile in un’esecuzione.`,
     },
     delivery: {
       title: "Consegna",

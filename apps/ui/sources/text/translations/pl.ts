@@ -3439,6 +3439,7 @@ export const pl: TranslationStructure = {
           sendLabel: "Wyślij",
           sendingLabel: "Wysyłanie…",
           failedToSend: "Nie udało się wysłać",
+          commandUnavailable: ({ command }: { command: string }) => `${command} jest niedostępne w przebiegu.`,
         },
         delivery: {
           title: "Sposób wysyłki",

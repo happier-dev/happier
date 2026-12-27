@@ -3274,6 +3274,7 @@ export const de: TranslationStructure = {
             sendLabel: 'Senden',
             sendingLabel: 'Wird gesendet…',
             failedToSend: 'Senden fehlgeschlagen',
+            commandUnavailable: ({ command }: { command: string }) => `${command} ist in einem Lauf nicht verfügbar.`,
         },
         delivery: {
             title: 'Zustellung',
