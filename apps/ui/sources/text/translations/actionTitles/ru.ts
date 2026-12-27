@@ -1962,6 +1962,8 @@ export const ruApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "Прервать текущую операцию cherry-pick.\nУже разрешённые конфликты придётся решать заново. Это действие нельзя отменить.",
     "Saves where this Environment’s backups go.": "Сохранить место хранения резервных копий этой среды.",
     "Checks that the backup destination can be reached. Nothing is saved.": "Проверить доступность места хранения резервных копий. Ничего не сохраняется.",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "Настроить другой компьютер для приёма резервных копий и подготовить сохранённые секреты.",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "Проверить место хранения резервных копий. Настройки резервного копирования среды сохраняются отдельно.",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "Создать репозиторий в выбранном месте и сохранить настройки резервного копирования этой среды.",
     "Re-keys this Environment’s backups and saves the new setup.": "Сменить ключ резервных копий этой среды и сохранить новые настройки.",
     "Records that this Environment has nothing to back up.": "Отметить, что в этой среде нечего копировать.",

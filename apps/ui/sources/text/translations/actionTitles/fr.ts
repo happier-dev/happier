@@ -1962,6 +1962,8 @@ export const frApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "Abandonner l’opération cherry-pick en cours.\nLa résolution des conflits déjà effectuée est perdue. Cette action est irréversible.",
     "Saves where this Environment’s backups go.": "Enregistrer la destination des sauvegardes de cet environnement.",
     "Checks that the backup destination can be reached. Nothing is saved.": "Vérifier que la destination des sauvegardes est accessible. Rien n’est enregistré.",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "Configurer l’autre machine pour recevoir les sauvegardes et préparer les secrets enregistrés.",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "Tester la destination des sauvegardes. Les paramètres de sauvegarde de l’environnement s’enregistrent dans une étape distincte.",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "Créer un dépôt à la destination et enregistrer la configuration des sauvegardes de cet environnement.",
     "Re-keys this Environment’s backups and saves the new setup.": "Changer la clé des sauvegardes de cet environnement et enregistrer la nouvelle configuration.",
     "Records that this Environment has nothing to back up.": "Indiquer que cet environnement n’a rien à sauvegarder.",

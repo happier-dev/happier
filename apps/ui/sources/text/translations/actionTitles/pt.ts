@@ -1962,6 +1962,8 @@ export const ptApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "Cancelar a operação cherry-pick em curso.\nO que já foi resolvido perde-se. Não é possível desfazer esta ação.",
     "Saves where this Environment’s backups go.": "Guardar o destino das cópias de segurança deste ambiente.",
     "Checks that the backup destination can be reached. Nothing is saved.": "Verificar se o destino das cópias de segurança está acessível. Não guarda nada.",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "Configurar o outro computador para receber cópias de segurança e preparar os segredos guardados.",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "Testar o destino das cópias de segurança. As definições de cópias de segurança do ambiente são guardadas num passo separado.",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "Criar um repositório no destino e guardar a configuração das cópias de segurança deste ambiente.",
     "Re-keys this Environment’s backups and saves the new setup.": "Alterar a chave das cópias de segurança deste ambiente e guardar a nova configuração.",
     "Records that this Environment has nothing to back up.": "Registar que não há nada a copiar neste ambiente.",

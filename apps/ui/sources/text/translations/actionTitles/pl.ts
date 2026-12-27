@@ -1962,6 +1962,8 @@ export const plApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "Przerwij trwającą operację cherry-pick.\nDotychczasowe rozwiązania konfliktów przepadną. Nie można tego cofnąć.",
     "Saves where this Environment’s backups go.": "Zapisuje miejsce przechowywania kopii zapasowych tego środowiska.",
     "Checks that the backup destination can be reached. Nothing is saved.": "Sprawdza, czy miejsce zapisu kopii zapasowych jest dostępne. Nic nie jest zapisywane.",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "Konfiguruje drugi komputer do odbierania kopii zapasowych i przygotowuje zapisane sekrety.",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "Testuje miejsce zapisu kopii zapasowych. Zapis ustawień kopii zapasowych środowiska to osobny krok.",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "Tworzy repozytorium w miejscu docelowym i zapisuje ustawienia kopii zapasowych tego środowiska.",
     "Re-keys this Environment’s backups and saves the new setup.": "Zmienia klucz kopii zapasowych tego środowiska i zapisuje nowe ustawienia.",
     "Records that this Environment has nothing to back up.": "Zapisuje informację, że w tym środowisku nie ma czego archiwizować.",

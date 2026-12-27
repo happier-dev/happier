@@ -127,6 +127,25 @@ describe('Deployment Action front door', () => {
     const configRow = presentation.rows.find(row => row.kind === 'value' && row.path === 'configuration');
     expect(configRow?.technical).toBe(true);
   });
+  it('discloses receiver setup and Saved Secrets before testing another Machine', () => {
+    const spec = getActionSpec('deployments.backups.configure');
+    const input = {
+      serverId: 'home', environmentId: 'environment', expectedRevision: 1, intent: 'test',
+      configuration: { configRevision: 1, destinationRef: { pluginId: 'example.backup', localId: 'open' },
+        occurrenceId: 'destination', config: {}, credentialBindings: [],
+        sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }],
+        ownership: { environmentId: 'environment', prefix: 'owner-prefix' } },
+    };
+    const summarize = (args: unknown) => spec.approvalPresentation?.summary?.(spec.inputSchema.parse(args));
+    const ordinary = summarize(input);
+    expect(ordinary).toContain('Nothing is saved.');
+    const anotherMachine = { ...input, destinationSetup: { kind: 'anotherMachine', machineId: 'receiver',
+      expectedInstallationId: 'receiver-installation', receiverInputs: { endpoint: { host: '100.100.1.2', port: 22 } } } };
+    expect(summarize(anotherMachine)).toContain('Sets up the other Machine to receive backups and gets the Saved Secrets ready.');
+    expect(summarize(anotherMachine)).toContain('Saving the Environment’s backup settings is a separate step.');
+    expect(summarize({ ...anotherMachine, intent: 'save' })).toContain('Saves where this Environment’s backups go.');
+    expect(summarize({ ...anotherMachine, intent: 'initializeAndSave' })).toContain('Creates a backup repository');
+  });
   it('admits the destination write/read/delete probe as a mutation', () => {
     // Plan 45 §3.4: the exact owned probe writes and removes its own test snapshot.
     const spec = getActionSpec('deployments.backups.test');

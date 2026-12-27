@@ -1962,6 +1962,8 @@ export const caApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "Cancel·la l’operació cherry-pick en curs.\nEs descarta el que ja s’ha resolt. No es pot desfer.",
     "Saves where this Environment’s backups go.": "Desa la destinació de les còpies de seguretat d’aquest entorn.",
     "Checks that the backup destination can be reached. Nothing is saved.": "Comprova si es pot accedir a la destinació de les còpies de seguretat. No es desa res.",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "Configura l’altre ordinador per rebre còpies de seguretat i prepara els secrets desats.",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "Prova la destinació de les còpies de seguretat. Desar la configuració de còpies de seguretat de l’entorn és un pas a part.",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "Crea un repositori a la destinació i desa la configuració de còpies de seguretat d’aquest entorn.",
     "Re-keys this Environment’s backups and saves the new setup.": "Canvia la clau de les còpies de seguretat d’aquest entorn i desa la configuració nova.",
     "Records that this Environment has nothing to back up.": "Registra que aquest entorn no té res per copiar.",

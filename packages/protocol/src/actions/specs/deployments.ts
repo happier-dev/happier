@@ -1,5 +1,5 @@
 import { deploymentActionChangesAccount } from './deploymentAccountChanges.js';
-import { phrase } from './approvalPhrase.js';
+import { joinApprovalSentences, phrase } from './approvalPhrase.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
 import {
@@ -533,14 +533,19 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     // A person approves where backups go by its consequence; the destination's plugin, ids and stored
     // configuration only correlate the request and read under Technical details.
     ...(backupConfigure ? { approvalPresentation: {
-      summary: (input: unknown) => {
-        const { intent, termsAcceptance } = readRecord(input);
-        if (termsAcceptance !== undefined) return 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows Happier Backup Vault to store this Environment’s backups.';
-        return intent === 'test' ? 'Checks that the backup destination can be reached. Nothing is saved.'
-          : intent === 'initializeAndSave' ? 'Creates a backup repository at the destination and saves this Environment’s backup setup.'
-          : intent === 'rekeyAndSave' ? 'Re-keys this Environment’s backups and saves the new setup.'
-          : intent === 'markNotNeeded' ? 'Records that this Environment has nothing to back up.'
-          : 'Saves where this Environment’s backups go.';
+      summary: (input: unknown, context) => {
+        const { intent, termsAcceptance, destinationSetup } = readRecord(input);
+        const summary = termsAcceptance !== undefined
+          ? phrase(context, 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows Happier Backup Vault to store this Environment’s backups.')
+          : intent === 'test' ? destinationSetup === undefined
+            ? phrase(context, 'Checks that the backup destination can be reached. Nothing is saved.')
+            : phrase(context, 'Tests the backup destination. Saving the Environment’s backup settings is a separate step.')
+          : intent === 'initializeAndSave' ? phrase(context, 'Creates a backup repository at the destination and saves this Environment’s backup setup.')
+          : intent === 'rekeyAndSave' ? phrase(context, 'Re-keys this Environment’s backups and saves the new setup.')
+          : intent === 'markNotNeeded' ? phrase(context, 'Records that this Environment has nothing to back up.')
+          : phrase(context, 'Saves where this Environment’s backups go.');
+        return destinationSetup === undefined ? summary : joinApprovalSentences(context,
+          phrase(context, 'Sets up the other Machine to receive backups and gets the Saved Secrets ready.'), summary);
       },
       // The press's own title says which setup action it is; the chosen defaults and configuration plumbing
       // stay under Technical details, while backupBindings stays visible so its Saved Secret names render.

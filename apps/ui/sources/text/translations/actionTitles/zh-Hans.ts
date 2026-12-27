@@ -1962,6 +1962,8 @@ export const zhHansApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "中止正在进行的 cherry-pick 操作。\n截至目前的冲突解决结果将被丢弃，且无法撤销。",
     "Saves where this Environment’s backups go.": "保存此环境的备份位置。",
     "Checks that the backup destination can be reached. Nothing is saved.": "检查备份位置是否可访问。不会保存任何内容。",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "设置另一台电脑以接收备份，并准备好已保存的密钥。",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "测试备份位置。此环境的备份设置需要单独保存。",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "在备份位置创建仓库，并保存此环境的备份设置。",
     "Re-keys this Environment’s backups and saves the new setup.": "更换此环境的备份密钥，并保存新设置。",
     "Records that this Environment has nothing to back up.": "记录此环境没有需要备份的内容。",

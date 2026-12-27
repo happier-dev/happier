@@ -1962,6 +1962,8 @@ export const jaApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "実行中の cherry-pick を中止します。\nこれまでの競合の解決内容は破棄され、元に戻せません。",
     "Saves where this Environment’s backups go.": "この環境のバックアップ先を保存します。",
     "Checks that the backup destination can be reached. Nothing is saved.": "バックアップ先に接続できるか確認します。何も保存されません。",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "別のマシンでバックアップを受信できるように設定し、保存済みシークレットを準備します。",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "バックアップ先をテストします。この環境のバックアップ設定は別の手順で保存します。",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "保存先にバックアップ用リポジトリを作成し、この環境のバックアップ設定を保存します。",
     "Re-keys this Environment’s backups and saves the new setup.": "この環境のバックアップキーを変更し、新しい設定を保存します。",
     "Records that this Environment has nothing to back up.": "この環境にはバックアップするものがないと記録します。",

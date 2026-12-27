@@ -1962,6 +1962,8 @@ export const deApprovalSummaries = {
     "Abort the cherry-pick in progress.\nThe resolution so far is thrown away and this can’t be undone.": "Den laufenden Cherry-Pick abbrechen.\nDie bisherige Konfliktlösung wird verworfen. Das lässt sich nicht rückgängig machen.",
     "Saves where this Environment’s backups go.": "Speichern, wo die Backups dieser Umgebung abgelegt werden.",
     "Checks that the backup destination can be reached. Nothing is saved.": "Prüfen, ob das Backup-Ziel erreichbar ist. Es wird nichts gespeichert.",
+    "Sets up the other Machine to receive backups and gets the Saved Secrets ready.": "Den anderen Computer für den Empfang von Backups einrichten und die gespeicherten Secrets vorbereiten.",
+    "Tests the backup destination. Saving the Environment’s backup settings is a separate step.": "Das Backup-Ziel testen. Die Backup-Einstellungen der Umgebung werden in einem separaten Schritt gespeichert.",
     "Creates a backup repository at the destination and saves this Environment’s backup setup.": "Am Ziel ein Backup-Repository erstellen und die Backup-Einstellungen dieser Umgebung speichern.",
     "Re-keys this Environment’s backups and saves the new setup.": "Den Schlüssel für die Backups dieser Umgebung erneuern und die neuen Einstellungen speichern.",
     "Records that this Environment has nothing to back up.": "Festhalten, dass in dieser Umgebung nichts gesichert werden muss.",
