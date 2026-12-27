@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe } from 'vitest';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { discussionReadCostContracts } from './discussionReadCosts.testkit';
+import { discussionReadCostContracts, discussionSenderMuteContract } from './discussionReadCosts.testkit';
 
 describe('Discussion read demand (SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -9,4 +9,5 @@ describe('Discussion read demand (SQLite)', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
     discussionReadCostContracts();
+    discussionSenderMuteContract();
 });

@@ -15,7 +15,7 @@ import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type Disc
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { resolveDiscussionDocSourcesBatchInTx, type DiscussionArtifactSource } from './docPassages';
 import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './access';
-import { countUnreadSummariesForAccountsInTx, countUnreadSummaryInTx, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, isDiscussionCursorBehind, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
+import { countDiscussionAttentionUnreadForAccountsInTx, DISCUSSION_MESSAGE_SELECT, discussionAttentionSenderSql, discussionUnreadMessageAuthorSql, isDiscussionCursorBehind, isDiscussionDeliveryMuted, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
 import { decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { admitArtifactEditProposalDecisionInTx } from '@/app/artifacts/artifactEditProposalService';
@@ -23,6 +23,7 @@ import { discussionFailure, discussionSuccess, type DiscussionResult } from './s
 import { prismaRuntime as sql, getDbProviderFromEnv } from '@/storage/prisma';
 import { discussionSqlName as name, discussionSqlTimestamp } from './readSql';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { readDeliveryMuteScopesInTx, type AccountDeliveryMuteScopes } from '@/app/session/follow/sessionDeliveryMuteService';
 
 type PostgresAttentionEmptyProbeRow = Readonly<{
     viewerId: string;
@@ -203,9 +204,14 @@ export async function readDiscussionAttention(input: Readonly<{
         const candidateDiscussions = discussionCandidateIdsSql(input.actorAccountId, true, input.discussionId);
         const available = access.keylessDiscussionIds.length
             ? sql.sql`AND ids.id NOT IN (${sql.join(access.keylessDiscussionIds)})` : sql.empty;
+        const scopes = await readDeliveryMuteScopesInTx(tx, { accountId: input.actorAccountId, receiver: { kind: 'account' } });
+        const sender = scopes?.some(scope => scope.kind === 'sender_session') ? discussionAttentionSenderSql() : sql.sql`NULL`;
         const fields = sql.sql`m.${name('id')} AS id, m.${name('discussionId')} AS ${name('discussionId')},
-            m.${name('createdAt')} AS ${name('createdAt')}, c.${name('lastReadSeq')} AS ${name('lastReadSeq')}`;
-        type Candidate = { id: string; discussionId: string; createdAt: Date | bigint | number; lastReadSeq: number | bigint | null };
+            m.${name('createdAt')} AS ${name('createdAt')}, c.${name('lastReadSeq')} AS ${name('lastReadSeq')},
+            ${sender} AS ${name('senderSessionId')}`;
+        type Candidate = { id: string; discussionId: string; createdAt: Date | bigint | number;
+            lastReadSeq: number | bigint | null; senderSessionId: string | null; openProposal: boolean | number | bigint };
+        const mutedOpenProposals = new Set<string>();
         const rows: Candidate[] = [];
         const discussionOrder = new Set<string>();
         let frontier = cursor;
@@ -218,10 +224,10 @@ export async function readDiscussionAttention(input: Readonly<{
             const demand = take + 1 - rows.length;
             // Unread starts at the private cursor and uses the message sequence
             // range. Open proposals are a separate arm because they need no cursor.
-            const unread = sql.sql`SELECT ${fields} FROM ${name('DiscussionMessage')} m
+            const unread = sql.sql`SELECT ${fields}, FALSE AS ${name('openProposal')} FROM ${name('DiscussionMessage')} m
                 WHERE m.${name('discussionId')} = d.id AND m.${name('seq')} > c.${name('lastReadSeq')}
                 AND ${discussionUnreadMessageAuthorSql(input.actorAccountId)} AND (${open}) IS NOT TRUE ${window}`;
-            const proposals = sql.sql`SELECT ${fields} FROM ${name('DiscussionMessage')} m
+            const proposals = sql.sql`SELECT ${fields}, TRUE AS ${name('openProposal')} FROM ${name('DiscussionMessage')} m
                 WHERE m.${name('discussionId')} = d.id AND ${open} ${window}`;
             const order = sql.sql`ORDER BY ${name('createdAt')} DESC, id DESC LIMIT ${demand}`;
             // A Discussion can contribute at most this much of the global page.
@@ -230,12 +236,12 @@ export async function readDiscussionAttention(input: Readonly<{
                 ? sql.sql`SELECT candidates.* FROM candidate_discussions d
                     LEFT JOIN ${name('DiscussionReadState')} c ON c.${name('discussionId')} = d.id AND c.${name('accountId')} = ${input.actorAccountId}
                     CROSS JOIN LATERAL (${unread} UNION ALL ${proposals} ${order}) candidates`
-                : sql.sql`SELECT ${fields} FROM candidate_discussions d
+                : sql.sql`SELECT ${fields}, FALSE AS ${name('openProposal')} FROM candidate_discussions d
                     JOIN ${name('DiscussionReadState')} c ON c.${name('discussionId')} = d.id AND c.${name('accountId')} = ${input.actorAccountId}
                     JOIN ${name('DiscussionMessage')} m ON m.${name('discussionId')} = c.${name('discussionId')} AND m.${name('seq')} > c.${name('lastReadSeq')}
                     WHERE ${discussionUnreadMessageAuthorSql(input.actorAccountId)} AND (${open}) IS NOT TRUE ${window}
                     UNION ALL
-                    SELECT ${fields} FROM candidate_discussions d
+                    SELECT ${fields}, TRUE AS ${name('openProposal')} FROM candidate_discussions d
                     LEFT JOIN ${name('DiscussionReadState')} c ON c.${name('discussionId')} = d.id AND c.${name('accountId')} = ${input.actorAccountId}
                     JOIN ${name('DiscussionMessage')} m ON m.${name('discussionId')} = d.id
                     WHERE ${open} ${window}`;
@@ -247,11 +253,17 @@ export async function readDiscussionAttention(input: Readonly<{
                 )
                 ${matching} ${order}`);
             if (!candidates.length) break;
-            const ids = new Set(candidates.map(row => row.discussionId));
+            const unmutedOrOpen = candidates.filter(row => {
+                if (!isDiscussionDeliveryMuted(scopes, row.discussionId, row.senderSessionId)) return true;
+                if (!row.openProposal) return false;
+                mutedOpenProposals.add(row.id);
+                return true;
+            });
+            const ids = new Set(unmutedOrOpen.map(row => row.discussionId));
             await access.resolve([...ids]);
             // Retain the Discussion order within each admission window.
             for (const id of discussions.keys()) if (ids.has(id)) discussionOrder.add(id);
-            for (const row of candidates) {
+            for (const row of unmutedOrOpen) {
                 const context = contexts.get(row.discussionId);
                 if (context?.keyReadiness) rows.push(row);
                 else if (context) incomplete = true;
@@ -326,7 +338,7 @@ export async function readDiscussionAttention(input: Readonly<{
                     decision = await admitted;
                 }
                 const lastRead = discussion.lastReadSeq;
-                if (!decision && (lastRead === null || message.seq <= lastRead)) continue;
+                if (!decision && (mutedOpenProposals.has(message.id) || lastRead === null || message.seq <= lastRead)) continue;
                 occurrences.push({ message, type: decision ? 'decision' : message.mentionedAccountIds.includes(input.actorAccountId) ? 'mention' : 'update' });
             }
             if (occurrences.length) entries.push({ discussion, occurrences });
@@ -377,6 +389,7 @@ export async function loadDiscussionAttentionForAccountsInTx(tx: Tx, params: Rea
     accountIds: readonly string[];
     sessionIds?: readonly string[];
     authentication: SessionAccessAuthentication;
+    readDeliveryMutes?: () => Promise<AccountDeliveryMuteScopes>;
 }>): Promise<DiscussionAttentionByAccount> {
     const accountIds = [...new Set(params.accountIds)];
     const result = new Map<string, Map<string, DiscussionAttentionFactsV1>>();
@@ -464,6 +477,7 @@ export async function loadFirstClassDiscussionAttentionForAccountsInTx(tx: Tx, p
     accountIds: readonly string[];
     discussions: readonly DiscussionAttentionCandidate[];
     authentication: SessionAccessAuthentication;
+    readDeliveryMutes?: () => Promise<AccountDeliveryMuteScopes>;
 }>): Promise<DiscussionAttentionByAccount> {
     return await loadDiscussionAttentionRowsForAccountsInTx(tx, { ...params, groupBy: "discussion" });
 }
@@ -473,6 +487,7 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
     discussions: readonly DiscussionAttentionCandidate[];
     groupBy: "session" | "discussion";
     authentication: SessionAccessAuthentication;
+    readDeliveryMutes?: () => Promise<AccountDeliveryMuteScopes>;
 }>): Promise<DiscussionAttentionByAccount> {
     const { accountIds, discussions } = params;
     const result = new Map<string, Map<string, DiscussionAttentionFactsV1>>();
@@ -513,8 +528,9 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
     }
 
     const latestSeqByDiscussion = new Map(discussions.map(row => [row.id, row.messageSeq]));
-    const counts = await countUnreadSummariesForAccountsInTx(tx, cursorRows.filter(row =>
-        readableByAccount.get(row.accountId)?.has(row.discussionId) && isDiscussionCursorBehind(row, latestSeqByDiscussion)));
+    const counts = await countDiscussionAttentionUnreadForAccountsInTx(tx, cursorRows.filter(row =>
+        readableByAccount.get(row.accountId)?.has(row.discussionId) && isDiscussionCursorBehind(row, latestSeqByDiscussion)),
+    params.readDeliveryMutes);
     for (const accountId of accountIds) {
         result.set(accountId, projectDiscussionAttentionForAccount({
             discussions, counts: counts.get(accountId), readable: readableByAccount.get(accountId) ?? new Set<string>(),
@@ -736,9 +752,10 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
         }));
     }
     const latestSeqByDiscussion = new Map(activeDiscussions.map(row => [row.id, row.messageSeq]));
-    const counts = await countUnreadSummaryInTx(tx, params.accountId,
-        cursorRows.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion)));
+    const counts = await countDiscussionAttentionUnreadForAccountsInTx(tx,
+        cursorRows.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion))
+            .map(cursor => ({ ...cursor, accountId: params.accountId })));
     return { participation: facts, attention: projectDiscussionAttentionForAccount({
-        discussions: activeDiscussions, counts, readable: readable ?? new Set<string>(), groupBy: "session",
+        discussions: activeDiscussions, counts: counts.get(params.accountId), readable: readable ?? new Set<string>(), groupBy: "session",
     }) };
 }

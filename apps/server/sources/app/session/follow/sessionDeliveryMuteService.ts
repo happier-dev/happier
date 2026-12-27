@@ -74,32 +74,29 @@ export function createDeliveryMuteReaderInTx(tx: Tx, input: Readonly<{
     };
 }
 
-/** One Account-scoped policy read for the personal alert recipient batch. */
-export async function readAccountDeliveryMutedForRecipientsInTx(tx: Tx, input: Readonly<{
-    accountIds: readonly string[];
-    candidate: DeliveryMuteCandidate;
-}>): Promise<ReadonlyMap<string, boolean | null>> {
-    if (input.accountIds.length === 0) return new Map();
-    const uniqueAccountIds = [...new Set(input.accountIds)];
-    const byId = new Map<string, string | null>();
-    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+export type AccountDeliveryMuteScopes = ReadonlyMap<string, readonly FollowDeliveryMuteScopeV1[] | null>;
+
+/** One Account-scoped policy read for a recipient batch. */
+export async function readAccountDeliveryMuteScopesInTx(tx: Tx, accountIds: readonly string[]): Promise<AccountDeliveryMuteScopes> {
+    const ids = [...new Set(accountIds)];
+    const byId = new Map<string, readonly FollowDeliveryMuteScopeV1[] | null>(ids.map(id => [id, null]));
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.account.findMany({
             where: { id: { in: [...chunk] } },
             select: { id: true, deliveryMutes: true },
         });
-        for (const row of rows) byId.set(row.id, row.deliveryMutes);
+        for (const row of rows) byId.set(row.id, readPersistedFollowDeliveryMutesV1(row.deliveryMutes));
     }
-    const result = new Map<string, boolean | null>();
-    for (const accountId of uniqueAccountIds) {
-        const stored = byId.get(accountId);
-        if (stored === undefined) {
-            result.set(accountId, null);
-            continue;
-        }
-        const scopes = readPersistedFollowDeliveryMutesV1(stored);
-        result.set(accountId, scopes === null ? null : isFollowDeliveryMutedV1(scopes, input.candidate));
-    }
-    return result;
+    return byId;
+}
+
+export async function readAccountDeliveryMutedForRecipientsInTx(tx: Tx, input: Readonly<{
+    accountIds: readonly string[];
+    candidate: DeliveryMuteCandidate;
+}>): Promise<ReadonlyMap<string, boolean | null>> {
+    const scopes = await readAccountDeliveryMuteScopesInTx(tx, input.accountIds);
+    return new Map([...scopes].map(([accountId, accountScopes]) =>
+        [accountId, accountScopes === null ? null : isFollowDeliveryMutedV1(accountScopes, input.candidate)]));
 }
 
 /** Lists only the caller's own Account preference or an admitted Session receiver. */

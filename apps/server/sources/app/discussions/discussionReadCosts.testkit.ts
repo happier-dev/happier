@@ -12,6 +12,8 @@ import * as storage from '@/storage/prisma';
 import { teamReachAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { computeAuthenticatedAccountActivityBadgeCount } from '@/app/activity/accountActivityBadge';
+import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteService';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, renameDiscussion, restoreDiscussion } from './mutations';
 import { getDiscussion, listDiscussions, readDiscussionMessages, readDiscussionSummaries } from './queries';
 import { loadDiscussionAttentionForAccountsInTx, loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
@@ -125,6 +127,76 @@ async function seedDiscussions(ownerAccountId: string, count: number, extra: Rea
         ...(extra.anchorV1 ? { anchorV1: extra.anchorV1 } : {}),
     })) });
     return ids;
+}
+
+export function discussionSenderMuteContract() {
+    it('pages past muted sender rows, keeps an open decision, and drops muted-only badge pressure', async () => {
+        const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const actor = { actorAccountId: accountId, authentication };
+        try {
+            const session = await db.session.create({
+                data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+            });
+            const artifact = await createArtifact({ actorUserId: accountId, artifactId: randomUUID(),
+                header: decodeBase64(encodePlainArtifactStoredContent({ title: 'Plan', kind: 'markdown' })),
+                body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Before' })),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            });
+            if (!artifact.ok) throw new Error(artifact.error);
+            const doc = { ref: { kind: 'doc' as const, serverId: 'home-a', artifactId: artifact.artifact.id },
+                revision: { headerVersion: 1, bodyVersion: 1 } };
+            const created = await createDiscussion({ ...actor, request: {
+                creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Plan review' } },
+                firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+            } });
+            if (!created.ok) throw new Error(created.error);
+            const discussionId = created.value.discussion.id;
+            const [mutedOnlyId] = await seedDiscussions(accountId, 1, { lastMessageAt: new Date(6_000) });
+            const producerV1 = { v: 1, kind: 'agent', sessionId: session.id };
+            const proposal = await postDiscussionMessage({ ...actor, discussionId, request: {
+                localId: randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'doc_passage', doc },
+                content: { t: 'plain', v: { kind: 'doc_edit_proposal', proposal: { target: { ...doc,
+                    range: { start: 0, end: 6 }, quote: 'Before' }, baseRevision: doc.revision,
+                    before: 'Before', after: 'After', reason: 'Clarify' } } },
+            } });
+            if (!proposal.ok) throw new Error(proposal.error);
+            const proposalId = proposal.value.message.id;
+            // Keep the open, already-read decision between the ordinary rows in timestamp order.
+            await db.discussionMessage.update({ where: { id: proposalId }, data: { producerV1, createdAt: new Date(3_000) } });
+            await setDiscussionReadCursor({ ...actor, discussionId, lastReadSeq: proposal.value.message.seq });
+            const unmutedId = randomUUID();
+            await db.discussionMessage.createMany({ data: [
+                { id: unmutedId, discussionId, seq: 3, localId: randomUUID(), authorAccountId: null,
+                    content: body, requestEqualityEvidenceV1: evidence, createdAt: new Date(2_000) },
+                ...[4, 5, 6].map(seq => ({ discussionId: seq === 6 ? mutedOnlyId : discussionId,
+                    seq: seq === 6 ? 1 : seq, localId: randomUUID(), authorAccountId: null,
+                    producerV1, content: body, requestEqualityEvidenceV1: evidence, createdAt: new Date(seq * 1_000) })),
+            ] });
+            await db.discussion.update({ where: { id: discussionId }, data: { messageSeq: 5, lastMessageAt: new Date(5_000) } });
+            await db.discussionReadState.create({ data: { discussionId: mutedOnlyId, accountId, lastReadSeq: 0 } });
+
+            const badge = () => computeAuthenticatedAccountActivityBadgeCount(accountId, authentication);
+            expect(await badge()).toBe(2);
+            expect(await changeDeliveryMute({ accountId, authentication, operation: 'set',
+                receiver: { kind: 'account' }, scope: { kind: 'sender_session', sessionId: session.id } }))
+                .toMatchObject({ ok: true, value: { changed: true } });
+            expect.soft(await badge()).toBe(1);
+
+            const read = async (cursor?: string) => {
+                const result = await readDiscussionAttention({ ...actor, limit: 1, cursor });
+                if (!result.ok) throw new Error(result.error);
+                return { nextCursor: result.value.nextCursor, occurrences: result.value.discussions.flatMap(entry =>
+                    entry.occurrences.map(({ message, type }) => ({ id: message.id, type }))) };
+            };
+            const first = await read();
+            expect(first).toEqual({ nextCursor: expect.any(String), occurrences: [{ id: proposalId, type: 'decision' }] });
+            expect(await read(first.nextCursor!)).toEqual({ nextCursor: null, occurrences: [{ id: unmutedId, type: 'update' }] });
+        } finally {
+            await db.artifact.deleteMany({ where: { accountId } });
+            await db.session.deleteMany({ where: { accountId } });
+            await db.account.delete({ where: { id: accountId } });
+        }
+    });
 }
 
 /** Same deciding owner contracts run against disposable PostgreSQL and SQLite. */

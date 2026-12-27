@@ -138,6 +138,15 @@ describe('Account Run Follow source to personal delivery (SQLite + HTTP)', () =>
                     expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { pushes.push(args); return true; } } })(input),
             });
             try {
+                if (agent) {
+                    const mute = (operation: 'set' | 'remove') => changeDeliveryMute({ authentication,
+                        accountId: receiver.id, receiver: { kind: 'account' }, operation, scope: { kind: 'sender_session', sessionId: agent.id } });
+                    expect(await mute('set')).toMatchObject({ ok: true, value: { changed: true } });
+                    await dispatcher.dispatchAccountSourceRange({ discussionIds: [discussionId] });
+                    expect(pushes).toHaveLength(0);
+                    expect(routeReads.at(-1)).toEqual({ status: 409, code: 'discussion_delivery_held' });
+                    expect(await mute('remove')).toMatchObject({ ok: true, value: { changed: true } });
+                }
                 const configurationBefore = await app.inject({ method: 'GET', url: '/v2/account/session-follows' });
                 expect(configurationBefore.statusCode).toBe(200);
                 const changeBefore = await db.accountChange.findFirst({ where: { accountId: receiver.id,

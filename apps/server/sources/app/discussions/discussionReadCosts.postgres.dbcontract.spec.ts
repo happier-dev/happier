@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, vi } from 'vitest';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { initEncrypt } from '@/modules/encrypt';
-import { discussionReadCostContracts } from './discussionReadCosts.testkit';
+import { discussionReadCostContracts, discussionSenderMuteContract } from './discussionReadCosts.testkit';
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion read demand (PostgreSQL)', () => {
     beforeAll(async () => {
@@ -24,4 +24,5 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion read
     });
     afterAll(async () => { await shutdownDbClient(); vi.unstubAllEnvs(); });
     discussionReadCostContracts();
+    discussionSenderMuteContract();
 });

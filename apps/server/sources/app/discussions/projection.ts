@@ -1,3 +1,5 @@
+import { isFollowDeliveryMutedV1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { readAccountDeliveryMuteScopesInTx, type AccountDeliveryMuteScopes } from '@/app/session/follow/sessionDeliveryMuteService';
 import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, DiscussionRoundOutcomeV1StoredSchema, DocEditProposalDispositionV1Schema, type DiscussionCapabilitiesV1, type DiscussionMessageV1, type DiscussionPublicReviewLinkV1, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
 import { StoredDiscussionMessageAddressingSchema } from './discussionMessageAddressingStorage';
@@ -448,6 +450,23 @@ export function discussionUnreadMessageAuthorSql(viewerAccountId: string | Prism
         OR m.${name('producerV1')} IS NOT NULL)`;
 }
 
+/** The protected append-owner producer distinguishes Agent answers from other messages. */
+export function discussionAttentionSenderSql(): Prisma.Sql {
+    const producer = sql.sql`m.${name('producerV1')}`;
+    return sql.sql`CASE WHEN ${discussionJsonText(producer, ['kind'])} = 'agent'
+        THEN ${discussionJsonText(producer, ['sessionId'])} END`;
+}
+
+export function isDiscussionDeliveryMuted(
+    scopes: readonly FollowDeliveryMuteScopeV1[] | null | undefined,
+    discussionId: string,
+    senderSessionId: string | null,
+): boolean {
+    return !!scopes && isFollowDeliveryMutedV1(scopes, {
+        source: { kind: 'discussion', discussionId }, senderSessionId: senderSessionId ?? undefined,
+    });
+}
+
 type DiscussionUnreadCounts = Readonly<{ unreadCount: number; unreadMentionCount: number }>;
 type DiscussionUnreadCountRow = { discussionId: string; unreadCount: bigint | number; unreadMentionCount: bigint | number };
 
@@ -480,30 +499,45 @@ export async function countUnreadSummaryInTx(tx: Tx, viewerAccountId: string, cu
 }
 
 /** These cursors have already passed current read access for their exact Account and Discussion. */
-export async function countUnreadSummariesForAccountsInTx(tx: Tx, cursors: readonly (DiscussionCursorRow & { accountId: string })[]) {
+export async function countDiscussionAttentionUnreadForAccountsInTx(
+    tx: Tx,
+    cursors: readonly (DiscussionCursorRow & { accountId: string })[],
+    readDeliveryMutes?: () => Promise<AccountDeliveryMuteScopes>,
+) {
     const result = new Map<string, Map<string, DiscussionUnreadCounts>>();
+    if (!cursors.length) return result;
+    const scopes = await (readDeliveryMutes?.()
+        ?? readAccountDeliveryMuteScopesInTx(tx, cursors.map(cursor => cursor.accountId)));
+    const groupBySender = [...scopes.values()].some(accountScopes => accountScopes?.some(scope => scope.kind === 'sender_session'));
+    const sender = groupBySender ? discussionAttentionSenderSql() : sql.sql`NULL`;
     const account = sql.sql`tracked.${name('accountId')}`;
     const cursorType = sql.raw(getDbProviderFromEnv(process.env, 'postgres') === 'mysql' ? 'SIGNED' : 'BIGINT');
-    for (const chunk of portableQueryChunks({ values: cursors, bindingsPerValue: 3, compoundSelectsPerValue: 1 })) {
+    for (const chunk of portableQueryChunks({ values: cursors, bindingsPerValue: 3, fixedBindings: groupBySender ? 2 : 0, compoundSelectsPerValue: 1 })) {
         const ranges = chunk.map(({ accountId, discussionId, lastReadSeq }) =>
             sql.sql`SELECT ${accountId}, ${discussionId}, CAST(${lastReadSeq} AS ${cursorType})`);
-        const groups = await tx.$queryRaw<(DiscussionUnreadCountRow & { accountId: string })[]>(sql.sql`
+        const groups = await tx.$queryRaw<(DiscussionUnreadCountRow & { accountId: string; senderSessionId: string | null })[]>(sql.sql`
             WITH tracked (${name('accountId')}, ${name('discussionId')}, ${name('lastReadSeq')}) AS (
                 ${sql.join(ranges, ' UNION ALL ')}
             )
-            SELECT ${account}, m.${name('discussionId')}, ${discussionUnreadCountsSql(account)}
+            SELECT ${account}, m.${name('discussionId')}, ${sender} AS ${name('senderSessionId')}, ${discussionUnreadCountsSql(account)}
             FROM ${name('DiscussionMessage')} m
             JOIN tracked ON m.${name('discussionId')} = tracked.${name('discussionId')}
                 AND m.${name('seq')} > tracked.${name('lastReadSeq')}
             WHERE ${discussionUnreadMessageAuthorSql(account)}
-            GROUP BY ${account}, m.${name('discussionId')}`);
+            GROUP BY ${account}, m.${name('discussionId')}${groupBySender ? sql.sql`, ${name('senderSessionId')}` : sql.empty}`);
         for (const group of groups) {
+            if (isDiscussionDeliveryMuted(scopes.get(group.accountId), group.discussionId, group.senderSessionId)) continue;
             let counts = result.get(group.accountId);
             if (!counts) {
                 counts = new Map();
                 result.set(group.accountId, counts);
             }
-            counts.set(group.discussionId, projectDiscussionUnreadCounts(group));
+            const previous = counts.get(group.discussionId);
+            const current = projectDiscussionUnreadCounts(group);
+            counts.set(group.discussionId, previous ? {
+                unreadCount: previous.unreadCount + current.unreadCount,
+                unreadMentionCount: previous.unreadMentionCount + current.unreadMentionCount,
+            } : current);
         }
     }
     return result;

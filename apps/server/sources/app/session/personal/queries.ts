@@ -1,3 +1,4 @@
+import { readAccountDeliveryMuteScopesInTx, type AccountDeliveryMuteScopes } from '@/app/session/follow/sessionDeliveryMuteService';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
 import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
@@ -199,6 +200,8 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
         const batch = admissions.slice(offset, offset + SESSION_PERSONAL_ATTENTION_ACCOUNT_BATCH_SIZE);
         const accountIds = batch.map(({ accountId }) => accountId);
         const countedSessionIds = new Map(accountIds.map((accountId) => [accountId, new Set<string>()]));
+        let deliveryMutes: Promise<AccountDeliveryMuteScopes> | undefined;
+        const readDeliveryMutes = () => deliveryMutes ??= readAccountDeliveryMuteScopesInTx(tx, accountIds);
 
         const at = new Date(now);
         const accountCandidateWhere = batch.map(admission => ({
@@ -223,6 +226,7 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
                     accountIds,
                     sessionIds: rows.map((row) => row.id),
                     authentication: params.authentication,
+                    readDeliveryMutes,
                 });
                 for (const row of rows) {
                     for (const admission of batch) {
@@ -269,6 +273,7 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
                     accountIds,
                     discussions: rows,
                     authentication: params.authentication,
+                    readDeliveryMutes,
                 });
                 for (const accountId of accountIds) {
                     for (const row of rows) {

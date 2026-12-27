@@ -35,6 +35,9 @@ import { decodeBase64 } from 'privacy-kit';
 import { buildDiscussionMessageReactionsPathV1 as reactionPath } from '@happier-dev/protocol/expressions/reactionsV1';
 import { deriveMessageReactionEqualityTokenV1 as reactionToken } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
+import { registerAccountActivityBadgeSnapshotRoute } from '../account/registerAccountActivityBadgeSnapshotRoute';
+import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteService';
+
 const authentication = createPresentUserSessionAccessAuthentication();
 
 const plainTitle = (title: string) => ({ t: "plain" as const, v: { v: 1, title } });
@@ -174,8 +177,8 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         } finally { await app.close(); }
     });
 
-    it('reads cold proposal attention independently of the read cursor and clears it only at the Doc disposition owner', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    it('keeps a muted Agent proposal in attention until the Doc decision is made', async () => {
+        const { owner, session } = await fixture();
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, [viewer.id]);
         const createdDoc = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
@@ -202,6 +205,11 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                 before: 'Before', after: 'After', reason: 'Clarify' } } },
         } });
         if (!posted.ok) throw new Error(posted.error);
+        await db.discussionMessage.update({ where: { id: posted.value.message.id },
+            data: { producerV1: { v: 1, kind: 'agent', sessionId: session.id } } });
+        const mute = (accountId: string) => changeDeliveryMute({ authentication, accountId,
+            receiver: { kind: 'account' }, operation: 'set', scope: { kind: 'sender_session', sessionId: session.id } });
+        expect(await mute(owner.id)).toMatchObject({ ok: true, value: { changed: true } });
         const { app, actor } = createApp(owner.id);
         try {
             const read = () => app.inject({ method: 'GET', url: '/v1/discussions/attention' });
@@ -216,6 +224,8 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                 occurrences: [{ message: { id: posted.value.message.id }, type: 'decision' }] }] });
             actor.accountId = viewer.id;
             expect((await read()).json()).toMatchObject({ discussions: [{ occurrences: [{ type: 'update' }] }] });
+            expect(await mute(viewer.id)).toMatchObject({ ok: true, value: { changed: true } });
+            expect((await read()).json()).toMatchObject({ discussions: [] });
             await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId: doc.ref.artifactId, accountId: viewer.id } });
             expect((await read()).json()).toMatchObject({ discussions: [] });
             actor.accountId = owner.id;
@@ -264,6 +274,108 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             await db.discussionGrant.deleteMany({ where: { principalKind: 'account', accountId: viewer.id, discussionId: { in: ids } } });
             actor.accountId = viewer.id;
             expect((await app.inject({ method: 'GET', url: '/v1/discussions/attention' })).json()).toMatchObject({ discussions: [], incomplete: false });
+        } finally { await app.close(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('pages past muted Agent answers while retaining %s Discussion history', async (mode) => {
+        const { owner: author, session } = await fixture();
+        const viewerId = mode === 'e2ee' ? (await createRotatedE2eeAccount()).accountId
+            : (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        await makeShareEligibleForTest(viewerId, [author.id]);
+        const titleContent = mode === 'plain' ? plainTitle('Muted answers') : { t: 'encrypted' as const, c: 'sealed-title' };
+        const content = mode === 'plain' ? plainBody('Discussion answer') : { t: 'encrypted' as const, c: 'sealed-body' };
+        let encryptedInputs = {};
+        if (mode === 'e2ee') {
+            const recipient = await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, viewerId));
+            if (recipient.kind !== 'other') throw new Error('Expected the current Account X-Wing recipient');
+            const sealed = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                recipient: recipient.recipient, purpose: 'discussion', dataKey: tweetnacl.randomBytes(32),
+                kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+            });
+            encryptedInputs = { dataEncryptionKey: sealed.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint,
+                creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) } };
+        }
+        const seed = async () => {
+            const created = await createDiscussion({ authentication, actorAccountId: viewerId, request: {
+                ...encryptedInputs, creationLocalId: crypto.randomUUID(), titleContent,
+                firstMessage: { localId: crypto.randomUUID(), content, mentionedAccountIds: [],
+                    ...(mode === 'e2ee' ? { requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) } as const } : {}) },
+            } });
+            if (!created.ok) throw new Error(created.error);
+            return created.value.discussion.id;
+        };
+        const mixed = await seed();
+        const quiet = await seed();
+        if (mode === 'plain') {
+            const invited = await inviteDiscussionParticipant({ authentication, actorAccountId: viewerId, discussionId: mixed,
+                request: { participant: { kind: 'account', accountId: author.id } } });
+            if (!invited.ok) throw new Error(invited.error);
+            await setDiscussionReadCursor({ authentication, actorAccountId: author.id, discussionId: mixed, lastReadSeq: 1 });
+        }
+        const append = async (discussionId: string, seq: number, agent: boolean, mention = false) => {
+            const at = new Date(Date.UTC(2026, 11, 27, 0, 0, seq));
+            const row = await db.discussionMessage.create({ data: {
+                discussionId, seq, localId: crypto.randomUUID(), authorAccountId: author.id, content, createdAt: at,
+                requestEqualityEvidenceV1: mode === 'e2ee' ? { kind: 'e2eeTag', tag: 'C'.repeat(43) }
+                    : { kind: 'plainDigest', digest: 'C'.repeat(43) },
+                ...(agent ? { producerV1: { v: 1, kind: 'agent', sessionId: session.id } } : {}),
+                ...(mention ? { mentions: { create: { accountId: viewerId } } } : {}),
+            } });
+            await db.discussion.update({ where: { id: discussionId }, data: { messageSeq: seq, lastMessageAt: at } });
+            return row.id;
+        };
+        const older = await append(mixed, 2, false);
+        const newest = await append(mixed, 3, false);
+        const mention = await append(mixed, 4, true, true);
+        const muted = await append(mixed, 5, true);
+        await append(quiet, 2, true);
+        await append(quiet, 3, true);
+        const newestMuted = await append(quiet, 6, true, true);
+        const { app, actor } = createApp(viewerId);
+        registerAccountActivityBadgeSnapshotRoute(app);
+        const attention = async (cursor?: string) => {
+            const response = await app.inject({ method: 'GET', url: '/v1/discussions/attention?limit=1'
+                + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '') });
+            expect(response.statusCode).toBe(200);
+            return DiscussionAttentionResponseV1Schema.parse(response.json());
+        };
+        const badge = async () => (await app.inject({ method: 'GET', url: '/v1/account/activity/badge-snapshot' })).json();
+        const mute = (operation: 'set' | 'remove') => changeDeliveryMute({ authentication,
+            accountId: viewerId, receiver: { kind: 'account' }, operation, scope: { kind: 'sender_session', sessionId: session.id } });
+        const occurrenceIds = (page: Awaited<ReturnType<typeof attention>>) =>
+            page.discussions.flatMap(entry => entry.occurrences.map(({ message }) => message.id));
+        try {
+            expect(occurrenceIds(await attention())).toEqual([newestMuted]);
+            expect(await badge()).toEqual({ badgeCount: 2 });
+            expect(await mute('set')).toMatchObject({ ok: true, value: { changed: true } });
+
+            const page = await attention();
+            expect.soft(occurrenceIds(page)).toEqual([newest]);
+            expect.soft(await badge()).toEqual({ badgeCount: 1 });
+            expect.soft(page.nextCursor).toEqual(expect.any(String));
+            if (page.nextCursor) {
+                const next = await attention(page.nextCursor);
+                expect.soft(occurrenceIds(next)).toEqual([older]);
+                expect.soft(next.nextCursor).toBeNull();
+            }
+
+            const detail = await app.inject({ method: 'GET', url: discussionUrl(mixed) });
+            expect(detail.statusCode).toBe(200);
+            expect(detail.json().discussion).toMatchObject({ unreadCount: 4, unreadMentionCount: 1 });
+            const history = await app.inject({ method: 'GET', url: messagesUrl(mixed) });
+            expect(history.statusCode).toBe(200);
+            expect(DiscussionMessagesResponseV1Schema.parse(history.json()).messages.map(message => message.id))
+                .toEqual(expect.arrayContaining([muted, mention]));
+
+            if (mode === 'plain') {
+                actor.accountId = author.id;
+                expect(occurrenceIds(await attention())).toEqual([muted]);
+                actor.accountId = viewerId;
+            }
+            expect(await mute('remove')).toMatchObject({ ok: true, value: { changed: true } });
+            const later = await append(mixed, 7, true);
+            expect(occurrenceIds(await attention())).toEqual([later]);
         } finally { await app.close(); }
     });
 
