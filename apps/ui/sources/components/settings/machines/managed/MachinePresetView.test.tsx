@@ -1263,6 +1263,26 @@ describe('reachable preset detail', () => {
     expect(route.push).toHaveBeenLastCalledWith(`/settings/machines/managed/resource?serverId=${encodeURIComponent(scopeId)}`);
   });
 
+  it('says of a computer that joined what Machines says of it, as it goes online and offline', async () => {
+    const serverId = await seed();
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId="preset" />);
+    const row = () => (screen.tree.findByType(MachinePresetDetail).props.model as MachinePresetDetailModel).machines?.[0]?.subtitle;
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.detail.machine.resource')).not.toBeNull());
+    // Joined, but nothing read about it yet: never that Happier isn't connected.
+    expect(row()).not.toContain(t('managedMachines.creation.resourceReady'));
+    await publishMachineInventoryForTest({ serverId: scopeId, accountId: 'owner' }, [createMachineFixture({
+      id: 'guest', activeAt: Date.now(), presenceProtocolVersion: 1 })]);
+    await waitForHomeGovernance(() => expect(row()).toContain(t('settingsOverview.machineOnline')));
+    const { storage } = await import('@/sync/domains/state/storage');
+    const guest = storage.getState().machineListByServerId[scopeId]?.find(entry => entry.id === 'guest');
+    if (!guest) throw new Error('Expected the joined computer');
+    await act(async () => publishMachineActivityForTest([guest], { active: false, activeAt: Date.now() }));
+    await waitForHomeGovernance(() => expect(row()).not.toContain(t('settingsOverview.machineOnline')));
+    expect(row()).not.toContain(t('managedMachines.creation.resourceReady'));
+    await screen.unmount();
+  });
+
   it('opens an unqualified managed resource route in the current Home', async () => {
     const serverId = await seed();
     const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');

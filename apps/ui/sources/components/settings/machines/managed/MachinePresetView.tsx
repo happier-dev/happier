@@ -52,6 +52,7 @@ import { cloudComputerSizeFacts, describeCloudComputerHours } from './cloudCompu
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetUnopened, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
+import { describeMachinePresenceLine, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { useMachinePresetDetail, useMachinePresetConfiguration, useMachinePresetPreparation } from './useMachinePresets';
@@ -457,12 +458,17 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         description: visiblePreset.owner.kind === 'account' ? t('machinePresets.audiencePersonalHelp') : undefined,
         leading: <Icon name={visiblePreset.owner.kind === 'team' ? 'users' : 'user-circle'} color={theme.colors.text.secondary} />,
         subtitle: [canUse ? t('machinePresets.canUse') : null, canManage ? t('machinePresets.canManage') : null].filter(Boolean).join(' · ') };
+    const joinedPresence = (row: (typeof detail.history)[number]) => {
+        const joined = machines?.find(machine => machine.id === row.machine.enrolledMachineId);
+        return joined ? describeMachinePresenceLine(joined, presenceNowMs, projectMachineManagedPresence(joined, row.machine, row.title),
+            catalog.binding?.isCurrent() ? catalog.binding.scope : null).label : null;
+    };
     // Under "Made from this preset" a row is the machine, who made it and its state (lab m-presets); an
     // older revision says so, since edits apply only to machines made after them.
     const madeMachines = (mark: React.ReactNode): MachinePresetDetailModel['machines'] => detail.history.map(row => ({ id: row.managedId, title: row.title,
         subtitle: [row.machine.custodianAccountId === detail.accountId ? t('machinePresets.historyYou') : null,
             row.presetRevision !== visiblePreset.revision ? t('machinePresets.historyRevision', { revision: row.presetRevision }) : null,
-            row.subtitle].filter(Boolean).join(' · '),
+            row.subtitle ?? joinedPresence(row)].filter(Boolean).join(' · '),
         mark, onPress: () => navigate(row.href) }));
     // A setup-only preset: what it sets up, who can use it, and archive; nothing about creating Machines.
     if (!visibleCreation) return <MachinePresetDetail compact={layout?.mode !== 'split'} testID="machine-preset.detail" model={{
