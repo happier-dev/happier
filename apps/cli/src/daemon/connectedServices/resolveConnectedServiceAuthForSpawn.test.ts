@@ -55,6 +55,8 @@ import {
   CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPE,
 } from '@happier-dev/plugins-claude/agent';
 import { CODEX_PLUGIN } from '@happier-dev/plugins-codex/manifest';
+import { mapCodexRateLimitSnapshotToUsageMeters } from '../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
+import { projectProviderAccountUsageSnapshotToAuthGroupRuntimeState } from './accountGroups/quotas/projection';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import {
   resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
@@ -2686,7 +2688,12 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
   });
 
-  it('keeps server group truth when real coordinator preflight rejects the proposed spawn switch', async () => {
+  it.each([
+    { quota: 'included', primaryRemaining: 5, backupRemaining: 80 },
+    { quota: 'credits-only', primaryRemaining: 0, backupRemaining: 10 },
+  ])('prefers the backup on spawn with a $quota primary without committing the preflight switch', async ({
+    quota, primaryRemaining, backupRemaining,
+  }) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-preflight-authority-test-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-preflight-authority-server-test-'));
     const now = 1_000;
@@ -2766,6 +2773,16 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         },
       ],
     });
+    const primarySnapshot = createProviderAccountUsageSnapshot('primary', primaryRemaining);
+    const usageByProfile = new Map([
+      ['primary', quota === 'credits-only' ? {
+        ...primarySnapshot,
+        meters: [...primarySnapshot.meters, ...mapCodexRateLimitSnapshotToUsageMeters({
+          credits: { hasCredits: true, unlimited: false, balance: '10' },
+        })],
+      } : primarySnapshot],
+      ['backup', createProviderAccountUsageSnapshot('backup', backupRemaining)],
+    ]);
     const accountUsageStore = {
       resolveBySource: vi.fn((source: { serviceId: string; profileId: string; groupId?: string | null; groupGeneration?: number | null }) => {
         if (
@@ -2775,9 +2792,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         ) {
           return null;
         }
-        if (source.profileId === 'primary') return createProviderAccountUsageSnapshot('primary', 5);
-        if (source.profileId === 'backup') return createProviderAccountUsageSnapshot('backup', 80);
-        return null;
+        return usageByProfile.get(source.profileId) ?? null;
       }),
     };
     const serverState = {
@@ -2786,10 +2801,11 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
         nowMs: now,
       }),
-      memberStatesByProfileId: new Map([
-        ['primary', { quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: now, effectiveRemainingPercent: 5 } }],
-        ['backup', { quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: now, effectiveRemainingPercent: 80 } }],
-      ]),
+      memberStatesByProfileId: new Map(Array.from(usageByProfile, ([profileId, snapshot]) => {
+        const state = projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(snapshot);
+        if (!state) throw new Error('Expected the usage fixture to project to pool quota');
+        return [profileId, state] as const;
+      })),
     };
     const commitSwitch = vi.fn(async () => ({ ...serverState, activeProfileId: 'backup', generation: 2 }));
     const applyGeneration = vi.fn(async () => ({ ok: true as const }));

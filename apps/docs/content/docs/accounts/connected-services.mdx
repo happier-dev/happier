@@ -683,10 +683,10 @@ and spending limits still apply.
 Provider credits count as usable capacity. When an account's included limits are
 used up but the provider can still bill credits (Codex credits, Claude extra usage),
 the account shows its remaining credits and "Included limits used · credits available"
-instead of looking used up. Pools keep a session working on that account and prefer
-it only after every account that still has included quota. Happier never buys
-credits or changes whether your provider spends them; if the provider itself reports
-a usage limit, the pool switches as usual.
+instead of looking used up. A pool with automatic switching prefers an eligible
+account with confirmed included quota over one using credits, even below the usual
+early-switch threshold. Happier never buys credits or changes whether your provider
+spends them. If the provider itself reports a usage limit, the pool switches as usual.
 
 If work is waiting for pool capacity, a fresh quota reading that shows newly usable
 credits on a backup account can bring the next pool check forward. Provider

@@ -897,11 +897,15 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
 
   // The soft-switch threshold protects a usable current member from unnecessary swaps.
   // Once that member is excluded, launch admission can use a backup with unreadable usage.
+  const activeUsesCredits = params.activeProfileId !== null && creditsOnlyProfileIds.has(params.activeProfileId);
+  const hasIncludedHeadroom = (candidate: ConnectedServiceAuthGroupCandidate): boolean =>
+    candidate.leastLimitedScore !== null && candidate.leastLimitedScore > 0 && !creditsOnlyProfileIds.has(candidate.profileId);
   const softSwitchExcludedProfileIds = new Set<string>();
   if (params.reason === 'soft_threshold' && ((!params.allowCurrentProfileRetry && !params.quotaProbeIsAdvisory)
     || candidates.some(candidate => candidate.profileId === params.activeProfileId))) {
     candidates = candidates.filter(candidate => {
       if (candidate.profileId === params.activeProfileId
+        || (activeUsesCredits && hasIncludedHeadroom(candidate))
         || isConnectedServiceAuthGroupSoftSwitchCandidateMeaningfullyBetter({ ...params, candidate })) return true;
       softSwitchExcludedProfileIds.add(candidate.profileId);
       return false;
@@ -928,6 +932,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   candidates.sort((left, right) => Number(creditsOnlyProfileIds.has(left.profileId))
     - Number(creditsOnlyProfileIds.has(right.profileId)));
 
+  const includedQuotaPreferred = activeUsesCredits ? candidates.find(hasIncludedHeadroom) : undefined;
   const current = params.quotaProbeIsAdvisory && params.allowCurrentProfileRetry
     ? resolveCurrentCandidate(candidates, params.activeProfileId)
     : null;
@@ -950,10 +955,10 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     allowCurrentProfileRetry: params.allowCurrentProfileRetry,
   });
 
-  const selected = currentWithUnknownQuota ?? priorityRestorePreferred ?? softSwitchPreferred ?? candidates[0] ?? null;
+  const selected = includedQuotaPreferred ?? currentWithUnknownQuota ?? priorityRestorePreferred ?? softSwitchPreferred ?? candidates[0] ?? null;
   const reason = selected ? 'selected' : 'no_eligible_members';
-  const sticky = currentWithUnknownQuota !== null
-    || (!priorityRestorePreferred && softSwitchPreferred?.profileId === params.activeProfileId);
+  const sticky = !includedQuotaPreferred && (currentWithUnknownQuota !== null
+    || (!priorityRestorePreferred && softSwitchPreferred?.profileId === params.activeProfileId));
   const candidateDecisions = decisionTraceCandidates.map(candidate => (
     softSwitchExcludedProfileIds.has(candidate.profileId)
       ? { ...candidate, decision: 'excluded' as const, exclusionReason: 'not_meaningfully_better' as const }
