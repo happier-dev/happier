@@ -24,6 +24,8 @@ internal class ManagedKeyChainBindings(
     if (stopWatchingGrants == null) stopWatchingGrants = watchGrants()
   }
 
+  fun bindingId(scope: Scope): String? = bindings[scope]?.id
+
   fun find(origin: String, id: String): Pair<Scope, Binding>? =
     bindings.entries.firstOrNull { (scope, binding) -> scope.origin == origin && binding.id == id }?.toPair()
 

@@ -217,6 +217,9 @@ class HappierHomeClientCertificateModule : Module() {
         writeStore(store)
         trials.remove(attempt)
         if (previous != null) stopBindingEndpoints(origin, previous)
+        managedBindings.bindingId(ManagedKeyChainBindings.Scope(origin, "home"))?.let { managed ->
+          stopBindingEndpoints(origin, managed)
+        }
         sendEvent("bindingChanged", mapOf("origin" to origin))
         mapOf("status" to "committed", "binding" to binding.display("available"), "previousBindingId" to previous)
       }
