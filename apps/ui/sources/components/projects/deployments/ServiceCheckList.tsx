@@ -769,9 +769,8 @@ const CheckByline = React.memo(function CheckByline(
       </View>
     ) : history;
   }
-  // Why a check fails is the row's message: it takes a second line rather than ending mid-cause ("checked fr…",
-  // PAGE-ACCEPT-176 R2-D13; on a phone at the largest text, "limi…" before its threshold, R253); what a healthy check
-  // is stays one line.
+  // Why a check fails is the row's message, so it wraps whole and its row or tile grows: a cut cause ("checked from the
+  // Machine it …") leaves its reader guessing what the check reaches. What a healthy check is stays one line.
   // A failure the Response column does not state (a 502, a timeout) speaks here, in its tone; only a Key flow's
   // measured value, which is its failure, carries the tone in its column instead (D8, as `useCheckResult` decides).
   // A colleague's line says whose it is, not why it fails: its state word carries the tone.
@@ -779,7 +778,7 @@ const CheckByline = React.memo(function CheckByline(
     ? facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
       : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null : null;
   return said ? (
-    <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={!inCard && (failing || (stale && observer) || (shared && !props.columns)) ? 2 : 1}>
+    <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={inCard ? 1 : failing ? undefined : (stale && observer) || (shared && !props.columns) ? 2 : 1}>
       {said}
     </Text>
   ) : null;

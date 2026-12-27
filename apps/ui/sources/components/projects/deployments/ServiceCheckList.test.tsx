@@ -221,7 +221,7 @@ it('gives a failing check’s cause a second line on a phone', async () => {
   const cause = screen.root.findAll((node) => node.type === Text
     && /limit 800/.test(String([node.props.children].flat().join(''))))[0];
   expect(cause).toBeDefined();
-  expect(cause.props.numberOfLines).toBe(2);
+  expect(cause.props.numberOfLines).toBeUndefined();
 });
 
 // A card fits its rows at one row height each (WidgetFrameBodyRowsContext), so a failing cause ellipsizes on its one
