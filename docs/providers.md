@@ -1961,7 +1961,8 @@ accounts; use separate members of the Review roster for those selections.
 
 DeepSec uses the same host materialization. Its native Codex harness accepts
 credentialed OpenAI Responses endpoints ending in `/v1` without a query or
-fragment. DeepSec 2.3.16 builds its own Codex configuration and omits the host
+fragment. A connected OpenAI API-key account can use the Codex harness's default
+model. DeepSec 2.3.16 builds its own Codex configuration and omits the host
 header maps. Its Claude harness consumes the runner's supported Anthropic
 key, token and endpoint environment, and forwards custom headers only at its
 recognized Vercel Gateway base URLs. The adapter can omit Happier's own
@@ -1970,8 +1971,11 @@ cannot carry any other requested header.
 An admitted Claude home without a supported token is refused because DeepSec's
 Claude SDK cannot preserve that home; it never substitutes the Machine login.
 Secrets remain in the child environment. Each Run blanks competing credential
-and endpoint keys to suppress repository dotenv overrides. Native login pins the
-selected harness; a supplied Gateway key retains the existing Gateway route.
+and endpoint keys to suppress repository dotenv overrides. Claude Provider,
+subscription, and explicit Claude Gateway routes start DeepSec's bundled Claude
+without probing for a host Agent CLI. Native login and automatic Gateway
+selection still use host Agent CLI readiness; a supplied Gateway key retains
+the existing Gateway route.
 These controls select the route; they do not establish credential validity or
 entitlement. This does not add general DeepSec Sessions or Session resume.
 Finite repository audit retries use the existing Review round and Run retention

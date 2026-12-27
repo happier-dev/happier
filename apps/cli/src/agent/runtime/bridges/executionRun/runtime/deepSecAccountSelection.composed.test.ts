@@ -5,10 +5,11 @@ import axios from 'axios';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { OPENAI_CONNECTED_ACCOUNT_SERVICE, OPENAI_SELECTED_API_KEY_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -74,8 +75,8 @@ const serviceId = 'happier.agent.codex/openai-codex';
 const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' };
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const activationId = '11111111-1111-4111-8111-111111111111';
-const connected = (profileId: string): ConnectedServiceBindingsV2 => ({ v: 2, bindingsByServiceId: {
-    [serviceId]: { source: 'connected', selection: 'profile', profileId },
+const connected = (profileId: string, selectedServiceId = serviceId): ConnectedServiceBindingsV2 => ({ v: 2, bindingsByServiceId: {
+    [selectedServiceId]: { source: 'connected', selection: 'profile', profileId },
 } });
 
 describe('DeepSec consumes the canonical host Account selection', () => {
@@ -182,6 +183,7 @@ describe('DeepSec consumes the canonical host Account selection', () => {
                 ...(selection === null ? {} : { AI_GATEWAY_API_KEY: 'ambient-gateway', OPENAI_API_KEY: 'ambient-key' }) };
             const prepared = prepareCodexConnectedAccountLaunchEnvironment({
                 purposes: resolved?.producedConnectedAccountPurposes ?? [],
+                modelId: modelSelection?.modelId,
                 launchEnvironment: { values: { ...ambient, ...resolved?.env }, unset: resolved?.unsetEnvKeys ?? [] },
             });
             const path = { path: 'src/auth.ts', previousPath: null, kind: 'modified', hasCommittedDelta: false,
@@ -208,7 +210,7 @@ describe('DeepSec consumes the canonical host Account selection', () => {
                     events.push(event);
                     if (event.kind === 'run-complete' || event.kind === 'run-failed' || event.kind === 'run-cancelled') resolve();
                 }));
-                expect(events.at(-1)).toMatchObject({ kind: 'run-complete' });
+                expect(events.at(-1), JSON.stringify(events.at(-1))).toMatchObject({ kind: 'run-complete' });
                 return { process: nativeRequests.find(request => request.args?.[0] === 'process'), events };
             } finally { await runtime.dispose(); }
         } finally { await plugin.dispose(); await resolved?.cleanup(); }
@@ -220,6 +222,52 @@ describe('DeepSec consumes the canonical host Account selection', () => {
         expect(homeReads).toEqual([]);
         expect(process?.env).toMatchObject({ CODEX_HOME: '/selected/explicit-account', OPENAI_API_KEY: '', AI_GATEWAY_API_KEY: '' });
         expect(JSON.stringify(events)).not.toMatch(/ambient-key|ambient-gateway/);
+    });
+    it('starts DeepSec with a selected OpenAI API-key Account and no model', async () => {
+        const apiKeyServiceId = buildQualifiedPluginContributionKey(OPENAI_CONNECTED_ACCOUNT_SERVICE);
+        const selection = connected('selected-api-account', apiKeyServiceId);
+        transport.materialize.mockImplementationOnce(async (input: Parameters<typeof requestExecutionRunConnectedServicesMaterialization>[0]) => {
+            expect(ConnectedServiceBindingsV2Schema.parse(input.connectedServices)).toEqual(selection);
+            return { ok: true, result: { activationId, producedConnectedAccountPurposes: ['openai-api-key'],
+                env: { [OPENAI_SELECTED_API_KEY_ENV]: 'selected-openai-key' }, connectedServicesBindings: selection,
+                registration: { v: 2, activationId, runKey: input.runId, agentId: 'codex',
+                    materializationKey: input.runId, connectedServicesBindings: selection, connectedServiceSelectionsEnv: {},
+                    sessionDirectory: home.directory, materializedRoot: join(home.directory, 'selected-api-account') },
+            } };
+        });
+        const machineId = 'deepsec-fixture-machine';
+        const accountId = 'deepsec-account-selection';
+        let execution: ReturnType<typeof launch> | undefined;
+        const deps = createCliActionDeps({ token: transport.credentials.token, credentials: transport.credentials,
+            sessionId: '', mode: 'plain', ctx: null, serverId: 'deepsec-fixture-home',
+            machineActionDirectTargetTransport: { machineId, invoke: async (_method, input) => {
+                const request = ExecutionRunStartRequestSchema.parse(input);
+                execution = launch(request.connectedServices, request.modelSelection);
+                return await execution;
+            } } });
+        const context = buildActionExecutorContextForRpc({ serverId: 'deepsec-fixture-home',
+            callerAuthority: 'present_user', runtimeAccountId: accountId,
+            machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                installationId: 'deepsec-fixture-installation', role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+        });
+        const request = ExecutionRunStartRequestSchema.parse({ intent: 'review',
+            backendTarget: { kind: 'agent', identity: { pluginId: PLUGIN_MANIFEST.id, localId: 'deepsec' } },
+            runnerAgentTarget: { kind: 'agent', identity: consumer },
+            instructions: 'Review authentication', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            connectedServices: selection,
+        });
+        await deps.executionRunStart(null, request, buildExecutionRunCallOptions(context.authority, context.serverId ?? null,
+            undefined, null, machineId, undefined, undefined, context));
+        if (!execution) throw new Error('Review start did not reach the DeepSec runtime');
+        const { process, events } = await execution;
+        expect(process?.args).toEqual(expect.arrayContaining(['--agent', 'codex', '--ai-provider', 'openai',
+            '--ai-base-url', 'https://api.openai.com/v1']));
+        expect(process?.args).not.toContain('--model');
+        expect(process?.env).toMatchObject({ OPENAI_API_KEY: 'selected-openai-key',
+            OPENAI_BASE_URL: 'https://api.openai.com/v1', AI_GATEWAY_API_KEY: '' });
+        expect(JSON.stringify(events)).not.toMatch(/selected-openai-key|ambient-key|ambient-gateway/);
     });
     it('uses the linked Account when no explicit source is selected despite an existing native login', async () => {
         const { process } = await launch();

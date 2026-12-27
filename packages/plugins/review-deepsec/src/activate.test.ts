@@ -1102,6 +1102,57 @@ describe('activate', () => {
     expect(fixture.run).not.toHaveBeenCalled();
   });
 
+  const bundledClaudeRoutes: readonly Readonly<{
+    route: string;
+    launchEnvironment: NonNullable<AgentExecutionRunOpenRequest['launchEnvironment']>;
+    providerBinding?: AgentExecutionRunOpenRequest['providerBinding'];
+    runnerAgentTarget?: AgentExecutionRunOpenRequest['runnerAgentTarget'];
+  }>[] = [
+    { route: 'Provider', launchEnvironment: { values: { ANTHROPIC_API_KEY: 'provider-key' }, unset: [] },
+      providerBinding: { connectionId: 'claude-provider', model: { id: 'selected-model', name: 'Selected' },
+        upstream: { protocol: 'anthropic', normalizedUrl: 'https://api.anthropic.com', credential: 'apiKey' },
+        materialization: { v: 1, kind: 'spawnEnv' } } },
+    { route: 'subscription', launchEnvironment: { values: { CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token' }, unset: [] } },
+    { route: 'explicit Gateway', launchEnvironment: { values: { AI_GATEWAY_API_KEY: 'gateway-key' }, unset: [] },
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+  ];
+  it.each(bundledClaudeRoutes)('runs the $route route with bundled Claude and no host Agent CLI', async ({ route, ...launch }) => {
+    const fixture = createRuntimeContext({ checkReadiness: async () => ({ launchable: [] }) });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open({ ...createOpenRequest(), ...launch }, fixture.context);
+    if (!opened) throw new Error(`Expected DeepSec execution for ${route}`);
+    const events = await watchToTerminal(opened);
+    await opened.dispose();
+
+    expect(events.at(-1)).toMatchObject({ kind: 'run-complete' });
+    expect(fixture.run.mock.calls.find(([request]) => request.args?.[0] === 'process')?.[0]).toMatchObject({
+      args: expect.arrayContaining(['--agent', 'claude']),
+      env: { CLAUDE_CODE_EXECUTABLE: expect.stringMatching(/\.claude-launcher\.mjs$/u) },
+    });
+    expect(fixture.checkReadiness).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { route: 'native Claude login', gateway: false, agent: 'claude', candidates: ['claude'] },
+    { route: 'automatic Gateway', gateway: true, agent: null, candidates: ['claude', 'codex'] },
+    { route: 'explicit Codex Gateway', gateway: true, agent: 'codex', candidates: ['codex'] },
+  ])('still requires host Agent CLI readiness for $route', async ({ gateway, agent, candidates }) => {
+    const fixture = createRuntimeContext({ checkReadiness: async () => ({ launchable: [] }) });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open({
+      ...createOpenRequest(),
+      launchEnvironment: { values: gateway ? { AI_GATEWAY_API_KEY: 'gateway-key' } : {}, unset: [] },
+      ...(agent ? { runnerAgentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agent}`, localId: agent } } } : {}),
+    }, fixture.context);
+    if (!opened) throw new Error('Expected DeepSec execution');
+    const events = await watchToTerminal(opened);
+    await opened.dispose();
+
+    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_readiness_failed' } });
+    expect(fixture.checkReadiness).toHaveBeenCalledWith(expect.objectContaining({ candidates }));
+    expect(fixture.run).not.toHaveBeenCalled();
+  });
+
   it('uses host Agent CLI readiness without undeclared system-tool probes', async () => {
     const fixture = createRuntimeContext();
     const { runtime } = await createNativeDeepSecRuntime();

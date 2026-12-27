@@ -42,7 +42,7 @@ export function resolveDeepSecProviderRoute(input: Readonly<{
   if (input.protocol !== 'openai-responses') {
     throw new PluginError({ code: 'deepsec_provider_transport_unsupported', message: 'DeepSec Codex requires OpenAI Responses protocol.' });
   }
-  if (!input.normalizedUrl || !input.model.trim()) throw new Error('DeepSec Provider binding requires an endpoint and model');
+  if (!input.normalizedUrl) throw new Error('DeepSec Provider binding requires an endpoint');
   const url = new URL(input.normalizedUrl);
   // DeepSec 2.3.16 codex-sdk.ts appends /v1 unless the supplied URL ends in
   // /v1. Refuse endpoints it would silently rewrite, including query strings.

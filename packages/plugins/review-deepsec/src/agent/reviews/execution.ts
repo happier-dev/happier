@@ -23,6 +23,7 @@ import { resolveDeepSecProfileMode } from './profileMode.js';
 import { normalizeDeepSecFindings } from './findings.js';
 import {
   runDeepSecReview,
+  usesDeepSecBundledClaude,
   type DeepSecReviewRunResult,
   type DeepSecScopedPathListDiagnostic,
 } from './run.js';
@@ -412,7 +413,7 @@ function createRuntime(
           ? `DeepSec cannot read ${unreadable} in this folder.` : 'There are no files for DeepSec to read in this change.' } };
       }
       const modelAccess = prepareDeepSecModelAccess(request, startInput.agentCli);
-      const agentCli = await resolveAgentCliReadiness({
+      const agentCli = usesDeepSecBundledClaude(modelAccess) ? 'claude' : await resolveAgentCliReadiness({
         context,
         configuredAgentCli: modelAccess.agentCli,
         cwd: request.cwd,

@@ -279,6 +279,16 @@ function missingScopedPathListDiagnostic(): DeepSecScopedPathListDiagnostic {
   };
 }
 
+export function usesDeepSecBundledClaude(route: Readonly<{
+  provider?: DeepSecProviderRoute;
+  claudeSubscription?: boolean;
+  gateway?: boolean;
+  agentCli?: 'claude' | 'codex' | 'both' | null;
+}>): boolean {
+  return route.provider?.agent === 'claude' || route.claudeSubscription === true
+    || (route.gateway === true && route.agentCli === 'claude');
+}
+
 export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<DeepSecReviewRunResult> {
   try {
     const selectedFiles = params.mode === 'selected_files' || params.mode === 'current_diff'
@@ -348,11 +358,9 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     // 2.3.16). A Provider-bound, subscription or Gateway Claude review starts it through a launcher that adds the
     // route DeepSec passed as a --settings layer, which outranks those files; a Provider-bound review also runs
     // in an empty home. A native-login review keeps the user's own Claude configuration.
-    const nestedClaude = params.provider?.agent === 'claude' || params.claudeSubscription === true
-      || (params.gateway === true && params.agentCli === 'claude');
     const privateHome = params.provider?.agent === 'claude' ? await params.tempFiles.createPrivateHome() : undefined;
     let environment: Readonly<Record<string, string>> = privateHome ? { ...dataEnvironment, HOME: privateHome, USERPROFILE: privateHome } : dataEnvironment;
-    if (nestedClaude) {
+    if (usesDeepSecBundledClaude(params)) {
       const bundledClaude = await findDeepSecBundledClaude(grant.executablePath);
       if (!bundledClaude) throw new PluginError({ code: 'deepsec_claude_launcher_unavailable',
         message: 'DeepSec does not bundle a Claude binary Happier can start with the selected route. Reinstall DeepSec or choose another model access route.' });

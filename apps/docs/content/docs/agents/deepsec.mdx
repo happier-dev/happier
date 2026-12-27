@@ -76,13 +76,16 @@ credentials. Native Machine-login selection still requires its admitted host
 selection to reach the adapter; the absence of a linked account does not grant
 access to the Machine owner's login.
 
-Gateway Runs use an available Claude or Codex harness and keep the selected
-Gateway route for that Run. Saved DeepSec model configuration cannot replace it
-with a native local login.
+In unreleased 0.3 development source, a Claude Provider, a Claude subscription,
+or an explicit Claude Gateway route uses the Claude binary bundled with DeepSec.
+Native Machine-login Runs and Gateway Runs with automatic harness selection check
+which Agent CLI is available on the Machine. Saved DeepSec model configuration
+cannot replace the selected Gateway route with a native local login.
 
 The selected Run model is passed to DeepSec's investigation on Provider,
-Gateway, Claude subscription and admitted Machine-login routes. Without an
-explicit model selection, the native harness keeps its own default.
+Gateway, Connected Account, and admitted Machine-login routes. If you leave
+the model blank with a connected OpenAI API-key account, Codex uses its default.
+Native routes also use the harness's default when the model is blank.
 
 The per-engine `thinkingLevel` option selects DeepSec's reasoning effort. Every
 paid DeepSec review requires cost acknowledgement before it starts, including
