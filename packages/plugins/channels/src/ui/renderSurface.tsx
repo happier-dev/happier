@@ -10245,10 +10245,11 @@ function AccountLocalBindingsSurface(props: Readonly<{
   expandedConnection: SettingsExpandedConnection;
   resourceError?: PluginUiResourceSnapshot['error'];
 }>): React.ReactElement {
-  const ingressAttention = useIngressAttentionRows(props.signal);
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const channels = useAccountLocalChannels(props.signal, t);
+  const ingressAttention = useIngressAttentionRows(props.signal,
+    channels.sortedConnections.length > 0 || channels.connectionState === 'error');
   const { collection, deliveriesCollection } = channels;
   const refreshBindings = channels.bindingsRead.refresh;
   const refreshConnections = channels.connectionsRead.refresh;

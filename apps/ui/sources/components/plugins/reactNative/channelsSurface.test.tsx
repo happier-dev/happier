@@ -1542,6 +1542,19 @@ describe('Channels settings surface (real source, mounted)', () => {
     }
   });
 
+  it.each([['nothing', 0], ['a connection', 1]] as const)('reads what needs attention only where %s is connected, with the computer away', async (_what, count) => {
+    const data = createOfflineChannelsDataClient({ rows: count === 0 ? [] : [offlineConnectionStateRow()] });
+    const adapter = createRealMountChannelsHostApi({ isDaemonReachable: () => false, readResource: vi.fn<PluginSurfaceHostApiMethodHandler>() });
+    try {
+      renderer = await renderChannelsSurface(adapter.api as never, createChannelsSettingsSurfaceContextFixture(), undefined, data.client);
+      await flushHookEffects();
+      expect(findByTestId(renderer, 'channels-provider-setup-unavailable').length > 0).toBe(count === 0);
+      expect(data.query.mock.calls.filter(([request]) => request.index === CHANNEL_STATE_INDEX_ID.byAttention)).toHaveLength(count);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   it('keeps a reachable daemon on the online surface when its Resource itself fails', async () => {
     const connection = offlineConnectionStateRow();
     const binding = offlineBindingStateRow();
@@ -4455,7 +4468,7 @@ describe('Channels settings surface (real source, mounted)', () => {
   it('surfaces terminal ingress attention without offering a retry or disclosing private refusal facts', async () => {
     const obligationId = 'T'.repeat(43);
     const data = createOfflineChannelsDataClient({
-      rows: [terminalIngressAttentionStateRow({ id: obligationId, revision: 8 })],
+      rows: [offlineConnectionStateRow(), terminalIngressAttentionStateRow({ id: obligationId, revision: 8 })],
     });
     const host = createChannelsHostApi({
       methods: ['executeAction', 'watchContext'],
