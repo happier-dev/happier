@@ -34,7 +34,7 @@ describe('MCP server sign-in runtime', () => {
             configuration: admission.snapshot,
             attemptCredentials: { get: async key => entries.get(key) ?? null, set: async (key, value) => { entries.set(key, value); }, delete: async key => { entries.delete(key); } },
             signal: controller.signal, invokedAtMs: Date.now(), stageAccountConfiguration: async replacement => {
-                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement });
+                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement }) ?? null;
             },
         };
         const result = await mode.begin({ callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback', state: 'attempt-failure.state', pkce: { challenge: 'canonical-challenge', method: 'S256' } }, context);
@@ -335,7 +335,7 @@ describe('MCP server sign-in runtime', () => {
             configuration: admitted.snapshot, attemptCredentials: store, signal: new AbortController().signal,
             invokedAtMs: Date.now(),
             async stageAccountConfiguration(replacement) {
-                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admitted.snapshot, replacement });
+                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admitted.snapshot, replacement }) ?? null;
             },
         };
         const started = await nativeMode.begin({ callbackUrl: mode.callbackUrl!, state: 'attempt-mcp.state', pkce: { challenge: 'sealed-challenge', method: 'S256' } }, context);
@@ -417,7 +417,7 @@ describe('MCP server sign-in runtime', () => {
             attempt: { kind: 'reconnect', attemptId: 'attempt-cimd', account: established.account },
             configuration: reconnect.snapshot, attemptCredentials: reconnectStore,
             stageAccountConfiguration: async replacement => {
-                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: reconnect.snapshot, replacement });
+                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: reconnect.snapshot, replacement }) ?? null;
             } };
         await expect(nativeMode.begin({ callbackUrl: mode.callbackUrl!, state: 'attempt-cimd.state', pkce: { challenge: 'challenge', method: 'S256' } }, reconnectContext))
             .resolves.toMatchObject({ status: 'awaitingOAuthRedirect' });

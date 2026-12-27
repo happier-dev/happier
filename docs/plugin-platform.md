@@ -13026,8 +13026,11 @@ authentication provenance through restoration; cancellation disposes them.
 
 When no choice is needed, the provider can call
 `context.stageAccountConfiguration({ values, fields })` during completion or
-reconciliation and then return `connected`. The same configuration owner
-normalizes this staged replacement, which settles with the credential. Providers
+reconciliation and then return `connected`. On first connection, the
+configuration owner normalizes the replacement and stages it for settlement with
+the credential. On reconnect, matching the admitted configuration, including its
+inline secret values, preserves the saved configuration revision. Settlement
+refuses a replacement that changes those values during reconnect. Providers
 keep the optional fields in the static Account schema so established records
 remain editable without persisting provider-discovered field declarations.
 

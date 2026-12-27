@@ -18,6 +18,7 @@ import type {
     ConnectedAccountAttemptConfigurationAdmission,
 } from './authenticationAttemptOwner.js';
 import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { PluginConnectedAccountAuthenticationModeV2Schema, requiresConnectedAccountConfigurationRevisionV1, type PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 
@@ -502,7 +503,7 @@ function descriptorFields(
 }
 
 export type ConnectedAccountConfigurationOwner = Readonly<{
-    /** Validate built-in discovery output against the captured Account configuration basis. */
+    /** Validate discovery output. An unchanged saved Account configuration needs no staged replacement. */
     stageAccountConfiguration(input: Readonly<{
         snapshot: PluginConnectedAccountRuntimeConfiguration;
         replacement: Readonly<{
@@ -510,7 +511,7 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
             secretValues?: Readonly<Record<string, string>>;
             fields?: readonly PluginConnectedAccountConfigurationFieldV2[];
         }>;
-    }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'>>;
+    }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'> | undefined>;
     inspect(input: Readonly<{
         target: ConnectedAccountConfigurationTarget;
         mode: PluginConnectedAccountAuthenticationModeV2;
@@ -861,7 +862,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 secretValues?: Readonly<Record<string, string>>;
                 fields?: readonly PluginConnectedAccountConfigurationFieldV2[];
             }>;
-        }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'>> {
+        }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'> | undefined> {
             const metadata = snapshotMetadata.get(input.snapshot);
             if (!metadata
                 || metadata.target.kind === 'service'
@@ -882,6 +883,11 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             });
             if (normalized.missingFieldIds.length > 0) {
                 throw invalid(`Required configuration fields are missing: ${normalized.missingFieldIds.join(', ')}`);
+            }
+            if (metadata.target.kind === 'account'
+                && pluginJsonValuesEqual(normalized.values, input.snapshot.values)
+                && pluginJsonValuesEqual(normalized.secretValues, metadata.secretValues)) {
+                return undefined;
             }
             return Object.freeze({
                 values: normalized.values,
