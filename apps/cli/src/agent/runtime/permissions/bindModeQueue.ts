@@ -694,22 +694,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             rejectCallerInput('permission_mode_not_granted');
             return;
           }
-          if (applyConfigDelta) {
-            let configOutcome: InFlightConfigApplyOutcome;
-            try {
-              if (stopForLostBinding()) return;
-              configOutcome = await applyConfigDelta({ permissionMode: resolvedMode.queuePermissionMode });
-            } catch {
-              configOutcome = { status: 'failed', reason: 'config_apply_threw' };
-            }
-            if (stopForLostBinding()) return;
-            if (configOutcome.status !== 'applied') {
-              // The backend cannot own the config mid-turn: legacy queue path (the mode applies
-              // when the queue drains). The steer was never accepted, so this is not a bounce.
-              queueUnavailableSteer();
-              return;
-            }
-          }
           let providerEffectStarted = false;
           let releaseUndispatchedReplaySeed: (() => Promise<void>) | null = null;
           try {
@@ -840,6 +824,22 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             if (stopForUnavailableSteer()) return;
             if (!await preparedDispatch.assertAdmission()) return;
             if (stopForUnavailableSteer()) return;
+            // Apply and Steer can change the live mode only after the input is prepared and admitted.
+            if (applyConfigDelta) {
+              let configOutcome: InFlightConfigApplyOutcome;
+              try {
+                configOutcome = await applyConfigDelta({ permissionMode: resolvedMode.queuePermissionMode });
+              } catch {
+                configOutcome = { status: 'failed', reason: 'config_apply_threw' };
+              }
+              if (stopForUnavailableSteer()) return;
+              if (configOutcome.status !== 'applied') {
+                // The backend cannot own the config mid-turn: legacy queue path (the mode applies
+                // when the queue drains). The steer was never accepted, so this is not a bounce.
+                queueUnavailableSteer();
+                return;
+              }
+            }
             const confirmProviderPromptAccepted = (): void => {
               const settle = settleReplaySeedOnProviderAcceptance;
               if (!settle) return;

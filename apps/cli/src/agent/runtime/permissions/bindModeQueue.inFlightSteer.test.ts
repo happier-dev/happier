@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
-import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
+import { registerPermissionModeMessageQueueBinding, type SteerConfigDelta } from './bindModeQueue';
+import { withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { nativePendingVerifiedPresentOwner } from '@/api/types';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { createUnsettledReplaySeedRetirement } from '../replaySeed/unsettledReplaySeedRetirement';
@@ -2060,7 +2061,85 @@ describe('registerPermissionModeMessageQueueBinding (in-flight config delta, lan
     expect(spyPush).not.toHaveBeenCalled();
   });
 
-  it.each(['failed', 'scheduled_in_turn'] as const)('queues when in-flight configuration is %s rather than effective', async (status) => {
+  it.each(['admitted', 'withdrawn', 'missing_skill'] as const)(
+    'applies the live mode only for prepared and admitted input (%s)',
+    async (outcome) => {
+      const { session, emitUserMessage } = createSessionHarness();
+      const { queue } = createQueue();
+      const originalMode = 'default';
+      const requestedMode = 'safe-yolo';
+      let liveMode: SteerConfigDelta['permissionMode'] = originalMode;
+      let withdrawn = false;
+      const modesAtSend: SteerConfigDelta['permissionMode'][] = [];
+      const steerText = vi.fn(async () => { modesAtSend.push(liveMode); });
+      const { controller } = steerWithConfigCapability({
+        steerText,
+        applyConfigDeltaInFlight: vi.fn(async ({ permissionMode }: SteerConfigDelta) => {
+          liveMode = permissionMode;
+          return { status: 'applied' as const };
+        }),
+      });
+      const rejectPromptBeforeProvider = vi.fn();
+      const reconcileSessionInputForProviderDispatch = vi.fn(async () => withdrawn ? 'withdrawn' as const : 'admitted' as const);
+      const skills = [{ name: 'review', path: '/w/review/SKILL.md', enabled: true, origin: 'codex_native' }];
+      let finishCatalog!: (result: { skills: typeof skills }) => void;
+      const catalog = new Promise<{ skills: typeof skills }>((resolve) => { finishCatalog = resolve; });
+      const listSkills = vi.fn(() => catalog);
+      registerPermissionModeMessageQueueBinding({
+        session, queue, getCurrentPermissionMode: () => originalMode, setCurrentPermissionMode: () => {},
+        inFlightSteer: {
+          ...controller,
+          readActivePermissionMode: () => liveMode,
+          rejectPromptBeforeProvider,
+          readStructuredInputDispatchServices: () => ({
+            catalogs: { listSkills },
+            reconcileSessionInputForProviderDispatch,
+          }),
+        },
+      });
+
+      const localId = 'mode-changing-steer';
+      const text = '$review';
+      emitUserMessage({
+        content: { text },
+        localId,
+        meta: withSessionInputAuthorityV1({
+          permissionMode: requestedMode,
+          happierStructuredInputV1: { v: 1, mentions: [{
+            kind: MENTION_KIND_V1.skill, ref: buildMentionRefForKindV1(MENTION_KIND_V1.skill, 'vendor:codex:review'),
+            token: text, start: 0, end: text.length,
+          }] },
+        }, { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: requestedMode } }),
+        pendingProviderAction: 'steer',
+        pendingRequestedAction: { v: 1, kind: 'steer_if_active' },
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(listSkills).toHaveBeenCalledOnce();
+      const modeDuringPreparation = liveMode;
+      withdrawn = outcome === 'withdrawn';
+      finishCatalog({ skills: outcome === 'missing_skill' ? [] : skills });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(queue.size()).toBe(0);
+      if (outcome === 'missing_skill') {
+        expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
+          localIds: [localId], failure: { code: 'mention_reference_unresolved', retryable: false },
+        }));
+      } else {
+        expect(reconcileSessionInputForProviderDispatch).toHaveBeenCalledWith(expect.objectContaining({ localId }));
+        expect(rejectPromptBeforeProvider).not.toHaveBeenCalled();
+      }
+      if (outcome === 'admitted') {
+        expect(modesAtSend).toEqual([requestedMode]);
+      } else {
+        expect(modesAtSend).toEqual([]);
+        expect(liveMode).toBe(originalMode);
+      }
+      if (outcome !== 'admitted') expect(modeDuringPreparation).toBe(originalMode);
+    },
+  );
+
+  it.each(['unsupported', 'failed', 'scheduled_in_turn'] as const)('queues when in-flight configuration is %s rather than effective', async (status) => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue, spyPush } = createQueue();
     const { controller, steerText } = steerWithConfigCapability({
