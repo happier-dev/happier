@@ -108,7 +108,7 @@ import { hasDeploymentPressAttention, useDeploymentPress, type DeploymentRecover
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
 import type { createDeploymentActions } from './deploymentActions';
-import { useDeploymentEnvironmentDomains, useDeploymentReceipt } from './useDeploymentReads';
+import { useDeploymentEnvironmentDomains, useDeploymentHistory, useDeploymentReceipt } from './useDeploymentReads';
 import { DeploymentStepLogs } from './DeploymentStepLogs';
 import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
 import { deploymentAddressExpected, deploymentLiveAddressDemand, formatDeploymentLiveAddress, resolveDeploymentLiveAddress, type DeploymentLiveAddress } from './deploymentLiveAddressFacts';
@@ -129,6 +129,7 @@ import type { DeploymentReadLogs } from './useDeploymentStepLog';
  */
 /** The receipt draws the person's Investigate plus its own records; an unresolved placement opens the composer. */
 const RECEIPT_AGENT_ACTIONS = { agentActions: 'withDefault' } as const;
+const ATTEMPTS_ONLY = { attemptsOnly: true } as const;
 
 export const DeploymentReceiptDetail = React.memo(
   function DeploymentReceiptDetail(
@@ -175,6 +176,19 @@ export const DeploymentReceiptDetail = React.memo(
     // The version a press is rolling back to, said while it runs (R17-D7) instead of a bare spinner.
     const rollbackPress = useDeploymentPress(props.review, props.onOpenReceipt);
     const againPress = useDeploymentPress(props.review, props.onOpenReceipt);
+    // The deploy Action answers only when the deploy ends; its receipt is in the history, by request key, once it starts.
+    const [startedAgain, setStartedAgain] = React.useState<Readonly<{ requestKey: string; answer: AbortController }> | null>(null);
+    const attempts = useDeploymentHistory(startedAgain ? props.controller : null, props.environmentId, props.demand, ATTEMPTS_ONLY);
+    const startedAgainId = startedAgain
+      ? attempts.result.items.find(attempt => attempt.requestKey === startedAgain.requestKey)?.id ?? null : null;
+    const openStartedAgain = useEventCallback(props.onOpenReceipt);
+    React.useEffect(() => {
+      if (!startedAgain || !startedAgainId) return;
+      // That receipt tells the rest, so the late answer navigates nowhere.
+      startedAgain.answer.abort();
+      setStartedAgain(null);
+      openStartedAgain(startedAgainId);
+    }, [openStartedAgain, startedAgain, startedAgainId]);
     const receipt = useDeploymentReceipt(
       props.controller,
       props.environmentId,
@@ -477,16 +491,20 @@ export const DeploymentReceiptDetail = React.memo(
       }
       if (!deploy || !againTarget) return;
       setLatestPress('deploy');
+      const requestKey = randomUUID();
+      const answer = new AbortController();
+      if (!againPress.running) setStartedAgain({ requestKey, answer });
+      const options = { signal: answer.signal };
       if (hosted && hostedSource) {
         const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource });
-        void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource }));
+        void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource, requestKey }), options);
       } else if (!hosted) {
-        const retry = { environmentId, targetLinkId: againTarget, retryDeploymentId: deployment.id,
+        const retry = { environmentId, targetLinkId: againTarget, retryDeploymentId: deployment.id, requestKey,
           ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}),
           ...('onFailure' in content ? { onFailure: content.onFailure } : {}),
           ...('services' in content && content.services ? { services: content.services } : {}) };
-        if (againSha) void againPress.press(() => deploy({ ...retry, sha: againSha }));
-        else if (againSourceIntent) void againPress.press(() => deploy({ ...retry, sourceIntent: againSourceIntent }));
+        if (againSha) void againPress.press(() => deploy({ ...retry, sha: againSha }), options);
+        else if (againSourceIntent) void againPress.press(() => deploy({ ...retry, sourceIntent: againSourceIntent }), options);
       }
     };
     const machineName = (machineId: string) =>

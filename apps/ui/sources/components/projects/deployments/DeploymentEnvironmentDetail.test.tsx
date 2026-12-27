@@ -5156,7 +5156,36 @@ describe('Deployment receipt header actions', () => {
       await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
       expect(sha).not.toBeNull();
       expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', sha,
-        onFailure: 'rollbackAll', retryDeploymentId: 'failed-release' });
+        onFailure: 'rollbackAll', retryDeploymentId: 'failed-release', requestKey: expect.any(String) });
+    } finally { controller.retire(); }
+  });
+
+  it('opens the deployment that Deploy again started while it still runs, and no other one', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed-release', state: 'failed' }) });
+    const history = [failed];
+    const { controller, detail } = controllerFor({ receipt: failed, history });
+    const arrive = async (id: string, requestKey: string) => {
+      history.unshift(createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+        id, requestKey, state: 'running', environmentId: detail.environment.id }) }));
+      await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: id }); });
+    };
+    const answer = createDeferred<Readonly<{ ok: true; deploymentId: string }>>();
+    const deploy = vi.fn((_input: Readonly<{ requestKey?: string }>) => answer.promise);
+    const openReceipt = vi.fn();
+    const again = 'project-deployments.receipt.outcome.failed.action';
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} {...receiptProps} onOpenReceipt={openReceipt}
+        environmentId={detail.environment.id} deploymentId={failed.deployment.id} cancel={null} deploy={deploy as never} />);
+      await waitForContent(screen, again);
+      await screen.pressByTestIdAsync(again);
+      await arrive('from-a-colleague', 'another-press');
+      expect(openReceipt).not.toHaveBeenCalled();
+      await arrive('started-again', deploy.mock.calls[0]![0].requestKey ?? 'not-named-by-the-press');
+      await waitForHomeGovernance(() => expect(openReceipt).toHaveBeenCalledExactlyOnceWith('started-again'));
+      // The late answer doesn't bring a person back who has gone on since.
+      await act(async () => { answer.resolve({ ok: true, deploymentId: 'started-again' }); });
+      expect(openReceipt).toHaveBeenCalledTimes(1);
     } finally { controller.retire(); }
   });
 });
