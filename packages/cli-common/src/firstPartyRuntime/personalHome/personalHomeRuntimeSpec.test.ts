@@ -241,7 +241,7 @@ describe('Personal Home runtime purpose', () => {
           DATABASE_URL: 'file:/tmp/authoritative%20home.sqlite?socket_timeout=30&connection_limit=4',
         },
       });
-      expect(layout.databasePath).toBe('/tmp/authoritative home.sqlite');
+      expect(layout.databasePath).toBe('/tmp/authoritative%20home.sqlite');
     });
 
     it.each([
@@ -256,12 +256,12 @@ describe('Personal Home runtime purpose', () => {
       expect(() => resolvePersonalHomeRuntimeLayout(params)).toThrow('Personal Home requires a local SQLite DATABASE_URL');
     });
 
-    it('matches Prisma Windows file URL path semantics with query parameters', () => {
+    it('preserves the literal Windows database filename used by the server', () => {
       const layout = resolvePersonalHomeRuntimeLayout({
         homeDir: 'C:\\Users\\me',
         platform: 'win32',
         env: { DATABASE_URL: 'file:C:/Users/me/Happier%20QA/home.sqlite?socket_timeout=30' },
       });
-      expect(layout.databasePath).toBe('C:\\Users\\me\\Happier QA\\home.sqlite');
+      expect(layout.databasePath).toBe('C:\\Users\\me\\Happier%20QA\\home.sqlite');
     });
 });

@@ -14,7 +14,7 @@ import {
     type SqlResultSet,
     type Transaction,
 } from "@prisma/driver-adapter-utils";
-import { fileURLToPath } from "node:url";
+import { resolveSqliteDatabaseFilePath } from "@happier-dev/cli-common/firstPartyRuntime/server";
 
 import { AsyncLock } from "../utils/runtime/lock";
 
@@ -148,12 +148,11 @@ export interface SqliteConnectionOptions {
 /** Parses a Prisma SQLite `file:` URL into its path and `connection_limit` (default 1). */
 export function parseSqliteDatabaseUrl(rawUrl: string): Readonly<{ path: string; connectionLimit: number }> {
     const queryAt = rawUrl.indexOf("?");
-    const location = queryAt < 0 ? rawUrl : rawUrl.slice(0, queryAt);
     const params = new URLSearchParams(queryAt < 0 ? "" : rawUrl.slice(queryAt + 1));
-    if (!location.startsWith("file:")) {
+    if (!rawUrl.startsWith("file:")) {
         throw new Error("SQLite DATABASE_URL must start with file:");
     }
-    const path = location.startsWith("file://") ? fileURLToPath(location) : location.slice("file:".length);
+    const path = resolveSqliteDatabaseFilePath(rawUrl);
     const connectionLimit = Number(params.get("connection_limit") ?? "");
     return { path, connectionLimit: Number.isSafeInteger(connectionLimit) && connectionLimit > 0 ? connectionLimit : 1 };
 }

@@ -204,11 +204,13 @@ describe('light sqlite migrations (unit)', () => {
 
   it('resolveSqliteDatabaseFilePath parses file: DATABASE_URL values', () => {
     expect(resolveSqliteDatabaseFilePath('file:/tmp/happier.sqlite')).toBe('/tmp/happier.sqlite');
-    expect(resolveSqliteDatabaseFilePath('file:///tmp/happier.sqlite')).toBe('/tmp/happier.sqlite');
-    expect(resolveSqliteDatabaseFilePath('file:///tmp/happy%20server%20%23light/happier.sqlite')).toBe('/tmp/happy server #light/happier.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file:///tmp/happier.sqlite', 'linux')).toBe('/tmp/happier.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file:///tmp/happy%20server%20%23light/happier.sqlite', 'linux')).toBe('/tmp/happy server #light/happier.sqlite');
     expect(resolveSqliteDatabaseFilePath('file:relative.sqlite')).toBe('relative.sqlite');
     expect(resolveSqliteDatabaseFilePath('file:relative.sqlite?socket_timeout=30')).toBe('relative.sqlite');
     expect(resolveSqliteDatabaseFilePath('file:/tmp/%zz.sqlite?socket_timeout=30#fragment')).toBe('/tmp/%zz.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file:C:\\Homes\\retained%20data.sqlite?connection_limit=2', 'win32')).toBe('C:\\Homes\\retained%20data.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file://server/Homes/retained%20data.sqlite?connection_limit=2', 'win32')).toBe('\\\\server\\Homes\\retained data.sqlite');
   });
 
   it('listSqliteMigrations returns migration.sql entries in directory name order', async () => {

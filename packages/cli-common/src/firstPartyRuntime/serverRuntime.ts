@@ -34,6 +34,7 @@ export {
     resolvePersonalHomePrivateFilesDir,
     resolveServerIdentityRecordPath,
     resolveServerPrivateRuntimeDir,
+    resolveSqliteDatabaseFilePath,
 } from './personalHome/pathResolvers.js';
 export { isSharedDatabaseConsumer, readServerIdentityRecord } from './personalHome/serverIdentityRecord.js';
 export { publishPersonalHomeFileNoClobberDurably, replacePersonalHomeFileDurably } from './personalHome/durableFile.js';
