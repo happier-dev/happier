@@ -350,7 +350,7 @@ export async function executePreviewTemplateCreationForHost(input: Readonly<{
                 intent: 'initializeAndSave', backupBindings: backup.bindings,
                 ...(backup.termsAcceptance ? { termsAcceptance: backup.termsAcceptance } : {}),
                 configuration: { ...backup.configuration, ownership: { environmentId: created.environmentId,
-                    prefix: `${backup.prefix}/${created.environmentId}` } },
+                    prefix: backup.prefix ? `${backup.prefix}/${created.environmentId}` : created.environmentId } },
             }) });
             if (!updated.ok) return { ...updated, effectAttempted };
             const updateResult = DeploymentBackupConfigureResultV1Schema.parse(updated.result);
