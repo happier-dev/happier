@@ -95,6 +95,23 @@ describe('public share guest review client', () => {
             expect(JSON.stringify(bodies[1])).not.toContain('team-card');
         });
 
+    it('reuses the sealed comment and email byte-for-byte after another composer posts', async () => {
+        const sends: string[] = [];
+        const fetch = vi.fn<BrowserFetch>(async (_url, init) => {
+            sends.push(String(init?.body));
+            if (sends.length === 1) throw new TypeError('Response lost');
+            const body = JSON.parse(sends.at(-1)!);
+            return json({ comment: { id: 'guest-comment', ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+                content: body.content, mine: true, createdAt: 1 } });
+        });
+        const reviews = client(encryptedReview(), fetch);
+        const root = { text: 'Root', name: 'Ada', email: 'ada@example.test', pin };
+        expect(await reviews.post(root)).toEqual({ ok: false, failure: 'network_error' });
+        expect(await reviews.post({ text: 'Follow-up', name: 'Ada', replyTo: 'existing' })).toMatchObject({ ok: true });
+        expect(await reviews.post(root)).toMatchObject({ ok: true });
+        expect(sends[2]).toBe(sends[0]);
+    });
+
     it('opens what this key can read and marks the rest unreadable instead of failing the list', async () => {
         const readable = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts: [{ t: 'text', text: 'Looks good' }],
             publicReview: { name: 'Ben' } }, reviewKey));

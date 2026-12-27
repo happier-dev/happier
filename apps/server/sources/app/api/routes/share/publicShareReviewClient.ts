@@ -72,11 +72,14 @@ export type PublicShareReviewPage = Readonly<{
 }>;
 export type PublicShareCommentDraft = Readonly<{ text: string; name: string; email?: string; pin?: PublicShareReviewPin | null; replyTo?: string }>;
 
+type PostComposer = 'root' | 'reply';
+
 export type PublicShareReviewClient = Readonly<{
     /** Comments can be sealed and opened on this device (an encrypted link needs its review key). */
     readable: boolean;
     list(beforeSeq?: number): Promise<PublicShareReviewResult<PublicShareReviewPage>>;
     post(draft: PublicShareCommentDraft): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
+    discardPostDraft(composer: PostComposer): void;
     edit(comment: PublicShareGuestComment, text: string): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
     remove(commentId: string): Promise<PublicShareReviewResult<null>>;
     react(commentId: string, change: PublicShareGuestReactionChange): Promise<PublicShareReviewResult<readonly PublicShareGuestCommentReaction[]>>;
@@ -272,8 +275,9 @@ export function createPublicShareReviewClient(input: Readonly<{
         };
     }
 
-    // Keep the original write until an uncertain submission settles. Home matches the ID and the exact envelope.
-    let retry: Readonly<{ draft: string; body: NonNullable<Awaited<ReturnType<typeof preparePost>>> }> | null = null;
+    // Each live composer keeps its own write until it settles or the draft changes. Home matches the ID and exact envelope.
+    type PreparedPost = Readonly<{ key: string; body: ReturnType<typeof preparePost> }>;
+    const preparedPosts: Partial<Record<PostComposer, PreparedPost>> = {};
 
     return {
         readable,
@@ -291,23 +295,30 @@ export function createPublicShareReviewClient(input: Readonly<{
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
             const draftKey = JSON.stringify([draft.name, draft.text, draft.replyTo, draft.pin, draft.email?.trim()]);
-            if (retry?.draft !== draftKey) retry = null;
-            const body = retry?.body ?? await preparePost(draft);
-            if (!body) return { ok: false, failure: 'invalid' };
-
-            const response = await request('POST', base, {}, body);
-            if (!response.ok) {
-                if (response.failure === 'network_error') retry = { draft: draftKey, body };
-                return response;
+            const composer = draft.replyTo ? 'reply' : 'root';
+            const previous = preparedPosts[composer];
+            const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(draft) };
+            preparedPosts[composer] = prepared;
+            let uncertain = false;
+            try {
+                const body = await prepared.body;
+                if (!body) return { ok: false, failure: 'invalid' };
+                const response = await request('POST', base, {}, body);
+                if (!response.ok) {
+                    uncertain = response.failure === 'network_error';
+                    return response;
+                }
+                const parsed = PublicShareReviewCommentResultV1Schema.safeParse(response.raw);
+                if (!parsed.success) {
+                    uncertain = true;
+                    return { ok: false, failure: 'invalid' };
+                }
+                return { ok: true, value: await open(parsed.data.comment) };
+            } finally {
+                if (!uncertain && preparedPosts[composer] === prepared) delete preparedPosts[composer];
             }
-            const parsed = PublicShareReviewCommentResultV1Schema.safeParse(response.raw);
-            if (!parsed.success) {
-                retry = { draft: draftKey, body };
-                return { ok: false, failure: 'invalid' };
-            }
-            retry = null;
-            return { ok: true, value: await open(parsed.data.comment) };
         },
+        discardPostDraft(composer) { delete preparedPosts[composer]; },
         async edit(comment, text) {
             if (!readable || !comment.opened) return { ok: false, failure: 'invalid' };
             const response = await request('PATCH', `${base}/${encodeURIComponent(comment.id)}`, {},
