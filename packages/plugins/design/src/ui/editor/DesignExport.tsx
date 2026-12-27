@@ -113,6 +113,9 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xstrip .fr{flex:none;width:58px;border-radius:4px;overflow:hidden;box-shadow:0 0 0 1px var(--dce-border)}
 .dce-xfacts{margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .dce-xfacts .mono{color:var(--dce-text2)}
+.dce-xfacts ul{margin:4px 0 0;padding:0;list-style:none}
+.dce-xfacts li .dce-btn{height:auto;min-height:28px;max-width:100%;padding-block:4px;white-space:normal;text-align:start;justify-content:flex-start}
+.dce-xfacts li .dce-btn.ghost{margin-inline-start:-10px}
 .dce-xnote{display:flex;gap:8px;align-items:flex-start;margin:0;padding:8px 10px;border-radius:8px;background:var(--dce-field);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-xnote > svg{flex:none;margin-top:2px}
 .dce-xnote.warn{color:var(--dce-text)}
