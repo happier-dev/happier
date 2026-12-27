@@ -594,7 +594,9 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         await engine.vendor.say('Hello');
         await engine.vendor.finishTurn();
         expect(await conversation.outcome()).toEqual(COMPLETED);
-        expect([null, engine.vendor.prompts[0]!.effort]).toContain(conversation.shownChoice().effort);
+        const shownEffort = conversation.shownChoice().effort;
+        if (surface === 'background Run') expect(shownEffort).toBeNull();
+        else expect([null, engine.vendor.prompts[0]!.effort]).toContain(shownEffort);
       } finally {
         await conversation.dispose();
       }
@@ -933,9 +935,11 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const conversation = await start(withFailingClose(engine, () => { failedCloses++; }), 'First message');
       await waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
       await engine.vendor.hitUsageLimit();
-      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
+      const failed = await conversation.outcome();
+      expect(failed).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
       await conversation.dispose().catch(() => undefined);
       await waitFor(() => expect(failedCloses, 'the close that had to fail').toBeGreaterThan(0));
+      if ('readOutcomes' in conversation) expect(conversation.readOutcomes()).toEqual([failed]);
     });
 
     scenario('never sends a message twice when its answer is lost', async ({ vendor }, conversation) => {
