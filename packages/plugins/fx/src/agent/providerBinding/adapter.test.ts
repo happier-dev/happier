@@ -316,6 +316,8 @@ describe('registered FX Provider binding', () => {
   it.each([
     ['exec_rejected', { execError: true }],
     ['native_status_exit_failed', { exitCode: 1 }],
+    ['native_status_exit_failed', { exitCode: 1, version: 'fx 0.0.17' }],
+    ['cli_update_required', { exitCode: 1, version: 'fx 0.0.16' }],
     ['native_status_truncated', { stdoutTruncated: true }],
     ['native_status_invalid', { malformed: true }],
     ['auth_not_confirmed', { auth: 'missing' }],
@@ -334,7 +336,9 @@ describe('registered FX Provider binding', () => {
       // Native process status is the external boundary; its unselected data must
       // never escape with the closed predicate identifying this refusal.
       const context = { signal: new AbortController().signal, session: { services: { nativeLaunch: Object.freeze({}) } },
-        services: { exec: { run: async () => {
+        services: { exec: { run: async (launch: { args: readonly string[] }) => {
+          if (launch.args[0] === '--version') return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+            stdout: new TextEncoder().encode('version' in change ? change.version : ''), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
           if ('execError' in change) throw new PluginError({ code: 'plugin_exec_cwd_unavailable',
             message: 'Native working directory unavailable', details: { failureCause: { phase: 'client_start',
               failureReason: 'unknown', providerErrorCode: 'plugin_exec_cwd_unavailable' } } });
@@ -344,6 +348,10 @@ describe('registered FX Provider binding', () => {
         protocols: { acp: { open: async () => { throw new Error('Refused status must not open ACP'); } } } } as unknown as AgentSessionRuntimeContext;
       let caught: unknown;
       try { await runtime.sessions!.open(request, context); } catch (error) { caught = error; }
+      if (reason === 'cli_update_required') {
+        expect(sanitizeNativeAgentSessionBoundaryError(caught, true)).toMatchObject({ code: 'agent_cli_update_required' });
+        return;
+      }
       expect(caught).toMatchObject({ code: 'execError' in change ? 'plugin_exec_cwd_unavailable' : 'fx_provider_credential_source_mismatch' });
       const diagnostic = readSessionPreparationFailureDiagnostic(sanitizeNativeAgentSessionBoundaryError(caught, true));
       expect(diagnostic.failureCause).toMatchObject('execError' in change
