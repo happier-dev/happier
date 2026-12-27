@@ -154,6 +154,7 @@ function nativeFixture() {
     let requireInnerPassword = false;
     let innerDenied = false;
     let wrongInnerPrincipal = false;
+    let repeatRefusedPrompt = false;
     const backend: machineSetup.MachineSetupBackend = {
         async observe(step) { return { stepId: step.id, status: installed.has(step.id) ? 'satisfied' : 'drifted', facts: { installed: installed.has(step.id), generation: alterFacts ? 2 : 1 } }; },
         async apply(step) { mutations.push(step.id); installed.add(step.id); },
@@ -173,18 +174,28 @@ function nativeFixture() {
                 // targetpw authenticates the first sudo target, not root or
                 // the invoking daemon. Mirror that native password principal.
                 const principal = passwordPrincipal ?? input.args[input.args.indexOf('-u') + 1];
-                stderr.write(`[happier-sudo-password:${principal}]\n`);
+                const prompt = `[happier-sudo-password:${principal}]`;
+                stderr.write(`${prompt}\n`);
                 const answer = await iterator.next();
                 authentication.push(answer.value ?? '');
+                if (repeatRefusedPrompt && !requireInnerPassword && !answer.done) {
+                    stderr.write(`${prompt}\n`);
+                    await iterator.next();
+                }
                 if (answer.done || refuse || answer.value !== 'one-use-password') { finish(1); return; }
             }
             if (input.args.includes('-S') && requireInnerPassword && !passwordless) {
                 const separator = input.args.indexOf('--');
                 const inner = input.args.slice(separator + 1);
                 if (!inner.includes('-S') || innerDenied) { finish(1); return; }
-                stderr.write(`[happier-sudo-root-password:${wrongInnerPrincipal ? 'root' : 'operator'}]\n`);
+                const prompt = `[happier-sudo-root-password:${wrongInnerPrincipal ? 'root' : 'operator'}]`;
+                stderr.write(`${prompt}\n`);
                 const answer = await iterator.next();
                 authentication.push(answer.value ?? '');
+                if (repeatRefusedPrompt && !answer.done) {
+                    stderr.write(`[sudo: ${prompt}\n`);
+                    await iterator.next();
+                }
                 if (answer.done || answer.value !== 'one-use-password') { finish(1); return; }
             }
             stdout.write(JSON.stringify({ type: 'ready' }) + '\n');
@@ -211,6 +222,7 @@ function nativeFixture() {
     return { backend, dependencies, launches, authentication, mutations, boundaryFailures, changeFacts: () => { alterFacts = true; }, refuse: () => { refuse = true; }, loseResult: () => { omitResult = true; },
         unexpectedPrincipal: () => { passwordPrincipal = 'root'; }, noPasswordPrompt: () => { passwordless = true; }, requireAdministratorSudoPassword: () => { requireInnerPassword = true; },
         denyAdministratorSudo: () => { requireInnerPassword = true; innerDenied = true; },
+        repeatRefusedPrompt: () => { repeatRefusedPrompt = true; },
         unexpectedInnerPrincipal: () => { requireInnerPassword = true; wrongInnerPrincipal = true; } };
 }
 
@@ -604,6 +616,31 @@ describe('one operation-scoped sudo stdin hand-off', () => {
         const lost = nativeFixture(); const lostPlan = await planFor(lost); lost.loseResult();
         expect(await runElevatedEffect({ machineId: 'machine-a', operationId: 'lost', effect: { ...effect, plans: [{ plan: lostPlan }] } },
             { ...lost.dependencies, prompt: async () => ({ password: 'one-use-password' }) })).toMatchObject({ outcome: 'outcome_unknown' });
+    });
+
+    it.each(['administrator', 'root'])('reports rejected credentials when sudo repeats its %s prompt', async stage => {
+        const f = nativeFixture();
+        f.repeatRefusedPrompt();
+        if (stage === 'root') f.requireAdministratorSudoPassword();
+        const plan = await planFor(f);
+        const prompt = vi.fn(async () => ({ password: stage === 'root' ? 'one-use-password' : 'wrong' }));
+        const result = await runElevatedEffect({ machineId: 'machine-a', operationId: 'rejected-password',
+            effect: { kind: 'setupOperation', plans: [{ plan }] } }, { ...f.dependencies, prompt });
+        expect(result).toMatchObject({ outcome: 'not_applied', reasonCode: 'native_check_unavailable',
+            failure: { requiredFact: 'administratorPasswordRejected' } });
+        expect(prompt).toHaveBeenCalledOnce();
+        expect(f.authentication).toHaveLength(stage === 'root' ? 2 : 1);
+        expect(f.mutations).toEqual([]);
+    });
+
+    it('settles a closed password question as cancellation without sending a password', async () => {
+        const f = nativeFixture();
+        const plan = await planFor(f);
+        const result = await runElevatedEffect({ machineId: 'machine-a', operationId: 'closed-password',
+            effect: { kind: 'setupOperation', plans: [{ plan }] } }, { ...f.dependencies, prompt: async () => undefined });
+        expect(result).toEqual({ outcome: 'not_applied', reasonCode: 'cancelled' });
+        expect(f.authentication.filter(Boolean)).toEqual([]);
+        expect(f.mutations).toEqual([]);
     });
 
     it('constrains unattended execution by both desired mode and a fresh root-specific observation', async () => {

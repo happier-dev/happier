@@ -15,7 +15,7 @@ export function createSudoPasswordResponder(requestPassword: () => Promise<Buffe
         get submitted() { return administratorAnswered || rootAnswered; },
         clear() { closed = true; password?.fill(0); password = null; },
         async answer(line: string, write: (frame: Buffer) => Promise<void>):
-            Promise<'denied' | 'administratorSudoFromDaemon' | 'administratorSudoToRoot' | undefined> {
+            Promise<'denied' | 'administratorSudoFromDaemon' | 'administratorSudoToRoot' | 'administratorPasswordRejected' | undefined> {
             const administrator = line.includes('[happier-sudo-password:');
             const root = line.includes('[happier-sudo-root-password:');
             if (!administrator && !root) return undefined;
@@ -25,9 +25,9 @@ export function createSudoPasswordResponder(requestPassword: () => Promise<Buffe
             // newline ends this line before its closing "] Password: " text.
             const expectedPrompt = line === expected || line === `[sudo: ${expected}`;
             if (!expectedPrompt) return root ? 'administratorSudoToRoot' : 'administratorSudoFromDaemon';
-            if (closed || (root ? rootAnswered : administratorAnswered || rootAnswered)) {
-                return root ? 'administratorSudoToRoot' : 'denied';
-            }
+            if (closed) return root ? 'administratorSudoToRoot' : 'denied';
+            if (root ? rootAnswered : administratorAnswered) return 'administratorPasswordRejected';
+            if (!root && rootAnswered) return 'denied';
             password ??= await requestPassword();
             if (!password) return 'denied';
             if (closed) {

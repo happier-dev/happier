@@ -10,6 +10,7 @@ import type { createMachineAdminAccessObserver } from '@/machines/adminAccess/ob
 import type { MachineAdminAccessReconcileInput } from '@/machines/adminAccess/machineAdminAccessHost';
 import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { resolveNativePreauthorization } from '@/machines/adminAccess/nativePreauthorization';
+import { resolveManagedSudoersPath } from '@/machines/adminAccess/managedSudoers';
 import { startAttendedMachineTask, waitForAttendedMachineTask, type MachineAttendance } from '@/machines/adminAccess/attendedMachineTask';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from './_actionDispatchAdapter';
 import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
@@ -127,7 +128,8 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
               && (effect.reasonCode === 'cancelled' || effect.failure?.requiredFact === 'administratorSudoFromDaemon')
               && observation?.managedDropIn !== 'absent') {
               effect = { ...effect, failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check',
-                requiredFact: 'managedSudoersWithdrawal' } };
+                requiredFact: 'managedSudoersWithdrawal',
+                ...(observation?.daemonUsername ? { remedy: resolveManagedSudoersPath(observation.daemonUsername) } : {}) } };
             }
           } else if (effect.outcome === 'applied') {
             unsettledRevoke = false;

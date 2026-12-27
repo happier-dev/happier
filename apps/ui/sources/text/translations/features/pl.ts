@@ -12346,6 +12346,8 @@ const machineDetailPageTranslations = { pl: translated({
                     withdrawalPending: ({ machine }) => `Plik sudoers umożliwiający dostęp administracyjny Happier nadal znajduje się na ${machine}.`,
                     withdrawalCheck: ({ machine }: { machine: string }) => `Sprawdź plik sudoers Happier na ${machine}.`,
                     withdrawalConsole: `Na komputerze sprawdź plik Happier w /etc/sudoers.d za pomocą visudo. Usuń tylko regułę dodaną przez Happier, jeśli nadal istnieje.`,
+                    withdrawalConsoleFile: ({ path }: { path: string }) => `Na komputerze sprawdź plik Happier ${path} za pomocą visudo. Usuń tylko regułę dodaną przez Happier, jeśli nadal istnieje.`,
+                    passwordRejected: ({ username, checkAgain }: { username: string; checkAgain: string }) => `Hasło użytkownika ${username} nie zostało zaakceptowane. Wybierz „${checkAgain}”, aby wpisać je ponownie.`,
                     preauthorizedAllowTitle: ({ machine }) => `Aby to włączyć, zezwól na sudo bez hasła na ${machine}`,
                     preauthorizedSudoAsks: `Tam sudo wciąż prosi Happier o hasło.`,
                     preauthorizedStepsUnread: `Happier nie odczytał jeszcze dokładnych kroków.`,

@@ -12206,6 +12206,8 @@ const machineDetailPageTranslations = { es: translated({
                     withdrawalPending: ({ machine }) => `El archivo sudoers para el acceso de administrador de Happier sigue presente en ${machine}.`,
                     withdrawalCheck: ({ machine }: { machine: string }) => `Revisa el archivo sudoers de Happier en ${machine}.`,
                     withdrawalConsole: `En el equipo, revisa el archivo de Happier en /etc/sudoers.d con visudo. Elimina solo la regla que instaló Happier, si sigue ahí.`,
+                    withdrawalConsoleFile: ({ path }: { path: string }) => `En el equipo, revisa el archivo de Happier ${path} con visudo. Elimina solo la regla que instaló Happier, si sigue ahí.`,
+                    passwordRejected: ({ username, checkAgain }: { username: string; checkAgain: string }) => `No se ha aceptado la contraseña de ${username}. Elige «${checkAgain}» para volver a introducirla.`,
                     preauthorizedAllowTitle: ({ machine }) => `Para activarlo, permite sudo sin contraseña en ${machine}`,
                     preauthorizedSudoAsks: `Allí sudo todavía pide una contraseña a Happier.`,
                     preauthorizedStepsUnread: `Happier aún no ha podido leer los pasos exactos.`,

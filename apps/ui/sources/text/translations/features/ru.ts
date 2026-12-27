@@ -12355,6 +12355,8 @@ const machineDetailPageTranslations = { ru: translated({
                     withdrawalPending: ({ machine }) => `Файл sudoers для доступа Happier с правами администратора всё ещё находится на ${machine}.`,
                     withdrawalCheck: ({ machine }: { machine: string }) => `Проверьте файл sudoers Happier на ${machine}.`,
                     withdrawalConsole: `На компьютере проверьте файл Happier в /etc/sudoers.d с помощью visudo. Если правило Happier осталось, удалите только его.`,
+                    withdrawalConsoleFile: ({ path }: { path: string }) => `На компьютере проверьте файл Happier ${path} с помощью visudo. Если правило Happier осталось, удалите только его.`,
+                    passwordRejected: ({ username, checkAgain }: { username: string; checkAgain: string }) => `Пароль пользователя ${username} не принят. Выберите «${checkAgain}», чтобы ввести его ещё раз.`,
                     preauthorizedAllowTitle: ({ machine }) => `Чтобы включить, разрешите sudo без пароля на ${machine}`,
                     preauthorizedSudoAsks: `Там sudo всё ещё запрашивает у Happier пароль.`,
                     preauthorizedStepsUnread: `Happier пока не удалось прочитать точные шаги.`,

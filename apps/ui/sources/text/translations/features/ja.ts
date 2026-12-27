@@ -12266,6 +12266,8 @@ const machineDetailPageTranslations = { ja: translated({
                     withdrawalPending: ({ machine }) => `Happier の管理者アクセスに使う sudoers ファイルが ${machine} に残っています。`,
                     withdrawalCheck: ({ machine }: { machine: string }) => `${machine} で Happier の sudoers ファイルを確認してください。`,
                     withdrawalConsole: `マシンで visudo を使い、/etc/sudoers.d にある Happier のファイルを確認してください。Happier が追加したルールが残っていれば、そのルールだけを削除してください。`,
+                    withdrawalConsoleFile: ({ path }: { path: string }) => `マシンで visudo を使い、Happier のファイル ${path} を確認してください。Happier が追加したルールが残っていれば、そのルールだけを削除してください。`,
+                    passwordRejected: ({ username, checkAgain }: { username: string; checkAgain: string }) => `${username} のパスワードが受け付けられませんでした。「${checkAgain}」を選ぶと、パスワードの入力がもう一度求められます。`,
                     preauthorizedAllowTitle: ({ machine }) => `有効にするには、${machine} でパスワードなしの sudo を許可してください`,
                     preauthorizedSudoAsks: `そこでは sudo がまだ Happier にパスワードを求めています。`,
                     preauthorizedStepsUnread: `Happier はまだ正確な手順を読み取れていません。`,

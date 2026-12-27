@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
+import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { MachineAdminAccessV1Schema, type MachineAdminAccessV1, type MachineAdminAccessObservationV1, type MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachineElevatedEffectV1, MachineSetupEffectPlanV1, MachineRecipeStepV1, MachineRecipeCheckV1,
@@ -435,19 +436,25 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     };
     const requestPassword = !ask ? undefined : async () => {
         const prompt = dependencies.prompt!;
-        let frame: Buffer | null;
+        const childExited = Symbol();
+        let frame: Buffer | null = null;
+        let attendanceRefusal: typeof stopReason;
         try {
             // A child that exits while awaiting attendance retires the question.
             const answer = await Promise.race([
                 prompt({ kind: 'sudo.password', message: `Sudo password for ${policy.administratorUsername}`,
                     data: { machineId: input.machineId, installationId: dependencies.installationId,
                         operationId: input.operationId, administratorUsername: policy.administratorUsername } }),
-                child.settled.then(() => undefined),
+                child.settled.then(() => childExited),
             ]);
-            frame = passwordFrame(answer);
-        } catch { frame = null; }
+            if (answer === childExited) attendanceRefusal = 'denied';
+            else if (answer === undefined || answer === null) attendanceRefusal = 'cancelled';
+            else frame = passwordFrame(answer);
+        } catch (error) {
+            if (error instanceof SystemTaskExecutionError && error.code === 'cancelled') attendanceRefusal = 'cancelled';
+        }
         const refusal = stopReason ?? (input.signal?.aborted ? 'cancelled'
-            : !frame ? 'denied' : firewall ? undefined : await currentRefusal());
+            : attendanceRefusal ?? (!frame ? 'denied' : firewall ? undefined : await currentRefusal()));
         if (refusal || stopReason) {
             frame?.fill(0);
             void stop(stopReason ?? refusal);
@@ -470,7 +477,10 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                 if (!passwordResponder || stopReason) continue;
                 const refusal = await passwordResponder.answer(line, frame => writeFrame(child.stdin, frame));
                 if (refusal) await stop(refusal === 'administratorSudoToRoot' ? administratorSudoRefusal()
-                    : refusal === 'administratorSudoFromDaemon' ? daemonSudoRefusal() : refusal);
+                    : refusal === 'administratorSudoFromDaemon' ? daemonSudoRefusal()
+                        : refusal === 'administratorPasswordRejected'
+                            ? rememberNativeFailure('native_check_unavailable', 'required_fact_unavailable', refusal)
+                            : refusal);
             }
         })();
         const records = (async () => {

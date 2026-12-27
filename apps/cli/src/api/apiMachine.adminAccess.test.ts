@@ -765,7 +765,8 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       expect(await receive(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: held.operationId })).toMatchObject({ kind: 'requested' });
       expect(await invocation).toMatchObject({ status: 'applied', policy: desired,
         effect: { outcome: 'not_applied', reasonCode: 'cancelled', ...(completion === 'cancel-withdrawal' ? {
-          failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal' },
+          failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal',
+            remedy: MANAGED_SUDOERS_PATH },
         } : {}) },
       });
       if (completion === 'cancel-withdrawal') {

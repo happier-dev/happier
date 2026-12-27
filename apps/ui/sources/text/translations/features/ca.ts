@@ -12311,6 +12311,8 @@ const machineDetailPageTranslations = { ca: translated({
                     withdrawalPending: ({ machine }) => `El fitxer sudoers per a l’accés d’administrador de Happier encara és a ${machine}.`,
                     withdrawalCheck: ({ machine }: { machine: string }) => `Comprova el fitxer sudoers de Happier a ${machine}.`,
                     withdrawalConsole: `A la màquina, revisa el fitxer de Happier a /etc/sudoers.d amb visudo. Elimina només la regla que va instal·lar Happier, si encara hi és.`,
+                    withdrawalConsoleFile: ({ path }: { path: string }) => `A la màquina, revisa el fitxer de Happier ${path} amb visudo. Elimina només la regla que va instal·lar Happier, si encara hi és.`,
+                    passwordRejected: ({ username, checkAgain }: { username: string; checkAgain: string }) => `No s’ha acceptat la contrasenya de ${username}. Tria «${checkAgain}» perquè se’t demani una altra vegada.`,
                     preauthorizedAllowTitle: ({ machine }) => `Per activar-ho, permet sudo sense contrasenya a ${machine}`,
                     preauthorizedSudoAsks: `Allà sudo encara demana una contrasenya a Happier.`,
                     preauthorizedStepsUnread: `Happier encara no ha pogut llegir els passos exactes.`,

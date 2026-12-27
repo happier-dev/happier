@@ -562,6 +562,7 @@ function AdminAccessSaveFoot(
   const machine = props.machineName;
   const showPendingWithdrawal = save.kind === 'idle' && props.controls.withdrawalPending;
   const showWithdrawalConsole = save.kind === 'withdrawalNeedsConsole' || (save.kind === 'idle' && props.controls.withdrawalNeedsConsole);
+  const withdrawalPath = save.kind === 'withdrawalNeedsConsole' ? save.path : undefined;
   if (save.kind === 'askNeedsConsole') {
     if (!props.canManage) return null;
     const { onAskCheck } = props.controls;
@@ -622,7 +623,9 @@ function AdminAccessSaveFoot(
             { machine },
           )}
           diagnosticCode={save.kind === 'failed' ? save.code : null}
-          reason={showWithdrawalConsole ? t(`${s}.withdrawalConsole`) : save.kind === 'failed' ? save.message : undefined}
+          reason={showWithdrawalConsole
+            ? withdrawalPath ? t(`${s}.withdrawalConsoleFile`, { path: withdrawalPath }) : t(`${s}.withdrawalConsole`)
+            : save.kind === 'failed' ? save.message : undefined}
           action={!showWithdrawalConsole && (showPendingWithdrawal || save.kind === 'failed' && !needsConsole) && props.controls.onRetry ? {
             label: t('common.retry'),
             ...(props.controls.withdrawalPending ? { testID: 'machine-security-admin-withdrawal-retry' } : {}),

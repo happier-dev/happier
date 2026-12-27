@@ -12226,6 +12226,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     withdrawalPending: ({ machine }) => `用於 Happier 管理員存取的 sudoers 檔案仍存在於 ${machine} 上。`,
                     withdrawalCheck: ({ machine }: { machine: string }) => `請在 ${machine} 上檢查 Happier 的 sudoers 檔案。`,
                     withdrawalConsole: `請在機器上使用 visudo 檢查 /etc/sudoers.d 中 Happier 的檔案。如果 Happier 安裝的規則仍在，只刪除該規則。`,
+                    withdrawalConsoleFile: ({ path }: { path: string }) => `請在機器上使用 visudo 檢查 Happier 的檔案 ${path}。如果 Happier 安裝的規則仍在，只刪除該規則。`,
+                    passwordRejected: ({ username, checkAgain }: { username: string; checkAgain: string }) => `${username} 的密碼未獲接受。選擇「${checkAgain}」即可再次輸入密碼。`,
                     preauthorizedAllowTitle: ({ machine }) => `要啟用它，請在 ${machine} 上允許免密碼 sudo`,
                     preauthorizedSudoAsks: `那裡的 sudo 仍在向 Happier 要求密碼。`,
                     preauthorizedStepsUnread: `Happier 還沒能讀取確切步驟。`,

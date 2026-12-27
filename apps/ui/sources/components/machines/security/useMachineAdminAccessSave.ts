@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/machines/adminAccessV1';
 
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { t } from '@/text';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
   createFrontDoorActionExecute,
@@ -30,7 +31,7 @@ export type MachineAdminAccessSave =
   | Readonly<{ kind: 'saved'; preauthorizationIssue?: MachinePreauthorizationIssueV1 }>
   | Readonly<{ kind: 'conflict' }>
   | Readonly<{ kind: 'askNeedsConsole'; command?: string }>
-  | Readonly<{ kind: 'withdrawalNeedsConsole' }>
+  | Readonly<{ kind: 'withdrawalNeedsConsole'; path?: string }>
   | Readonly<{ kind: 'failed'; code: string; message?: string }>;
 
 const defaultExecute = createFrontDoorActionExecute();
@@ -129,10 +130,16 @@ export function settleAdminAccessSave(result: ActionExecuteResult, requestedMode
   if (issue && (effect === undefined || (effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized')))
     return { kind: 'saved', preauthorizationIssue: issue };
   if (effect?.outcome === 'not_applied' && effect.failure?.requiredFact === 'managedSudoersWithdrawal')
-    return { kind: 'withdrawalNeedsConsole' };
+    return { kind: 'withdrawalNeedsConsole', path: effect.failure.remedy };
   if (effect?.outcome === 'not_applied' && 'policy' in answer && answer.policy.mode === 'ask') {
     if (effect.failure?.requiredFact === 'managedAskSudoersInstallation')
       return { kind: 'askNeedsConsole', command: effect.failure.remedy };
+    if (effect.failure?.requiredFact === 'administratorPasswordRejected') return {
+      kind: 'failed', code: effect.reasonCode,
+      message: t('machineDetailPage.security.admin.passwordRejected', {
+        username: answer.policy.administratorUsername, checkAgain: t('machineDetailPage.security.checkAgain'),
+      }),
+    };
     if (effect.reasonCode === 'not_preauthorized') return { kind: 'askNeedsConsole' };
   }
   if (effect?.outcome === 'not_applied' || effect?.outcome === 'outcome_unknown') {

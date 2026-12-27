@@ -43,10 +43,18 @@ beforeEach(() => {
     const values = { machine: String('machine' in data ? data.machine : ''),
       choice: String('choice' in data ? data.choice : '') };
     switch (key) {
+      case 'machineDetailPage.security.checkAgain': return english.machineDetailPage.security.checkAgain;
       case 'machineDetailPage.security.admin.ask': return admin.ask;
       case 'machineDetailPage.security.admin.askSetupCommand': return admin.askSetupCommand(values);
       case 'machineDetailPage.security.admin.askSetupFallback': return admin.askSetupFallback(values);
       case 'machineDetailPage.security.admin.headlineAskSelected': return admin.headlineAskSelected(values);
+      case 'machineDetailPage.security.admin.passwordRejected': return admin.passwordRejected({
+        username: String('username' in data ? data.username : ''),
+        checkAgain: String('checkAgain' in data ? data.checkAgain : ''),
+      });
+      case 'machineDetailPage.security.admin.withdrawalConsoleFile': return admin.withdrawalConsoleFile({
+        path: String('path' in data ? data.path : ''),
+      });
       default: return key;
     }
   });
@@ -238,18 +246,38 @@ describe('Machine → Security → Administrator power', () => {
 
   it('shows console recovery when cancellation leaves None saved', async () => {
     const policy = { version: 1, mode: 'none' } as const;
+    const path = '/etc/sudoers.d/90-happier-daemon-7161746573746572';
     const receipt = MachineAdminAccessMutationResultV1Schema.parse({
       status: 'applied', policy, metadataVersion: 8,
       effect: { outcome: 'not_applied', reasonCode: 'cancelled',
-        failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal' } },
+        failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal',
+          remedy: path } },
     });
     const screen = await render(authority({ observation: observation({ managedDropIn: 'valid' }), desiredAdminAccess: policy }), {
       control: controls({ save: settleAdminAccessSave({ ok: true, result: receipt }) }),
     });
     const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-result' });
     expect(card?.props.kind).toBe('warning');
-    expect(card?.props.reason).toBe('machineDetailPage.security.admin.withdrawalConsole');
+    expect(card?.props.reason).toContain(path);
     expect(card?.props.action).toBeUndefined();
+  });
+
+  it('names the administrator when sudo rejects the password and offers Check again', async () => {
+    const receipt = MachineAdminAccessMutationResultV1Schema.parse({
+      status: 'applied', policy: ask, metadataVersion: 8,
+      effect: { outcome: 'not_applied', reasonCode: 'native_check_unavailable',
+        failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable',
+          requiredFact: 'administratorPasswordRejected' } },
+    });
+    const onAskCheck = vi.fn();
+    const screen = await render(authority({ observation: observation(), desiredAdminAccess: ask }), {
+      control: controls({ onAskCheck, save: settleAdminAccessSave({ ok: true, result: receipt }) }),
+    });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-result' });
+    expect(card?.props.reason).toContain(ask.administratorUsername);
+    expect(card?.props.reason).toContain('Check again');
+    findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-security-admin-ask-check' })?.props.onPress();
+    expect(onAskCheck).toHaveBeenCalledOnce();
   });
 
   it('shows native recovery when the desired policy was saved and its native effect is uncertain', async () => {
