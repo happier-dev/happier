@@ -23,7 +23,7 @@ import { readTeamsUsingHomeIdentityMethodsInTx } from "@/app/teams/identity/team
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { isMtlsIdentityEligible, MtlsIdentityProfileSchema, projectMtlsIdentity } from "./mtlsIdentity";
+import { isMtlsIdentityEligible, isMtlsLinkRefusedAtSignIn, MtlsIdentityProfileSchema, projectMtlsIdentity } from "./mtlsIdentity";
 
 const keys = FEATURE_ENV_KEYS;
 const proxyKey = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key;
@@ -119,9 +119,11 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         const nextIdentity = profile.success ? projectMtlsIdentity(profile.data, proposed) : null;
         const hasProposedEvidenceClass = (proposedMapping.format !== "legacy_headers")
             === (nextIdentity?.profile.evidence === "verified_leaf_v1");
-        const requiresRelink = !oldIdentity || oldIdentity.providerUserId !== row.providerUserId || !isMtlsIdentityEligible(oldIdentity, current)
-            || !nextIdentity || !isMtlsIdentityEligible(nextIdentity, proposed)
-            || (sourceChanged && proposedMapping.source === "fingerprint")
+        // A link the proposed rule already accepts moves nowhere, whatever the current rule says about it.
+        const fitsCurrent = oldIdentity?.providerUserId === row.providerUserId && isMtlsIdentityEligible(oldIdentity, current);
+        const mustMove = isMtlsLinkRefusedAtSignIn(input.proposedEnv, row, proposed);
+        const requiresRelink = !nextIdentity || !isMtlsIdentityEligible(nextIdentity, proposed)
+            || (mustMove && (!fitsCurrent || (sourceChanged && proposedMapping.source === "fingerprint")))
             || !hasProposedEvidenceClass
             || (inputChanged && currentMapping.format === "legacy_headers" && proposedMapping.format === "legacy_headers");
         if (!evidenceChanged && !inputChanged) {
@@ -147,7 +149,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
 
     const readFacts = await readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
         accountIds: rows.map(row => row.accountId), env: input.currentEnv,
-        excludedProviderId: null, identityEligibility: "current",
+        excludedProviderId: null, identityEligibility: "current", judgesCertificateLinks: true,
     });
     const accountsLosingTeamProof: string[] = [];
     for (const [accountId, entry] of impactByAccount) {

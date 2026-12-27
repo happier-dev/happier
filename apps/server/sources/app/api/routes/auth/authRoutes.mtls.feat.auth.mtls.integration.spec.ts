@@ -179,6 +179,107 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(await db.account.count()).toBe(1);
     });
 
+    it.each(["keyless", "keyed"] as const)("never gives a person with an own old link a second %s Account, whoever else fits the default", async (mode) => {
+        const { app, enter } = useDeploymentCertificateMapping(mode);
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        delete process.env[key];
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
+        // Both links were made by UPN. Bob's email is the same, so his also fits the default; Alice's is not.
+        const retain = async (email: string, upn: string) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+            await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId: upn, profile: {
+                email, upn, subject: null, fingerprint: null, issuer: null,
+            } } });
+            return accountId;
+        };
+        await retain("bob@example.com", "bob@example.com");
+        const alice = await retain("alice@example.com", "alice@directory.example.com");
+        await app.ready();
+        const enterAlice = () => enter("alice@example.com", "alice@directory.example.com");
+        const expectOnlyNewcomersEnter = async (newcomer: string) => {
+            const before = await db.account.count();
+            const refused = await enterAlice();
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: "not-eligible" });
+            expect(await db.account.count()).toBe(before);
+            // A resembling name, or Alice's own email in another field, is not Alice.
+            for (const [email, upn] of [[`alice.${newcomer}@example.com`, `alice.${newcomer}@directory.example.com`], [`${newcomer}@example.com`, "alice@example.com"]]) {
+                const admitted = await enter(email!, upn);
+                expect(admitted.statusCode, admitted.body).toBe(200);
+                if (mode === "keyed") expect(admitted.json()).toMatchObject({ pending: expect.any(String) });
+            }
+        };
+        await expectOnlyNewcomersEnter("carol");
+        expect(await setHomeSettings({
+            actorAccountId: owner.id, write: { expectedRevision: 0, values: { [key]: "san_email" } },
+        })).toMatchObject({ status: "applied" });
+        await expectOnlyNewcomersEnter("dana");
+
+        await db.homeSettings.deleteMany();
+        process.env[key] = "san_upn";
+        if (mode === "keyless") {
+            const restored = await enterAlice();
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect(await auth.verifyToken(restored.json().token)).toMatchObject({ userId: alice });
+        }
+    });
+
+    it("tells two people with one common name apart by the field the Home reads now", async () => {
+        const { app } = useDeploymentCertificateMapping("keyless");
+        delete process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE;
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_SUBJECT_HEADER = "x-happier-client-cert-subject";
+        const retain = async (providerUserId: string, email: string, subject: string) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+            await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId, profile: {
+                email, upn: null, subject, fingerprint: null, issuer: null,
+            } } });
+        };
+        await retain("bob@example.com", "bob@example.com", "CN=Bob");
+        await retain("Sam Lee", "sam.old@example.com", "CN=Sam Lee");
+        await app.ready();
+        const enterSam = (email: string) => app.inject({
+            method: "POST", url: "/v1/auth/mtls",
+            headers: { "x-happier-client-cert-email": email, "x-happier-client-cert-subject": "CN=Sam Lee" },
+        });
+        const own = await enterSam("sam.old@example.com");
+        expect(own.statusCode, own.body).toBe(403);
+        const namesake = await enterSam("sam.new@example.com");
+        expect(namesake.statusCode, namesake.body).toBe(200);
+    });
+
+    it("keeps passwords available on the Home while a member's certificate link does not fit the identity field", async () => {
+        useDeploymentCertificateMapping("keyless");
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        delete process.env[key];
+        process.env.HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED = "1";
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
+        await db.account.create({ data: {
+            publicKey: null, encryptionMode: "plain",
+            AccountIdentity: { create: [
+                { provider: "email", providerUserId: "alice@example.com" },
+                { provider: "mtls", providerUserId: "alice@directory.example.com", profile: {
+                    email: "alice@example.com", upn: "alice@directory.example.com", subject: null, fingerprint: null, issuer: null,
+                } },
+            ] },
+            AccountPasswordCredential: { create: { credential: {
+                v: 1, kind: "password_verifier",
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" },
+                authVerifier: { v: 1, hash: "test-only" },
+            } } },
+        } });
+        const removePassword = async () => setHomeGovernancePolicy({
+            actorAccountId: owner.id,
+            env: await readHomeConfigEnv(),
+            patch: { expectedRevision: 0, authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "mtls"] } },
+        });
+        expect(await removePassword()).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+        process.env[key] = "san_upn";
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS = "example.com";
+        expect(await removePassword()).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+        delete process.env.HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS;
+        expect(await removePassword()).toMatchObject({ status: "applied" });
+    });
+
     it("admits newcomers under the default when the owner saves it or one inherited link uses it", async () => {
         const { app, enter } = useDeploymentCertificateMapping("keyless");
         const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
@@ -228,7 +329,9 @@ describe("authRoutes (mTLS) (integration)", () => {
                         return links;
                     },
                 },
-            }), process.env, settings));
+            }), process.env, settings, {
+                email: "erin@example.com", upn: null, subject: null, fingerprint: null, issuer: null,
+            }));
             return { admission, rows };
         };
         await app.ready();

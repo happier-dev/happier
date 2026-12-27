@@ -854,7 +854,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         const mapping = readMtlsMappingAdmission(env, settings);
                         if (mapping === "changed") throw new MtlsFinalizationAbort("not-eligible");
                         if (authorization.expectedIdentityId === null
-                            && await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, mapping) === "first_link") {
+                            && await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, acquired.claim.identity.profile, mapping) === "first_link") {
                             await recordFirstMtlsMappingInTx(tx, settings);
                         }
                         await applySignedInMtlsIdentityInTx(tx, {

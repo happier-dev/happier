@@ -8,6 +8,7 @@ import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteH
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { connectConnectExternalRoutes } from "../connect/connectRoutes.connectExternal";
 import { accountRoutes } from "./accountRoutes";
 import {
     createLegacyCredentialFixtureIdentity,
@@ -143,6 +144,61 @@ describe("Account profile (integration)", () => {
                 ]);
             },
         );
+    });
+
+    it("says the last provider cannot be disconnected while the certificate link does not fit the identity field", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            GITHUB_CLIENT_ID: "id",
+            GITHUB_CLIENT_SECRET: "secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+        });
+        const account = await db.account.create({ data: {
+            publicKey: null, encryptionMode: "plain",
+            AccountIdentity: { create: [
+                { provider: "github", providerUserId: "github-old-link", providerLogin: "octocat", profile: {} },
+                { provider: "mtls", providerUserId: "old-link@directory.example.test", profile: {
+                    email: "old-link@example.test", upn: "old-link@directory.example.test", subject: null, fingerprint: null, issuer: null,
+                } },
+            ] },
+        } });
+        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${token}` };
+        await withAuthenticatedTestApp((app) => {
+            accountRoutes(app);
+            connectConnectExternalRoutes(app);
+        }, async (app) => {
+            const github = async () => {
+                const response = await app.inject({ method: "GET", url: "/v1/account/profile", headers });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.body).not.toContain("old-link@");
+                return AccountProfileResponseSchema.parse(response.json()).linkedIdentityManagementV1
+                    ?.find(({ providerId }) => providerId === "github");
+            };
+            const disconnect = () => app.inject({ method: "DELETE", url: "/v1/connect/external/github", headers });
+
+            expect(await github()).toMatchObject({ canDisconnect: false, disconnectReason: "last_login_method" });
+            const refused = await disconnect();
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: "identity-management-denied", reason: "last_login_method" });
+
+            await db.accountIdentity.update({
+                where: { accountId_provider: { accountId: account.id, provider: "mtls" } },
+                data: { providerUserId: "old-link@example.test" },
+            });
+            expect(await github()).toMatchObject({ canDisconnect: true, disconnectReason: null });
+            const disconnected = await disconnect();
+            expect(disconnected.statusCode, disconnected.body).toBe(200);
+        }, { authentication: "real" });
     });
 
     it("keeps profile SQL count flat across 1 and 50 Teams without identity connections", async () => {

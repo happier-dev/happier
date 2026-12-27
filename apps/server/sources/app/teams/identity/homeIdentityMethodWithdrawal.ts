@@ -7,6 +7,7 @@ import {
 } from '@/app/auth/methods/effectiveAccountLoginMethods';
 import { captureHomeAuthenticationAvailabilityForWithdrawalInTx } from '@/app/auth/methods/effectiveHomeAuthMethods';
 import { findIdentityProviderBlockers } from '@/app/auth/providers/accountIdentityLifecycle';
+import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import type { Tx } from '@/storage/inTx';
 
 import { readTeamsUsingHomeIdentityMethodsInTx } from './teamIdentityConnectionProjection';
@@ -39,8 +40,9 @@ export async function readIdentityProviderLoginImpactInTx(
       homeAuthenticationUnavailable: false,
     };
   }
+  const env = await readHomeEffectiveEnv({ env: input.env, tx });
   const { loginDecisions } = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, {
-    env: input.env,
+    env,
   });
   if (loginDecisions === null) {
     return {
@@ -52,14 +54,14 @@ export async function readIdentityProviderLoginImpactInTx(
   const currentFactsByAccountId =
     await readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
       accountIds,
-      env: input.env,
+      env,
       excludedProviderId: null,
       identityEligibility: 'current',
     });
   const remainingFactsByAccountId =
     await readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
       accountIds,
-      env: input.env,
+      env,
       excludedProviderId: input.providerInstanceId,
       identityEligibility: 'current',
     });

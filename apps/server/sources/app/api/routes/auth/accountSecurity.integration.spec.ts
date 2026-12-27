@@ -44,6 +44,57 @@ describe("Account Security native password lifecycle", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it("keeps the password while the Account's certificate link does not fit the identity field", async () => {
+        const password = "keep this password beside an old certificate link";
+        const account = await db.account.create({ data: {
+            homeRole: "member", encryptionMode: "plain",
+            AccountIdentity: { create: [
+                { provider: "email", providerUserId: "old-link@example.test", profile: {} },
+                { provider: "mtls", providerUserId: "old-link@directory.example.test", profile: {
+                    email: "old-link@example.test", upn: "old-link@directory.example.test", subject: null, fingerprint: null, issuer: null,
+                } },
+            ] },
+            AccountPasswordCredential: { create: { credential: {
+                v: 1, kind: "password_verifier",
+                kdf: passwordSignInFixture(password).kdf,
+                authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(password)) },
+            } } },
+        } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
+        });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        const remove = () => app.inject({
+            method: "POST", url: "/v1/account/password/remove",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: passwordSignInFixture(password).authKey },
+        });
+        try {
+            const kept = await remove();
+            expect(kept.statusCode, kept.body).toBe(409);
+            expect(kept.json()).toEqual({ error: "last_login_method" });
+            const link = { accountId_provider: { accountId: account.id, provider: "mtls" } };
+            const profile = { email: "old-link@example.test", upn: null, subject: null, fingerprint: null, issuer: null };
+            // The field fits, but the link was proven by a forwarded certificate and this Home reads plain headers.
+            await db.accountIdentity.update({ where: link, data: {
+                providerUserId: "old-link@example.test", profile: { ...profile, evidence: "verified_leaf_v1" },
+            } });
+            const stillKept = await remove();
+            expect(stillKept.statusCode, stillKept.body).toBe(409);
+            await db.accountIdentity.update({ where: link, data: { profile } });
+            const removed = await remove();
+            expect(removed.statusCode, removed.body).toBe(200);
+        } finally {
+            // Certificates are now this Account's only way in, which would refuse the gateway withdrawal below.
+            await db.accountIdentity.deleteMany({ where: { accountId: account.id } });
+            await app.close();
+        }
+    });
+
     it("keeps the password while certificate gateway withdrawal is pending", async () => {
         const password = "keep this password through restart";
         const account = await db.account.create({ data: {

@@ -37,7 +37,13 @@ export type PreloadedLinkedIdentityAccountRow = Readonly<{
     publicKey: string | null;
     encryptionMode: string;
     AccountPasswordCredential?: Readonly<{ accountId: string }> | null;
-    AccountIdentity: readonly Readonly<{ provider: string; eligibilityStatus: "unknown" | "eligible" | "ineligible" }>[];
+    AccountIdentity: readonly Readonly<{
+        provider: string;
+        eligibilityStatus: "unknown" | "eligible" | "ineligible";
+        /** Judge a certificate link's own evidence. Never published. */
+        providerUserId: string;
+        profile: unknown;
+    }>[];
 }>;
 
 /**
@@ -64,7 +70,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             AccountPasswordCredential: { select: { accountId: true } },
             AccountIdentity: {
                 orderBy: { provider: "asc" },
-                select: { provider: true, eligibilityStatus: true },
+                select: { provider: true, eligibilityStatus: true, providerUserId: true, profile: true },
             },
         },
     });
@@ -225,21 +231,11 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             disconnectReason = "required_by_team";
         } else if (currentProvidesLogin) {
             const verdict = checkAccountRetainsLoginRouteForDecisions(homeAvailability.loginDecisions, {
-                encryptionMode: account.encryptionMode === "plain" ? "plain" : "e2ee",
-                accountActive: account.status === "active",
-                hasPasswordCredential,
-                hasNativeEmailIdentity: allIdentities.some(({ provider }) =>
-                    provider !== identity.provider
-                    && authMethodIdByIdentityProvider.get(provider) === "email_password"),
-                providerIdentities: allIdentities
-                    .filter(({ provider }) =>
-                        provider !== identity.provider
-                        && authMethodIdByIdentityProvider.get(provider) !== "email_password")
-                    .map(({ provider, eligibilityStatus }) => ({
-                        providerId: authMethodIdByIdentityProvider.get(provider) ?? provider,
-                        blocked: eligibilityStatus === "ineligible",
-                    })),
-                hasKeyChallengeCapableCredential: account.publicKey !== null,
+                ...buildAccountLoginViabilityFactsAfterProviderRemoval(accountFactSource, {
+                    env: input.env,
+                    excludedProviderId: identity.provider,
+                    identityEligibility: "current",
+                }),
                 isLastHomeAdministrator: false,
             });
             if (!verdict.ok) disconnectReason = "last_login_method";

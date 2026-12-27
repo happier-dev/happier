@@ -9,6 +9,7 @@ import type { IncomingMessage } from 'node:http';
 import { isCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { hasDedicatedCertificateGateways } from '@/app/api/utils/apiProxyTrust';
 import { z } from "zod/mini";
+import { HOME_CERTIFICATE_IDENTITY_SOURCES } from "@happier-dev/protocol/serverConfig/homeSettingsOwnership";
 import type { Tx } from "@/storage/inTx";
 import { certificateHeaderForFormat, decodeForwardedCertificate } from "./decodeForwardedCertificate";
 
@@ -109,16 +110,46 @@ export function readMtlsMappingAdmission(env: NodeJS.ProcessEnv, settings = read
 }
 
 /**
+ * Whether this same certificate already owns a link that another identity field made. The current field cannot find
+ * that link, so its owner looks like a newcomer. Each field is compared with itself: a certificate that only
+ * resembles somebody else's (their name in another field, a similar email) owns nothing. Two people can share a
+ * common name, so such a link must also hold the value the current field reads now.
+ */
+async function ownsMtlsLinkUnderAnotherSourceInTx(tx: Tx, profile: MtlsIdentityProfile, settings: AuthMtlsFeatureEnv): Promise<boolean> {
+    const subjects = HOME_CERTIFICATE_IDENTITY_SOURCES.flatMap(identitySource => {
+        const identity = projectMtlsIdentity(profile, { ...settings, identitySource });
+        return identity ? [{ identitySource, providerUserId: identity.providerUserId }] : [];
+    });
+    const current = projectMtlsIdentity(profile, settings)?.providerUserId;
+    const links = await tx.accountIdentity.findMany({
+        where: { provider: "mtls", providerUserId: { in: [...new Set(subjects.map(subject => subject.providerUserId))] } },
+        select: { providerUserId: true, profile: true },
+    });
+    return links.some(link => {
+        const evidence = MtlsIdentityProfileSchema.safeParse(link.profile);
+        if (!evidence.success) return false;
+        const linkedCurrent = projectMtlsIdentity(evidence.data, settings)?.providerUserId;
+        return linkedCurrent !== link.providerUserId
+            && subjects.some(({ identitySource, providerUserId }) => providerUserId === link.providerUserId
+                && (identitySource !== "subject_cn" || linkedCurrent === current)
+                && projectMtlsIdentity(evidence.data, { ...settings, identitySource })?.providerUserId === providerUserId);
+    });
+}
+
+/**
  * An inherited Home must explicitly establish its prior mapping before automatic enrollment.
  * The provider lookup is needed only without a recorded baseline. The default stays unrecorded, but links
  * that all disagree with it were made under another rule: a newcomer could be one of those people.
+ * One agreeing link settles that for the Home, never for a person whose own link disagrees.
  */
 export async function resolveNewMtlsMappingAdmissionInTx(
     tx: Tx,
     env: NodeJS.ProcessEnv,
     settings: AuthMtlsFeatureEnv,
+    profile: MtlsIdentityProfile,
     mapping = readMtlsMappingAdmission(env, settings),
 ): Promise<"compatible" | "changed" | "inherited" | "first_link"> {
+    if (mapping === "compatible" && await ownsMtlsLinkUnderAnotherSourceInTx(tx, profile, settings)) return "inherited";
     if (mapping === "compatible" && readRecordedHomeCertificateMapping(env).source === undefined) {
         // One link that agrees settles it, and on most Homes the first one read does. The order is the unique index's.
         const pageSize = 20;
@@ -159,6 +190,24 @@ export function acceptsMtlsIdentityBinding(
         || projectMtlsIdentity(previous.data, settings)?.providerUserId !== existing.providerUserId))) return false;
     return !previous.success || ((!previous.data.directorySid || previous.data.directorySid === identity.profile.directorySid)
         && (previous.data.evidence !== "verified_leaf_v1" || identity.profile.evidence === "verified_leaf_v1"));
+}
+
+/**
+ * Whether sign-in would refuse the certificate this link was last used with. It asks sign-in's own rules about what
+ * the Home would read from that certificate now. Unreadable evidence is refused only where sign-in refuses it too.
+ */
+export function isMtlsLinkRefusedAtSignIn(
+    env: NodeJS.ProcessEnv,
+    link: Readonly<{ providerUserId: string; profile: unknown; eligibilityStatus: string }>,
+    settings = readAuthMtlsFeatureEnv(env),
+): boolean {
+    const evidence = MtlsIdentityProfileSchema.safeParse(link.profile);
+    if (!evidence.success) return readMtlsMappingAdmission(env, settings) !== "compatible";
+    // Plain headers never carry what only a forwarded certificate proves.
+    const { email, upn, subject, fingerprint, issuer } = evidence.data;
+    const readable = settings.forwardedFormat === "legacy_headers" ? { email, upn, subject, fingerprint, issuer } : evidence.data;
+    const identity = projectMtlsIdentity(readable, settings);
+    return !identity || !isMtlsIdentityEligible(identity, settings) || !acceptsMtlsIdentityBinding(env, link, identity, settings);
 }
 
 type MtlsRequestInput = Readonly<{

@@ -7,6 +7,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
+import { isMtlsLinkRefusedAtSignIn } from "@/app/auth/providers/mtls/mtlsIdentity";
 import type { HomeLoginDecisions } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 
@@ -27,6 +28,8 @@ export type AccountProviderIdentityFact = Readonly<{
     providerId: string;
     /** Lane 03 `AccountIdentityLifecycle` blocker, e.g. offboarded or disabled upstream. */
     blocked: boolean;
+    /** The method works, but sign-in refuses this link's own evidence. Team proof keeps its own rules. */
+    refusedAtSignIn?: boolean;
 }>;
 
 function accountLoginRouteMethodId(route: AccountLoginRoute): string {
@@ -69,6 +72,9 @@ export type AccountLoginViabilitySourceFacts = Readonly<{
     identities: readonly Readonly<{
         provider: string;
         eligibilityStatus: "unknown" | "eligible" | "ineligible";
+        /** Given together by every reader that decides whether a way in remains. */
+        providerUserId?: string;
+        profile?: unknown;
     }>[];
 }>;
 
@@ -96,9 +102,12 @@ export function buildAccountLoginViabilityFactsAfterProviderRemoval(
         hasNativeEmailIdentity: identities.some(({ provider }) => methodIdByProvider.get(provider) === "email_password"),
         providerIdentities: Object.freeze(identities
             .filter(({ provider }) => methodIdByProvider.get(provider) !== "email_password")
-            .map(({ provider, eligibilityStatus }) => Object.freeze({
+            .map(({ provider, eligibilityStatus, providerUserId, profile }) => Object.freeze({
                 providerId: methodIdByProvider.get(provider) ?? provider,
                 blocked: input.identityEligibility === "current" && eligibilityStatus === "ineligible",
+                ...(provider === "mtls" && input.identityEligibility === "current" && providerUserId !== undefined
+                    ? { refusedAtSignIn: isMtlsLinkRefusedAtSignIn(input.env, { providerUserId, profile, eligibilityStatus }) }
+                    : {}),
             }))),
         hasKeyChallengeCapableCredential: source.publicKey !== null,
     });
@@ -134,11 +143,14 @@ export async function readAccountLoginViabilityFactsByAccountIdAfterProviderRemo
         env: NodeJS.ProcessEnv;
         excludedProviderId: string | null;
         identityEligibility: AccountLoginViabilityIdentityEligibility;
+        /** The caller already holds each certificate link's evidence and judges the link itself. */
+        judgesCertificateLinks?: true;
     }>,
 ): Promise<ReadonlyMap<string, AccountLoginViabilityFacts>> {
     const accountIds = [...new Set(input.accountIds.map((id) => id.trim()).filter(Boolean))];
     if (accountIds.length === 0) return new Map();
     const result = new Map<string, AccountLoginViabilityFacts>();
+    const evidence = input.judgesCertificateLinks !== true;
     for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const accounts = await tx.account.findMany({
             where: { id: { in: [...chunk] } },
@@ -149,7 +161,7 @@ export async function readAccountLoginViabilityFactsByAccountIdAfterProviderRemo
                 encryptionMode: true,
                 AccountPasswordCredential: { select: { accountId: true } },
                 AccountIdentity: {
-                    select: { provider: true, eligibilityStatus: true },
+                    select: { provider: true, eligibilityStatus: true, providerUserId: evidence, profile: evidence },
                 },
             },
         });
@@ -215,7 +227,7 @@ export async function readAccountAdministrationAuthenticationByIdInTx(
                 encryptionMode: true,
                 AccountPasswordCredential: { select: { accountId: true } },
                 AccountIdentity: {
-                    select: { provider: true, providerUserId: true, eligibilityStatus: true },
+                    select: { provider: true, eligibilityStatus: true, providerUserId: true, profile: true },
                 },
             },
         }));
@@ -306,7 +318,7 @@ function resolveAccountAuthenticationRoutesForDecisions(
         if (providerId === "mtls") {
             const admission = resolveMtlsHomeAdmissionForDecisions(decisions);
             const available = intent === "team_proof" ? admission.teamProof[facts.encryptionMode]
-                : facts.encryptionMode === "plain" && admission.keylessLogin;
+                : facts.encryptionMode === "plain" && admission.keylessLogin && identity.refusedAtSignIn !== true;
             if (available) routes.push({ kind: "mtls" });
             continue;
         }
@@ -402,7 +414,7 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
                 publicKey: true,
                 encryptionMode: true,
                 AccountPasswordCredential: { select: { accountId: true } },
-                AccountIdentity: { select: { provider: true, eligibilityStatus: true } },
+                AccountIdentity: { select: { provider: true, eligibilityStatus: true, providerUserId: true, profile: true } },
             },
         });
         for (const account of accounts) {

@@ -291,6 +291,61 @@ describe("Home settings routes", () => {
         });
     });
 
+    it("goes back to the identity field that made a link, and lists only links the proposed field does not fit", async () => {
+        for (const [key, value] of Object.entries({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
+        })) vi.stubEnv(key, value);
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const source = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        expect((await post(app, "/v1/home/settings/set", owner.token, {
+            expectedRevision: 0, values: { [source]: "san_email" },
+        })).statusCode).toBe(200);
+        const link = async (name: string, providerUserId: string) => {
+            const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+            await db.accountIdentity.create({ data: { accountId: account.id, provider: "mtls", providerUserId, profile: {
+                email: `${name}@example.test`, upn: `${name}@directory.example.test`, subject: null, fingerprint: null, issuer: null,
+            } } });
+            return account.id;
+        };
+        // Both sign in by certificate only: Bob's link was made by the saved field, Alice's by the earlier one.
+        const bob = await link("bob", "bob@example.test");
+        const alice = await link("alice", "alice@directory.example.test");
+        const stranger = await link("dora", "dora@old.example.test");
+        const goBack = (confirmation?: string) => post(app, "/v1/home/settings/set", owner.token, {
+            expectedRevision: 1, values: { [source]: "san_upn" },
+            ...(confirmation === undefined ? {} : { mtlsMappingConfirmation: confirmation }),
+        });
+
+        const listed = await goBack();
+        expect(listed.statusCode, listed.body).toBe(409);
+        const { confirmation, impact } = listed.json();
+        expect(confirmation).toBeNull();
+        const items = new Map(impact.items.map((item: { accountId: string; status: string }) => [item.accountId, item.status]));
+        expect(items.get(bob)).toBe("automatic");
+        expect(items.get(stranger)).not.toBe("automatic");
+        expect(items.get(alice)).toBe("automatic");
+
+        await db.account.delete({ where: { id: stranger } });
+        const review = await goBack();
+        expect(review.json()).toMatchObject({
+            confirmation: expect.any(String), impact: { counts: { automatic: 2, needsAttention: 0, blocked: 0 } },
+        });
+        const applied = await goBack(review.json().confirmation);
+        expect(applied.statusCode, applied.body).toBe(200);
+        expect(await db.accountIdentity.findMany({
+            where: { provider: "mtls" }, select: { accountId: true, providerUserId: true }, orderBy: { providerUserId: "asc" },
+        })).toEqual([
+            { accountId: alice, providerUserId: "alice@directory.example.test" },
+            { accountId: bob, providerUserId: "bob@directory.example.test" },
+        ]);
+    });
+
     it("accounts for a managed sign-in method lost when a mapping save also removes the public address", async () => {
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");

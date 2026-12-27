@@ -76,6 +76,40 @@ describe("Account linked-identity management", () => {
         }))).resolves.toEqual([]);
     });
 
+    it("keeps the last provider connected while the certificate link does not fit the identity field", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            GITHUB_CLIENT_ID: "id",
+            GITHUB_CLIENT_SECRET: "secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+        });
+        const account = await db.account.create({ data: {
+            publicKey: null, encryptionMode: "plain",
+            AccountIdentity: { create: [
+                { provider: "github", providerUserId: "github-old-link", providerLogin: "octocat", profile: {} },
+                { provider: "mtls", providerUserId: "old-link@directory.example.test", profile: {
+                    email: "old-link@example.test", upn: "old-link@directory.example.test", subject: null, fingerprint: null, issuer: null,
+                } },
+            ] },
+        } });
+        await expect(unlinkIdentity({ accountId: account.id, provider: "github" }))
+            .rejects.toMatchObject({ reason: "last_login_method" });
+        await db.accountIdentity.update({
+            where: { accountId_provider: { accountId: account.id, provider: "mtls" } },
+            data: { providerUserId: "old-link@example.test" },
+        });
+        await expect(unlinkIdentity({ accountId: account.id, provider: "github" })).resolves.toBeUndefined();
+    });
+
     it.each(["without a fallback", "with certificate gateway withdrawal pending"])(
         "blocks disconnecting the last effective login %s", async (scenario) => {
         harness.resetEnv({

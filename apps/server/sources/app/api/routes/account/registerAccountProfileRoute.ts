@@ -58,6 +58,7 @@ const EMPTY_CONNECTED_SERVICES_PROJECTION: AccountConnectedServicesProjection = 
 
 type PostgresAccountIdentityJson = Readonly<{
     provider: string;
+    providerUserId: string;
     providerLogin: string | null;
     profile: unknown;
     showOnProfile: boolean;
@@ -94,6 +95,7 @@ async function readPostgresAccountProfileSnapshot(accountId: string, supporterEn
                 COALESCE((
                     SELECT jsonb_agg(jsonb_build_object(
                         'provider', ai."provider",
+                        'providerUserId', ai."providerUserId",
                         'providerLogin', ai."providerLogin",
                         'profile', ai."profile",
                         'showOnProfile', ai."showOnProfile",
@@ -316,6 +318,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                         orderBy: { provider: "asc" },
                         select: {
                             provider: true,
+                            providerUserId: true,
                             providerLogin: true,
                             profile: true,
                             showOnProfile: true,

@@ -101,6 +101,52 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         }
     });
 
+    it("judges the certificate link from the PostgreSQL fast-path row before it offers a disconnect", async () => {
+        for (const [key, value] of Object.entries({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            GITHUB_CLIENT_ID: "id",
+            GITHUB_CLIENT_SECRET: "secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+        })) vi.stubEnv(key, value);
+        const email = `${randomUUID()}@example.test`;
+        const account = await db.account.create({ data: {
+            publicKey: null, encryptionMode: "plain",
+            AccountIdentity: { create: [
+                { provider: "github", providerUserId: randomUUID(), providerLogin: "octocat", profile: {} },
+                { provider: "mtls", providerUserId: `old-${email}`, profile: {
+                    email, upn: `old-${email}`, subject: null, fingerprint: null, issuer: null,
+                } },
+            ] },
+        } });
+        try {
+            await withAuthenticatedTestApp(registerAccountProfileRoute, async app => {
+                const github = async () => {
+                    const response = await app.inject({ method: "GET", url: "/v1/account/profile", headers: { "x-test-user-id": account.id } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.body).not.toContain(email);
+                    return AccountProfileResponseSchema.parse(response.json()).linkedIdentityManagementV1
+                        ?.find(({ providerId }) => providerId === "github");
+                };
+                expect(await github()).toMatchObject({ canDisconnect: false, disconnectReason: "last_login_method" });
+                await db.accountIdentity.update({
+                    where: { accountId_provider: { accountId: account.id, provider: "mtls" } }, data: { providerUserId: email },
+                });
+                expect(await github()).toMatchObject({ canDisconnect: true, disconnectReason: null });
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
     it("equal normalized names have no physical writes, cursors or socket updates while real changes retain their response", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain", name: "Captain Nemo" } });
         const emissions: unknown[] = [];
