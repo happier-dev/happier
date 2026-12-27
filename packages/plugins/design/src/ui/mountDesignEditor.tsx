@@ -2519,7 +2519,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const projection = Array.from(discussions.values(), discussion => ({
         ...discussion.projection,
         proposals: discussion.resolved ? [] : discussion.projection.proposals,
-        thread: discussion.projection.thread ? { ...discussion.projection.thread, resolved: discussion.resolved, canResolve: discussion.capabilities.archive, canRestore: discussion.capabilities.restore } : null,
+        thread: discussion.projection.thread ? {
+          ...discussion.projection.thread, encryptionMode: discussion.encryptionMode, resolved: discussion.resolved,
+          canResolve: discussion.capabilities.archive, canRestore: discussion.capabilities.restore,
+        } : null,
       }));
       projected = {
         comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),

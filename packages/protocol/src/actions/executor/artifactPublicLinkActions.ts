@@ -87,7 +87,7 @@ export function readArtifactPublicLinkHttpFailureV1(input: Readonly<{ path: stri
 }
 
 const signedInLinkOpenedArtifactSchema = lazyZodSchema(() => z.pick(ArtifactDocumentV1Schema, {
-  artifactId: true, ownerAccountId: true, header: true, body: true, revision: true,
+  artifactId: true, ownerAccountId: true, header: true, body: true, revision: true, storageMode: true,
 }));
 export type ArtifactSignedInLinkOpenedArtifactV1 = z.infer<typeof signedInLinkOpenedArtifactSchema>;
 export type ArtifactSignedInLinkOpenedV1 = Readonly<{
@@ -119,7 +119,9 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
     args.signal?.throwIfAborted();
     const dataKey = read.encryptionMode === 'e2ee' ? openPublicShareDataKeyV1({ encryptedDataKey: read.encryptedDataKey!, secret }) : null;
     if (read.encryptionMode === 'e2ee' && !dataKey) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
-    const artifact = signedInLinkOpenedArtifactSchema.parse(await params.openContent({ read, dataKey }));
+    const artifact = signedInLinkOpenedArtifactSchema.parse({
+      ...await params.openContent({ read, dataKey }), storageMode: read.encryptionMode,
+    });
     const source = { authorAccountId: read.authorAccountId, artifactId: read.artifactId };
     if (artifact.artifactId !== source.artifactId || artifact.ownerAccountId !== source.authorAccountId) {
       throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });

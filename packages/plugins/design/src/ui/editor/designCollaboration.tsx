@@ -183,6 +183,7 @@ export type DesignCommentThread = Readonly<{
     resolved: boolean;
     canResolve?: boolean;
     canRestore?: boolean;
+    encryptionMode?: 'plain' | 'e2ee';
     messages: readonly DesignCommentMessage[];
     /** When its first comment was written; the list reads newest first. */
     startedAt?: number;
@@ -654,6 +655,7 @@ export function DesignCommentPopover(props: {
     const [chosenTarget, setTarget] = useState<DesignFeedbackTarget>(props.initialTarget ?? 'agent');
     const target: DesignFeedbackTarget = !props.tell ? 'comment' : props.canComment ? chosenTarget : 'agent';
     const telling = target === 'agent';
+    const commentMode = props.thread ? props.thread.encryptionMode : itemEncryptionMode;
     const inSession = props.tell?.inSession === true;
     const audience = useId();
     const [status, setStatus] = useState<DesignTellStatus | null>(null);
@@ -873,7 +875,7 @@ export function DesignCommentPopover(props: {
                 ) : null}
                 {!sheet ? <>{clear}{submit}</> : null}
             </div> : null}
-            {!telling && !props.thread && itemEncryptionMode === 'plain' && props.accountEncryptionMode === 'e2ee'
+            {!telling && !props.thread?.resolved && commentMode === 'plain' && props.accountEncryptionMode === 'e2ee'
                 ? <p className="tell">{say('plugins.design.ui.plainCommentNotice', "This Design isn't encrypted, so your comment won't be either.")}</p> : null}
             {status ? <p className={`tell ${status.tone}`} role={status.tone === 'failed' ? 'alert' : 'status'}>
                 {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.text}</span>

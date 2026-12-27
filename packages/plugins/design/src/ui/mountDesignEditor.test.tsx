@@ -1579,6 +1579,7 @@ describe('hosted Design editor mounted observation', () => {
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
             watchDiscussion,
+            accountEncryptionMode: 'e2ee',
             onStatus: showStatus,
         }); });
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
@@ -1588,6 +1589,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(pin, host.dataset.status).not.toBeNull();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Agreed.');
+        expect(host.querySelector('.dce-thread')?.textContent).toContain("This Design isn't encrypted, so your comment won't be either.");
         const historyReads = () => executeAction.mock.calls.filter(([id]) => id === 'discussion.read').length;
         expect(historyReads()).toBe(2);
         // Message times format through the cached Intl formatter (designIntlCache); each format reads the prototype's `format`.

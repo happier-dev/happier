@@ -177,7 +177,8 @@ details; this list is the overview.
   readable for the people who could open it then, not for those who join later; your comments on
   your own items stay readable for later readers too. New item-wide comments on an
   unencrypted Document or Design are plaintext on the Home and readable by admitted item
-  readers, even when the writer’s Account uses end-to-end encryption. Standalone Discussions
+  readers, even when the writer’s Account uses end-to-end encryption. Studio tells writers with
+  encrypted Accounts before they send a comment that will be stored unencrypted. Standalone Discussions
   on encrypted Accounts stay sealed, including those that mention the item. This rule does not rewrite
   older comments. Unsent drafts still use the writer’s protected draft storage.
   Whether an item is unencrypted is the Home's word. The App keeps the mode you saw when you opened the item; a comment by the CLI or an Agent follows what the Home says when it is written.

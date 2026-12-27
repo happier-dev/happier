@@ -665,7 +665,31 @@ describe('keyholding Artifact public-link Actions', () => {
       ...(enrolled ? { recipient: enrolled.xWing, purpose: 'artifact' as const, kem: await loadXWingDraft11() }
         : { recipientSecretKeyOrSeed: contentSecret }) })).toEqual(dataKey);
     expect(JSON.stringify(requests)).not.toContain(secret);
-    expect(opened).toEqual([{ artifact, source: { artifactId: 'artifact-1', authorAccountId: 'author' }, follow: true }]);
+    expect(opened).toEqual([{ artifact: { ...artifact, storageMode: 'e2ee' }, source: { artifactId: 'artifact-1', authorAccountId: 'author' }, follow: true }]);
+  });
+  it('hands the signed-in viewer the stored mode on the first opening of a plain Design', async () => {
+    const artifact = { artifactId: 'design', ownerAccountId: 'author', header: { kind: 'design_work.v1' },
+      body: 'design bytes', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const methods: string[] = [];
+    const opened: unknown[] = [];
+    const execute = createArtifactSignedInLinkJoinActionV1({
+      consumeSecret: async () => 'a'.repeat(43),
+      resolveRecipient: async () => ({ accountId: 'viewer', mode: 'e2ee', contentPublicKey: null }),
+      randomBytes: length => new Uint8Array(length),
+      onOpened: value => { opened.push(value); },
+      openContent: async () => artifact,
+      request: async request => {
+        methods.push(request.method);
+        if (request.method === 'POST') return { artifactId: 'design', ownerAccountId: 'author', access: 'view' };
+        return { subject: { kind: 'artifact', id: 'design' }, artifactId: 'design', authorAccountId: 'author', recipientAccountId: 'viewer',
+          recipientContentKey: { status: 'unavailable', reason: 'encryption_inconsistent' }, encryptionMode: 'plain', encryptedDataKey: null,
+          keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+          content: { kind: 'artifact', header: 'header', body: 'body', headerVersion: 1, bodyVersion: 1 } };
+      },
+    });
+    await execute({ input: { lookupId: 'lookup' } });
+    expect(opened).toEqual([{ artifact: { ...artifact, storageMode: 'plain' }, source: { artifactId: 'design', authorAccountId: 'author' }, follow: true }]);
+    expect(methods).toEqual(['GET', 'POST']);
   });
   it('gives a Plain opener the encrypted-Account reason instead of a live copy', async () => {
     const secret = 'a'.repeat(43);
