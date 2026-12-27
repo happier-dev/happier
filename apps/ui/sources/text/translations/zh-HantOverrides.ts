@@ -8989,6 +8989,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     unavailable: {
                         nativeAgent: '此代理無法分支自己的對話。',
                         nativeFromMessage: '此代理可以分支整段對話，但無法從較早的訊息分支。',
+                        nativePoint: "代理無法從此處分支。請使用「Replay 分支」，或從較晚的訊息分支。",
+                        nativePointWithoutReplay: "代理無法從此處分支。請從較晚的訊息分支。",
                         nativeProviderBound: '綁定到供應商帳戶的工作階段無法由代理分支。',
                         replayOff: 'Replay 已在設定中關閉。',
                         replaySettingsAction: 'Replay 設定',

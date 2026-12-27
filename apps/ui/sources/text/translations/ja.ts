@@ -10815,6 +10815,8 @@ localTailscale: {
           unavailable: {
               nativeAgent: "このエージェントは自分の会話を分岐できません。",
               nativeFromMessage: "このエージェントは会話全体を分岐できますが、途中のメッセージからは分岐できません。",
+              nativePoint: "エージェントはこの時点から分岐できません。「Replay 分岐」を使うか、後のメッセージから分岐してください。",
+              nativePointWithoutReplay: "エージェントはこの時点から分岐できません。後のメッセージから分岐してください。",
               nativeProviderBound: "プロバイダーのアカウントに紐づいたセッションは、エージェントが分岐できません。",
               replayOff: "Replay は設定でオフになっています。",
               replaySettingsAction: "Replay の設定",

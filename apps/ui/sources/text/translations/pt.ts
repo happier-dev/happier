@@ -10604,6 +10604,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           unavailable: {
               nativeAgent: "Este agente não pode derivar a própria conversa.",
               nativeFromMessage: "Este agente pode derivar a conversa inteira, mas não a partir de uma mensagem anterior.",
+              nativePoint: "O agente não pode derivar a partir deste ponto. Use Derivação com Replay ou derive a partir de uma mensagem posterior.",
+              nativePointWithoutReplay: "O agente não pode derivar a partir deste ponto. Derive a partir de uma mensagem posterior.",
               nativeProviderBound: "O agente não pode derivar uma sessão vinculada a uma conta de provedor.",
               replayOff: "O Replay está desativado nas Configurações.",
               replaySettingsAction: "Configurações do Replay",

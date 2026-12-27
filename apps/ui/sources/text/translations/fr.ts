@@ -10349,6 +10349,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           unavailable: {
               nativeAgent: "Cet agent ne peut pas forker sa propre conversation.",
               nativeFromMessage: "Cet agent peut forker toute la conversation, mais pas à partir d’un message antérieur.",
+              nativePoint: "L’agent ne peut pas forker à partir de ce point. Utilisez Fork avec Replay ou forkez à partir d’un message ultérieur.",
+              nativePointWithoutReplay: "L’agent ne peut pas forker à partir de ce point. Forkez à partir d’un message ultérieur.",
               nativeProviderBound: "L’agent ne peut pas forker une session liée à un compte provider.",
               replayOff: "Replay est désactivé dans les Réglages.",
               replaySettingsAction: "Réglages Replay",

@@ -9907,6 +9907,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 unavailable: {
                     nativeAgent: 'Aquest agent no pot bifurcar la seva pròpia conversa.',
                     nativeFromMessage: 'Aquest agent pot bifurcar tota la conversa, però no des d’un missatge anterior.',
+                    nativePoint: "L’agent no pot bifurcar des d’aquest punt. Fes servir Bifurcació amb Replay o bifurca des d’un missatge posterior.",
+                    nativePointWithoutReplay: "L’agent no pot bifurcar des d’aquest punt. Bifurca des d’un missatge posterior.",
                     nativeProviderBound: 'L’agent no pot bifurcar una sessió vinculada a un compte de proveïdor.',
                     replayOff: 'Replay està desactivat a Configuració.',
                     replaySettingsAction: 'Configuració de Replay',

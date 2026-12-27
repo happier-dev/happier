@@ -10196,6 +10196,8 @@ export const zhHans: TranslationStructure = {
           unavailable: {
               nativeAgent: "此代理无法分叉自己的对话。",
               nativeFromMessage: "此代理可以分叉整段对话，但无法从较早的消息分叉。",
+              nativePoint: "代理无法从此处分叉。请使用“Replay 分叉”，或从较晚的消息分叉。",
+              nativePointWithoutReplay: "代理无法从此处分叉。请从较晚的消息分叉。",
               nativeProviderBound: "绑定到提供商账户的会话无法由代理分叉。",
               replayOff: "Replay 已在设置中关闭。",
               replaySettingsAction: "Replay 设置",

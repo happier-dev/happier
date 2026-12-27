@@ -100,6 +100,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: 20,
         color: theme.colors.text.secondary,
     },
+    failureDetails: { alignSelf: 'flex-start' },
     noticeActions: {
         marginTop: theme.space.s12,
         marginHorizontal: theme.space.s16,
@@ -150,7 +151,7 @@ function resolveNativeUnavailableCopy(
  * owns both; this surface adds no reason taxonomy of its own. A creator refusal already carries its
  * refused-start sentence from the flow.
  */
-function presentSessionForkFailure(failure: SessionForkStrategyFailure): Readonly<{
+function presentSessionForkFailure(failure: SessionForkStrategyFailure, saidOnRow: string | null = null): Readonly<{
     sentence: string;
     technicalDetails: Readonly<{ code: string; context: ActionFailureContext }> | null;
 }> {
@@ -158,7 +159,7 @@ function presentSessionForkFailure(failure: SessionForkStrategyFailure): Readonl
         return { sentence: t('session.forking.strategy.failure.updateRequired'), technicalDetails: null };
     }
     const action = failure.actionFailure;
-    const presented = action ? presentActionFailureOutcome(action, undefined, failure.message ?? undefined) : null;
+    const presented = action ? presentActionFailureOutcome(action, undefined, saidOnRow ?? failure.message ?? undefined) : null;
     const offline = action?.errorCode === 'machine_offline';
     return {
         sentence: offline ? `${t('newSession.machineOfflineInlineTitle')}\n${t('newSession.machineOfflineInlineBody')}`
@@ -178,7 +179,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
         navigate: props.navigate,
         onNavigated: props.onClose,
     });
-    const { phase, failure } = flow;
+    const { phase, failure, nativePointRefusal } = flow;
 
     const { onClose, onConfigureNewSession } = props;
     const handleConfigureNewSession = React.useCallback(() => {
@@ -203,16 +204,20 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
         fireAndForget(flow.submit(route), { tag: 'SessionForkStrategyModal.submit' });
     }, [flow]);
 
-    const { firstPrompt, native: nativeAvailable, replay: replayAvailable } = props.availability;
+    const { firstPrompt, replay: replayAvailable } = props.availability;
+    const nativeAvailable = props.availability.native && !nativePointRefusal;
     const showNative = props.availability.nativeUnavailableReason !== 'imported_history';
     const recommendNative = nativeAvailable && replayAvailable;
-    const recommendReplay = !showNative && replayAvailable;
+    const recommendReplay = (!showNative || nativePointRefusal !== null) && replayAvailable;
     const recommendedLabel = t('session.forking.strategy.recommended');
 
     // For the visible routes, explain why a disabled option cannot be used.
+    const nativePointRefusalSentence = nativePointRefusal ? t(replayAvailable
+        ? 'session.forking.strategy.unavailable.nativePoint'
+        : 'session.forking.strategy.unavailable.nativePointWithoutReplay') : null;
     const nativeSubtitle = nativeAvailable
         ? t('session.forking.strategy.native.subtitle')
-        : resolveNativeUnavailableCopy(props.availability.nativeUnavailableReason, props.machineName)
+        : nativePointRefusalSentence ?? resolveNativeUnavailableCopy(props.availability.nativeUnavailableReason, props.machineName)
             ?? t('session.forking.strategy.native.subtitle');
     const replaySubtitle = replayAvailable
         ? t('session.forking.strategy.replay.subtitle')
@@ -240,7 +245,10 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     // the one canonical announcer instead of publishing a second, partial
     // announcement channel next to it.
     const failurePresentation = failure && phase.type === 'choosing' ? presentSessionForkFailure(failure) : null;
-    const failureAnnouncement = failurePresentation?.sentence ?? null;
+    // The row says a point refusal itself, so only its Technical details stand below the choices.
+    const technicalDetails = (failurePresentation ?? (nativePointRefusal && phase.type === 'choosing'
+        ? presentSessionForkFailure(nativePointRefusal, nativePointRefusalSentence) : null))?.technicalDetails ?? null;
+    const failureAnnouncement = failurePresentation?.sentence ?? (phase.type === 'choosing' ? nativePointRefusalSentence : null);
     const announcement = failureAnnouncement
         ?? (phase.type === 'awaiting_approval' ? t('approvals.status.open')
             : statusLine ? [statusLine.title, statusLine.body].filter(Boolean).join('. ') : null);
@@ -252,15 +260,20 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     const checkForFork = () => fireAndForget(flow.checkForFork(), { tag: 'SessionForkStrategyModal.checkForFork' });
     const retryOpen = () => fireAndForget(flow.retryOpen(), { tag: 'SessionForkStrategyModal.retryOpen' });
     const openFailureDetails = () => {
-        if (failurePresentation?.technicalDetails) showActionFailureDetails(failurePresentation.technicalDetails);
+        if (technicalDetails) showActionFailureDetails(technicalDetails);
     };
     useCurrentUiContextLocalCommands([
         ...(onConfigureNewSession && !choicesDisabled ? [{ key: 'configure', title: t('session.forking.strategy.configure.title'), invoke: handleConfigureNewSession }] : []),
         ...(!firstPrompt && !replayAvailable && !choicesDisabled ? [{ key: 'replay-settings', title: t('session.forking.strategy.unavailable.replaySettingsAction'), invoke: handleOpenReplaySettings }] : []),
-        ...(failurePresentation?.technicalDetails ? [{ key: 'details', title: t('approvals.technicalDetails'), invoke: openFailureDetails }] : []),
+        ...(technicalDetails ? [{ key: 'details', title: t('approvals.technicalDetails'), invoke: openFailureDetails }] : []),
         ...(phase.type === 'unknown' && !phase.checking ? [{ key: 'check', title: t('session.forking.strategy.unknown.checkAction'), invoke: checkForFork }] : []),
         ...(phase.type === 'opening' && phase.stalled ? [{ key: 'open', title: t('session.forking.strategy.progress.openAction'), invoke: retryOpen }] : []),
     ], { foregroundOverlay: true });
+
+    const failureDetailsButton = (
+        <RoundButton size="small" display="inverted" style={styles.failureDetails} testID="session-fork-strategy-failure-details"
+            title={t('approvals.technicalDetails')} onPress={openFailureDetails} />
+    );
 
     return (
         <View style={styles.body} testID={`${SESSION_FORK_STRATEGY_MODAL_TEST_ID}-body`}>
@@ -362,12 +375,11 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                     <Icon name="warning" size={16} color={theme.colors.state.danger.foreground} />
                     <View style={styles.noticeCopy}>
                         <Text style={styles.noticeBody}>{failurePresentation.sentence}</Text>
-                        {failurePresentation.technicalDetails ? (
-                            <RoundButton size="small" testID="session-fork-strategy-failure-details"
-                                title={t('approvals.technicalDetails')} onPress={openFailureDetails} />
-                        ) : null}
+                        {technicalDetails ? failureDetailsButton : null}
                     </View>
                 </View>
+            ) : technicalDetails ? (
+                <View style={styles.replaySettingsAction}>{failureDetailsButton}</View>
             ) : null}
 
             {statusLine ? (

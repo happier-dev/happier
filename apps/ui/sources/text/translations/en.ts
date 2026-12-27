@@ -11240,6 +11240,8 @@ const enSession = {
         nativeAgent: 'This agent cannot branch its own conversation.',
         nativeFromMessage:
           'This agent can branch the whole conversation, but not from an earlier message.',
+        nativePoint: "The agent can't branch from this point. Use Replay fork, or fork from a later message.",
+        nativePointWithoutReplay: "The agent can't branch from this point. Fork from a later message.",
         nativeProviderBound:
           'A session bound to a provider account cannot be branched by the agent.',
         replayOff: 'Session replay is turned off in Settings.',

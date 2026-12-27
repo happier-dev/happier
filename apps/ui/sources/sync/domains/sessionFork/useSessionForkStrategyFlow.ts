@@ -22,6 +22,7 @@ import {
     classifySessionForkRpcOutcome,
     findForkChildForRequest,
     isForkChildOfRequest,
+    isNativeForkPointRefusal,
     type SessionForkChildCandidate,
     type SessionForkOperationRoute,
 } from './sessionForkStrategy';
@@ -79,6 +80,8 @@ export type SessionForkStrategyFlowPhase =
 export type SessionForkStrategyFlow = Readonly<{
     phase: SessionForkStrategyFlowPhase;
     failure: SessionForkStrategyFailure | null;
+    /** Native can't branch from this message; it stays true while another route is tried. */
+    nativePointRefusal: SessionForkStrategyFailure | null;
     /** True while admission, approval custody, an effect or reconciliation is pending. */
     isBusy: boolean;
     /** The existing mounted Action owner has bound this Home's Account. */
@@ -130,6 +133,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
     const { request, navigate, onNavigated } = params;
     const [phase, setPhase] = React.useState<SessionForkStrategyFlowPhase>({ type: 'choosing' });
     const [failure, setFailure] = React.useState<SessionForkStrategyFailure | null>(null);
+    const [nativePointRefusal, setNativePointRefusal] = React.useState<SessionForkStrategyFailure | null>(null);
 
     const mountedRef = React.useRef(true);
     React.useEffect(() => () => { mountedRef.current = false; }, []);
@@ -273,7 +277,9 @@ export function useSessionForkStrategyFlow(params: Readonly<{
             }
             if (mountedRef.current) {
                 // A creator refusal reads the refused-start sentence, never the daemon's diagnostic text.
-                setFailure({ route, kind: outcome.kind,
+                const present = isNativeForkPointRefusal({ route, forkPoint: request.forkPoint, errorCode: outcome.errorCode })
+                    ? setNativePointRefusal : setFailure;
+                present({ route, kind: outcome.kind,
                     message: resolveSessionSpawnErrorDetailFailureMessage(outcome.errorDetail) ?? outcome.message,
                     ...(outcome.errorDetail ? { errorDetail: outcome.errorDetail } : {}),
                     // The Action's typed refusal (code, cause phase, request) stays whole for the shared presenter.
@@ -346,5 +352,5 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         || (phase.type === 'opening' && !phase.stalled)
         || (phase.type === 'unknown' && phase.checking);
 
-    return { phase, failure, isBusy, ready: execution.ready, submit, checkForFork, retryOpen };
+    return { phase, failure, nativePointRefusal, isBusy, ready: execution.ready, submit, checkForFork, retryOpen };
 }

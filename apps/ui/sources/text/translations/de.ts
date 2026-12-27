@@ -10554,6 +10554,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 unavailable: {
                     nativeAgent: 'Dieser Agent kann sein eigenes Gespräch nicht abzweigen.',
                     nativeFromMessage: 'Dieser Agent kann das ganze Gespräch abzweigen, aber nicht ab einer früheren Nachricht.',
+                    nativePoint: "Der Agent kann ab dieser Stelle nicht abzweigen. Nutze den Replay-Fork oder zweige ab einer späteren Nachricht ab.",
+                    nativePointWithoutReplay: "Der Agent kann ab dieser Stelle nicht abzweigen. Zweige ab einer späteren Nachricht ab.",
                     nativeProviderBound: 'Eine Session, die an ein Provider-Konto gebunden ist, kann der Agent nicht abzweigen.',
                     replayOff: 'Das Abspielen von Sessions ist in den Einstellungen ausgeschaltet.',
                     replaySettingsAction: 'Replay-Einstellungen',

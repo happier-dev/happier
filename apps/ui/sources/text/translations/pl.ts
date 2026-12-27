@@ -10343,6 +10343,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           unavailable: {
               nativeAgent: "Ten agent nie może rozgałęzić własnej rozmowy.",
               nativeFromMessage: "Ten agent może rozgałęzić całą rozmowę, ale nie od wcześniejszej wiadomości.",
+              nativePoint: "Agent nie może rozgałęzić rozmowy od tego miejsca. Użyj opcji Gałąź przez Replay albo rozgałęź od późniejszej wiadomości.",
+              nativePointWithoutReplay: "Agent nie może rozgałęzić rozmowy od tego miejsca. Rozgałęź od późniejszej wiadomości.",
               nativeProviderBound: "Agent nie może rozgałęzić sesji powiązanej z kontem dostawcy.",
               replayOff: "Replay jest wyłączony w Ustawieniach.",
               replaySettingsAction: "Ustawienia Replay",

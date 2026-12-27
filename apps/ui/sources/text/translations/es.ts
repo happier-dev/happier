@@ -10506,6 +10506,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           unavailable: {
               nativeAgent: "Este agente no puede bifurcar su propia conversación.",
               nativeFromMessage: "Este agente puede bifurcar toda la conversación, pero no desde un mensaje anterior.",
+              nativePoint: "El agente no puede bifurcar desde este punto. Usa Bifurcación con Replay o bifurca desde un mensaje posterior.",
+              nativePointWithoutReplay: "El agente no puede bifurcar desde este punto. Bifurca desde un mensaje posterior.",
               nativeProviderBound: "El agente no puede bifurcar una sesión vinculada a una cuenta de proveedor.",
               replayOff: "Replay está desactivado en Configuración.",
               replaySettingsAction: "Configuración de Replay",

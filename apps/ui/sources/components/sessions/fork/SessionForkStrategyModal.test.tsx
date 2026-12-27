@@ -104,6 +104,10 @@ function readRowSubtitle(screen: { findAllByTestId: (testID: string) => Array<{ 
         .find((value) => typeof value === 'string') ?? null;
 }
 
+function readRowTitleAccessory(screen: { findAllByTestId: (testID: string) => Array<{ props?: Record<string, unknown> }> }, testID: string) {
+    return screen.findAllByTestId(testID).map((node) => node.props?.titleAccessory).find(Boolean) ?? null;
+}
+
 async function renderModal(overrides?: Partial<React.ComponentProps<typeof SessionForkStrategyModal>>) {
     const onClose = vi.fn();
     const onConfigureNewSession = vi.fn();
@@ -326,6 +330,28 @@ describe('SessionForkStrategyModal', () => {
         });
         expect(readRowSubtitle(screen, 'session-fork-strategy-native'))
             .toBe('session.forking.strategy.unavailable.nativeFromMessage');
+    });
+
+    it.each([true, false])('says a refused point on the Native row and leaves the other route to take (replay %s)', async (replay) => {
+        forkSessionMock.mockResolvedValue({ ok: false, errorCode: 'agent_session_fork_unavailable', effectAttempted: false,
+            errorMessage: 'Native point fork requires one exact persisted provider checkpoint' });
+        const { screen } = await renderModal({ availability: { native: true, replay, configure: true, nativeUnavailableReason: null } });
+        await screen.pressByTestIdAsync('session-fork-strategy-native');
+
+        await vi.waitFor(() => expect(readRowSubtitle(screen, 'session-fork-strategy-native')).toBe(replay
+            ? 'session.forking.strategy.unavailable.nativePoint' : 'session.forking.strategy.unavailable.nativePointWithoutReplay'));
+        expect(screen.findByTestId('session-fork-strategy-native')?.props.disabled).toBe(true);
+        expect(readRowTitleAccessory(screen, 'session-fork-strategy-native')).toBeFalsy();
+        expect(Boolean(readRowTitleAccessory(screen, 'session-fork-strategy-replay'))).toBe(replay);
+        // The row says it, so no second notice does; the technical sentence stays one press away.
+        expect(screen.findByTestId('session-fork-strategy-failure')).toBeNull();
+        expect(screen.findByTestId('session-fork-strategy-failure-details')).toBeTruthy();
+
+        if (!replay) return;
+        forkSessionMock.mockResolvedValue({ ok: false, errorCode: 'SPAWN_FAILED', errorMessage: 'boom' });
+        await screen.pressByTestIdAsync('session-fork-strategy-replay');
+        await vi.waitFor(() => expect(screen.findByTestId('session-fork-strategy-failure')).toBeTruthy());
+        expect(screen.findByTestId('session-fork-strategy-native')?.props.disabled).toBe(true);
     });
 
     it('says with the line Move has that the Agent goes on from a recap on that computer', async () => {
