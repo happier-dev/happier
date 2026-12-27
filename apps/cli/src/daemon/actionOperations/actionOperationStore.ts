@@ -438,6 +438,7 @@ export function createActionOperationStore(options?: Readonly<{
           ...(metadata.setupRestartJournalAccess ? { setupRestartJournalAccess: metadata.setupRestartJournalAccess } : {}),
           ...(metadata.setupRunId !== undefined ? { setupRunId: metadata.setupRunId } : {}),
           ...(metadata.deploymentChildIdentity ? { deploymentChildIdentity: metadata.deploymentChildIdentity } : {}),
+          ...(metadata.deploymentTokenOrigin ? { deploymentTokenOrigin: metadata.deploymentTokenOrigin } : {}),
           ...(metadata.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: metadata.requesterWorkAttributionV1 } : {}) });
       } catch {
         refusePersistence('write');
@@ -547,6 +548,7 @@ export function createActionOperationStore(options?: Readonly<{
       ...(receipt.setupRunId !== undefined ? { setupRunId: receipt.setupRunId } : {}),
       ...(receipt.preparedInput !== undefined ? { preparedInput: receipt.preparedInput } : {}),
       ...(receipt.deploymentChildIdentity ? { deploymentChildIdentity: receipt.deploymentChildIdentity } : {}),
+      ...(receipt.deploymentTokenOrigin ? { deploymentTokenOrigin: receipt.deploymentTokenOrigin } : {}),
       ...(receipt.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: receipt.requesterWorkAttributionV1 } : {}) });
     if (pendingSetupRestart) recoveredSetupRestarts.add(snapshot.operationId);
     else if (!isTerminal(prior)) {

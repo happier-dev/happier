@@ -68,11 +68,12 @@ export type ActionOperationReviewContinuation = Readonly<{
 
 export type ActionOperationScope = ActionOperationSnapshotV1['scope'];
 /** Private native-invocation custody, never a public receipt or grant. */
-export type DeploymentTokenOperationOrigin = Readonly<{
-  serverIdentityId: string;
-  credentialId: string;
-  environmentId: string;
-}>;
+export const DeploymentTokenOperationOriginSchema = z.strictObject({
+  serverIdentityId: z.string(),
+  credentialId: z.string(),
+  environmentId: z.string(),
+});
+export type DeploymentTokenOperationOrigin = Readonly<z.infer<typeof DeploymentTokenOperationOriginSchema>>;
 export type ActionOperationQueryScope = Readonly<{
   accountId: string;
   machineId: string;
