@@ -19,6 +19,7 @@ import { AGENT_STATE_SHARING_DESCRIPTOR as codexStateSharing } from '../../../..
 import { withCodexEngine, withConnectedCodexEngine } from './codex';
 import childApprovalRecording from './recordings/codex-child-approval.json';
 import commandRelayRecording from './recordings/codex-command-relay.json';
+import scriptRefusalRecording from './recordings/codex-script-refusal.json';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
 import { createRunParentSession, openSession, startRun, withLostSecondSendResponse } from './host';
@@ -51,6 +52,62 @@ const { buildChatListItems } = await import('../../../../ui/sources/components/s
 const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation');
 
 describeEngine('Codex', withCodexEngine, recording);
+
+const refusedScripts = [
+  ['recorded output and exit code', scriptRefusalRecording.beforeApproval[0]!.params.item.input!],
+  ['different variable names', 'let commandResult = await tools.exec_command({cmd:"touch refused.txt"}); text(commandResult.output);'],
+  ['try/catch', 'try { await tools.exec_command({cmd:"touch refused.txt"}); } catch (error) { throw error; }'],
+  ['whole result', 'text(await tools.exec_command({cmd:"touch refused.txt"}));'],
+] as const;
+
+it.each((['Session', 'kept Run', 'one-task Run'] as const).flatMap(surface =>
+  refusedScripts.map(([form, program]) => ({ surface, form, program })),
+))('counts only the declined command in a $surface with $form', ({ surface, program }) => withCodexEngine(async engine => {
+  const { input, beforeApproval: [script, command], approval, afterDenial } = scriptRefusalRecording;
+  const bounded = surface === 'one-task Run';
+  const conversation = surface === 'Session' ? await openSession(engine, input)
+    : await startRun(engine, input, {
+      attached: createRunParentSession(engine),
+      ...(bounded ? { bounded: true, delegate: true, notifyParentOnCompletion: false } : {}),
+    });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([
+      { ...script!, params: { ...script!.params, item: { ...script!.params.item, input: program } } },
+      command!,
+    ]);
+    const reply = engine.vendor.requestCommandApproval(approval);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await conversation.answer('denied');
+    expect(await reply).toBe('decline');
+    const summary = 'The command was declined.';
+    const delegateResult = `${summary}\n\n${JSON.stringify({ summary, deliverables: [] })}`;
+    await engine.vendor.replay!(bounded ? afterDenial.map(frame => {
+      if (frame.method === 'item/agentMessage/delta') return { ...frame, params: { ...frame.params, delta: delegateResult } };
+      if (frame.method === 'item/completed' && frame.params.item?.type === 'agentMessage') {
+        return { ...frame, params: { ...frame.params, item: { ...frame.params.item, text: delegateResult } } };
+      }
+      return frame;
+    }) : afterDenial);
+    expect(conversation.asked).toBe(1);
+    await vi.waitFor(() => {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const visible = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+      const messagesById = Object.fromEntries(visible.map(message => [message.id, message]));
+      const items = buildChatListItems({
+        messageIdsOldestFirst: visible.map(message => message.id), messagesById,
+        pendingMessages: [], groupConsecutiveToolCalls: true,
+      });
+      const tools = items.flatMap(item => item.kind === 'tool-calls-group' ? item.toolMessageIds : [])
+        .map(id => messagesById[id]).filter(message => message?.kind === 'tool-call');
+      expect(resolveToolCallsGroupSummary({ toolMessages: tools }))
+        .toMatchObject({ status: 'refused', failed: 0, refused: 1, refusalLabel: 'Declined' });
+    });
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
+}));
 
 it.each([
   ['Session', 'approved'],

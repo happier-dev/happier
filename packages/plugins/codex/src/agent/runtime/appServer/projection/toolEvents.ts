@@ -473,6 +473,7 @@ type ScriptCell = {
   output: unknown[];
   result?: ToolResult;
   childCount: number;
+  childOutcome?: 'declined' | 'failed';
   nativeCommandChildId?: string;
   nativeCommandResult?: ToolResult;
   deferred: CodexAppServerProjectedToolEvent[];
@@ -496,7 +497,6 @@ function hasScriptOutput(result: ToolResult): boolean {
 
 function isNativeCommandRelayResult(result: ToolResult, commandResult: ToolResult | undefined): boolean {
   const command = asRecord(commandResult?.output);
-  if (command?.status === 'declined') return true;
   const { output } = result;
   if (result.isError || typeof command?.aggregatedOutput !== 'string'
     || !Array.isArray(output) || output.length !== 2 || asRecord(output[0])?.type !== 'input_text') return false;
@@ -601,7 +601,8 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
     if (script.finished) return;
     script.finished = true;
     const completedRelay = script.result && script.output.length === 1
-      && (!hasScriptOutput(script.result) || isNativeCommandRelayResult(script.result, script.nativeCommandResult));
+      && ((script.childOutcome === 'declined' && !script.result.isError)
+        || !hasScriptOutput(script.result) || isNativeCommandRelayResult(script.result, script.nativeCommandResult));
     // A successful turn can end after the native result and a header-only yield.
     // The yielded relay has reported no output beyond the native command.
     const yieldedRelayWithNativeResult = turnCompleted && script.commandOutputRelay
@@ -727,8 +728,12 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
         if (scope && script && !publishedByScope.get(scopeId)?.has(localKey('script-output', id))) {
           getOrCreateScopePublished(scopeId).add(localKey('script-output', id));
           const status = readScriptStatus(item.output);
+          // Codex reports a declined child again as a generic Script failure. Keep the
+          // raw output for inspection and let the child's typed result carry the refusal.
+          const isError = status === 'Script terminated'
+            || (status?.startsWith('Script failed') && script.childOutcome !== 'declined');
           script.result = { type: 'tool-result', callId: id, sidechainId: null, output: item.output,
-            ...(status?.startsWith('Script failed') || status === 'Script terminated' ? { isError: true } : {}) };
+            ...(isError ? { isError: true } : {}) };
           const cellId = /^Script running with cell ID (\S+)$/.exec(status ?? '')?.[1];
           if (cellId) {
             script.cellId = cellId;
@@ -774,6 +779,12 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
               }
             }
           }
+        }
+        if (script && event.type === 'tool-result' && script.childOutcome !== 'failed') {
+          const output = asRecord(event.output);
+          const commandStatus = output?.type === 'commandExecution' ? output.status : undefined;
+          if (commandStatus === 'declined') script.childOutcome = 'declined';
+          else if (commandStatus === 'failed' || event.isError) script.childOutcome = 'failed';
         }
         if (!script) {
           const parent = publishedChildParents.get(childParentKey(scopeId, event.callId));

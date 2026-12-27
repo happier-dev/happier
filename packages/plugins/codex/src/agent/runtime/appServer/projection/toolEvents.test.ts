@@ -75,6 +75,33 @@ describe('automatic approval review', () => {
 });
 
 describe('projectCodexAppServerToolEventsFromNotification', () => {
+  it.each([
+    { commands: ['declined'], scriptError: false },
+    { commands: [], scriptError: true },
+    { commands: ['failed'], scriptError: true },
+    { commands: ['failed', 'declined'], scriptError: true },
+    { commands: ['declined', 'failed'], scriptError: true },
+  ])('preserves the script failure when warranted by its child outcomes ($commands)', ({ commands, scriptError }) => {
+    const projector = createCodexAppServerToolEventProjector();
+    const project = (method: string, item: Record<string, unknown>) => projector.project({
+      method, scopeId: 'turn', notificationParams: { item },
+    });
+    const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
+    raw({ type: 'custom_tool_call', call_id: 'exec', name: 'exec', input: 'await tools.exec_command({cmd:"pwd"});' });
+    for (const [index, status] of commands.entries()) {
+      const command = { type: 'commandExecution', id: `command-${index}`, command: 'pwd' };
+      project('item/started', { ...command, status: 'inProgress' });
+      expect(project('item/completed', { ...command, status })).toMatchObject([
+        { type: 'tool-result', callId: command.id, output: { status }, sidechainId: 'exec' },
+      ]);
+    }
+    const output = [{ type: 'input_text', text: 'Script failed\nOutput:\n' }];
+    const events = raw({ type: 'custom_tool_call_output', call_id: 'exec', output });
+    const result = events.find(event => event.type === 'tool-result');
+    expect(result).toMatchObject({ callId: 'exec', output: { output } });
+    expect(result?.isError === true).toBe(scriptError);
+  });
+
   it('settles a yielded Script with its wait output and nested native calls', () => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, item?: Record<string, unknown>) => projector.project({

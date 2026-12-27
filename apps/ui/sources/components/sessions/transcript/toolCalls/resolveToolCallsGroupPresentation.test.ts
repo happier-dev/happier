@@ -11,6 +11,19 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 const groupStatus = (params: Parameters<typeof resolveToolCallsGroupSummary>[0]) => resolveToolCallsGroupSummary(params).status;
 
 describe('hidden tool group presentation', () => {
+    it('counts a stored shell decline once alongside its script and still shows a real script failure', () => {
+        const base = createToolCallMessageFixture();
+        const shell = createToolCallMessageFixture({ id: 'shell', tool: { ...base.tool, name: 'Bash', state: 'completed',
+            result: { type: 'commandExecution', status: 'declined' } } });
+        const script = createToolCallMessageFixture({ id: 'script', tool: { ...base.tool, name: 'Script', state: 'completed',
+            result: { output: [{ type: 'input_text', text: 'Script failed\nOutput:\n' }] } } });
+        expect(resolveToolCallsGroupSummary({ toolMessages: [script, shell] })).toMatchObject({
+            status: 'refused', refused: 1, failed: 0, refusalLabel: formatApprovalStatusLabel('rejected'),
+        });
+        expect(resolveToolCallsGroupSummary({ toolMessages: [{ ...script, tool: { ...script.tool, state: 'error' } }, shell] }))
+            .toMatchObject({ status: 'error', refused: 1, failed: 1 });
+    });
+
     it('keeps stopped calls distinct from failure in a collapsed group', () => {
         const base = createToolCallMessageFixture();
         const stopped = createToolCallMessageFixture({ id: 'stopped', tool: { ...base.tool,

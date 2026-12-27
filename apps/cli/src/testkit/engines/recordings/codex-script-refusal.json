@@ -1,0 +1,176 @@
+{
+  "cli": "codex 0.177.3",
+  "madeWith": "QA rollout at 10:31 UTC on 2026-12-27 (records 27, 29, 30) and matching daemon trace. Command filename, reply and identifiers are neutralized. App-server envelopes and approval request are adapted from codex-command-relay.json.",
+  "input": "Create the sample file once and report the outcome.",
+  "beforeApproval": [
+    {
+      "method": "rawResponseItem/completed",
+      "params": {
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "item": {
+          "type": "custom_tool_call",
+          "id": "ctc_demo",
+          "status": "completed",
+          "call_id": "call_demo",
+          "name": "exec",
+          "input": "const r = await tools.exec_command({cmd:\"touch refused.txt\"});\ntext(r.output);\ntext(`exit_code=${r.exit_code}`);\n",
+          "internal_chat_message_metadata_passthrough": {
+            "turn_id": "$turn"
+          }
+        }
+      }
+    },
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "commandExecution",
+          "id": "recorded-command",
+          "pluginId": null,
+          "scriptPath": null,
+          "command": "/bin/bash -lc 'touch refused.txt'",
+          "cwd": "$workspace",
+          "processId": null,
+          "source": "agent",
+          "status": "inProgress",
+          "commandActions": [
+            {
+              "type": "unknown",
+              "command": "touch refused.txt"
+            }
+          ],
+          "aggregatedOutput": null,
+          "exitCode": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn"
+      }
+    }
+  ],
+  "approval": {
+    "kind": "command",
+    "threadId": "$conversation",
+    "turnId": "$turn",
+    "itemId": "recorded-command",
+    "environmentId": "local",
+    "command": "/bin/bash -lc 'touch refused.txt'",
+    "cwd": "$workspace",
+    "commandActions": [
+      {
+        "type": "unknown",
+        "command": "touch refused.txt"
+      }
+    ],
+    "availableDecisions": [
+      "accept",
+      "cancel"
+    ]
+  },
+  "afterDenial": [
+    {
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "type": "commandExecution",
+          "id": "recorded-command",
+          "pluginId": null,
+          "scriptPath": null,
+          "command": "/bin/bash -lc 'touch refused.txt'",
+          "cwd": "$workspace",
+          "processId": null,
+          "source": "agent",
+          "status": "declined",
+          "commandActions": [
+            {
+              "type": "unknown",
+              "command": "touch refused.txt"
+            }
+          ],
+          "aggregatedOutput": null,
+          "exitCode": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "contentTokenCount": null
+      }
+    },
+    {
+      "method": "rawResponseItem/completed",
+      "params": {
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "item": {
+          "type": "custom_tool_call_output",
+          "id": "recorded-script-result",
+          "call_id": "call_demo",
+          "output": [
+            {
+              "type": "input_text",
+              "text": "Script failed\nWall time 25.1 seconds\nOutput:\n"
+            },
+            {
+              "type": "input_text",
+              "text": "Script error:\nexec_command failed: CreateProcess { message: \"Rejected(\\\"rejected by user\\\")\" }"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_demo",
+          "text": "",
+          "phase": null,
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn"
+      }
+    },
+    {
+      "method": "item/agentMessage/delta",
+      "params": {
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "itemId": "msg_demo",
+        "delta": "The command was declined."
+      }
+    },
+    {
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_demo",
+          "text": "The command was declined.",
+          "phase": null,
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "contentTokenCount": null
+      }
+    },
+    {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "$conversation",
+        "turn": {
+          "id": "$turn",
+          "status": "completed",
+          "error": null
+        }
+      }
+    }
+  ]
+}
