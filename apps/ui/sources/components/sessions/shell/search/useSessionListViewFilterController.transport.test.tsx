@@ -483,14 +483,16 @@ describe('saved Session spaces through the mounted query transport', () => {
             const baseline = boundary.http.requests.length;
             await select([peer]);
             expect(pane.getCurrent().state.queryPresentation).toEqual(partial);
+            expect(pane.getCurrent().state.showEmptyState).toBe(false);
             retainSessionListPaneState({
                 storageKind: 'all', pathname: '/', sourceScopeKey: 'missing-home',
                 paneState: pane.getCurrent().state, referenceCorpusActive: true, queryMembershipActive: true,
             });
-            await expect(resolveVoiceActionSessionReferenceFromAdmittedCorpus({ sessionTitle: 'Release notes' }))
+            await expect(resolveVoiceActionSessionReferenceFromAdmittedCorpus({ serverId: peer, sessionTitle: 'Release notes' }))
                 .resolves.toEqual({ kind: 'incomplete' });
             await select([home, peer]);
             await waitForSessionListQueryState(() => expect(pane.getCurrent().state.queryPresentation).toEqual(partial));
+            expect(pane.getCurrent().state.showEmptyState).toBe(false);
             expect(boundary.http.requests.slice(baseline).filter(request => request.serverId === peer)).toEqual([]);
 
             await act(async () => { await boundary.http.selectHomes([home, peer]); });
