@@ -37,6 +37,27 @@ describe('Voice settings persistence', () => {
     } } });
   });
 
+  it.each(['unreadable-inline-key', { t: 'encrypted', v: false }])(
+    'carries the stored Forget boundary past a partial credential recovery projection (%j)', apiKey => {
+      const owner = createVoiceSettingsPersistenceOwner({ voiceOwner: createVoiceSettingsOwner({ bundledContributions: [] }) });
+      const raw = { voice: { providerId: 'local_conversation', adapters: { local_conversation: {
+        agent: { transcript: { persistenceMode: 'persistent', epoch: 4 } },
+        stt: { provider: 'openai_compat', openaiCompat: { apiKey } },
+      } } } };
+      const runtime = owner.projectVoiceSettingsIntoRuntimeSettings({ parsed: accountSettingsParse(raw), raw });
+      const edited = owner.normalizeVoiceSettingsLocalDelta({ voice: { ...runtime.voice, assistantLanguage: 'fr' } }, runtime);
+      const projection = owner.projectVoiceSettingsServerDelta(edited, raw);
+      const applied = applyAccountSettingMutationV1(raw, { operations: [
+        ...Object.entries(projection.delta).map(([key, value]) => ({ op: 'set' as const, key, value })),
+        ...projection.removedPersistedKeys.map(key => ({ op: 'reset' as const, key })),
+      ] });
+      if (applied.status === 'invalid') throw new Error(applied.reason);
+      expect(readLegacyVoiceTranscriptEpoch(applied.raw)).toBe(4);
+      expect(owner.projectVoiceSettingsIntoRuntimeSettings({ parsed: accountSettingsParse(applied.raw), raw: applied.raw })
+        .voice.assistantLanguage).toBe('fr');
+    },
+  );
+
   it('keeps saved references and discards retired recipient approval data from stored bindings', () => {
     const owner = createVoiceSettingsPersistenceOwner({
       voiceOwner: createVoiceSettingsOwner({ bundledContributions: [] }),

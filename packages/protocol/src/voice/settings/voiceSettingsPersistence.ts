@@ -59,13 +59,16 @@ function predecessorOwnsPreference(
 export function readRawVoicePreferenceV1(
     account: unknown,
     family: VoicePreferenceFamily,
-): Readonly<Record<string, unknown>> | null {
+): Readonly<Record<string, unknown>> | null | undefined {
     if (!isRecord(account)) return null;
     const voice = hasOwn(account, 'voice') ? account.voice : undefined;
     const canonical = hasOwn(account, VOICE_SETTINGS_ACCOUNT_SETTING_KEY) ? account[VOICE_SETTINGS_ACCOUNT_SETTING_KEY] : undefined;
     const source = canonical === undefined || predecessorOwnsPreference(readPredecessorVoiceWrite(voice), family)
         ? voice : canonical;
-    const preference = isRecord(source) ? source[family] : undefined;
+    if (source === undefined) return undefined;
+    if (!isRecord(source)) return null;
+    if (!hasOwn(source, family)) return undefined;
+    const preference = source[family];
     return isRecord(preference) ? preference : null;
 }
 
@@ -1096,6 +1099,7 @@ function createPredecessorVoiceProjection(
     compatibilityVoice?: unknown,
     providerSettings: ProviderSettingsV1 | null = null,
     preserveUnchangedChat = false,
+    epoch = readLegacyVoiceTranscriptEpoch({ voice: compatibilityVoice }),
 ): Record<string, unknown> {
     const resolveCredential = (providerId: string, slotId: string): SecretStringV1 | null =>
         providerId === PREDECESSOR_OWNED_CREDENTIAL_PROVIDER_ID
@@ -1193,7 +1197,6 @@ function createPredecessorVoiceProjection(
         : 'off';
     // The retained 0.2 Forget boundary survives even when speech cannot be
     // projected. An epoch-only carrier is not a selectable predecessor adapter.
-    const epoch = readLegacyVoiceTranscriptEpoch({ voice: compatibilityVoice });
     if (epoch > 0) {
         const adapter = isRecord(adapters.local_conversation) ? adapters.local_conversation : {};
         const agent = isRecord(adapter.agent) ? adapter.agent : {};
@@ -1512,6 +1515,8 @@ function projectVoiceSettingsServerDelta<T extends object>(
         && (pendingLegacyImport !== null
             ? hasUnchangedPredecessorChatSource(currentRecord, account)
             : areAccountSettingsJsonValuesEqual(currentRecord.secrets, account.secrets));
+    // Runtime recovery can replace the adapters with a partial credential view.
+    const epoch = Math.max(readLegacyVoiceTranscriptEpoch(currentRecord), readLegacyVoiceTranscriptEpoch(account));
     const predecessorProjection = !currentRecord
         && hasOwn(deltaRecord, VOICE_SETTINGS_ACCOUNT_SETTING_KEY)
         && hasCurrentWriterMarker(deltaRecord.voice)
@@ -1536,6 +1541,7 @@ function projectVoiceSettingsServerDelta<T extends object>(
                 : currentRecord?.voice,
             providerSettings,
             preserveUnchangedChat,
+            epoch,
         );
     // 0.3 has no 0.2 client to serve, so the `voice` carrier is kept only while it holds 0.2-created
     // material the canonical root does not (pending Chat import, legacy credential source, transcript
@@ -1544,7 +1550,7 @@ function projectVoiceSettingsServerDelta<T extends object>(
     const { voice: _carrier, ...withoutCarrier } = account;
     const carriesPredecessorData = pendingLegacyImport !== null
         || (readSavedSecretTransferSourceV1(account).legacyVoiceCredentials?.length ?? 0) > 0
-        || readLegacyVoiceTranscriptEpoch(account) > 0
+        || epoch > 0
         || !areAccountSettingsJsonValuesEqual(predecessorProjection,
             createPredecessorVoiceProjection(canonical, withoutCarrier, undefined, providerSettings, preserveUnchangedChat));
     if (!carriesPredecessorData) {

@@ -1404,7 +1404,7 @@ describe('Account Voice Follow disclosure, through the real reconciler and hydra
       deps: {
         resolveSourceTransport: resolveSourceTransport as never,
         fetchTranscriptPage: fetchTranscriptPage as never,
-        projectSourceAwareness: () => awareness as never,
+        projectSourceAwareness: () => ({ ...awareness, currentWork: { title: 'Reworking billing' } }),
       },
     });
     const reconcile = createSessionFollowContextReconciler({
@@ -1472,6 +1472,17 @@ describe('Account Voice Follow disclosure, through the real reconciler and hydra
     expect(prompt.includes('human private words')).toBe(shared);
     expect(prompt.includes('assistant three')).toBe(shared);
   });
+
+  it.each([{}, { voiceSettingsV1: { privacy: { shareRecentMessages: false } } }])(
+    'uses the default summary permission in the next prompt for an unset Account preference (%j)', async accountSettings => {
+      const prepared = await createAccountVoiceFixture(accountSettings).prepare();
+      const prompt = renderSessionInputContextPromptV1({ sessionFollowUpdates: prepared?.updates ?? [],
+        transformedUserText: 'Continue the conversation' });
+      expect(prompt).toContain('Reworking billing');
+      expect(prompt).not.toContain('human private words');
+      expect(prompt).not.toContain('assistant three');
+    },
+  );
 
   it('produces no source update at all when the Account Voice update level is none', async () => {
     const fixture = createAccountVoiceFixture({

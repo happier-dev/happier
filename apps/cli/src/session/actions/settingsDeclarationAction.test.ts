@@ -5,6 +5,7 @@ import { createCliSettingsDeclarationActionFixture as createCliSettingsDeclarati
 import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createActionExecutor, ExternalActionExecutionAuthorizationV1Schema,
     type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { readLegacyVoiceTranscriptEpoch } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createCliSettingsActionDeps } from './cliActionDeps/settings';
@@ -83,6 +84,18 @@ describe('headless settings conditional writes', () => {
             expect(version).toBe(before);
             await expect(executor.execute('settings.set', voiceSetting, cli))
                 .resolves.toMatchObject({ ok: true, result: voiceSetting });
+        }
+
+        for (const apiKey of ['unreadable-inline-key', { t: 'encrypted', v: false }]) {
+            content = { t: 'plain', v: { voice: { providerId: 'local_conversation', adapters: { local_conversation: {
+                agent: { transcript: { persistenceMode: 'persistent', epoch: 4 } },
+                stt: { provider: 'openai_compat', openaiCompat: { apiKey } },
+            } } } } };
+            const setting = { anchor: 'voicePrivacy.shareRecentMessages', value: true } as const;
+            await expect(executor.execute('settings.set', setting, {
+                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+            })).resolves.toMatchObject({ ok: true, result: setting });
+            expect(readLegacyVoiceTranscriptEpoch(content.t === 'plain' ? content.v : null)).toBe(4);
         }
     });
 

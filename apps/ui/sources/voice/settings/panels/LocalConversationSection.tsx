@@ -439,9 +439,7 @@ function VoiceAgentRows(props: Readonly<{
             monospace
             value={String(cfg.agent.agentId ?? '')}
             onCommit={(draft) => {
-              const fixed = cfg.agent.agentSource === 'agent' ? voice
-                : writeLocalConversationVoiceSettings(voice, { ...cfg, agent: { ...cfg.agent, agentSource: 'agent' } });
-              const nextVoice = applyVoiceAgentSelection(fixed, { kind: 'custom', agentId: draft });
+              const nextVoice = applyVoiceAgentSelection(voice, { kind: 'custom', agentId: draft });
               if (nextVoice === voice) return String(cfg.agent.agentId ?? '');
               props.setVoice(nextVoice);
             }}
