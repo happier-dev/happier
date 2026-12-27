@@ -146,6 +146,9 @@ function wrapRuntimeTurnOperationsWithPublication(params: Readonly<{
           },
         }
       : {}),
+    ...(params.runtime.getRuntimeLifetimeSignal
+      ? { getRuntimeLifetimeSignal: params.runtime.getRuntimeLifetimeSignal.bind(params.runtime) }
+      : {}),
     readSessionIdentity() {
       return params.runtime.readSessionIdentity();
     },
