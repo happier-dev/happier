@@ -7,6 +7,7 @@ import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuth
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     isSessionMachineInventoryLoading,
+    readSessionTargetOwnerMetadataFromState,
     resolveMachineControlTargetForSessionFromState,
     resolveMachineTargetForSessionFromState,
     type SessionMachineTargetIdentity,
@@ -30,13 +31,16 @@ type SessionWorkspaceTargetState =
 
 export function resolveSessionWorkspaceTargetState(
     state: StorageState,
-    sessionId: string,
+    session: SessionMachineTargetIdentity,
 ): SessionWorkspaceTargetState {
-    const target = resolveWorkspaceTargetForSessionFromState(state, sessionId);
+    const target = resolveWorkspaceTargetForSessionFromState(state, session);
     if (target) return { status: 'ready', ...target };
 
-    if (!hasAuthoritativeSessionRouteData(state.sessions[sessionId])) return { status: 'loading' };
-    const serverId = resolveSessionListPreferredServerIdFromState(state, sessionId);
+    const hasRouteData = typeof session === 'string'
+        ? hasAuthoritativeSessionRouteData(state.sessions[session])
+        : readSessionTargetOwnerMetadataFromState(state, session) != null;
+    if (!hasRouteData) return { status: 'loading' };
+    const serverId = typeof session === 'string' ? resolveSessionListPreferredServerIdFromState(state, session) : session.serverId;
     if (serverId && isSessionMachineInventoryLoading(state, serverId)) return { status: 'loading' };
     return { status: 'unavailable' };
 }

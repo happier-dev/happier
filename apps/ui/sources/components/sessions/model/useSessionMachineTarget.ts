@@ -10,6 +10,7 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
     resolveMachineControlTargetForSessionFromState,
     resolveMachineControlTargetStateForSessionFromState,
@@ -158,8 +159,10 @@ export function useSessionMachineTarget(target: SessionMachineTargetIdentity | n
     return useSessionTargetSnapshot(resolvedTarget, read);
 }
 
-export function useSessionWorkspacePreviewTarget(sessionId: string | null) {
-    const target = normalizeSessionId(sessionId);
+export function useSessionWorkspacePreviewTarget(sessionId: string | null, serverId?: string | null) {
+    const normalizedSessionId = normalizeSessionId(sessionId);
+    const target = React.useMemo(() => normalizeSessionAddress(serverId, normalizedSessionId) ?? normalizedSessionId,
+        [serverId, normalizedSessionId]);
     const read = React.useCallback((state: StorageState) =>
         target ? resolveSessionWorkspaceTargetState(state, target) : null, [target]);
     return useSessionTargetSnapshot(target || null, read);

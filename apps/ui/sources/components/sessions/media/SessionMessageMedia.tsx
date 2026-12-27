@@ -21,6 +21,7 @@ import { SessionMediaInlineImages } from './SessionMediaInlineImages';
  */
 export const SessionMessageMedia = React.memo(function SessionMessageMedia(props: Readonly<{
     sessionId: string;
+    serverId?: string | null;
     attachments: AttachmentsMessageMetaV1 | null;
     sessionMedia: ParsedSessionMediaMessageMeta | null;
     onOpenPath: (path: string) => void;
@@ -44,6 +45,7 @@ export const SessionMessageMedia = React.memo(function SessionMessageMedia(props
             {showPictures && attachments ? (
                 <AttachmentsInlineImages
                     sessionId={props.sessionId}
+                    serverId={props.serverId}
                     attachments={attachments.attachments}
                     onOpenPath={props.onOpenPath}
                     fileOpenEnabled={props.canOpenFiles}
@@ -54,6 +56,7 @@ export const SessionMessageMedia = React.memo(function SessionMessageMedia(props
             {showPictures && props.sessionMedia ? (
                 <SessionMediaInlineImages
                     sessionId={props.sessionId}
+                    serverId={props.serverId}
                     media={props.sessionMedia.inlineMedia}
                     onOpenPath={props.onOpenPath}
                     fileOpenEnabled={props.canOpenFiles}

@@ -30,7 +30,7 @@ export type ResourceFilePreviewSource = Readonly<{
 
 export type FilePreviewSource =
     | Readonly<{ kind: 'workspace'; scope: WorkspaceScopeBase; filePath: string }>
-    | Readonly<{ kind: 'session'; sessionId: string; filePath: string }>
+    | Readonly<{ kind: 'session'; sessionId: string; serverId?: string | null; filePath: string }>
     | Readonly<{ kind: 'attachment'; handle: SessionAttachmentHandleV1; fileName: string }>
     | Readonly<{ kind: 'composerStage'; handle: ComposerContentHandleV1 }>
     | Readonly<{ kind: 'bytes'; bytes: Uint8Array; name: string }>
@@ -94,7 +94,10 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const enabled = input.enabled === true;
     const cacheOnly = input.cacheOnly === true;
     const kind = source.kind;
-    const sessionTarget = useSessionWorkspacePreviewTarget(enabled && source.kind === 'session' ? source.sessionId : null);
+    const sessionTarget = useSessionWorkspacePreviewTarget(
+        enabled && source.kind === 'session' ? source.sessionId : null,
+        enabled && source.kind === 'session' ? source.serverId : null,
+    );
     const rawScope = source.kind === 'workspace' ? source.scope : sessionTarget?.status === 'ready' ? sessionTarget : null;
     const managedWorkspace = rawScope?.workspace;
     const scope = React.useMemo<WorkspaceScopeBase | null>(() => rawScope
@@ -123,7 +126,8 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
         ? JSON.stringify(['session-attachment', attachment.sessionId, attachment.id])
         : stage ? JSON.stringify(['composer-stage', stage.executionTarget.serverId, stage.executionTarget.machineId, stage.owner.pluginId, stage.owner.localId, stage.id])
         : scope ? buildWorkspacePreviewIdentity(scope, filePath, sizeBytes, null).cacheScopeId
-        : source.kind === 'session' ? source.sessionId : source.kind === 'resource' ? source.id : source.kind === 'bytes' ? 'bytes' : '');
+        : source.kind === 'session' ? source.serverId ? JSON.stringify([source.serverId, source.sessionId]) : source.sessionId
+        : source.kind === 'resource' ? source.id : source.kind === 'bytes' ? 'bytes' : '');
     const revisionKey = enabled ? resolveImagePreviewCacheKey({ cacheScopeId, filePath,
         cacheKey: input.cacheKey ?? stage?.sha256, acquisitionKey: input.acquisitionKey, retryCount })?.signature ?? null : null;
     const cacheKey = lifetime ? revisionKey : null;

@@ -30,31 +30,21 @@ import type {
 } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 
 /** One preview identity per tile, shared with its Media stage item so the stage reuses the loaded bytes. */
-function inlineImagePreviewInput(
-    media: SessionMediaInlineImageAvailableSummary,
+function inlinePreviewInput(
+    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary,
     sessionId: string,
+    serverId: string | null | undefined,
     workspaceScope: WorkspaceScopeBase | null | undefined,
 ): UseFilePreviewSourceInput {
+    const inlineUri = !isInlineVideo(media) ? media.inlinePreviewUri : undefined;
     return {
-        source: media.inlinePreviewUri
-            ? { kind: 'uri', uri: media.inlinePreviewUri }
+        source: inlineUri
+            ? { kind: 'uri', uri: inlineUri }
             : media.attachmentHandle
                 ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
                 : workspaceScope
                     ? { kind: 'workspace', scope: workspaceScope, filePath: media.path }
-                    : { kind: 'session', sessionId, filePath: media.path },
-        enabled: true,
-        cacheKey: media.sha256 ?? null,
-        mimeType: media.mimeType,
-        sizeBytes: media.sizeBytes,
-    };
-}
-
-function inlineVideoPreviewInput(media: SessionMediaInlineVideoAvailableSummary, sessionId: string): UseFilePreviewSourceInput {
-    return {
-        source: media.attachmentHandle
-            ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
-            : { kind: 'session', sessionId, filePath: media.path },
+                    : { kind: 'session', sessionId, ...(serverId ? { serverId } : {}), filePath: media.path },
         enabled: true,
         cacheKey: media.sha256 ?? null,
         mimeType: media.mimeType,
@@ -353,6 +343,7 @@ function SessionMediaUnavailableInlineImageTile(props: Readonly<{
 
 export const SessionMediaInlineImages = React.memo(function SessionMediaInlineImages(props: (Readonly<{
     sessionId: string;
+    serverId?: string | null;
     /**
      * Where the files live when it is not the Session's working directory (media the daemon stored
      * under its own home for this Session). Omitted, the Session's workspace is the root.
@@ -363,6 +354,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     /** A conversation that owns its files (a Discussion's message attachments) reads them itself. */
     previewSource: SessionMediaInlinePreviewSource;
     sessionId?: undefined;
+    serverId?: undefined;
     workspaceScope?: undefined;
 }>) & Readonly<{
     media: readonly SessionMediaInlineRenderableSummary[];
@@ -379,9 +371,9 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     const styles = stylesheet;
     const resolvePreviewInput = React.useMemo<SessionMediaInlinePreviewSource>(() => {
         if (props.previewSource !== undefined) return props.previewSource;
-        const { sessionId, workspaceScope } = props;
-        return (media) => isInlineVideo(media) ? inlineVideoPreviewInput(media, sessionId) : inlineImagePreviewInput(media, sessionId, workspaceScope);
-    }, [props.previewSource, props.sessionId, props.workspaceScope]);
+        const { sessionId, serverId, workspaceScope } = props;
+        return (media) => inlinePreviewInput(media, sessionId, serverId, workspaceScope);
+    }, [props.previewSource, props.sessionId, props.serverId, props.workspaceScope]);
     const testIdPrefix = props.testIdPrefix ?? 'message-session-media';
 
     const stage = useMediaStage();
@@ -428,7 +420,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     }, [props.fileOpenEnabled, props.media, props.onOpenPath, resolvePreviewInput]);
     const openStage = (stageIndex: number) => {
         const targetSession = props.sessionId ? { sessionId: props.sessionId,
-            serverId: props.workspaceScope?.serverId ?? getActiveServerSnapshot().serverId } : undefined;
+            serverId: props.workspaceScope?.serverId ?? props.serverId ?? getActiveServerSnapshot().serverId } : undefined;
         const items = images.flatMap((entry) => (entry.stageItem ? [{ ...entry.stageItem,
             ...(targetSession ? { targetSession } : {}), originRef: originRefFor(entry.key) }] : []));
         if (items.length > 0) stage.open(items, Math.min(stageIndex, items.length - 1));

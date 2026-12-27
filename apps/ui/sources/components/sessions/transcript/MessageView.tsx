@@ -1080,7 +1080,7 @@ function UserTextBlock(props: {
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
 	  const isDiscarded = isCommittedMessageDiscarded(props.metadata, props.message.localId);
   const undeliveredLabel = isDiscarded ? t('message.discarded') : presentNotDeliveredMessage(props.message);
-  const { canOpen: canOpenWorkspaceFileLinks, onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAttachmentPath } = useTranscriptFileLinks({
+  const { canOpen: canOpenWorkspaceFileLinks, onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAttachmentPath, sessionAddress: mediaAddress } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.serverId, canOpenFiles: props.canOpenFiles,
     workspacePath: props.messageDisplayCommon.workspacePath,
     homeDir: props.metadata?.homeDir,
@@ -1288,6 +1288,7 @@ function UserTextBlock(props: {
             {structuredNode}
             <SessionMessageMedia
               sessionId={props.sessionId}
+              serverId={mediaAddress?.serverId}
               attachments={attachmentsMeta}
               sessionMedia={sessionMediaMeta}
               onOpenPath={handleOpenAttachmentPath}
@@ -1330,6 +1331,7 @@ function UserTextBlock(props: {
   const bubbleMedia = (
           <SessionMessageMedia
             sessionId={props.sessionId}
+            serverId={mediaAddress?.serverId}
             attachments={attachmentsMeta}
             sessionMedia={sessionMediaMeta}
             onOpenPath={handleOpenAttachmentPath}
@@ -1416,6 +1418,7 @@ function UserTextBlock(props: {
             <SessionMessagePicturesRow
               testID={`transcript-message-pictures:${props.message.id}`}
               sessionId={props.sessionId}
+              serverId={mediaAddress?.serverId}
               attachments={attachmentsMeta}
               sessionMedia={sessionMediaMeta}
               onOpenPath={handleOpenAttachmentPath}
@@ -1531,7 +1534,7 @@ function AgentTextBlock(props: {
   const cursorFocused = useTranscriptMessageCursorFocused(cursorAddress, buildMessageRouteId(props.message));
   const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
-  const { canOpen: canOpenWorkspaceFileLinks, onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAgentSessionMediaPath } = useTranscriptFileLinks({
+  const { canOpen: canOpenWorkspaceFileLinks, onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAgentSessionMediaPath, sessionAddress: mediaAddress } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.serverId, canOpenFiles: props.canOpenFiles,
     workspacePath: props.messageDisplayCommon.workspacePath,
     homeDir: props.metadata?.homeDir,
@@ -2049,6 +2052,7 @@ function AgentTextBlock(props: {
         {agentSessionMediaMeta ? (
           <SessionMediaInlineImages
             sessionId={props.sessionId}
+            serverId={mediaAddress?.serverId}
             media={agentSessionMediaMeta.inlineMedia}
             onOpenPath={handleOpenAgentSessionMediaPath}
             fileOpenEnabled={props.canOpenFiles}
@@ -2104,7 +2108,7 @@ function ToolCallBlock(props: {
   const presentsAskRecord = React.useMemo(() => askRecordServerId !== null
     && presentsAsSessionAskRecord(props.message, { serverId: askRecordServerId, sessionId: props.sessionId }),
   [askRecordServerId, props.message, props.sessionId]);
-  const { onJumpToAnchor: handleJumpToAnchor, openPath: handleOpenToolSessionMediaPath } = useTranscriptFileLinks({
+  const { onJumpToAnchor: handleJumpToAnchor, openPath: handleOpenToolSessionMediaPath, sessionAddress: mediaAddress } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.toolChromeCommon.serverId,
     canOpenFiles: props.interaction.canOpenFiles === true,
     workspacePath: props.messageDisplayCommon.workspacePath,
@@ -2144,6 +2148,7 @@ function ToolCallBlock(props: {
   const toolMedia = toolSessionMediaMeta ? (
     <SessionMediaInlineImages
       sessionId={props.sessionId}
+      serverId={mediaAddress?.serverId}
       media={toolSessionMediaMeta.inlineMedia}
       onOpenPath={handleOpenToolSessionMediaPath}
       fileOpenEnabled={props.interaction.canOpenFiles === true}
