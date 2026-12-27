@@ -1362,6 +1362,7 @@ export class ApiClient {
         ...(keyBasis ? { keyBasis } : {}),
         ...(access ? { access } : {}),
         ...(raw.deploymentApp === undefined ? {} : { deploymentApp: raw.deploymentApp }),
+        ...(raw.managedMachineRef ? { managedMachineRef: raw.managedMachineRef } : {}),
         metadata: projectMachinePublishedMetadataFromRowV1(raw.metadata ? StoredMachinePublishedMetadataV1Schema.parse(openedMetadata) : null, raw.devcontainerChild),
         metadataVersion: raw.metadataVersion || 0,
         daemonState: raw.daemonState ? StoredMachinePublishedDaemonStateV1Schema.parse(openedDaemonState) : null,

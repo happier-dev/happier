@@ -6579,6 +6579,10 @@ export class ApiMachineClient {
         });
     }
 
+    readManagedRetentionRef(): string | undefined {
+        return this.machine.managedMachineRef?.managedId;
+    }
+
     getMachineMetadataSnapshot(): ReturnType<typeof readOpenedMachineMetadataSnapshot> {
         return readOpenedMachineMetadataSnapshot(this.machine, this.machineContentReady);
     }

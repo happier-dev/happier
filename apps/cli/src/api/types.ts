@@ -461,6 +461,7 @@ type MachineCommon = {
   keyBasis?: import('@happier-dev/protocol/machines/machineContentKeyTransitionV1').MachineKeyBasisV1,
   access?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1,
   deploymentApp?: import('@happier-dev/protocol/machines/enrollmentV1').DeploymentAppMachineAssociationV1 | null,
+  managedMachineRef?: import('@happier-dev/protocol/machines/managed/managedMachineV1').ManagedMachineRefV1,
   metadata: MachineMetadata | null,
   metadataVersion: number,
   daemonState: DaemonState | null,

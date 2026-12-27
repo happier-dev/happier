@@ -130,6 +130,16 @@ afterEach(async () => { standardCleanup(); await closeHome(); storage.setState(b
 afterAll(() => network.dispose());
 
 describe('GuardTab', () => {
+    it('opens the managed machine’s retention controls from its Guard view', async () => {
+        const { screen, setParams } = await mount({
+            rpc: method => method === RPC_METHODS.MACHINES_GUARD_GET
+                ? { ...VIEW, managed: { retentionRef: 'managed-machine' } } : undefined,
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-managed-retention')).not.toBeNull()); });
+        await act(async () => screen.pressByTestId('machine-guard-managed-retention'));
+        expect(setParams).toHaveBeenCalledWith({ id: 'overview' });
+    });
+
     it('shows only the system memory guards reported by the Machine', async () => {
         guardAnswer.current = createMachineGuardViewFixture({ ...VIEW, otherMemoryGuards: ['systemd-oomd'] });
         const { screen } = await mount({ overrides: { metadata: { ...machine().metadata!, platform: 'linux' } } });

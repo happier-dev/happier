@@ -8,6 +8,7 @@ import type { MachinePageTabBodyProps } from '@/components/machines/page/machine
 import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFacts';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -44,16 +45,24 @@ export const GuardTab = React.memo(function GuardTab(props: MachinePageTabBodyPr
     const params = props.params.id === 'guard' ? props.params : null;
     const { setParams } = props;
     const openActivity = React.useCallback(() => setParams({ id: 'guard', page: 'activity' }), [setParams]);
+    const openManagedRetention = React.useCallback(() => setParams({ id: 'overview' }), [setParams]);
     const back = React.useCallback(() => setParams({ id: 'guard' }), [setParams]);
     if (params?.page === 'activity') {
         return <MachineActivityPage serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} onBack={back}
             barAccessoryShown={props.barAccessoryShown === true} />;
     }
     return <GuardRules serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} onOpenActivity={openActivity}
-        barAccessoryShown={props.barAccessoryShown === true} />;
+        onOpenManagedRetention={openManagedRetention} barAccessoryShown={props.barAccessoryShown === true} />;
 });
 
-function GuardRules(props: Readonly<{ serverId: string; machineId: string; machineName: string; onOpenActivity: () => void; barAccessoryShown: boolean }>) {
+function GuardRules(props: Readonly<{
+    serverId: string;
+    machineId: string;
+    machineName: string;
+    onOpenActivity: () => void;
+    onOpenManagedRetention: () => void;
+    barAccessoryShown: boolean;
+}>) {
     const facts = useMachineTabFacts(props.serverId, props.machineId);
     const guard = useMachineGuardView({ machineId: props.machineId, serverId: props.serverId });
     const activity = useMachineGuardActivity({ machineId: props.machineId, serverId: props.serverId, ...DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY });
@@ -132,6 +141,10 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
                 editable={editable} failure={failure} awaiting={awaiting} save={policyState.save} />
             <LimitsAndPowerSection machineName={props.machineName} platform={facts.platform} policy={policy} state={view?.state ?? null}
                 keepAwake={view?.keepAwake ?? null} editable={editable} failure={failure} awaiting={awaiting} save={policyState.save} />
+            {view?.managed ? <ItemGroup>
+                <Item testID="machine-guard-managed-retention" title={t('managedRetention.keepIt')}
+                    subtitle={t('managedRetention.whenUnused')} onPress={props.onOpenManagedRetention} />
+            </ItemGroup> : null}
             <AgentToolsSection settings={guard.settings} editable={editable} machineName={props.machineName} />
             <ItemGroup title={t('machineGuard.activity.title')}
                 action={recent.length > 0 ? <TextLinkButton testID="machine-guard-all-activity" label={t('machineGuard.activity.all')} onPress={props.onOpenActivity} /> : undefined}>

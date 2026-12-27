@@ -25,7 +25,8 @@ describe('ApiClient.getMachine capability authority', () => {
     const metadata = { host: 'outage-host', homeDir: '/home/owner', platform: 'linux',
       happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' };
     const daemonState = { status: 'running', pid: 10 };
-    const machine = { id: 'outage-machine', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    const managedMachineRef = { homeId: 'owner-home', managedId: 'managed-machine' };
+    const machine = { id: 'outage-machine', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, managedMachineRef,
       metadata: encodePlainMachineStoredContent({ ...metadata, retiredMetadata: true, setup: retainedSetup }), metadataVersion: 4,
       daemonState: encodePlainMachineStoredContent({ ...daemonState, retiredDaemonField: true,
         managedActivity: { kind: 'idle', since: 10 } }), daemonStateVersion: 3 };
@@ -47,8 +48,9 @@ describe('ApiClient.getMachine capability authority', () => {
     online = true;
     const recovered = await api.getOrCreateMachine({ machineId: machine.id, metadata });
     expect(recovered).toMatchObject({
-      id: machine.id, encryptionMode: 'plain', metadata, daemonState,
+      id: machine.id, encryptionMode: 'plain', metadata, daemonState, managedMachineRef,
     });
+    expect(await api.getMachine(machine.id)).toMatchObject({ managedMachineRef });
     expect(recovered.metadata).toEqual({ ...metadata, setup: readableSetup });
     expect(recovered.daemonState).toEqual(daemonState);
     expect(post.mock.calls[0]?.[1]).toMatchObject({
