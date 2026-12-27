@@ -526,6 +526,7 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
             dependencies.readPluginCatalog ?? (async () => await readCurrentDaemonPluginCatalog({
                 happyHomeDir: configuration.happyHomeDir,
                 reloadController: pluginReloadController,
+                includeRequiredRefusals: true,
             })),
         ),
         ghDepCapability,

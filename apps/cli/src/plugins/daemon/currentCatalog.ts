@@ -1,3 +1,8 @@
+import { getOrganizationPolicyPluginRule } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
+import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
+import { projectPluginCatalogEntryIntrospection } from '@/plugins/projection/introspection/catalogEntry';
+import { readRequiredPluginRefusals } from './requiredPlugins';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { DaemonPluginCatalogReadRequest } from './catalogProjection';
@@ -74,6 +79,41 @@ function projectCurrentDaemonPluginCatalogEntries(
   ].sort((a, b) => a.pluginId.localeCompare(b.pluginId)));
 }
 
+function projectRequiredPluginStatus(entries: readonly PluginCatalogEntry[], happyHomeDir: string): readonly PluginCatalogEntry[] {
+  const refusals = readRequiredPluginRefusals(happyHomeDir);
+  if (!refusals?.size) return entries;
+  const byPluginId = new Map(entries.map(entry => [entry.pluginId, entry]));
+  for (const [pluginId, refusal] of refusals) {
+    const organizationPolicy = getOrganizationPolicyPluginRule(configuration.organizationPolicy, pluginId);
+    const entry = byPluginId.get(pluginId);
+    if (organizationPolicy?.rule !== 'required' || entry?.enabled) continue;
+    const diagnostic: PluginCompatibilityDiagnostic = {
+      code: 'plugin_runtime_capability_missing', message: refusal.message, details: { reason: refusal.code },
+    };
+    if (entry) {
+      byPluginId.set(pluginId, { ...entry, diagnostics: [diagnostic, ...entry.diagnostics] });
+      continue;
+    }
+    const source = {
+      kind: 'marketplace', locator: pluginId, trustPolicy: 'prompt', installPolicy: 'managed_install',
+      resolvedPath: '', manifestPath: '',
+    } as const;
+    byPluginId.set(pluginId, {
+      pluginId, title: pluginId, organizationPolicy, description: null, version: '',
+      enabled: false, desiredGeneration: null, appliedGeneration: null, admittedIntegrity: null,
+      rollbackAvailability: 'unavailable', source, manifest: null, manifestPath: '',
+      install: { mode: 'managed_install', manifestVersion: 'unknown', installedPath: null },
+      compatibility: { status: 'load_error', diagnostics: [diagnostic] },
+      diagnostics: [diagnostic],
+      contributionIntrospection: projectPluginCatalogEntryIntrospection({
+        pluginId, pluginVersion: 'unknown', source, manifest: null, generation: 0,
+        host: 'daemon', platform: process.platform, occurredAtMs: 0, diagnostics: [diagnostic],
+      }),
+    });
+  }
+  return [...byPluginId.values()].sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+}
+
 function projectCurrentDaemonPluginTools(
   registry: Parameters<typeof projectOccurrenceBoundExecutablePluginToolCatalog>[0],
 ): readonly ProjectedPluginToolCatalogEntry[] {
@@ -89,6 +129,7 @@ function projectCurrentDaemonPluginTools(
 export async function readCurrentDaemonPluginCatalog(params: Readonly<{
   reloadController: PluginReloadController;
   happyHomeDir?: string;
+  includeRequiredRefusals?: true;
 }>): Promise<readonly PluginCatalogEntry[]> {
   return (await readCurrentDaemonPluginCatalogSnapshot({ ...params, includeTools: false })).plugins;
 }
@@ -107,6 +148,7 @@ export async function readCurrentDaemonPluginCatalogSnapshot(params: Readonly<{
   happyHomeDir?: string;
   selection?: DaemonPluginCatalogReadRequest['selection'];
   includeTools?: false;
+  includeRequiredRefusals?: true;
 }>): Promise<CurrentDaemonPluginCatalogSnapshot> {
   const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: params.reloadController });
   try {
@@ -123,6 +165,9 @@ export async function readCurrentDaemonPluginCatalogSnapshot(params: Readonly<{
     }
 
     const catalog = await readInstalledPluginCatalogSnapshot({ happyHomeDir: params.happyHomeDir });
+    const withRequiredRefusals = (entries: readonly PluginCatalogEntry[]) => params.includeRequiredRefusals
+      ? projectRequiredPluginStatus(entries, params.happyHomeDir ?? configuration.happyHomeDir)
+      : entries;
     // A durable commit can lead publication of its derived serving lease. Do
     // not combine snapshots from different revisions: until a later read
     // acquires a matching lease, expose the durable catalog without runtime
@@ -133,10 +178,10 @@ export async function readCurrentDaemonPluginCatalogSnapshot(params: Readonly<{
         machineEnabledById: catalog.bundledPluginEnabledById,
       });
       return {
-        plugins: joinInstalledCatalogRuntimeIntrospection(
+        plugins: withRequiredRefusals(joinInstalledCatalogRuntimeIntrospection(
           projectCurrentDaemonPluginCatalogEntries(catalog.entries, pluginEnablementById),
           undefined,
-        ),
+        )),
         tools: Object.freeze([]),
       };
     }
@@ -160,7 +205,7 @@ export async function readCurrentDaemonPluginCatalogSnapshot(params: Readonly<{
     );
 
     return {
-      plugins: joinInstalledCatalogRuntimeIntrospection(currentEntries, runtimeSnapshot),
+      plugins: withRequiredRefusals(joinInstalledCatalogRuntimeIntrospection(currentEntries, runtimeSnapshot)),
       tools: params.includeTools === false ? Object.freeze([]) : projectCurrentDaemonPluginTools(lease.registry),
     };
   } finally {

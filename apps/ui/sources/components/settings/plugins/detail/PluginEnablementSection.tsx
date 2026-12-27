@@ -4,7 +4,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Switch } from '@/components/ui/forms/Switch';
 import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { t } from '@/text';
-import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
+import { resolveInstalledPluginEnablementToggle, type InstalledPluginEntry } from '../model/pluginMarketplaceModel';
 import { PluginProjectScopeItem } from './PluginProjectScopeItem';
 
 type EnablementScope = 'account' | 'machine';
@@ -48,7 +48,8 @@ export function PluginEnablementSection(props: Readonly<{
                         key={scope}
                         title={t('settingsPlugins.enablement.machine')}
                         subtitle={<OrganizationPolicyManagedLine lock={installed.organizationPolicy} />}
-                        detail={t(installed.organizationPolicy.rule === 'required' ? 'common.on' : 'common.off')}
+                        detail={t(installed.organizationPolicy.rule === 'required' && resolveInstalledPluginEnablementToggle(installed).value
+                            ? 'common.on' : 'common.off')}
                         showChevron={false}
                     />
                 );

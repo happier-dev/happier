@@ -202,7 +202,7 @@ export function projectInstalledPluginLifecycleCapabilities(
         canRollback: userManaged && !blocked && installed.rollbackAvailability === 'available',
         canUninstall: userManaged && !required,
         canForgetTrust: userManaged && trusted && !required,
-        canUpdate: userManaged && trusted && !blocked,
+        canUpdate: userManaged && trusted && !blocked && !isRequiredPluginMissing(installed),
     });
 }
 
@@ -538,6 +538,11 @@ export function readPendingPluginChangeReview(
     return readPluginInstallationReviewChange(value.change, expectedPluginId);
 }
 
+/** The organization requires it, but it isn't on this Machine yet: the Machine lists it only to say why. */
+function isRequiredPluginMissing(entry: InstalledPluginEntry): boolean {
+    return entry.organizationPolicy?.rule === 'required' && !entry.enabled && entry.install.installedPath === null;
+}
+
 /** Join a Git listing to the installed identity recorded by the selected Machine. */
 export function indexInstalledPluginIdsByCatalogEntry(installedById: ReadonlyMap<string, InstalledPluginEntry>) {
     const installedByGitCatalogItem = new Map<string, string>();
@@ -547,9 +552,13 @@ export function indexInstalledPluginIdsByCatalogEntry(installedById: ReadonlyMap
             installedByGitCatalogItem.set(JSON.stringify([distribution.catalog.sourceId, distribution.catalog.itemId]), pluginId);
         }
     }
-    return (entry: PluginMarketplaceCatalogEntry): string | null => entry.gitCatalogItemId
-        ? installedByGitCatalogItem.get(JSON.stringify([entry.sourceId, entry.gitCatalogItemId])) ?? null
-        : installedById.has(entry.id) ? entry.id : null;
+    return (entry: PluginMarketplaceCatalogEntry): string | null => {
+        if (entry.gitCatalogItemId) {
+            return installedByGitCatalogItem.get(JSON.stringify([entry.sourceId, entry.gitCatalogItemId])) ?? null;
+        }
+        const installed = installedById.get(entry.id);
+        return installed && !isRequiredPluginMissing(installed) ? entry.id : null;
+    };
 }
 
 export type PluginMutationResult = Readonly<{

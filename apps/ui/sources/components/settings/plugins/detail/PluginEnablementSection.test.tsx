@@ -62,6 +62,14 @@ describe('PluginEnablementSection', () => {
             expect(screen.getTextContent()).toContain(value);
         });
 
+    it('says off for a required plugin this computer does not have', async () => {
+        const screen = await renderScreen(<PluginEnablementSection
+            installed={{ ...installed, accountEnabled: undefined, machineEnabled: undefined, organizationPolicy: { rule: 'required', organization: 'Example' } }}
+            machineLabel="Studio Mac" disabled={false} projectScopeBusy={false} onChange={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('common.off');
+        expect(screen.getTextContent()).not.toContain('common.on');
+    });
+
     it('keeps "Who can use it" editable while the Machine cannot act: it is the Account intent, not a Machine setting', async () => {
         // The Machine's plugin registry did not load: its switches wait; nothing of this plugin is in flight.
         const scopeDisabled = async (projectScopeBusy: boolean) => {
