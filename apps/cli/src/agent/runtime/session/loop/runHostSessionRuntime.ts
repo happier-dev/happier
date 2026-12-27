@@ -36,7 +36,6 @@ import type {
   ProviderBoundModelRef,
   AgentSessionRuntimeEvent,
   SessionPendingMessageComposerAdmissionAcceptedRequestV1,
-  SessionPendingMessageComposerAdmissionAbandonedRequestV1,
   SessionMetadataPublisherPreconditionV1,
   SessionContextUsageSnapshotV1,
   WorkerUpdateV1,
@@ -461,9 +460,9 @@ function resolvePendingComposerMediaReleaseIntents(
 function createPendingMessageComposerAdmissionAcceptedControl(
   bridge: SessionLoopLifecycleDeps['daemonTurnContributionsBridge'],
   sessionId: string,
-): ((request: SessionPendingMessageComposerAdmissionAcceptedRequestV1) => Promise<void>) | undefined {
+): SessionRuntimeControls['acceptPendingMessageComposerAdmission'] {
   if (!bridge) return undefined;
-  return async (request) => {
+  return async (request, settlement) => {
     if (request.sessionId !== sessionId) {
       throw new Error('Pending Composer acceptance belongs to a different Session');
     }
@@ -476,6 +475,8 @@ function createPendingMessageComposerAdmissionAcceptedControl(
       signal: new AbortController().signal,
     });
 
+    if (settlement) return await settlement.onAccepted();
+    // Prepared before this process started: only the staged copies are left to release.
     const releaseIntents = resolvePendingComposerMediaReleaseIntents(request, sessionId);
     if (releaseIntents.length > 0) {
       if (!bridge.settleComposerStagedMedia) {
@@ -493,32 +494,6 @@ function createPendingMessageComposerAdmissionAcceptedControl(
       });
     }
 
-  };
-}
-
-function createPendingMessageComposerAdmissionAbandonedControl(
-  bridge: SessionLoopLifecycleDeps['daemonTurnContributionsBridge'],
-  sessionId: string,
-): ((request: SessionPendingMessageComposerAdmissionAbandonedRequestV1) => Promise<void>) | undefined {
-  if (!bridge) return undefined;
-  return async (request) => {
-    if (request.sessionId !== sessionId) {
-      throw new Error('Pending Composer abandonment belongs to a different Session');
-    }
-    const releaseIntents = resolvePendingComposerMediaReleaseIntents(request, sessionId);
-    if (!bridge.settleComposerStagedMedia) {
-      throw new Error('Daemon staged-media settlement authority is unavailable');
-    }
-    await bridge.settleComposerStagedMedia({
-      sessionId,
-      outcome: 'definitiveFailure',
-      settlement: {
-        v: 1,
-        releaseIntents: [...releaseIntents],
-        createdWorkspaceRelativePaths: [...request.sessionMediaCleanup.createdWorkspaceRelativePaths],
-        workingDirectory: request.sessionMediaCleanup.workingDirectory,
-      },
-    });
   };
 }
 
@@ -1225,9 +1200,6 @@ async function runHostedSessionRuntime(
   );
   const createPendingMessageComposerAdmissionControls = (sessionId: string) => ({
     acceptPendingMessageComposerAdmission: createPendingMessageComposerAdmissionAcceptedControl(
-      daemonTurnContributionsBridge, sessionId,
-    ),
-    abandonPendingMessageComposerAdmission: createPendingMessageComposerAdmissionAbandonedControl(
       daemonTurnContributionsBridge, sessionId,
     ),
   });

@@ -376,6 +376,7 @@ export type SessionClientTranscriptApi = Readonly<{
             workingDirectory: string;
             createdWorkspaceRelativePaths: readonly string[];
         }>;
+        settlement?: SessionInputAdmissionSettlement;
     }>>;
     enqueueAgentMessageCommitted: (
         provider: ACPProvider,
@@ -910,6 +911,7 @@ export function createSessionClientTranscriptApi(
                     ? { stagedMediaReleaseIntents: transformed.settlement.stagedMediaReleaseIntents }
                     : {}),
                 ...(sessionMediaMetadata ? { sessionMediaMetadata } : {}),
+                ...(transformed.settlement ? { settlement: transformed.settlement } : {}),
                 ...(transformed.settlement
                     && transformed.settlement.workingDirectory
                     && transformed.settlement.createdWorkspaceRelativePaths

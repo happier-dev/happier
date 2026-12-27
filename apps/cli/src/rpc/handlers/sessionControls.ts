@@ -17,7 +17,7 @@ import { SessionPendingQueueWakeCapabilityRequestV1Schema, SessionPendingQueueWa
 import { SessionTerminalComposerClearRequestV1Schema, SessionTerminalComposerClearResultV1Schema, buildUnsupportedSessionTerminalComposerClearResult } from '@happier-dev/protocol/sessions/control/terminalComposerClearV1';
 import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputInterruptAndRunResultV1Schema, buildUnsupportedSessionPendingInputInterruptAndRunResult } from '@happier-dev/protocol/sessions/control/pendingInputInterruptAndRunV1';
 import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurnResultV1Schema, buildUnsupportedSessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
-import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1, SessionPendingMessageComposerAdmissionAbandonedRequestV1 } from '@happier-dev/protocol';
+import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
 import { SessionWorkStateV1Schema, readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -27,6 +27,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 import type { Metadata } from '@/api/types';
+import type { SessionInputAdmissionSettlement } from '@/api/session/client/transcript/sessionClientTranscriptApi';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
@@ -178,12 +179,11 @@ export type SessionRuntimeControls = {
       workingDirectory: string;
       createdWorkspaceRelativePaths: readonly string[];
     }>;
+    settlement?: SessionInputAdmissionSettlement;
   }>>;
   acceptPendingMessageComposerAdmission?: (
     request: SessionPendingMessageComposerAdmissionAcceptedRequestV1,
-  ) => Promise<void> | void;
-  abandonPendingMessageComposerAdmission?: (
-    request: SessionPendingMessageComposerAdmissionAbandonedRequestV1,
+    settlement?: SessionInputAdmissionSettlement,
   ) => Promise<void> | void;
 };
 
@@ -343,6 +343,20 @@ export function registerSessionControlHandlers(
     return await resolveUsageLimitRecoveryEnabled();
   };
 
+  /**
+   * What this process prepared for a waiting message and may still have to take back, by message and exact staged files.
+   * The settling request only names the message: its folder and file names decide nothing.
+   */
+  const preparedComposerSettlements = new Map<string, SessionInputAdmissionSettlement>();
+  const preparedComposerKey = (localId: string, handles: readonly ComposerContentHandleV1[]) =>
+    JSON.stringify([localId, ...handles.map(handle => handle.id)]);
+  const takePreparedComposerSettlement = (request: Readonly<{ localId: string; stagedMediaHandles: readonly ComposerContentHandleV1[] }>) => {
+    const key = preparedComposerKey(request.localId, request.stagedMediaHandles);
+    const settlement = preparedComposerSettlements.get(key);
+    preparedComposerSettlements.delete(key);
+    return settlement;
+  };
+
   rpc.registerHandler(
     SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
     async (raw: unknown) => {
@@ -396,7 +410,7 @@ export function registerSessionControlHandlers(
           const envelope = SessionAttachmentsMessageMetaV1Schema.safeParse(prepared.meta[key]);
           return envelope.success ? [{ key, envelope: envelope.data }] : [];
         })[0];
-        return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
+        const response = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
           ok: true,
           text: prepared.text,
           structuredInput: admitted.structuredInput,
@@ -406,6 +420,10 @@ export function registerSessionControlHandlers(
           ...(mediaMetadata ? { sessionMediaMetadata: mediaMetadata } : {}),
           ...(prepared.sessionMediaCleanup ? { sessionMediaCleanup: prepared.sessionMediaCleanup } : {}),
         });
+        if (prepared.settlement) {
+          preparedComposerSettlements.set(preparedComposerKey(parsed.data.localId, prepared.stagedMediaHandles ?? []), prepared.settlement);
+        }
+        return response;
       } catch (error) {
         if (error instanceof SessionStructuredInputAdmissionError && error.code === 'session_attachment_upload_checkpoint_stale') {
           return { ok: false, error: error.code, errorCode: error.code };
@@ -423,7 +441,7 @@ export function registerSessionControlHandlers(
       if (!parsed.success) return invalidInput();
       const accept = opts.sessionRuntimeControls?.acceptPendingMessageComposerAdmission;
       if (!accept) return unsupported(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1);
-      await accept(parsed.data);
+      await accept(parsed.data, takePreparedComposerSettlement(parsed.data));
       return { ok: true };
     },
   );
@@ -433,9 +451,7 @@ export function registerSessionControlHandlers(
     async (raw: unknown) => {
       const parsed = SessionPendingMessageComposerAdmissionAbandonedRequestV1Schema.safeParse(raw);
       if (!parsed.success) return invalidInput();
-      const abandon = opts.sessionRuntimeControls?.abandonPendingMessageComposerAdmission;
-      if (!abandon) return unsupported(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1);
-      await abandon(parsed.data);
+      await takePreparedComposerSettlement(parsed.data)?.onDefinitiveAdmissionFailure();
       return { ok: true };
     },
   );

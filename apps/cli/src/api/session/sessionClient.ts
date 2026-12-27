@@ -648,7 +648,7 @@ export type ApiSessionClientOptions = Readonly<{
     afterComposerAttachmentMessageAccepted?: ComposerAttachmentMessageAcceptedNotifier;
     /** Pending custody can settle before native Agent startup completes. */
     pendingMessageComposerAdmissionControls?: Pick<SessionRuntimeControls,
-        'acceptPendingMessageComposerAdmission' | 'abandonPendingMessageComposerAdmission'>;
+        'acceptPendingMessageComposerAdmission'>;
     machineAdmissionTransport?: NonNullable<
         Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']
     >;

@@ -16,6 +16,7 @@ import {
   SessionRuntimeIssueV1Schema,
 } from '@happier-dev/protocol';
 import { registerSessionHandlers } from './registerSessionHandlers';
+import type { SessionRuntimeControls } from './sessionControls';
 
 async function loadRegisterSessionHandlers() {
   // This harness represents a Session client; machine registration has its own scope contract test.
@@ -254,7 +255,7 @@ describe('registerSessionHandlers session controls', () => {
         claimant: { composer: sourceComposerRef, attachmentInstanceId: admittedAttachment.instanceId } },
     ];
     const stagedMediaHandles = stagedMediaReleaseIntents.map(({ handle }) => handle);
-    let mediaSettled = false;
+    const settled: string[] = [];
     const preparedMeta = {
         happierStructuredInputV1: { v: 1, composerAttachments: [preparedAttachment] },
         happier: {
@@ -305,8 +306,8 @@ describe('registerSessionHandlers session controls', () => {
         return {
           transformed: { ...payload, text: 'prepared text', meta: preparedMeta, preparedComposerAttachments: [preparedAttachment] },
           settlement: {
-            onAccepted: () => { mediaSettled = true; },
-            onDefinitiveAdmissionFailure: () => { mediaSettled = true; },
+            onAccepted: () => { settled.push('accepted'); },
+            onDefinitiveAdmissionFailure: () => { settled.push('abandoned'); },
             stagedMediaHandles,
             stagedMediaReleaseIntents,
             workingDirectory: '/workspace',
@@ -315,14 +316,12 @@ describe('registerSessionHandlers session controls', () => {
         };
       },
     });
-    const acceptPendingMessageComposerAdmission = vi.fn(async () => undefined);
-    const abandonPendingMessageComposerAdmission = vi.fn(async () => undefined);
+    const acceptPendingMessageComposerAdmission = vi.fn<NonNullable<SessionRuntimeControls['acceptPendingMessageComposerAdmission']>>(async () => undefined);
 
     registerSessionHandlers(registrar, process.cwd(), {
       sessionRuntimeControls: {
         preparePendingMessageComposerAdmission: transcriptApi.preparePendingMessageComposerAdmission,
         acceptPendingMessageComposerAdmission,
-        abandonPendingMessageComposerAdmission,
       },
     });
 
@@ -374,30 +373,33 @@ describe('registerSessionHandlers session controls', () => {
       },
     });
     expect(acceptPendingMessageComposerAdmission).not.toHaveBeenCalled();
-    expect(mediaSettled).toBe(false);
+    expect(settled).toEqual([]);
 
-    const acceptedRequest = {
-      sessionId: 'session-1',
-      localId: 'pending-successor-1',
-      structuredInput: { v: 1, composerAttachments: [admittedAttachment] },
-      stagedMediaHandles: [],
-    };
+    const abandoned = SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1;
+    const settlementRequest = { sessionId: 'session-1', localId: 'pending-successor-1',
+      structuredInput: { v: 1, composerAttachments: [admittedAttachment] }, stagedMediaHandles, stagedMediaReleaseIntents };
+    const sessionMediaCleanup = { workingDirectory: '/elsewhere',
+      createdWorkspaceRelativePaths: ['.happier/session-media/messages/other.png'] };
+    // Only what this Session prepared for exactly this message is taken back; the folder and names in the request count for nothing.
+    for (const other of [{ localId: 'another-message' }, { stagedMediaHandles: [] }]) {
+      await expect(handlers.get(abandoned)?.({ ...settlementRequest, ...other, sessionMediaCleanup })).resolves.toEqual({ ok: true });
+    }
+    expect(settled).toEqual([]);
+    for (let repeat = 0; repeat < 2; repeat += 1) {
+      await expect(handlers.get(abandoned)?.({ ...settlementRequest, sessionMediaCleanup })).resolves.toEqual({ ok: true });
+    }
+    expect(settled).toEqual(['abandoned']);
+
+    await handlers.get(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1)?.(prepareRequest);
     await expect(handlers.get(
       SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1,
-    )?.(acceptedRequest)).resolves.toEqual({ ok: true });
-    expect(acceptPendingMessageComposerAdmission).toHaveBeenCalledWith(acceptedRequest);
-
-    const abandonedRequest = {
-      ...acceptedRequest,
-      sessionMediaCleanup: {
-        workingDirectory: '/workspace/session',
-        createdWorkspaceRelativePaths: ['.happier/uploads/messages/media-42.png'],
-      },
-    };
-    await expect(handlers.get(
-      SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1,
-    )?.(abandonedRequest)).resolves.toEqual({ ok: true });
-    expect(abandonPendingMessageComposerAdmission).toHaveBeenCalledWith(abandonedRequest);
+    )?.(settlementRequest)).resolves.toEqual({ ok: true });
+    const [acceptedRequest, settlement] = acceptPendingMessageComposerAdmission.mock.calls[0]!;
+    expect(acceptedRequest).toEqual(settlementRequest);
+    await settlement!.onAccepted();
+    // The message has its files now, so they can't be taken back.
+    await expect(handlers.get(abandoned)?.({ ...settlementRequest, sessionMediaCleanup })).resolves.toEqual({ ok: true });
+    expect(settled).toEqual(['abandoned', 'accepted']);
   });
 
   it('routes goal RPCs to runtime goal controls and returns current work state', async () => {

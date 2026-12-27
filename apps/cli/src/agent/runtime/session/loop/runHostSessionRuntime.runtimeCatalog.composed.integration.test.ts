@@ -7980,9 +7980,11 @@ describe('runHostSessionRuntime', () => {
       await expect(sourceClient.rpcHandlerManager.invokeLocal(
         SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1,
         { ...request, structuredInput: { v: 1 },
-          sessionMediaCleanup: { workingDirectory: '/workspace', createdWorkspaceRelativePaths: [] } },
+          sessionMediaCleanup: { workingDirectory: '/elsewhere',
+            createdWorkspaceRelativePaths: ['.happier/session-media/messages/other.png'] } },
       )).resolves.toEqual({ ok: true });
-      expect(settlements).toEqual(['definitiveFailure']);
+      // This process prepared nothing for that message, so it takes nothing back.
+      expect(settlements).toEqual([]);
       return await createRuntime(params);
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -8043,7 +8045,7 @@ describe('runHostSessionRuntime', () => {
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     const controls = captured.controls;
-    if (!controls?.acceptPendingMessageComposerAdmission || !controls.abandonPendingMessageComposerAdmission) {
+    if (!controls?.acceptPendingMessageComposerAdmission) {
       throw new Error('Pending custody callbacks were not supplied to the Session client');
     }
     const handle = {
@@ -8151,15 +8153,10 @@ describe('runHostSessionRuntime', () => {
         createdWorkspaceRelativePaths: [], workingDirectory: 'accepted-pending-message',
       },
     });
-    await expect(controls.abandonPendingMessageComposerAdmission({
-      ...request, sessionMediaCleanup: { workingDirectory: '/pending-workspace', createdWorkspaceRelativePaths: ['.happier/uploads/image.png'] },
-    })).rejects.toThrow('release failed');
-    expect(settleComposerStagedMedia).toHaveBeenLastCalledWith({
-      sessionId: 'session-1', outcome: 'definitiveFailure', settlement: {
-        v: 1, releaseIntents: stagedMediaReleaseIntents,
-        createdWorkspaceRelativePaths: ['.happier/uploads/image.png'], workingDirectory: '/pending-workspace',
-      },
-    });
+    const onAccepted = vi.fn(async () => undefined);
+    await controls.acceptPendingMessageComposerAdmission(request, { onAccepted, onDefinitiveAdmissionFailure: async () => undefined });
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(settleComposerStagedMedia).toHaveBeenCalledTimes(2);
     await expect(controls.acceptPendingMessageComposerAdmission({
       ...request,
       stagedMediaReleaseIntents: [{ ...stagedMediaReleaseIntents[0],
