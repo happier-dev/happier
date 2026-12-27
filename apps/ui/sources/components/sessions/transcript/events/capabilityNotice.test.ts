@@ -148,6 +148,15 @@ describe('describeCapabilityNotice reasons', () => {
     expect(presentation?.lines[2]).not.toContain(' · ');
   });
 
+  it('explains an unreachable Skill catalog and points back to the library to try again', () => {
+    const presentation = describeCapabilityNotice(notice([
+      { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'catalog_unreachable' },
+    ]));
+    expect(presentation?.lines[0]).toContain(t('promptLibrary.registriesStatus.unreachableAll'));
+    expect(presentation?.lines[0]).toContain(t('capabilities.status.fix.tryAgain'));
+    expect(presentation?.href).toBe('/settings/skills');
+  });
+
   it('shows the Skills sentence alone for the codes the runner now sends, never the code', () => {
     // The CLI skill notice details for a retired scope, a forwarded catalog reason and an executor's own words.
     const details = ['scope_retired', 'encryption_material_unavailable', 'skill_preparation_failed'];

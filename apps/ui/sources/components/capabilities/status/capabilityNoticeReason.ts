@@ -44,6 +44,8 @@ export function readCapabilityNoticeReason(
     return { kind: 'words', text: t('capabilities.notice.skillLaunch') };
   if (detail === 'content_unreadable')
     return { kind: 'words', text: t('capabilities.notice.contentUnreadable') };
+  if (detail === 'catalog_unreachable' && item.code === 'skills_unavailable')
+    return { kind: 'words', text: `${t('promptLibrary.registriesStatus.unreachableAll')} · ${t('capabilities.status.fix.tryAgain')}` };
   if (detail === 'mcp_request_auth_unavailable' || detail === 'mcp_request_auth_not_active')
     return { kind: 'words', text: t('capabilities.notice.signInUnavailable') };
   if (detail === 'mcp_spawn_failed')

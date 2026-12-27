@@ -4,6 +4,7 @@ import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/libra
 import { isPluginSkillIdV1, type SkillLibraryItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import type { SkillRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
+import type { Metadata } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SkillArtifactStore, SkillContentSource } from '../library/readSkillLibraryContent';
@@ -19,7 +20,7 @@ import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
 import { readAccountPluginSkills } from '../library/readAccountPluginSkills';
 import { ensureSkillSessionDirHttp, releaseSkillSessionDirsHttp } from '@/daemon/controlClient';
 import { logger } from '@/ui/logger';
-import { SkillOwnerKeySchema, skillOwnerKind, type EnsureSkillSessionDirResult } from '../store/skillStore';
+import { skillOwnerKind, type EnsureSkillSessionDirResult } from '../store/skillStore';
 import { SkillSessionStartupIdentitySchema } from '../store/controlRoutes';
 import { createRealpathNormalizer, realpathReachRules } from '@/mcp/servers/createRealpathNormalizer';
 import { readCliProjectPromptStackContext, resolveSessionProjectPromptStack } from '@/agent/prompting/coding/sessionProjectPromptStack';
@@ -43,6 +44,8 @@ import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 export type ResolveRunnerSkillsInput = Readonly<{
   ownerKey: string; agentId: string; machineId: string; directory: string;
   sessionMetadata: unknown; credentials: StoredCredentials | null;
+  /** Launch metadata of this Session's runner. A retained Session snapshot can describe an exited process. */
+  sessionRunnerMetadata?: Metadata;
   accountSnapshot: ActiveAccountSettingsSnapshot | null;
   contributes?: Parameters<typeof resolveAgentSkillsCapability>[1];
   pluginSkills?: readonly ReadOnlySkillV1[];
@@ -156,7 +159,7 @@ export function readRequiredRunSkillFailure(
 /** Plans the selected Skills and puts their folder on this Machine, whoever's library they come from. */
 async function deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts, pluginSkills, additionalProjectDirectories,
   lifecycle, current, detached, reach }: Readonly<{
-  input: Pick<ResolveRunnerSkillsInput, 'ownerKey' | 'agentHasActionChannel' | 'directory' | 'home' | 'sessionMetadata'>;
+  input: Pick<ResolveRunnerSkillsInput, 'ownerKey' | 'agentHasActionChannel' | 'directory' | 'home' | 'sessionMetadata' | 'sessionRunnerMetadata'>;
   selected: ResolveSessionCapabilitiesV1Result['skills'];
   selection: SessionCapabilitySelectionV1['skills'];
   agentSkills: ReturnType<typeof resolveAgentSkillsCapability>;
@@ -187,9 +190,10 @@ async function deliverSelectedSkills({ input, selected, selection, agentSkills, 
   const nativeDisables = plan.nativeDisables.filter(item => item.state === 'applied').map(({ name, path }) => ({ name, path }));
   try {
     const result = await traceSkillPreparationPhase('materialization', () => (transports.ensureSessionDir ?? (content => {
-      if (skillOwnerKind(content.ownerKey) === 'detached_run') return ensureSkillSessionDirHttp(content);
-      const isRun = SkillOwnerKeySchema.parse(content.ownerKey).includes('/');
-      const metadata = input.sessionMetadata;
+      const owner = skillOwnerKind(content.ownerKey);
+      if (owner === 'detached_run') return ensureSkillSessionDirHttp(content);
+      const isRun = owner === 'session_run';
+      const metadata = isRun ? input.sessionMetadata : input.sessionRunnerMetadata;
       const identity = SkillSessionStartupIdentitySchema.safeParse({
         pid: isRun ? (metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'hostPid') : undefined) : process.pid,
         metadata,

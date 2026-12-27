@@ -1328,6 +1328,7 @@ async function runHostedSessionRuntime(
   let api: HostSessionRuntimeLoopApi;
   let machineId: string;
   let metadata: Metadata;
+  let sessionRunnerMetadata: Metadata;
   let session: ApiSessionClient;
   let initialPermissionMode: PermissionMode;
   let permissionHandler: ProviderEnforcedPermissionHandler;
@@ -1644,7 +1645,8 @@ async function runHostedSessionRuntime(
     sessionIsNew = !startupBootstrap.attachedToExistingSession;
     api = startupBootstrap.api;
     machineId = startupBootstrap.machineId;
-    metadata = startupBootstrap.metadata;
+    sessionRunnerMetadata = startupBootstrap.metadata;
+    metadata = sessionRunnerMetadata;
     session = startupBootstrap.session;
     initialSessionId = session.sessionId;
     initialPermissionMode = startupSeed.permissionMode;
@@ -1722,7 +1724,8 @@ async function runHostedSessionRuntime(
       },
       launchControlMetadata: runtimeOpts.launchControlMetadata,
     });
-    metadata = createdSessionMetadata.metadata;
+    sessionRunnerMetadata = createdSessionMetadata.metadata;
+    metadata = sessionRunnerMetadata;
     config.beforeInitializeSession?.({ metadata, opts: runtimeOpts });
     const requireDaemonAckOnAttach =
       typeof runtimeOpts.existingSessionId === 'string'
@@ -3293,6 +3296,7 @@ async function runHostedSessionRuntime(
       ownerKey: currentLifecycleSession.sessionId,
       agentId: policyAgentId, machineId, directory: runtimeDirectory,
       sessionMetadata: runtimeSessionMetadataSnapshot ?? runtimeMetadata,
+      sessionRunnerMetadata,
       credentials: runtimeAuthority.accountCredentials,
       accountSnapshot: accountSnapshot?.scopeKey === mcpAccountScopeKey ? accountSnapshot : null,
       operationContext: readSessionOpenAccountOperation(),
@@ -4933,7 +4937,8 @@ async function runHostedSessionRuntime(
         } } : runtimeAuthority.scope === 'account' && runtimeAuthority.accountCredentials ? { skillsRunner: {
           readInput: () => ({
             ownerKey: currentLifecycleSession.sessionId, agentId: policyAgentId, machineId, directory: runtimeDirectory,
-            sessionMetadata: currentLifecycleSession.getMetadataSnapshot(), credentials: runtimeAuthority.accountCredentials,
+            sessionMetadata: currentLifecycleSession.getMetadataSnapshot(), sessionRunnerMetadata,
+            credentials: runtimeAuthority.accountCredentials,
             accountSnapshot: readSessionOpenAccountOperation()?.readSnapshot() ?? null,
             operationContext: readSessionOpenAccountOperation(),
             contributes: sessionAgentCatalog, agentHasActionChannel: agentToolsDelivery !== 'unsupported',

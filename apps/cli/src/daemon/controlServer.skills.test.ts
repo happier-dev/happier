@@ -34,6 +34,15 @@ import { legacyPidSessionTrackingKey, trackedSessionForSingleSessionProcess, tra
 // Production registration mints Session keys; these tests address the Session by its host pid.
 const markersForProcess = async (pid: number) => (await listSessionMarkers()).filter(marker => marker.pid === pid);
 
+async function makeSkillFixtureWritable(path: string): Promise<void> {
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) return;
+    await chmod(path, info.isDirectory() ? 0o755 : 0o644);
+    if (info.isDirectory()) {
+        for (const name of await readdir(path)) await makeSkillFixtureWritable(join(path, name));
+    }
+}
+
 const filesystemBoundary = vi.hoisted(() => ({
     observeWrite: undefined as ((file: Parameters<typeof import('node:fs/promises').writeFile>[0],
         completion: Promise<void>) => void) | undefined,
@@ -94,17 +103,12 @@ it('serves the real authenticated skill store and rejects unknown authority fiel
         expect(traversal.statusCode).toBe(400);
     } finally {
         await app.close();
-        const writable = async (path: string): Promise<void> => {
-            const info = await lstat(path); if (info.isSymbolicLink()) return;
-            await chmod(path, info.isDirectory() ? 0o755 : 0o644);
-            if (info.isDirectory()) for (const name of await readdir(path)) await writable(join(path, name));
-        };
-        await writable(happyHomeDir);
+        await makeSkillFixtureWritable(happyHomeDir);
         await rm(happyHomeDir, { recursive: true, force: true });
     }
 });
 
-it('tracks foreground identity before report and removes its Session and Runs through existing heartbeat exit cleanup', async () => {
+it('cleans up an exited foreground Session and restores its Skills on a restart with retained Session metadata', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-impl-p3b-store-foreground-'));
     const homeDescriptor = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
     const serverDescriptor = Object.getOwnPropertyDescriptor(configuration, 'activeServerDir')!;
@@ -121,13 +125,19 @@ it('tracks foreground identity before report and removes its Session and Runs th
         machineId: 'machine-one', stopSession: async () => ({ status: 'not_found' as const }),
         spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }), requestShutdown: () => {},
         onHappySessionWebhook: ordinaryReport, controlToken: 'secret', skillStore });
+    const files = [{ path: 'SKILL.md', contentKind: 'utf8' as const,
+        contentBase64: Buffer.from('---\nname: guide\ndescription: Guide\n---\nRestart guide').toString('base64') }];
+    const digest = computePromptBundleDigestV1({ v: 1, entries: files, createdAtMs: 0, updatedAtMs: 0 });
     let restoreInterval = () => {};
     try {
         const response = await app.inject({ method: 'POST', url: '/skills/session-dir',
             headers: { 'x-happier-daemon-token': 'secret' }, payload: {
-                ownerKey: 'foreground-session', items: [], nativeDisables: [], startupIdentity: { pid, metadata },
+                ownerKey: 'foreground-session', items: [{ skillId: 'guide', name: 'guide', digest, files }],
+                nativeDisables: [], startupIdentity: { pid, metadata },
             } });
         expect(response.statusCode).toBe(200);
+        const started = EnsureSkillSessionDirResultSchema.parse(response.json());
+        await expect(readFile(join(started.items[0]!.directory, 'SKILL.md'), 'utf8')).resolves.toContain('Restart guide');
         const tracked = trackedSessionForSingleSessionProcess(sessions, pid)!;
         expect(tracked.happySessionId).toBe('foreground-session');
         expect((await readSessionMarker(tracked.trackingKey))?.happySessionId).toBe('foreground-session');
@@ -160,12 +170,37 @@ it('tracks foreground identity before report and removes its Session and Runs th
         await vi.advanceTimersToNextTimerAsync();
         await vi.waitFor(() => expect(sessions.size).toBe(0));
         await expect(lstat(join(happyHomeDir, 'skills', 'sessions', 'foreground-session'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const address = app.server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing daemon loopback address');
+        writeDaemonState({ pid: process.pid, httpPort: address.port, controlToken: 'secret', startedAt: Date.now(),
+            startedWithCliVersion: configuration.currentCliVersion });
+        const resumedInput = {
+            ownerKey: 'foreground-session', agentId: 'test', machineId: 'machine-one',
+            directory: happyHomeDir, home: happyHomeDir, sessionMetadata: metadata,
+            sessionRunnerMetadata: createTestMetadata({ path: happyHomeDir, happyHomeDir, hostPid: process.pid, startedBy: 'terminal' }),
+            contributes: { catalogEntriesById: { test: { skills: {
+                delivery: 'session_dir' as const, nativeDisable: 'supported' as const, liveReload: 'supported' as const,
+            } } } },
+            agentHasActionChannel: true,
+            run: { kind: 'sealed' as const, startSkills: {
+                chosen: [{ skillId: 'guide', name: 'guide', digest }],
+                contents: new Map([['guide', { skillId: 'guide', files }]]),
+            } },
+        };
+        const resumed = await resolveRunnerSkills(resumedInput);
+        expect(resumed.failureDetails).toEqual([]);
+        expect(resumed.delivery?.items).toEqual([expect.objectContaining({ skillId: 'guide' })]);
+        await expect(readFile(join(resumed.delivery!.items[0]!.directory, 'SKILL.md'), 'utf8')).resolves.toContain('Restart guide');
+        expect(trackedSessionForSingleSessionProcess(sessions, process.pid)?.happySessionId).toBe('foreground-session');
     } finally {
         restoreInterval();
         if (child.exitCode === null && child.signalCode === null) { child.kill(); await childExit; }
         await app.close(); await skillStore.releaseSkillSessionDirs('foreground-session');
         Object.defineProperty(configuration, 'happyHomeDir', homeDescriptor);
         Object.defineProperty(configuration, 'activeServerDir', serverDescriptor);
+        await makeSkillFixtureWritable(happyHomeDir);
         await rm(happyHomeDir, { recursive: true, force: true });
     }
 });
