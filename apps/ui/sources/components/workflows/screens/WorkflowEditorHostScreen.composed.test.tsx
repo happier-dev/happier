@@ -7749,8 +7749,11 @@ describe('WorkflowEditorHostScreen composition', () => {
      * is not an explanation. The neutral host states what happened and offers
      * the read again.
      */
-    it('states a failed hydration with a retry rather than a blank page', async () => {
-        refuseArtifactRead = true;
+    it.each(['Retry', 'Home reconnect'] as const)('recovers failed hydration through %s', async (recovery) => {
+        const firstRead = createDeferred<true>();
+        refuseArtifactRead = firstRead.promise;
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const serverId = editorAccount!.home.id;
         definitionActions.get.mockResolvedValueOnce({
                 definitionId: SAVED_TRIGGER_WORKFLOW_ID,
                 access: 'owner',
@@ -7791,7 +7794,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(artifactReads).toEqual([SAVED_TRIGGER_WORKFLOW_ID]);
 
         refuseArtifactRead = false;
-        await screen.pressByTestIdAsync('workflow-editor-error-action');
+        if (recovery === 'Home reconnect') {
+            await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+        } else {
+            await screen.pressByTestIdAsync('workflow-editor-error-action');
+        }
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(readBodyProps()?.draftStore.get().name).toBe('Recovered workflow');
@@ -7800,6 +7807,9 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(artifactReads).toEqual([SAVED_TRIGGER_WORKFLOW_ID, SAVED_TRIGGER_WORKFLOW_ID]);
         expect(definitionActions.get).toHaveBeenCalledOnce();
         expect(readBodyProps()?.draftStore.get()).toMatchObject({ name: 'Recovered workflow' });
+
+        await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true }));
+        expect(artifactReads).toHaveLength(2);
     });
 
     it('offers Share for a saved workflow, opening the one document share sheet with its Artifact', async () => {

@@ -2394,17 +2394,24 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     acceptSavedRevision(result);
                 } catch (error) {
                     if (cancelled || attempt.signal.aborted || !lifetime.isCurrent()) return;
+                    controller = null;
                     setHydrationFailure({ error });
                 }
             })();
         };
         hydrationRefreshRef.current = refresh;
-        const unsubscribe = accepted ? subscribeHomeAccountChange(event => {
+        if (!accepted || agentRevision !== null || agentSeedId !== null || resumed) refresh(accepted && resumed);
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            if (!accepted && (event.source !== 'connected' || controller !== null)) return;
             if (affectsSelectedWorkflowDefinition(event, lifetime, sourceDefinitionId)) {
                 refresh(shouldCheckWorkflowDefinitionRevisionOnPush(event));
             }
-        }, { serverIds: [lifetime.scope.serverId], reconnect: 'refresh' }) : () => {};
-        if (!accepted || agentRevision !== null || agentSeedId !== null || resumed) refresh(accepted && resumed);
+        }, {
+            serverIds: [lifetime.scope.serverId],
+            // A first read is eligible only once it has failed. Keep its attempt
+            // until acceptance so a connection wake cannot duplicate a successful read.
+            reconnect: accepted ? 'refresh' : { readNotCurrent: () => controller === null },
+        });
         return () => {
             cancelled = true;
             controller?.abort();
