@@ -10,7 +10,7 @@ import { parseDiffSummaryModelOutput } from './parseDiffSummaryModelOutput';
 import { presentScmDiffSummaryModelContext } from './presentScmDiffSummaryModelContext';
 import { buildReviewNarrationInputContext, readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { findingCitationInstructions } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
-import { readScmDiffSummaryFailureReasonCode, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
+import { readScmDiffSummaryAvailableRefs, readScmDiffSummaryFailureReasonCode, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
 
 const FragmentSchema = z.strictObject({ path: z.string(), startOffset: z.number().check(z.int(), z.nonnegative()),
   endOffset: z.number().check(z.int(), z.nonnegative()), hunkHeader: z.string(), contextBefore: z.string(), contextAfter: z.string(),
@@ -74,11 +74,6 @@ function hunkSourceOffsets(diff: string): readonly number[] {
   }
   return headers;
 }
-function availableRefs(comparison: ScmComparison): string[] {
-  return comparison.inventory.files.flatMap((file) => file.occurrences.filter((change) =>
-    change.evidence?.state === 'available' || (!change.evidence && file.evidence.state === 'available')).map((change) => change.id));
-}
-
 function splitContent(text: string): readonly [string, string] | null {
   let scalarCount = 0;
   for (let offset = 0; offset < text.length; offset += 1) {
@@ -407,7 +402,7 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
     for (const pending of state.pending) {
       for (const ref of pending.refs) pendingRefs.add(ref);
     }
-    const supplied = availableRefs(part).filter((ref) => !pendingRefs.has(ref));
+    const supplied = readScmDiffSummaryAvailableRefs(part).filter((ref) => !pendingRefs.has(ref));
     state.supplied = [...new Set([...state.supplied, ...supplied])];
     if (!parsed) {
       state.failures.push('An analysis part did not return valid structured output');

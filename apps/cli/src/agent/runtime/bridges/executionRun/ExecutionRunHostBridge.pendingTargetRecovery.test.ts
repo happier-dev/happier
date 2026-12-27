@@ -2545,13 +2545,23 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       send: sent, async dispose() {},
     }));
     const { harness, narrator, modelId } = await createNarrationHarness(false);
+    execFileSync('git', ['init', directory], { stdio: 'ignore' });
+    writeFileSync(join(directory, 'selected.ts'), 'export const selected = true;\n');
+    writeFileSync(join(directory, 'excluded.ts'), 'export const excluded = true;\n');
     const captured = await captureScmComparison({ cwd: directory, source: { kind: 'workingTree' }, sessionId: 'session-1' });
+    const selected = captured.comparison.inventory.files.find(file => file.path === 'selected.ts')!.occurrences[0]!;
+    const excluded = captured.comparison.inventory.files.find(file => file.path === 'excluded.ts')!.occurrences[0]!;
+    const prepared = await ReviewProfile.prepareStartParams!({ cwd: directory, sessionId: 'session-1', request: {
+      intent: 'review', instructions: 'Review the selected file.', backendTarget: { kind: 'builtInAgent', agentId: narrator },
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      intentInput: { comparisonId: captured.comparison.id, scope: 'changes', selectedPaths: ['selected.ts'] },
+    } });
     const review = runState({ intent: 'review', status: reviewStatus, runClass: 'bounded', finishedAtMs: 2,
       ...(reviewStatus === 'failed' ? { error: { code: 'review_comment_materialization_failed', message: 'Finding retained despite materialization failure' } } : {}),
       backendId: narrator, backendTarget: { kind: 'builtInAgent', agentId: narrator },
       launch: { cwd: directory, modelId },
       resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: narrator, sourceKind: 'built_in' }, providerSessionId: 'provider-session-1' },
-      intentInput: { cwd: directory, comparisonId: captured.comparison.id },
+      intentInput: prepared?.intentInput,
       structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'run-1', callId: 'call-1', backendId: narrator },
         summary: 'One finding', overviewMarkdown: 'Review completed.', findings: [{ id: 'finding-1', title: 'Original finding', severity: 'high', category: 'correctness', summary: 'Original diagnosis' }],
         questions: [], assumptions: [], generatedAtMs: 2, reviewOutcome: reviewStatus === 'failed' ? 'partial' : 'complete',
@@ -2573,6 +2583,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const pending = harness.enqueueSessionUserMessageWithDisposition.mock.calls[0]?.[0];
     expect(pending).toMatchObject({ recipient: { kind: 'execution_run', runId: 'run-1' }, requestedAction: { kind: 'enqueue' } });
     expect(pending?.text).toContain('Do not repeat the review');
+    expect(pending?.text).toContain('selected.ts');
+    expect(pending?.text).not.toContain('excluded.ts');
     expect(pending?.text).toContain('Current diagnosis');
     expect(pending?.text).not.toContain('Original diagnosis');
     expect(pending?.text).toContain('"id":"F1"');
@@ -2599,7 +2611,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       reviewRunIds: ['run-1'], comparisonId: captured.comparison.id } })).toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
     const controller = harness.controllers.get('run-1') as ExecutionRunBackendController;
     emit!({ kind: 'message-delta', sessionId: 'session-parent', sequence: 4, emittedAtMs: 4, turnId: delivery.turnId,
-      channel: 'assistant', text: JSON.stringify({ walkthrough: { title: 'Saved narration', intro: 'No captured readable changes', stops: [], otherChangeRefs: [] } }) });
+      channel: 'assistant', text: JSON.stringify({ walkthrough: { title: 'Saved narration', intro: 'One selected change',
+        stops: [], otherChangeRefs: [selected.alias] } }) });
     emit!({ kind: 'turn-complete', sessionId: 'session-parent', sequence: 5, emittedAtMs: 5, turnId: delivery.turnId });
     let publicationBeforeNextDelivery: unknown;
     sent.mockImplementationOnce(async request => {
@@ -2617,7 +2630,10 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' })).toBe(true);
     await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(publicationBeforeNextDelivery).toMatchObject({ success: true,
-      result: { output: { outputs: { walkthrough: { value: { title: 'Saved narration' } } } } } }));
+      result: { output: { comparison: captured.comparison,
+        outputs: { walkthrough: { value: { title: 'Saved narration', otherChangeRefs: [selected.id, excluded.id] } } },
+        analysis: { suppliedChangeRefs: [selected.id], analysedChangeRefs: [selected.id], remainingChangeRefs: [excluded.id] },
+      } } }));
     await controller.pendingHostBarrier;
     await vi.waitFor(() => expect(harness.manager.getPublic('run-1')).toMatchObject({ turnInFlight: false }));
     // Chat has no admitted output scope. Even unsolicited structured model output

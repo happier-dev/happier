@@ -1,5 +1,5 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
+import { ScmComparisonSchema, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { ScmDiffSummaryFailureReasonCodeSchema, ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryMetadataSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmDiffSummaryGenerateOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryResultResponse } from '@happier-dev/protocol';
 import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
@@ -11,6 +11,11 @@ import { parseDiffSummaryModelOutput, type DiffSummaryModelOutput } from './pars
 import { resolveExecutionRunInitialInputLocalId } from '../../initialInput';
 import { readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { readScmDiffSummaryIntent } from './readScmDiffSummaryIntent';
+
+export function readScmDiffSummaryAvailableRefs(comparison: ScmComparison): string[] {
+  return comparison.inventory.files.flatMap(file => file.occurrences.filter(change =>
+    change.evidence?.state === 'available' || (!change.evidence && file.evidence.state === 'available')).map(change => change.id));
+}
 
 export function readScmDiffSummaryFailureReasonCode(diagnostic: ExecutionRunProfileDiagnostic | undefined) {
   const issue = diagnostic?.runtimeIssueV1;
@@ -62,11 +67,11 @@ export async function readOrCreateSavedScmResult(start: ExecutionRunProfileStart
     const readable = await scmDiffSummaryResultStore.read({ ...scope, resultId });
     if (!readable.success) throw new Error(readable.error);
     if (readable.result.output.comparison?.id !== comparison.id) throw new Error('Saved result does not belong to the captured comparison');
-    return { scope: { ...scope, resultId }, result: readable.result };
+    return { scope: { ...scope, resultId }, result: readable.result, admittedComparison: comparison };
   }
   const result = await scmDiffSummaryResultStore.create({ ...scope, output: prior.success && prior.data.comparison?.id === comparison.id
     ? prior.data : buildPendingScmDiffSummaryOutput(input) });
-  return { scope: { ...scope, resultId: result.resultId }, result };
+  return { scope: { ...scope, resultId: result.resultId }, result, admittedComparison: comparison };
 }
 
 function publicationCompletion(result: ScmDiffSummaryResultResponse, previous: ScmDiffSummaryGenerateOutput,
@@ -160,13 +165,12 @@ export async function publishSavedScmDiffSummaryTurn(params: ExecutionRunProfile
   }
   const modelId = readScmDiffSummaryProducerModelId(params.start);
   const comparison = saved.result.output.comparison!;
-  const supplied = comparison.inventory.files.flatMap(file => file.occurrences.filter(change =>
-    change.evidence?.state === 'available' || (!change.evidence && file.evidence.state === 'available')).map(change => change.id));
   const response = await scmDiffSummaryResultStore.publish({ ...saved.scope, inputId: pending.inputId, modelOutput: parsed,
     runId: params.start.runId, generatedAtMs: params.finishedAtMs,
     ...(modelId ? { modelId } : {}),
     ...(!pending.stopIds && !pending.reviewExplanation ? { outputEnvelope: {
       analysis: (() => {
+        const supplied = readScmDiffSummaryAvailableRefs(saved.admittedComparison);
         const suppliedSet = new Set(supplied);
         return { suppliedChangeRefs: supplied, analysedChangeRefs: supplied,
           remainingChangeRefs: comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id))

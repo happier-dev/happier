@@ -15,7 +15,7 @@ import { presentScmDiffSummaryModelContext, scopeScmDiffSummaryComparison } from
 import { advanceDiffSummaryAnalysis, hasActiveDiffSummaryAnalysis, planDiffSummaryAnalysis,
   readDiffSummaryPartProgress } from './advanceDiffSummaryAnalysis';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
-import { buildPendingScmDiffSummaryOutput, buildScmDiffSummaryTurnProducer, publishSavedScmDiffSummaryTurn, readOrCreateSavedScmResult, readScmDiffSummaryFailureReasonCode, readInitialScmDiffSummaryInputId, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
+import { buildPendingScmDiffSummaryOutput, buildScmDiffSummaryTurnProducer, publishSavedScmDiffSummaryTurn, readOrCreateSavedScmResult, readScmDiffSummaryAvailableRefs, readScmDiffSummaryFailureReasonCode, readInitialScmDiffSummaryInputId, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
 import { buildReviewNarrationInputContext, readReviewNarration, readReviewFindingCitationContext } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { findingCitationInstructions, publishReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
 import { resolveScmDiffSummarySettings } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
@@ -67,9 +67,7 @@ function completeScmDiffSummaryTurn({ start, previousStructuredMeta }: Pick<Exec
   const sourceKey = readNonEmptyString(intentInput.sourceKey) ?? 'unknown';
   const checkpointReceiptId = readNonEmptyString(intentInput.checkpointReceiptId);
   const metadata = ScmDiffSummaryMetadataSchema.safeParse(intentInput.metadata);
-  const supplied = comparison.success ? comparison.data.inventory.files.flatMap((file) =>
-    file.occurrences.filter((change) => change.evidence?.state === 'available'
-      || (!change.evidence && file.evidence.state === 'available')).map((change) => change.id)) : [];
+  const supplied = comparison.success ? readScmDiffSummaryAvailableRefs(comparison.data) : [];
   if (!parsed || !metadata.success) {
     const analysedRefSet = previous?.success && previous.data.analysis?.analysedChangeRefs
       ? new Set(previous.data.analysis.analysedChangeRefs) : null;
