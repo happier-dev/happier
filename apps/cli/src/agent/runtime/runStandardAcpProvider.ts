@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { render } from 'ink';
 import type { ComponentType } from 'react';
-import { resolveAgentIdFromFlavor } from '@happier-dev/agents';
+import { readNewestSessionModelsMetadataStateV1, resolveAgentIdFromFlavor } from '@happier-dev/agents';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { readPendingLocalId, type BackendTargetRefV1 } from '@happier-dev/protocol';
 
@@ -817,10 +817,12 @@ export async function runStandardAcpProvider(
           runtime,
           isStarted,
           reportTerminalFailure: (failure) => {
-            const control = failure.kind === 'model' ? 'model' : `configuration option ${failure.configId}`;
-            const message = `Could not apply ${control} "${failure.requested}". ${config.formatPromptErrorMessage(failure.error)}`;
-            messageBuffer.addMessage(message, 'status');
-            session.sendSessionEvent({ type: 'message', message });
+            reportSessionControlTerminalFailure({
+              failure,
+              session,
+              messageBuffer,
+              formatError: config.formatPromptErrorMessage,
+            });
           },
         });
         rebindOverrideSynchronizerSession = synchronizer.rebindSession;
@@ -893,12 +895,20 @@ type SessionControlTerminalFailure =
 
 export function reportSessionControlTerminalFailure(params: Readonly<{
   failure: SessionControlTerminalFailure;
-  provider: Parameters<ApiSessionClient['sendAgentMessage']>[0];
-  session: Pick<ApiSessionClient, 'sendAgentMessage'>;
+  session: Pick<ApiSessionClient, 'getMetadataSnapshot' | 'sendSessionEvent'>;
   messageBuffer: Pick<MessageBuffer, 'addMessage'>;
   formatError: (error: unknown) => string;
 }>): void {
-  const message = params.formatError(params.failure.error);
-  params.session.sendAgentMessage(params.provider, { type: 'message', message });
+  const { failure } = params;
+  const control = failure.kind === 'model' ? 'model' : `configuration option ${failure.configId}`;
+  const activeModelId = failure.kind === 'model'
+    ? readNewestSessionModelsMetadataStateV1(params.session.getMetadataSnapshot())?.currentModelId
+    : undefined;
+  const message = [
+    `Could not apply ${control} "${failure.requested}".`,
+    ...(activeModelId && activeModelId !== failure.requested ? [`This session is using "${activeModelId}".`] : []),
+    params.formatError(failure.error),
+  ].join(' ');
   params.messageBuffer.addMessage(message, 'status');
+  params.session.sendSessionEvent({ type: 'message', message });
 }

@@ -181,7 +181,7 @@ function readProviderProcessExitAfterSwitchDetails(error: unknown): SessionRunti
   };
 }
 
-export function buildSafeModelNotFoundPreview(error: unknown): string | null {
+function buildSafeModelNotFoundPreview(error: unknown): string | null {
   const pending = [error];
   const visited = new Set<object>();
   while (pending.length > 0) {
