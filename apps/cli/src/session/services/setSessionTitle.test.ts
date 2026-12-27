@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { generateBackgroundSessionTitle } from '@/agent/executionRuns/tasks/sessionTitle';
+import { logger } from '@/ui/logger';
 import { setSessionTitle } from './setSessionTitle';
 
 const { updateSessionMetadataForTargetMock, runTitleModel } = vi.hoisted(() => ({
@@ -41,22 +42,34 @@ it('writes the background title from the first prompt with default settings', as
 });
 
 it.each([
-  { outcome: 'cannot run', run: async () => { throw new Error('usage_limit'); } },
-  { outcome: 'returns nothing', run: async () => '' },
-])('names the Session after its first message when the title model $outcome', async ({ run }) => {
+  {
+    outcome: 'cannot run',
+    run: async () => { throw Object.assign(new Error('Private provider error'), { code: 'usage_limit' }); },
+    diagnostic: { reason: 'execution_failed', code: 'usage_limit' },
+  },
+  { outcome: 'returns nothing', run: async () => '', diagnostic: { reason: 'empty_output' } },
+])('names the Session after its first message when the title model $outcome', async ({ run, diagnostic }) => {
+  const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
   runTitleModel.mockImplementationOnce(run);
   let metadata: Record<string, unknown> = {};
   updateSessionMetadataForTargetMock.mockImplementationOnce(async ({ updater }: {
     updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
   }) => ({ ok: true, sessionId: 's1', version: 3, metadata: metadata = updater(metadata) }));
 
-  await generateBackgroundSessionTitle({
-    credentials: { token: 'token' } as never,
-    behavior: resolveCodingPromptBehaviorV1({}),
-    requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
-    userText: '\n  Fix the   build on Linux\n\nHere is the log: …', signal: new AbortController().signal, isCurrent: () => true,
-  });
-  expect(metadata.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });
+  try {
+    await generateBackgroundSessionTitle({
+      credentials: { token: 'token' } as never,
+      behavior: resolveCodingPromptBehaviorV1({}),
+      requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
+      userText: '\n  Fix the   build on Linux\n\nHere is the log: …', signal: new AbortController().signal, isCurrent: () => true,
+    });
+    expect(metadata.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });
+    expect(debug.mock.calls.filter(([message]) => message === 'Background Session title model produced no title')).toEqual([
+      ['Background Session title model produced no title', diagnostic],
+    ]);
+  } finally {
+    debug.mockRestore();
+  }
 });
 
 describe('setSessionTitle', () => {
