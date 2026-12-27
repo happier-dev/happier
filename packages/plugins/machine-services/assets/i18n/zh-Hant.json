@@ -59,6 +59,7 @@
   "machineServices.healthSetup.kind": "類型",
   "machineServices.healthSetup.kind.httpAndCertificate": "HTTP 和憑證",
   "machineServices.healthSetup.endpoint": "端點",
+  "machineServices.healthSetup.endpoint.certificateHttps": "憑證檢查需要 https:// 位址。",
   "machineServices.healthSetup.expectStatus": "預期狀態",
   "machineServices.healthSetup.loopback.sameMachine": "檢查會在服務所在的機器上執行，可偵測服務是否已停止。路由和防火牆問題不在此檢查範圍內。",
   "machineServices.healthSetup.loopback.hint": "只有在服務所在的機器上執行檢查時，才能使用 127.0.0.1 等回送位址。",

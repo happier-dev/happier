@@ -59,6 +59,7 @@
   "machineServices.healthSetup.kind": "Tipus",
   "machineServices.healthSetup.kind.httpAndCertificate": "HTTP i certificat",
   "machineServices.healthSetup.endpoint": "Punt de connexió",
+  "machineServices.healthSetup.endpoint.certificateHttps": "Una comprovació de certificat necessita una adreça https://.",
   "machineServices.healthSetup.expectStatus": "Estat esperat",
   "machineServices.healthSetup.loopback.sameMachine": "La comprovació es fa des de la màquina del servei. Detecta si el servei s’ha aturat. Els problemes d’encaminament o del tallafoc queden fora de la comprovació.",
   "machineServices.healthSetup.loopback.hint": "Una adreça de bucle local com 127.0.0.1 només funciona si la comprovació s’executa a la màquina del servei.",

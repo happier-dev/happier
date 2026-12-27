@@ -273,6 +273,13 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     }) : existing;
     const savedCandidate = HealthCheckSetupInputV1ProtocolSchema.safeParse({ v: 1, subject: props.subject, checks: savedChecks,
         alerts, investigation: { mode: 'inbox' } });
+    const addressCandidate = matchesSavedKind && selectedCheck ? savedCandidate : candidate;
+    const addressCheckIndex = matchesSavedKind && selectedCheck ? existing.indexOf(selectedCheck) : existing.length;
+    const endpointIssue = draft.kind === 'certificate' && !draft.contributedKind && !addressCandidate.success
+        && addressCandidate.error.issues.some(({ path }) => path.length === 4 && path[0] === 'checks'
+            && path[1] === addressCheckIndex && path[2] === 'config' && path[3] === 'endpoint')
+        ? t(`${K}.endpoint.certificateHttps`, 'A certificate check needs an https:// address.')
+        : undefined;
     const validAddition = candidate.success && contributedValid && monitorValid && loopback?.refused !== true;
     const canAdd = alerts !== undefined && validAddition && !saving;
     const defaultsPending = alerts === undefined && (previewRefusal === null || previewRefusal.status === 'pending');
@@ -331,7 +338,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         ]),
         cadence[1]!,
         ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
-    ] : draft.kind === 'heartbeat' ? heartbeatFields({ ...parts, draft, set, t }) : probeFields({ ...parts, draft, set, t, hostHint, refusal });
+    ] : draft.kind === 'heartbeat' ? heartbeatFields({ ...parts, draft, set, t }) : probeFields({ ...parts, draft, set, t, hostHint, refusal, endpointIssue });
 
     // One primary, in the card's footer beside Cancel (PAGE-ACCEPT-176 R10-D1, R11-D1, R11-D3):
     // - a saved check opened to edit (the check's own sheet) saves changes, and its kind stays fixed;

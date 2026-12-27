@@ -4,6 +4,23 @@ import { isValidPluginJsonSchemaValue } from '../plugins/actions/protocolComposa
 import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupDraftV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema, HealthCheckSetupPreviewInputV1ProtocolSchema } from './healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from './healthCheckV1.js';
 
+it('opens an older HTTP certificate draft and requires HTTPS to save it', () => {
+    const source = (endpoint: string, localId = 'certificate') => ({ v: 1,
+        subject: { kind: 'machineService', machineId: 'machine', serviceId: 'service' },
+        checks: [{ checkId: 'check', kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId },
+            binding: { kind: 'healthCheck' }, config: { endpoint, expectStatus: 200 },
+            periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }],
+    });
+    const legacy = source('http://shop.example');
+    expect(HealthCheckSetupDraftV1ProtocolSchema.safeParse(legacy)).toMatchObject({ success: true, data: legacy });
+    expect(HealthCheckSourceConfigV1ProtocolSchema.safeParse(legacy).success).toBe(true);
+    expect(HealthCheckSetupInputV1ProtocolSchema.safeParse(source('https://shop.example')).success).toBe(true);
+    expect(HealthCheckSetupInputV1ProtocolSchema.safeParse(source('http://shop.example', 'http')).success).toBe(true);
+    for (const endpoint of ['http://shop.example', 'http://shop.example/redirect-to-https']) {
+        expect(HealthCheckSetupInputV1ProtocolSchema.safeParse(source(endpoint)).success).toBe(false);
+    }
+});
+
 it('saves Environment notification choices before checks exist while requiring a check for a watched service', () => {
     const source = { v: 1, subject: { kind: 'environment', environmentId: 'production' }, checks: [],
         alerts: { channels: [{ channelId: 'slack', destination: { connectionId: 'production' } }], phases: ['open', 'recovered'] } };

@@ -59,6 +59,7 @@
   "machineServices.healthSetup.kind": "Tipo",
   "machineServices.healthSetup.kind.httpAndCertificate": "HTTP e certificado",
   "machineServices.healthSetup.endpoint": "Ponto de extremidade",
+  "machineServices.healthSetup.endpoint.certificateHttps": "Uma verificação de certificado precisa de um endereço https://.",
   "machineServices.healthSetup.expectStatus": "Estado esperado",
   "machineServices.healthSetup.loopback.sameMachine": "A verificação é executada na máquina do serviço e deteta se o serviço parou. Problemas de encaminhamento ou de firewall ficam fora do âmbito da verificação.",
   "machineServices.healthSetup.loopback.hint": "Um endereço de loopback como 127.0.0.1 só funciona quando a verificação é executada na máquina do serviço.",

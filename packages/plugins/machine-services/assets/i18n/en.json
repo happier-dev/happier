@@ -59,6 +59,7 @@
   "machineServices.healthSetup.kind": "Kind",
   "machineServices.healthSetup.kind.httpAndCertificate": "HTTP and certificate",
   "machineServices.healthSetup.endpoint": "Endpoint",
+  "machineServices.healthSetup.endpoint.certificateHttps": "A certificate check needs an https:// address.",
   "machineServices.healthSetup.expectStatus": "Expect status",
   "machineServices.healthSetup.loopback.sameMachine": "Checked from the service’s own Machine: this catches a stopped service, not a broken route or firewall.",
   "machineServices.healthSetup.loopback.hint": "A loopback address such as 127.0.0.1 works only when the check runs on the service’s own Machine.",

@@ -747,8 +747,8 @@ it.each([
 it.each([
   { kind: 'http', field: 'Endpoint', config: { endpoint: 'https://shop.example.test', expectStatus: 204, keyword: 'Ready' },
     fieldKey: 'endpoint', address: 'https://shop.example.test', editedAddress: 'https://new-shop.example.test' },
-  { kind: 'certificate', field: 'Endpoint', config: { endpoint: 'https://shop.example.test', expectStatus: 200 },
-    fieldKey: 'endpoint', address: 'https://shop.example.test', editedAddress: 'https://new-shop.example.test' },
+  { kind: 'certificate', field: 'Endpoint', config: { endpoint: 'http://shop.example.test/redirect-to-https', expectStatus: 200 },
+    fieldKey: 'endpoint', address: 'http://shop.example.test/redirect-to-https', editedAddress: 'https://new-shop.example.test' },
   { kind: 'tcp', field: 'Host', config: { host: 'shop.example.test', port: 5432 },
     fieldKey: 'host', address: 'shop.example.test', editedAddress: 'new-shop.example.test' },
   { kind: 'dns', field: 'Name', config: { hostname: 'shop.example.test', recordType: 'AAAA', expectedAnswer: '2001:db8::1' },
@@ -763,6 +763,10 @@ it.each([
     periodMs: 300_000, consecutiveFailuresBeforeAlerting: 3 };
   const { page, settled } = await mount({ initialInput: { v: 1, subject, checks: [first, saved], selectedCheckId: saved.checkId } });
   expect(document.querySelector<HTMLInputElement>(`input[aria-label="${field}"]`)?.value).toBe(address);
+  if (kind === 'certificate') {
+    expect((await page.getByRole('button', { name: 'Save changes' })).state?.disabled).toBe(true);
+    await expect(page.getByText('A certificate check needs an https:// address.')).resolves.toBeDefined();
+  }
   await type(field, editedAddress);
   await act(async () => { await page.press(await page.getByRole('button', { name: 'Save changes' })); });
   expect(settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({

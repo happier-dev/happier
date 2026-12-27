@@ -58,6 +58,10 @@ const httpEndpoint = lazyZodSchema(() => z.string().check(z.refine(value => {
     } catch { return false; }
 }, { abort: true })));
 
+function isCertificateCheckEndpoint(endpoint: string): boolean {
+    return new URL(endpoint).protocol === 'https:';
+}
+
 /** Domain identity lives on the binding; its path/status are read from that Domain. */
 export const HealthCheckDomainHttpConfigV1Schema = lazyZodSchema(() => z.strictObject({ keyword: z.optional(keyword) }));
 export type HealthCheckDomainHttpConfigV1 = z.infer<typeof HealthCheckDomainHttpConfigV1Schema>;
@@ -245,7 +249,16 @@ export const HealthCheckSetupInputV1BaseSchema = lazyZodSchema(() => z.strictObj
 }));
 export const HealthCheckSetupInputV1Schema = lazyZodSchema(() => z.union([
     HealthCheckSetupInputV1BaseSchema.check(z.refine(hasConsistentChecks)), environmentNotificationSource,
-]));
+]).check(z.superRefine(({ checks }, context) => {
+    checks.forEach(({ kind, config }, index) => {
+        if (kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && kind.localId === 'certificate'
+            && typeof config === 'object' && config !== null && 'endpoint' in config && typeof config.endpoint === 'string'
+            && !isCertificateCheckEndpoint(config.endpoint)) {
+            context.addIssue({ code: 'custom', path: ['checks', index, 'config', 'endpoint'],
+                message: 'A certificate check needs an https:// address.' });
+        }
+    });
+})));
 export type HealthCheckSetupInputV1 = z.infer<typeof HealthCheckSetupInputV1Schema>;
 export const HealthCheckSetupInputV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(HealthCheckSetupInputV1Schema));
 
@@ -360,7 +373,7 @@ function homeMonitorDefinitionSchema<Heartbeat extends z.ZodMiniType>(heartbeatT
     z.strictObject({ ...shared, kind: z.literal('http'), target: httpTarget }),
     z.strictObject({ ...shared, kind: z.literal('certificate'), target: z.extend(httpTarget, {
       minimumValidForMs: z.optional(z.int().check(z.minimum(0))),
-    }).check(z.refine(target => new URL(target.endpoint).protocol === 'https:')) }),
+    }).check(z.refine(target => isCertificateCheckEndpoint(target.endpoint))) }),
     z.strictObject({ ...shared, kind: z.literal('tcp'), target: HealthCheckTcpConfigV1Schema }),
     z.strictObject({ ...shared, kind: z.literal('dns'), target: HealthCheckDnsConfigV1Schema }),
     z.strictObject({ ...shared, kind: z.literal('heartbeat'), target: heartbeatTarget }),
