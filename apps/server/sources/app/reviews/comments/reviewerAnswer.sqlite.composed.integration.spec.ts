@@ -131,3 +131,79 @@ it.each(['plain', 'e2ee', 'on somebody else\'s computer'] as const)('keeps a bac
         });
     }, { authentication: 'real' });
 });
+
+it('triages one Review with one comment list and falls back for selections across Reviews', async () => {
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const sessionId = randomUUID();
+    await db.session.create({ data: { id: sessionId, accountId, tag: sessionId, metadata: '{}', encryptionMode: 'plain' } });
+    const credentials = { token: await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const listPath = '/v1/reviews/comments';
+    const commentReads: string[] = [];
+
+    await withAuthenticatedTestApp(app => {
+        registerReviewCommentRoutes(app);
+        registerReviewReadRoutes(app);
+        artifactsRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        app.addHook('onRequest', async request => {
+            const path = request.url.split('?')[0]!;
+            if (request.method === 'GET' && (path === listPath || path.startsWith(listPath + '/'))) commentReads.push(path);
+        });
+    }, async app => {
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const { machineId, execute, comments } = await computerOf(accountId, credentials);
+            const triage = createReviewRunCommentService({
+                cwd: harness.baseDir, scope: { workspace: { machineId, path: harness.baseDir } }, execute,
+                resolveTriageActor: () => ({ kind: 'agent', agentId: 'claude', sessionId }),
+            });
+            const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(credentials)));
+            const publishFindings = async (findingIds: readonly string[]) => {
+                const reviewId = randomUUID(), runId = randomUUID();
+                const { reviewRound } = await records.start({ reviewId, title: 'Pull request', subjectKind: 'comparison', sourceKind: 'direct',
+                    reviewerIds: ['reviewer'], startedAt: 1 });
+                const run: ExecutionRunState = { runId, callId: runId, sidechainId: runId, sessionId: null, depth: 0,
+                    intent: 'review', backendId: 'opencode', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+                    instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
+                    resumeHandle: null, ioMode: 'request_response', status: 'running', startedAtMs: 1,
+                    intentInput: { reviewRound, reviewReviewerId: 'reviewer' } };
+                const result = await comments.materialize({ run, reviewedFingerprint: null, findings: findingIds.map(id => ({
+                    id, title: id, severity: 'high', category: 'correctness', summary: 'Finding ' + id,
+                })) });
+                expect(result, JSON.stringify(result)).toMatchObject({ status: 'materialized', failures: [] });
+                expect(result.comments).toHaveLength(findingIds.length);
+                return { reviewId, runId, findings: result.comments.map(({ findingId, comment }) => ({
+                    id: findingId, commentId: comment.id, status: 'accept' as const,
+                })) };
+            };
+            const first = await publishFindings(['first', 'second', 'third']);
+            const second = await publishFindings(['fourth']);
+            const [a, b, c] = first.findings;
+            const [d] = second.findings;
+
+            commentReads.length = 0;
+            const sameReview = await triage.triage(first.runId, { findings: [a!, b!] });
+            expect(sameReview, JSON.stringify(sameReview)).toMatchObject({ ok: true, result: {
+                commentIds: [a!.commentId, b!.commentId], triage: { findings: [
+                    { id: a!.id, status: 'accept' }, { id: b!.id, status: 'accept' },
+                ] },
+            } });
+            expect.soft(commentReads).toEqual([listPath]);
+
+            commentReads.length = 0;
+            const mixed = await triage.triage(first.runId, { findings: [c!, d!] });
+            expect(mixed, JSON.stringify(mixed)).toMatchObject({ ok: true, result: {
+                commentIds: [c!.commentId, d!.commentId], triage: { findings: [
+                    { id: c!.id, status: 'accept' }, { id: d!.id, status: 'accept' },
+                ] },
+            } });
+            expect(commentReads[0]).toBe(listPath);
+            expect(commentReads.slice(1).sort()).toEqual([listPath + '/' + c!.commentId, listPath + '/' + d!.commentId].sort());
+
+            const scoped = ReviewCommentListResponseV1Schema.parse(await execute('reviews.comments.list', {
+                reviewId: first.reviewId, commentIds: [a!.commentId, d!.commentId], allPages: true,
+            }));
+            expect(scoped.items.map(item => item.id)).toEqual([a!.commentId]);
+        });
+    }, { authentication: 'real' });
+});

@@ -409,16 +409,22 @@ async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoute
     const input = mutationInput ?? (request.method === "GET" ? request.query : request.body);
     const fields = input && typeof input === "object" ? input as Record<string, unknown> : {};
     const params = request.params && typeof request.params === "object" ? request.params as Record<string, unknown> : {};
-    const commentIds = Array.isArray(fields.entries) ? fields.entries.flatMap(entry => entry && typeof entry === 'object'
-        && 'happierCommentId' in entry && typeof entry.happierCommentId === 'string' ? [entry.happierCommentId] : [])
+    const isList = request.method === "GET" && request.path === "/v1/reviews/comments";
+    const explicit = typeof fields.reviewId === "string" ? fields.reviewId : undefined;
+    // A scoped list applies the selection inside the admitted Review.
+    const commentIds = isList && explicit ? []
+        : Array.isArray(fields.entries) ? fields.entries.flatMap(entry => entry && typeof entry === 'object'
+            && 'happierCommentId' in entry && typeof entry.happierCommentId === 'string' ? [entry.happierCommentId] : [])
         : Array.isArray(fields.commentIds) ? fields.commentIds.filter((id): id is string => typeof id === "string")
         : [params.commentId ?? fields.commentId ?? fields.parentCommentId].filter((id): id is string => typeof id === "string");
-    const memberships = await reads.commentReviewIds(commentIds);
-    const explicit = typeof fields.reviewId === "string" ? fields.reviewId : undefined;
-    const bound = [...memberships.values()].filter((id): id is string => id !== null);
-    const reviewId = explicit ?? bound[0];
+    const memberships = [...(await reads.commentReviewIds(commentIds)).values()];
+    const reviewId = explicit ?? memberships.find((id): id is string => id !== null);
     if (!reviewId) return undefined;
-    if ([...memberships.values()].some(id => id !== reviewId)) throw new ReviewCommentOperationError("review_comment_permission_denied", "Comment targets must belong to one Review");
+    if (memberships.some(id => id !== reviewId)) {
+        // Unscoped lists retain their Account read so triage can fetch the remaining IDs individually.
+        if (isList) return undefined;
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Comment targets must belong to one Review");
+    }
     const access = await reads.reviewAccess(request.userId, reviewId, readSessionAccessAuthenticationFromRequest(request));
     if (!access) throw new ReviewCommentOperationError("review_comment_not_found", "Review not found");
     if (!access.encryptionMode) throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Review encryption state is unavailable");
@@ -577,18 +583,15 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
 
     app.get("/v1/reviews/comments", { preHandler: app.authenticate }, async (request, reply) => {
         try {
-            const principal = await resolvePrincipal(withPrincipalRouteBinding(request, "GET", "/v1/reviews/comments"));
             const decoded = parseReviewCommentRouteQuery(request.query ?? {}) as Record<string, unknown>;
             const { stored, ...query } = decoded;
-            const list = stored === "true" || stored === true ? operations.listStored : operations.list;
-            return await list({
-                ...principal,
-                input: parseReviewCommentRouteInput(
-                    ReviewCommentListRequestV1Schema,
-                    query,
-                    "review_comment_invalid_filter",
-                ),
+            const input = parseReviewCommentRouteInput(ReviewCommentListRequestV1Schema, query, "review_comment_invalid_filter");
+            const principal = await resolvePrincipal({
+                ...withPrincipalRouteBinding(request, "GET", "/v1/reviews/comments"),
+                query: input,
             });
+            const list = stored === "true" || stored === true ? operations.listStored : operations.list;
+            return await list({ ...principal, input });
         } catch (error) {
             return sendOperationError(reply, error);
         }
