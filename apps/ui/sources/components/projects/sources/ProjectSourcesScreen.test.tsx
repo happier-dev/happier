@@ -319,6 +319,10 @@ describe('Projects › Sources', () => {
         ]);
         expect(shared.calls.filter(call => call.actionId === 'projects.sources.list')).toHaveLength(0);
         expect(storage.getState().profileScope?.serverId).toBe('server-1');
+        // Only this Source is read, so a wide window shows it alone, never beside a list that can't fill.
+        await act(async () => screen.findHostByTestId('projects.sources.layout')!.props.onLayout({ nativeEvent: { layout: { width: 1200, height: 800 } } }));
+        expect(screen.findHostByTestId('projects.sources.list-pane')!.props['aria-hidden']).toBe(true);
+        expect(screen.findByTestId('projects.sources.detail.back')).not.toBeNull();
       } finally { await screen.unmount(); }
     } finally { await homes.dispose(); }
   });

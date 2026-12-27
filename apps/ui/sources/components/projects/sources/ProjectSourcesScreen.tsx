@@ -149,7 +149,9 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
   const requested = props.selectedSourceId ?? readParam(params.source);
   const creating = requested === NEW_SOURCE;
   const selectedId = creating ? null : requested;
-  const { state, controller } = useProjectSources(props.scope, { lifetime: props.lifetime, catalog: props.selectedSourceId === undefined });
+  // An addressed Source is the only one read, so there is no list to put beside it.
+  const readsCatalog = props.selectedSourceId === undefined;
+  const { state, controller } = useProjectSources(props.scope, { lifetime: props.lifetime, catalog: readsCatalog });
   const [query, setQuery] = React.useState('');
   const openProject = useOpenProject();
   const { lifetime } = props;
@@ -328,7 +330,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
         testID="projects.sources.layout"
         listTestID="projects.sources.list-pane"
         detailTestID="projects.sources.detail-pane"
-        minListWidth={COLLECTION_RAIL_MIN_WIDTH_PX * scale}
+        minListWidth={readsCatalog ? COLLECTION_RAIL_MIN_WIDTH_PX * scale : Infinity}
         minDetailWidth={SOURCES_DETAIL_MIN_WIDTH_PX * scale}
         listWidthPx={railWidth.widthPx ?? HAPPIER_COLLECTION_RAIL_WIDTH_PX.detailed * scale}
         onListWidthCommit={railWidth.commit}
