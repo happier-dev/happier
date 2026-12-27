@@ -121,6 +121,7 @@ import {
     type ClaudeSessionRuntimeIssueSource,
     type ClaudeSessionRuntimeUsageLimitDetails,
 } from '../../issues/runtimeIssues.js';
+import { readClaudeUsageCreditsFailure } from '../../../auth/services/runtime/failure.js';
 import { mapClaudeProviderFailureToUsageDetails as classifyClaudeProviderFailure } from '../../../auth/services/runtime/usage.js';
 import {
     createClaudeUnifiedWorkflowRuntime,
@@ -524,6 +525,14 @@ function readSdkProviderRefusal(
     usageLimit: (ClaudeSessionRuntimeUsageLimitDetails & { providerErrorCode?: string }) | null,
     usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence | null {
+    const credits = readClaudeUsageCreditsFailure(message);
+    if (credits) {
+        return {
+            ...credits,
+            occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
+            preview: null,
+        };
+    }
     if (usageLimit?.providerErrorCode) {
         const { providerErrorCode, ...details } = usageLimit;
         const refusal = readStructuredProviderRefusal(message, details, usesConfiguredProvider);

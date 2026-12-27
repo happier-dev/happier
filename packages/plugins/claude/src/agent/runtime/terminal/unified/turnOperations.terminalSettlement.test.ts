@@ -219,12 +219,13 @@ describe('Claude terminal native settlement', () => {
   });
 
   it.each([
-    { timing: 'after injection', kind: 'structured 429' },
-    { timing: 'during injection', kind: 'structured 429' },
+    { timing: 'after injection', kind: 'model credits' },
+    { timing: 'during injection', kind: 'model credits' },
     { timing: 'after injection', kind: 'RUN89 weekly limit' },
     { timing: 'during injection', kind: 'RUN89 weekly limit' },
-  ] as const)('settles a native $kind with acceptance and a typed usage failure $timing', async ({ timing, kind }) => {
+  ] as const)('settles a native $kind after accepting input $timing', async ({ timing, kind }) => {
     const f = await createFixture();
+    const creditsMessage = 'Fable 5.2 requires usage credits. Switch to another model to continue.';
     const fail = async () => {
       await f.user();
       await f.row(kind === 'RUN89 weekly limit' ? {
@@ -232,8 +233,8 @@ describe('Claude terminal native settlement', () => {
         message: { role: 'assistant', stop_reason: 'stop_sequence',
           content: [{ type: 'text', text: "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)" }] },
       } : { type: 'assistant', uuid: 'native-api-error', isApiErrorMessage: true,
-        apiError: 'long_context_credits_required', apiErrorStatus: 429, error: 'rate_limit',
-        message: { role: 'assistant', content: [{ type: 'text', text: 'Usage credits are required for long context requests.' }] } });
+        apiError: 'model_requires_usage_credits', apiErrorType: 'rate_limit_error', apiErrorStatus: 429, error: 'rate_limit',
+        message: { role: 'assistant', content: [{ type: 'text', text: creditsMessage }] } });
     };
     if (timing === 'during injection') {
       vi.mocked(f.terminal.service.injectUserPrompt).mockImplementationOnce(async (_handle, input) => {
@@ -249,13 +250,19 @@ describe('Claude terminal native settlement', () => {
         .toEqual([
           expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-1'] }),
           expect.objectContaining({ kind: 'turn-start', turnId: 'host-turn' }),
-          expect.objectContaining({ kind: 'turn-failed', turnId: 'host-turn', diagnostic: {
-            code: 'claude.usage_limit', severity: 'error', message: expect.any(String),
-            details: expect.objectContaining({ source: 'usage_limit', usageLimit: expect.objectContaining({
-              limitCategory: 'usage_limit', quotaScope: kind === 'RUN89 weekly limit' ? 'account' : 'unknown',
+          expect.objectContaining({ kind: 'turn-failed', turnId: 'host-turn', diagnostic: kind === 'RUN89 weekly limit'
+            ? expect.objectContaining({ code: 'claude.usage_limit', details: expect.objectContaining({
+              source: 'usage_limit', usageLimit: expect.objectContaining({ limitCategory: 'usage_limit', quotaScope: 'account' }),
+            }) })
+            : expect.objectContaining({ message: creditsMessage, details: expect.objectContaining({
+              source: 'agent_session_error',
+              failureCause: expect.objectContaining({ failureReason: 'unclassified_provider_error', providerErrorMessage: creditsMessage }),
             }) }),
-          } }),
+          }),
         ]);
+      if (kind === 'model credits') {
+        expect(f.events.find(event => event.kind === 'turn-failed')?.diagnostic?.details).not.toHaveProperty('usageLimit');
+      }
       expect(f.events.filter(event => event.kind === 'input-custody-unknown')).toEqual([]);
       expect(f.events.filter(event => event.kind === 'turn-complete')).toEqual([]);
       expect(f.terminal.service.injectUserPrompt).toHaveBeenCalledTimes(1);

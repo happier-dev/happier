@@ -297,7 +297,14 @@ function readSyntheticProviderLimitId(records: readonly Record<string, unknown>[
 // No retry-after is sent; the cap lifts only when the organization's spend allows it again.
 const ANTHROPIC_ORGANIZATION_SPEND_LIMIT_CODES = new Set(['enforced_spend_limit_reached', 'contract_spend_limit_reached']);
 
-/** `credits_required` on a rate-limit event, `long_context_credits_required` on a refused message. */
+/** These refusal codes describe model access, while rate-limit events describe account availability. */
+export function readClaudeUsageCreditsRequirement(evidence: unknown) {
+  if (!isRecord(evidence)) return null;
+  const code = evidence.api_error ?? evidence.apiError;
+  return code === 'long_context_credits_required' || code === 'model_requires_usage_credits' ? code : null;
+}
+
+
 function namesMissingCredits(code: unknown): boolean {
   return /(?:^|_)credits_required$/u.test(readString(code) ?? '');
 }
@@ -358,6 +365,7 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
       resetAtMs: null, retryAfterMs: null, planType: null, utilization: null, overage: null, action: null, connectedService: null,
     };
   }
+  if (readClaudeUsageCreditsRequirement(record)) return null;
   const records = collectSyntheticApiErrorRecords(record);
   const status = readHttpStatus(readFirstField(records, [
     'apiErrorStatus',

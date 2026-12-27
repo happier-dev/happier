@@ -86,6 +86,36 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await native.dispose(); }
     });
 
+    it.each([
+        { code: 'long_context_credits_required',
+            text: 'API Error: Usage credits required for 1M context \u00b7 turn on usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message (they take effect in a new session)' },
+        { code: 'model_requires_usage_credits', text: 'Fable 5.2 requires usage credits. Switch to another model to continue.' },
+    ])('settles $code as a plain turn failure with Claude’s explanation', async ({ code, text }) => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: 'claude-credits', permissionMode: 'default',
+        });
+        const issues: unknown[] = [];
+        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        try {
+            operations.beginProviderTurn('credits-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            const completion = operations.waitForProviderTurnCompletion().catch(() => undefined);
+            const refusal = { api_error: code, api_error_type: 'rate_limit_error', api_error_status: 429 };
+            await exec.emit({ ...refusal, type: 'assistant', error: 'rate_limit', is_api_error_message: true,
+                parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+            await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, result: text });
+            await completion;
+            expect(issues).toEqual([expect.objectContaining({
+                source: 'agent_session_error',
+                failureCause: expect.objectContaining({ phase: 'turn', failureReason: 'unclassified_provider_error',
+                    providerErrorMessage: text }),
+            })]);
+            expect(issues[0]).not.toHaveProperty('usageLimit');
+        } finally { await operations.disposeProviderSession(); }
+    });
+
     it('offers recovery when the reopened Claude conversation is absent', async () => {
         const exec = createSdkExecFixture({ acknowledgePrompts: false });
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
