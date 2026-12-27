@@ -32,7 +32,7 @@ describe('External Session status demand on a Machine reconnect', () => {
             return { id, name, auth: await enrollMachineForSocket(id) };
         }));
         const token = await auth.createToken(owner.id, undefined, {
-            signIn: { none: 'demand' }, kind: 'account', authority: 'present_user',
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
         });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const closeSockets = startSocket(app);
