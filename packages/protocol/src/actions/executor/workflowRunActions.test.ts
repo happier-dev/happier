@@ -3592,6 +3592,16 @@ definition:
       await expect(actions.execute('workflow.run.wait', { runId }, { surface, callerPermissionMode: 'yolo' }))
         .resolves.toMatchObject({ ok: true, result: { observation: 'paused' } });
     }
+    for (const surface of ['agent', 'mcp'] as const) {
+      await expect(actions.execute('wait', {
+        target: { kind: 'workflow_run', serverId: 'home', runId },
+        condition: { kind: 'terminal' },
+        timeout: { durationMs: 1000 },
+      }, { surface, serverId: 'home', defaultSessionId: scenario, callerPermissionMode: 'yolo' }))
+        .resolves.toMatchObject(scenario === 'self'
+          ? { ok: false, errorCode: 'workflow_wait_self_dependency', details: { runId } }
+          : { ok: true, result: { disposition: 'unsupported_condition' } });
+    }
     // A terminal observation returns immediately, even if a retained accepted
     // input names the occupied caller: it cannot wait on a future branch.
     terminal = true;

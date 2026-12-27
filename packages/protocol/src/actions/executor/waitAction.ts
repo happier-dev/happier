@@ -5,6 +5,7 @@ import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ActionOperationSnapshotV1Schema } from '../operations/v1.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { mergeAbortSignals } from '../../abortSignal.js';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '../actionExecutionResult.js';
 
 export type WaitOwnerOptionsV1 = Readonly<{
   condition: WaitActionInputV1['condition'];
@@ -102,6 +103,8 @@ export async function executeWaitActionV1(
       if (!parsed.success) {
         const failure = waitFailureDispositionV1(raw);
         if (failure) return complete({ disposition: failure });
+        const refusal = parseActionExecuteFailure(raw);
+        if (refusal) throw createActionExecuteFailureError(refusal);
         throw new Error('workflow_run_wait_result_invalid');
       }
       const waited = parsed.data;

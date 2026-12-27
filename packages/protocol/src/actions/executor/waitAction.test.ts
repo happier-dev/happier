@@ -173,6 +173,13 @@ describe('generic wait observation', () => {
     });
     expect(result).toMatchObject({ disposition: 'matched', snapshot: { observation: kind === 'terminal' ? 'terminal' : 'needs_attention' } });
   });
+  it('rejects invalid Workflow wait wire data', async () => {
+    await expect(executeWaitActionV1({
+      target: { kind: 'workflow_run', serverId: 'home', runId: '11111111-1111-4111-8111-111111111111' },
+      condition: { kind: 'terminal' },
+    }, { workflow: async () => ({ observation: 'terminal', run: {} }) }))
+      .rejects.toThrow('workflow_run_wait_result_invalid');
+  });
   it('does not invent plugin conditions before their contribution lands', async () => {
     expect(await executeWaitActionV1({
       target: { kind: 'plugin_source', serverId: 'home', pluginId: 'happier.scm.forge.github', sourceId: 'pr' },
