@@ -458,6 +458,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Changes reported for the Discussions here. A reaction changes an older message without adding one. */
   let discussionChanges = 0;
   let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
+  /** The agent proposes instead of editing: always in Refine, and after Ask for another change until a proposal is accepted. */
+  let proposing = input.refinement === true;
   let initialProposal: DiscussionOpenedMessageV1['messageRef'] | undefined;
   /** `undefined` until the first resolved page was read; `null` once there is no further page. */
   const cursors: Record<'active' | 'archived', string | null | undefined> = { active: null, archived: undefined };
@@ -556,11 +558,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       projected = undefined;
       return;
     }
-    const { ref, revision } = artifactBasis();
     const message = projectDesignDiscussionMessage(first, input.selfAccountId);
-    const discussion: Discussion = { first, resolved, capabilities, encryptionMode, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
+    const discussion: Discussion = { first, resolved, capabilities, encryptionMode, messages: new Map([[first.id, message]]), projection: { proposals: [] } };
     discussions.set(first.discussionId, discussion);
-    projected = undefined;
+    projectDiscussion(discussion);
   }
 
   async function loadDiscussions(initial?: DesignEditorMountInput['initialDiscussions']) {
@@ -598,7 +599,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const known = discussion.listedSeq;
     discussion.listedSeq = Math.max(known ?? 0, thread.messageSeq);
     // An open thread follows its own messages.
-    if (known === undefined || selectedThread?.discussion.discussionId === thread.first.discussionId) return;
+    if (selectedThread?.discussion.discussionId === thread.first.discussionId) return;
+    if (known === undefined) {
+      // The list brings only the first message. Replies that can hold a waiting proposal are read once.
+      const { content } = thread.first;
+      const proposes = content && 'kind' in content && content.kind === 'canvas_edit_proposal';
+      if (!thread.archived && thread.messageSeq > thread.first.seq && (proposes || thread.latestByAgent)) {
+        void refreshEditedMessages(discussion, 'newest', observationSignal);
+      }
+      return;
+    }
     const added = Array.from({ length: Math.max(0, thread.messageSeq - known) }, (_, index) => known + 1 + index);
     if (added.length) void refreshEditedMessages(discussion, added, observationSignal);
   }
@@ -746,13 +756,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     discussion.messages.set(message.id, projectDesignDiscussionMessage(message, input.selfAccountId));
   }
 
-  async function refreshEditedMessages(discussion: Discussion, sequences: readonly number[], signal: AbortSignal) {
+  async function refreshEditedMessages(discussion: Discussion, sequences: readonly number[] | 'newest', signal: AbortSignal) {
     const { ref } = artifactBasis();
     const { discussionId } = discussion.first;
     const active = () => root && !signal.aborted && discussions.get(discussionId) === discussion;
     try {
-      const pages = await Promise.all([...new Set(sequences)].map(async seq => DiscussionReadResultV1Schema.parse(
-        await input.executeAction('discussion.read', { discussionId, afterSeq: seq - 1, throughSeq: seq }, { signal }))));
+      const selections: DiscussionReadInputV1[] = sequences === 'newest' ? [{ discussionId }]
+        : [...new Set(sequences)].map(seq => ({ discussionId, afterSeq: seq - 1, throughSeq: seq }));
+      const pages = await Promise.all(selections.map(async selection => DiscussionReadResultV1Schema.parse(
+        await input.executeAction('discussion.read', selection, { signal }))));
       if (!active()) return;
       for (const page of pages) {
         if (page.serverId !== ref.serverId || page.discussionId !== discussionId) continue;
@@ -1343,6 +1355,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const host = input.hostApi;
     const nodeId = work.frames[proposal.frameId]?.layerTree.roots[0];
     if (!host || !nodeId || observationSignal.aborted) return;
+    proposing = true;
+    render();
     let handoff: ReturnType<typeof readDesignHandoff>;
     try {
       if (!proposal.producerSessionId) {
@@ -1392,6 +1406,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (decision === 'accept') enqueue(async (snapshot, refuse) => {
       const disposition = await applyDecision(refuse);
       if (disposition?.state !== 'accepted') return;
+      proposing = input.refinement === true;
       const { frameId, operations } = proposal;
       const frameRevision = disposition.acceptedRevision.bodyVersion;
       await adoptMutation({ revision: disposition.acceptedRevision }, 'proposal', { frameId, frameRevision });
@@ -2536,7 +2551,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } } : {})}
           {...(input.hostApi && !input.frozenPreview ? {
             currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
-              ...(actionResults && editable() && canWrite() ? input.refinement && artifact
+              ...(actionResults && editable() && canWrite() ? proposing && artifact
                 ? { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision },
                     ...(typeof input.startRefinement === 'object' ? { proposalParent: input.startRefinement.parentMessageRef } : {}) }
                 : { editBasis: mutationBasis(), ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
@@ -3308,7 +3323,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (observationSignal.aborted || restoredCheckoutDraft()) return;
     if (event.action === DESIGN_ACTION_IDS.proposalsCreate) {
       const proposed = DesignProposalCreateInputSchema.safeParse(event.input);
-      if (!input.refinement || !proposed.success || !pluginJsonValuesEqual(proposed.data.target.ref, workRef)) return;
+      if (!proposing || !proposed.success || !pluginJsonValuesEqual(proposed.data.target.ref, workRef)) return;
       if (isPluginActionApprovalRequestCreated(event.result)) return;
       try {
         applyProposalResult(event.result);

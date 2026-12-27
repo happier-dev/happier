@@ -1,7 +1,7 @@
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
 import { computeSha256HexDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -14,15 +14,18 @@ import {
 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import type { ActionSessionAddressV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import { ACTION_INVOKE_ACTION_ID_V1, ComposerAttachmentResolveResultV1Schema, createActionExecutor, type ActionExecutorDeps } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ComposerAttachmentResolveResultV1Schema, createActionExecutor, executeCanvasEditDecisionV1, type ActionExecutorDeps } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { createPluginInvocationActionsService } from '../../../../apps/cli/src/plugins/runtime/invocation/services/actions.js';
 import { createPluginActionCallerMaterializationFixture } from '../../../../apps/cli/src/plugins/runtime/invocation/services/actionCaller.testkit.js';
 import { createUnavailableActionTransportDeps } from '../../../../apps/cli/src/testkit/actionTransportDeps.js';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../../../protocol/src/actions/actionIds.js';
 import { activate, activateAccount, manifest } from '../src/manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../src/actions/designActionIds.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../src/artifacts/designPackageV1.js';
+import { designProposalActions } from '../src/actions/designProposalActions.js';
+import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageAssetV1 } from '../src/artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../src/artifacts/designWorkV1.js';
+
+type CanvasEditDecisionInputV1 = ReturnType<typeof CanvasEditDecisionInputV1Schema.parse>;
 
 const serverId = 'home';
 export const session = { serverId, sessionId: 'target-session' };
@@ -56,10 +59,12 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, beforeAction, sessionSendRefusal }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], beforeAction, sessionSendRefusal }: {
     team?: boolean;
     targetSession?: ActionSessionAddressV1;
     proposalSessionId?: string;
+    /** Pictures a Work can use. A Work that lists one is stored as a Design package. */
+    pictures?: readonly DesignPackageAssetV1[];
     beforeAction?: (id: string) => Promise<void> | void;
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
     firstVariant?: ReturnType<typeof pinned>;
@@ -75,23 +80,67 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     revisions.set(firstVariant.ref.artifactId, firstVariant.revision);
     type RetainedBody = { body: ArtifactBodyV1; bytes?: Uint8Array };
     const retained = new Map<string, Map<number, RetainedBody>>();
+    function storedBody(row: ReturnType<typeof work>, packaged = false): RetainedBody {
+        const snapshot = JSON.stringify(row);
+        const assets = pictures.filter(picture => row.assets.includes(picture.assetId));
+        if (!packaged && !assets.length) return { body: snapshot };
+        const bytes = encodeDesignPackageV1({ snapshot, assets });
+        return { bytes, body: { blobId: '813ab162-01b7-4ab1-af93-3d873b2a1b29', mime: DESIGN_PACKAGE_MIME_V1,
+            sizeBytes: bytes.byteLength, sha256: computeSha256HexDigest(bytes) } };
+    }
+    function storedBodyAt(artifactId: string, { bodyVersion }: typeof revision): RetainedBody {
+        return revisions.get(artifactId)!.bodyVersion === bodyVersion ? storedBody(rows.get(artifactId)!)
+            : retained.get(artifactId)!.get(bodyVersion)!;
+    }
     function advance(artifactId: string, next: ReturnType<typeof work>, { packagePrevious = false } = {}) {
         const previous = revisions.get(artifactId)!;
         const history = retained.get(artifactId) ?? new Map<number, RetainedBody>();
-        const snapshot = JSON.stringify(rows.get(artifactId));
-        const bytes = packagePrevious ? encodeDesignPackageV1({ snapshot, assets: [] }) : undefined;
-        const body = bytes ? { blobId: '813ab162-01b7-4ab1-af93-3d873b2a1b29', mime: DESIGN_PACKAGE_MIME_V1,
-            sizeBytes: bytes.byteLength, sha256: computeSha256HexDigest(bytes) } : snapshot;
-        history.set(previous.bodyVersion, { body, bytes });
+        history.set(previous.bodyVersion, storedBody(rows.get(artifactId)!, packagePrevious));
         retained.set(artifactId, history);
         rows.set(artifactId, next);
         revisions.set(artifactId, { headerVersion: previous.headerVersion + 1, bodyVersion: previous.bodyVersion + 1 });
+    }
+    const nextAt = () => 1 + [...threads.values()].reduce((count, { messages }) => count + messages.length, 0);
+    const disposition = (content: object | null) => content && 'kind' in content && content.kind === 'canvas_edit_proposal'
+        ? { docEditProposalDispositionV1: { state: 'open' } } : {};
+    /** The Home's own decision: both versions have to be the current ones before the edit is saved. */
+    async function decideProposal(input: CanvasEditDecisionInputV1) {
+        const settle = (proposalRef: CanvasEditDecisionInputV1['proposalRef'], outcome: object) => {
+            const docEditProposalDispositionV1 = { ...outcome, decidedBy: { accountId: accountScope.accountId, atMs: 42 } };
+            const messages = threads.get(proposalRef.discussion.discussionId)!.messages;
+            const index = messages.findIndex(message => message.id === proposalRef.messageId);
+            messages[index] = { ...messages[index]!, docEditProposalDispositionV1 } as ThreadMessage;
+            return { proposalRef, docEditProposalDispositionV1 };
+        };
+        return designProposalActions[DESIGN_ACTION_IDS.proposalsDecide].run(input, { accountScope, signal, services: {
+            decideCanvasEditProposal: (decision: CanvasEditDecisionInputV1, prepare: PrepareCanvasEditCandidateV1) => executeCanvasEditDecisionV1(decision,
+                { serverId, serverIdentityId: serverId, surface: 'ui', authority: 'present_user' }, {
+                    readDiscussion: async ({ actionId, input: read }) => actions.execute(actionId, read),
+                    async accept({ proposalRef, expectedRevision }, proposal) {
+                        if (!proposal) throw new Error('The proposal was already decided');
+                        const { artifactId } = proposal.target.ref;
+                        const current = revisions.get(artifactId)!;
+                        if (current.headerVersion !== expectedRevision.headerVersion || current.bodyVersion !== expectedRevision.bodyVersion) {
+                            return { ok: false, errorCode: 'version_mismatch', error: 'version_mismatch' };
+                        }
+                        const { body, bytes } = storedBody(rows.get(artifactId)!);
+                        const candidate = prepare(proposal, { header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body, revision: current }, bytes);
+                        advance(artifactId, DesignWorkV1Schema.parse(JSON.parse(typeof candidate === 'string'
+                            ? candidate : decodeDesignPackageV1(candidate.bytes).snapshot)));
+                        return settle(proposalRef, { state: 'accepted', acceptedRevision: revisions.get(artifactId)! });
+                    },
+                    decline: async ({ proposalRef }) => settle(proposalRef, { state: 'declined' }),
+                }),
+        } } as unknown as PluginAccountActionContext);
     }
     const currentSelection = { ...selection, variants: [
         { ...selection.variants[0]!, ...firstVariant }, ...selection.variants.slice(1),
     ] };
     const inaccessible = new Set<string>();
     const proposals: unknown[] = [];
+    type Thread = ReturnType<typeof DiscussionCreateResultV1Schema.parse>['discussion'];
+    type ThreadMessage = ReturnType<typeof DiscussionPostResultV1Schema.parse>['message'];
+    const threads = new Map<string, { discussion: Thread; messages: ThreadMessage[] }>();
     const artifactReads: string[] = [];
     const messageWrites: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0][] = [];
     const sessionTargetsV1 = { actionId: ACTION_INVOKE_ACTION_ID_V1, field: 'sessionId', targets: [targetSession], selector: false };
@@ -156,13 +205,14 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     if (bodyVersion !== current.bodyVersion && !previous) {
                         return ArtifactActionOutputSchemasV1[id].parse({ artifact: null });
                     }
-                    if (previous?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, previous.bytes);
+                    const stored = previous ?? storedBody(rows.get(artifactId)!);
+                    if (stored.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, stored.bytes);
                     return ArtifactActionOutputSchemasV1[id].parse({ artifact: {
                         artifactId, ownerAccountId: team && artifactId === 'destination' ? 'installed-owner' : accountScope.accountId,
                         access: team && artifactId === 'destination' ? 'edit' : 'owner', publicAudience: 'none',
                         header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(titles.has(artifactId) ? { title: titles.get(artifactId) } : {}) },
                         revision: { headerVersion: current.headerVersion, bodyVersion },
-                        body: previous?.body ?? JSON.stringify(rows.get(artifactId)),
+                        body: stored.body,
                         seq: 1, createdAt: 1, updatedAt: 1, storedSizeBytes: 1,
                     } });
                 }
@@ -179,43 +229,74 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     if (expected.headerVersion !== current?.headerVersion || expected.bodyVersion !== current.bodyVersion) {
                         throw new PluginError({ code: 'version_mismatch', message: 'Artifact changed' });
                     }
-                    if (!('body' in edit)) throw new Error('Expected the inline Design write');
-                    advance(edit.artifactId, DesignWorkV1Schema.parse(JSON.parse(edit.body)));
+                    const uploaded = 'uploadHandle' in edit ? options?.artifactBinaryTransfer?.consume?.(edit) : undefined;
+                    if (!uploaded && !('body' in edit)) throw new Error('Expected the Design write');
+                    advance(edit.artifactId, DesignWorkV1Schema.parse(JSON.parse(uploaded
+                        ? decodeDesignPackageV1(uploaded.bytes).snapshot : (edit as { body: string }).body)));
                     return ArtifactActionOutputSchemasV1[id].parse({ artifactId: edit.artifactId, revision: revisions.get(edit.artifactId) });
                 }
                 case 'discussion.create': {
                     const input = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(value);
                     const producerV1 = proposalSessionId ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
                     proposals.push(input);
-                    const messageRef = { kind: 'discussion', discussion: { serverId, discussionId: 'new-design-discussion' }, messageId: 'root-proposal' };
-                    return DiscussionCreateResultV1Schema.parse({
+                    const suffix = threads.size ? `-${threads.size + 1}` : '';
+                    const discussionId = `new-design-discussion${suffix}`;
+                    const messageId = `root-proposal${suffix}`;
+                    const messageRef = { kind: 'discussion', discussion: { serverId, discussionId }, messageId };
+                    const createdAt = nextAt();
+                    const created = DiscussionCreateResultV1Schema.parse({
                         v: 1, serverId, discussion: {
-                            id: 'new-design-discussion', encryptionMode: 'plain', title: input.title, anchor: input.anchor,
+                            id: discussionId, encryptionMode: 'plain', title: input.title, anchor: input.anchor,
                             ownerAccountId: accountScope.accountId, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
                             creationLocalId: input.creationLocalId, messageSeq: 1, archivedAt: null, lastReadSeq: null,
                             unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [],
                             capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true,
                                 sendToSession: true, manageAccess: true, leave: false },
-                            latestMessage: { id: 'root-proposal', seq: 1, createdAt: 1, localId: input.firstMessage.localId,
+                            latestMessage: { id: messageId, seq: 1, createdAt, localId: input.firstMessage.localId,
                                 authorAccountId: accountScope.accountId, accountActor: null, producerV1 },
                         },
-                        firstMessage: { id: 'root-proposal', seq: 1, discussionId: 'new-design-discussion', createdAt: 1,
+                        firstMessage: { id: messageId, seq: 1, discussionId, createdAt,
                             localId: input.firstMessage.localId, authorAccountId: accountScope.accountId, accountActor: null,
                             producerV1, mentionedAccountIds: [], messageRef, content: input.firstMessage.content,
-                            docEditProposalDispositionV1: { state: 'open' } },
+                            ...disposition(input.firstMessage.content) },
                     });
+                    threads.set(discussionId, { discussion: created.discussion, messages: [created.firstMessage] });
+                    return created;
                 }
                 case 'discussion.reply': {
                     const reply = DiscussionReplyInputV1Schema.parse(value);
                     proposals.push(reply);
-                    return DiscussionPostResultV1Schema.parse({
-                        v: 1, serverId, messageSeq: 2,
-                        message: { id: 'proposal-message', seq: 2, discussionId: reply.discussionId, createdAt: 2,
+                    const thread = threads.get(reply.discussionId);
+                    const seq = (thread?.messages.length ?? 1) + 1;
+                    const messageId = seq === 2 ? 'proposal-message' : `proposal-message-${seq}`;
+                    const producerV1 = proposalSessionId ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                    const posted = DiscussionPostResultV1Schema.parse({
+                        v: 1, serverId, messageSeq: seq,
+                        message: { id: messageId, seq, discussionId: reply.discussionId, createdAt: thread ? nextAt() : 2,
                             localId: reply.localId, authorAccountId: accountScope.accountId, accountActor: null,
-                            producerV1: null, mentionedAccountIds: [], content: reply.content,
-                            messageRef: { kind: 'discussion', discussion: { serverId, discussionId: reply.discussionId }, messageId: 'proposal-message' },
-                            docEditProposalDispositionV1: { state: 'open' } },
+                            producerV1, mentionedAccountIds: [], content: reply.content,
+                            messageRef: { kind: 'discussion', discussion: { serverId, discussionId: reply.discussionId }, messageId },
+                            ...disposition(reply.content) },
                     });
+                    thread?.messages.push(posted.message);
+                    return posted;
+                }
+                case 'discussion.list': {
+                    const { state = 'active' } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.list'].parse(value);
+                    return DiscussionListResultV1Schema.parse({ v: 1, serverId, nextCursor: null, incomplete: false,
+                        discussions: state === 'archived' ? [] : [...threads.values()].map(({ discussion, messages }) => {
+                            const { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } = messages.at(-1)!;
+                            return { ...discussion, messageSeq: seq, firstMessage: messages[0],
+                                latestMessage: { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } };
+                        }) });
+                }
+                case 'discussion.read': {
+                    const read = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.read'].parse(value);
+                    const { messages } = threads.get(read.discussionId)!;
+                    const { messageId, afterSeq = 0, throughSeq = messages.length } = read;
+                    return DiscussionReadResultV1Schema.parse({ v: 1, serverId, discussionId: read.discussionId,
+                        messages: messages.filter(({ id, seq }) => messageId === undefined ? seq > afterSeq && seq <= throughSeq : id === messageId),
+                        hasMoreOlder: false, messageSeq: messages.length, incomplete: false });
                 }
                 case SESSION_INPUT_HANDOFF_ACTION_ID_V1: {
                     const input = value as ReturnType<typeof SessionInputHandoffInputV1Schema.parse>;
@@ -229,7 +310,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage } });
     return {
         invoke: (action: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(action, input, { accountScope, sessionTargetsV1 }),
-        executeNative: actions.execute, selection: currentSelection, rows, titles, revisions, advance, inaccessible, proposals, messageWrites, artifactReads, dispose: () => kit.dispose(),
+        executeNative: actions.execute, selection: currentSelection, rows, titles, revisions, advance, storedBodyAt, decideProposal, inaccessible, proposals, messageWrites, artifactReads, dispose: () => kit.dispose(),
         get sends() {
             return messageWrites.map(write => ({
                 session: { serverId: write.serverId, sessionId: write.sessionId },
