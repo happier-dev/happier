@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import * as os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, PromptLibraryRowMutationV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -15,6 +16,7 @@ import { publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl, runWithServer
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createMachineSkillActions } from './machineSkillActions';
+import { createMachineSkillActionExecutor } from './machineSkillActionExecutor';
 import { SkillFoundListResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -38,12 +40,14 @@ vi.mock('node:os', async importOriginal => {
   return { ...actual, homedir: vi.fn(actual.homedir) };
 });
 
+const customAcpAgentId = buildConfiguredAcpAgentSelectionV1('fixture').agentId;
+
 async function fixture(run: (fixture: Readonly<{
   service: ReturnType<typeof createMachineSkillActions>; home: string;
   credentials: persistence.StoredCredentials; base: string;
   state: { text: string; attachment: Buffer | null; homeIdentity: string; conflict: boolean; retireOnRead: boolean; retireOnWrite: boolean; unavailable: boolean; missingArtifact: boolean; malformedSkillHeader: boolean; unreadableNeighbour: boolean; writes: number; artifactListKinds: Array<string | null>; requests: string[] };
   readLinks(): Extract<ReturnType<typeof PromptLibraryRecordV1Schema.parse>, { key: 'external-links' }>;
-}>) => Promise<void>) {
+}>) => Promise<void>, installedAgents: readonly string[] = ['codex']) {
   const home = mkdtempSync(join(tmpdir(), 'happier-machine-actions-'));
   const database = new DatabaseSync(':memory:');
   database.exec('CREATE TABLE rows (key TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
@@ -118,8 +122,9 @@ async function fixture(run: (fixture: Readonly<{
       const service = createMachineSkillActions({ store: store.promptLibraryStore, readPluginSkills: store.readPluginSkills,
         target: { machineId: 'machine', serverIdentityId: 'srv_home' },
         libraryServerIdentityId: 'srv_home', homeDirectory: home, happierHomeDirectory: join(home, '.happier'),
-        agents: [{ agentId: 'claude', nativeRoots: { user: [['.claude', 'skills']] } }, { agentId: 'codex', nativeRoots: { user: [['.agents', 'skills']], plugin: [['.codex', 'plugins', 'cache', '*', '{plugin}', '*', 'skills']] } }],
-        readInstalledAgents: async () => ['codex'], nowMs: () => 1 });
+        agents: [{ agentId: 'claude', nativeRoots: { user: [['.claude', 'skills']] } }, { agentId: 'codex', nativeRoots: { user: [['.agents', 'skills']], plugin: [['.codex', 'plugins', 'cache', '*', '{plugin}', '*', 'skills']] } },
+          { agentId: customAcpAgentId, nativeRoots: resolveAgentSkillsCapability(customAcpAgentId).nativeRoots }],
+        readInstalledAgents: async () => installedAgents, nowMs: () => 1 });
       await run({ service, state, home, credentials, base, readLinks: () => {
         const row = database.prepare('SELECT record FROM rows WHERE key = ?').get('external-links')!;
         const record = PromptLibraryRecordV1Schema.parse(JSON.parse(String(row.record)));
@@ -369,6 +374,34 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
     expect(existsSync(join(home, '.agents/skills/example/SKILL.md'))).toBe(true); expect(state.writes).toBe(1);
     expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']);
   }));
+  it('reports an unavailable native install for explicit and automatic selections with no user roots', async () => fixture(async ({ service, credentials, base, home, readLinks }) => {
+    const machineId = 'machine';
+    const executor = createCliActionExecutorFromCredentials({
+      credentials, serverId: 'srv_home', serverApiUrl: base, machineId, readCredentials: async () => credentials,
+      skillMachineActionExecute: createMachineSkillActionExecutor({ machineId, service }),
+      pluginActionExecutionOwner: 'current_process',
+    });
+    const input = { machineId, skillId: 'skill' };
+    const context = {
+      surface: 'rpc', serverId: 'srv_home', authority: 'present_user',
+      externalActionTarget: { kind: 'machine', machineId },
+    } as const;
+
+    const explicit = await executor.execute('skills.machine.install', { ...input, agents: [customAcpAgentId] }, context);
+    const automatic = await executor.execute('skills.machine.install', input, context);
+    expect([explicit, automatic]).toEqual([
+      expect.objectContaining({ ok: false, errorCode: 'no_install_roots' }),
+      expect.objectContaining({ ok: false, errorCode: 'no_install_roots' }),
+    ]);
+    expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']);
+    expect(existsSync(join(home, '.agents'))).toBe(false);
+
+    const target = join(home, '.agents/skills/example');
+    const mixed = await executor.execute('skills.machine.install', { ...input, agents: [customAcpAgentId, 'codex'] }, context);
+    expect(mixed).toMatchObject({ ok: true, result: { receipts: [{ path: target }] } });
+    expect(readFileSync(join(target, 'SKILL.md'), 'utf8')).toContain('initial');
+    expect(readLinks().value.links.map(link => link.artifactId)).toEqual(['other', 'skill']);
+  }, [customAcpAgentId]));
   it('rejects unknown Agents and retired Account authority before native writes', async () => fixture(async ({ service, state, home }) => {
     await expect(service.install({ skillId: 'skill', agents: ['unknown'] })).rejects.toMatchObject({ code: 'unknown_agent' });
     expect(existsSync(join(home, '.agents'))).toBe(false);

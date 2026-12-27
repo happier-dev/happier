@@ -211,6 +211,9 @@ function copySkill(context: MachineSkillInstallContext, target: ReceiptTarget, s
 }
 
 export function installMachineSkill(input: MachineSkillInstallContext & Readonly<{ skill: MachineSkillInstallContent; nowMs: number }>): MachineSkillInstallChanges {
+  const roots = selectMachineSkillInstallRoots(input.agents);
+  if (roots.length === 0) throw Object.assign(new Error('no_install_roots'), { code: 'no_install_roots' });
+
   const results: MachineSkillInstallResult[] = [];
   const upsertReceipts: PromptExternalLinkEntryV1[] = [];
   const rootsIndex = indexDeclaredRoots(input.agents);
@@ -221,7 +224,7 @@ export function installMachineSkill(input: MachineSkillInstallContext & Readonly
       receiptsByAssetType.set(link.assetTypeId, link);
     }
   }
-  for (const root of selectMachineSkillInstallRoots(input.agents)) {
+  for (const root of roots) {
     const path = join(input.homeDirectory, ...root.segments, input.skill.name);
     const base = { root: join(...root.segments), path, skillId: input.skill.skillId };
     try {
