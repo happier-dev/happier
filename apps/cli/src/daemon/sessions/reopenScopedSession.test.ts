@@ -146,6 +146,34 @@ describe('reopening a stopped Session of another person', () => {
       ownerMetadata: { t: 'plain', v: { v: 1 } }, ...session }),
     accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } });
 
+  it('resumes a waiting message after the latest runner cannot write its stopped record', async () => {
+    let diskFull = false;
+    vi.doMock('node:fs/promises', async importOriginal => {
+      const fs = await importOriginal<typeof import('node:fs/promises')>();
+      return { ...fs, rename: async (from: string, to: string) => {
+        if (diskFull && to.includes('daemon-scoped-sessions')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        await fs.rename(from, to);
+      } };
+    });
+    try {
+      const { installationId } = await stopGuestSession();
+      const { listSessionMarkers, removeSessionMarkerIfOwned, writeSessionMarker } = await import('../sessionRegistry');
+      const [marker] = await listSessionMarkers();
+      const { trackingKey, happySessionId, processStartTimeMs } = marker;
+      await writeSessionMarker({ ...marker, respawn: { version: 1, directory: '/latest/folder', vendorResumeId: 'latest-conversation' } });
+      answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+        admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+
+      diskFull = true;
+      await removeSessionMarkerIfOwned({ trackingKey, happySessionId, processStartTimeMs });
+      await (await machine()).ended();
+
+      expect(started).toEqual([expect.objectContaining({ directory: '/latest/folder', resume: 'latest-conversation' })]);
+    } finally {
+      vi.doUnmock('node:fs/promises');
+    }
+  });
+
   it.each([true, false])('waits for the exact direct Plain send before using the kept start (direct delivered: %s)', async delivered => {
     const attribution = await stopGuestSession();
     const target = { homeId: attribution.serverId, accountId: attribution.accountId, sessionId,

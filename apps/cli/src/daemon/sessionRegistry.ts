@@ -1357,14 +1357,22 @@ async function removeSessionMarkerUnlocked(
           return removed;
         }
       }
-      if (marker) await keepStoppedSessionRecord(marker).catch((error: unknown) => {
-        logger.warn('[sessionRegistry] A stopped Session record could not be updated', error);
-      });
-      await unlink(filePath);
-      removed = true;
-      // A replacement command can already own the endpoint in the same warm host.
-      if (marker?.happySessionId && marker.pid !== ownership?.replacementHostPid) {
-        await retireGoneLocalSessionRpcHost({ sessionId: marker.happySessionId, pid: marker.pid });
+      try {
+        if (marker) {
+          try {
+            await keepStoppedSessionRecord(marker);
+          } catch (error) {
+            logger.warn('[sessionRegistry] Kept the Session marker after its stopped record could not be updated', error);
+            continue;
+          }
+        }
+        await unlink(filePath);
+        removed = true;
+      } finally {
+        // A replacement command can already own the endpoint in the same warm host.
+        if (marker?.happySessionId && marker.pid !== ownership?.replacementHostPid) {
+          await retireGoneLocalSessionRpcHost({ sessionId: marker.happySessionId, pid: marker.pid });
+        }
       }
     } catch (e) {
       const err = e as NodeJS.ErrnoException;
