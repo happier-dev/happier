@@ -64,7 +64,7 @@ import { createOwnerRecipientCensusBoundary } from '@/dev/testkit/harness/ownerR
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { DEFAULT_NOTIFICATIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/legacyNotifications';
-import { createDeferred, renderHook } from '@/dev/testkit';
+import { act, createDeferred, renderHook } from '@/dev/testkit';
 import { useAiLaunchProfilesWithReadState } from '@/sync/store/useAiLaunchProfiles';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -266,6 +266,58 @@ describe('Profile catalog captured Account transport', () => {
         expect(await withProfileAccount(scope, undefined, context => readSelectedProfileCatalogProfileInContext(context, profile.id)))
             .toMatchObject({ id: profile.id, name: profile.name, profileRecordRevision: 2 });
         expect(profileRequests).toEqual([PROFILE_RECORD_READ_ROUTE_V1]);
+    });
+
+    it.each([false, true])('cancels a shared catalog read only after its last reader leaves (%s)', async cancelBoth => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const firstCaller = new AbortController();
+        const secondCaller = new AbortController();
+        const firstAccount = await captureLazyActionAccountContext(scope.serverId, firstCaller.signal);
+        const secondAccount = await captureLazyActionAccountContext(scope.serverId, secondCaller.signal);
+        const started = createDeferred<void>();
+        const release = createDeferred<void>();
+        let bodySignal: AbortSignal | undefined;
+        http.mockImplementation(async (_url, init) => {
+            bodySignal = init?.signal ?? undefined;
+            const body = createDeferred<void>(bodySignal);
+            void release.promise.then(() => body.resolve());
+            if (!cancelBoth) {
+                started.resolve();
+                await body.promise;
+                return Response.json(page);
+            }
+            return new Response(new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                    started.resolve();
+                    await body.promise;
+                    controller.enqueue(new TextEncoder().encode(JSON.stringify(page)));
+                    controller.close();
+                },
+            }), { headers: { 'Content-Type': 'application/json' } });
+        });
+        const first = readProfileCatalogInContext(firstAccount, firstCaller.signal);
+        const second = readProfileCatalogInContext(secondAccount, secondCaller.signal);
+        try {
+            expect(await Promise.race([started.promise.then(() => 'reading'), first, second])).toBe('reading');
+            await act(async () => {});
+            firstCaller.abort();
+            expect(await first).toMatchObject({ status: 'unavailable', reason: 'cancelled' });
+            if (cancelBoth) {
+                secondCaller.abort();
+                expect(await second).toMatchObject({ status: 'unavailable', reason: 'cancelled' });
+                expect(bodySignal?.aborted).toBe(true);
+            } else {
+                expect(bodySignal?.aborted).toBe(false);
+                release.resolve();
+                expect(await second).toMatchObject({ status: 'ready' });
+            }
+            expect(profileRequests.filter(path => path === PROFILE_ROWS_ROUTE_V1)).toHaveLength(1);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([first, second]);
+            firstAccount.dispose();
+            secondAccount.dispose();
+        }
     });
 
     it('saves an active Profile once and publishes its acknowledgement without refetching the inventory', async () => {
