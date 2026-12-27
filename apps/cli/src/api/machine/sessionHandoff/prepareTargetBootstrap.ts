@@ -267,7 +267,7 @@ export async function resumePersistedPrepareTarget(
     logger.warn('[session-handoff] Resumed target preparation failed before its worker started', { handoffId: record.handoffId, error });
     return { kind: 'response', response: { ok: false, errorCode: 'failed' } };
   });
-  if (result.kind !== 'response' || !('ok' in result.response) || result.response.ok) return;
+  if (result.kind !== 'response' || 'handoffId' in result.response) return;
 
   const failedAtMs = Date.now();
   await input.prepareJobStore.write(buildPrepareJobRecord({

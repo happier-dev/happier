@@ -317,7 +317,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   const withoutProject = requested?.kind === 'preset' && input.presetClaim !== undefined && !projectFilesSource
     && requested.projectFiles?.kind !== 'copy_once';
   const copies = projectFiles?.kind === 'copy_once' && !withoutProject;
-  const unavailable = { ok: false as const, code: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 };
+  const unavailable = { ok: false, code: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } as const;
   const opensSandbox = requested?.kind === 'machine' && requested.configuredSandbox !== undefined;
   const sandboxCopies = copies && opensSandbox;
   // Older Pool claims carry the invocation-folder sentinel even if they retained a source descriptor.

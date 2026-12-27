@@ -1,8 +1,8 @@
 import type { ManagedSessionTargetRequest } from '@/machines/managed/acquire';
-import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { ScmRequesterConnectedAccounts } from '@/scm/accountScope';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { createDaemonManagedMachineActionAdapter } from '../startup/managedMachineActionAdapter';
 import type { ProductionDaemonWorkspaceSyncRuntime } from '../startup/createProductionDaemonWorkspaceSyncRuntime';
 import type { OpenWorkflowRunSandboxRequest } from './production';
