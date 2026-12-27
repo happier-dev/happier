@@ -417,6 +417,8 @@ async function publishSessionHookEvent(params: Readonly<{
     providerSessionId: string;
     data: SessionHookPayload;
 }>): Promise<void> {
+    const { publishHostEvent } = params.options;
+    if (!publishHostEvent) return;
     const session = resolveSessionIdentity(params.options);
     if (!session) return;
     const eventName = readHookEventName(params.data, 'SessionStart');
@@ -427,7 +429,7 @@ async function publishSessionHookEvent(params: Readonly<{
         eventName,
         providerPayload: params.data,
     });
-    await params.options.publishHostEvent?.(SESSION_PROVIDER_HOOK_EVENT_ID_V1, payload);
+    await publishHostEvent(SESSION_PROVIDER_HOOK_EVENT_ID_V1, payload);
 }
 
 function writeJson(res: ServerResponse, value: unknown): void {

@@ -648,8 +648,10 @@ export function createSessionHooksService(
         },
         async publishProviderTranscript(request: HostSessionProviderTranscriptPublishRequest) {
             assertSessionHooksCapability(params);
+            const { publishHostEvent } = params;
+            if (!publishHostEvent) return;
             const payload = SessionProviderTranscriptEventPayloadV1Schema.parse(request);
-            await params.publishHostEvent?.(SESSION_PROVIDER_TRANSCRIPT_EVENT_ID_V1, payload);
+            await publishHostEvent(SESSION_PROVIDER_TRANSCRIPT_EVENT_ID_V1, payload);
         },
     });
 }
