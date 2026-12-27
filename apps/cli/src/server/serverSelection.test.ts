@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { createServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
+import { createEphemeralTlsServerFixture } from '../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { join } from 'node:path';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -21,6 +25,7 @@ describe('server selection flags', () => {
     'HAPPIER_LOCAL_SERVER_URL',
     'HAPPIER_PUBLIC_SERVER_URL',
     'HAPPIER_WEBAPP_URL',
+    'NO_PROXY',
   ] as const;
   let envScope = createEnvKeyScope(envKeys);
 
@@ -212,6 +217,64 @@ describe('server selection flags', () => {
       const profiles = await listServerProfiles();
       expect(profiles.filter((profile) => profile.serverUrl === 'https://stack.example.test')).toHaveLength(1);
     });
+  });
+
+  it.each([
+    { certificateExists: true }, { certificateExists: false },
+  ])('selects the saved Home on a URL probe with certificate present=$certificateExists', async ({ certificateExists }) => {
+    const [server, client] = await Promise.all([
+      createEphemeralTlsServerFixture(), createEphemeralTlsServerFixture({ usage: 'client' }),
+    ]);
+    const trusted = getCACertificates('default');
+    const requests: boolean[] = [];
+    const gateway = createServer({
+      key: readFileSync(server.privateKeyPath),
+      cert: readFileSync(server.leafCertificatePath),
+      ca: readFileSync(client.caCertificatePath),
+      requestCert: true,
+      rejectUnauthorized: false,
+    }, (request, response) => {
+      const verified = request.socket instanceof TLSSocket && request.socket.authorized;
+      requests.push(verified);
+      if (!verified) {
+        response.writeHead(400).end('Certificate required');
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_certificate_home' } },
+      }));
+    });
+    try {
+      await withTempDir('happier-cli-server-select-certificate-', async homeDir => {
+        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        const origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+        setDefaultCACertificates([...trusted, readFileSync(server.caCertificatePath, 'utf8')]);
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+          NO_PROXY: '127.0.0.1' });
+        vi.resetModules();
+        const { reloadConfiguration } = await import('@/configuration');
+        const { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile } = await import('./serverProfiles');
+        const { prepareServerSelectionFromArgs } = await import('./serverSelection');
+        const saved = await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin,
+          clientCertificate: { origin, certificatePath: client.leafCertificatePath, keyPath: client.privateKeyPath } });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: saved.id, observation: 'exact',
+          descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_certificate_home', canonicalServerUrl: origin,
+            endpoints: [{ kind: 'https', url: origin }] } });
+        await seedFocusedProfile();
+        reloadConfiguration();
+        if (!certificateExists) unlinkSync(client.leafCertificatePath);
+
+        expect(await prepareServerSelectionFromArgs(['--server-url', origin, '--persist'])).toMatchObject({ profileId: saved.id });
+        expect(requests).toEqual(certificateExists ? [true] : []);
+        expect((await getActiveServerProfile()).id).toBe('focused-home');
+      });
+    } finally {
+      setDefaultCACertificates(trusted);
+      gateway.closeAllConnections();
+      await new Promise<void>(resolve => gateway.close(() => resolve()));
+      await Promise.all([server, client].map(fixture => fixture.cleanup?.()));
+    }
   });
 
   it('keeps the one saved Home when the same address and local address are given again', async () => {

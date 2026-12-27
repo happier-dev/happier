@@ -899,9 +899,16 @@ export async function selectServerProfileByUrl(
   if (candidates.length > 0) {
     assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', opts.serverUrl);
     const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
-    const snapshot = await observeServerFeaturesSnapshot({ serverUrl: localUrl ?? opts.serverUrl });
+    const probe = () => observeServerFeaturesSnapshot({ serverUrl: localUrl ?? opts.serverUrl });
+    const targetProfile = candidates.find(({ isSavedAddress }) => isSavedAddress)?.profile ?? candidates[0].profile;
+    const { runWithServerProfileSelection } = await import('./serverSelection');
+    const snapshot = await (targetProfile.id === activeId ? probe() : runWithServerProfileSelection(targetProfile.id, probe))
+      .catch((error: unknown) => {
+        if (error instanceof HomeClientCertificateUnavailableError) return undefined;
+        throw error;
+      });
     // No answer at a saved address says nothing about another Home, so the entry stays; the sign-in reports it.
-    const saved = candidates.find(({ homeId, isSavedAddress }) => (isSavedAddress && snapshot.status === 'error')
+    const saved = candidates.find(({ homeId, isSavedAddress }) => (isSavedAddress && (!snapshot || snapshot.status === 'error'))
       || areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot)))?.profile;
     if (saved) return opts.use ? await useServerProfile(saved.id) : saved;
   }
