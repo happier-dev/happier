@@ -204,6 +204,30 @@ it('shows the next ACP answer in a one-off Run after two replacements', async ()
   }, reply => cancelledReplies.push(reply));
 });
 
+it('preserves the exact answer when an ordinary detached Run completes a checklist', () => withKiloEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'Inspect the sample file and summarize it.');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const todos = [{ content: 'Inspect the sample file', status: 'completed', priority: 'medium' }];
+    vendor.acp!.notify('session/update', {
+      sessionUpdate: 'tool_call', toolCallId: 'checklist', kind: 'other', title: 'todowrite', status: 'pending', rawInput: { todos },
+    });
+    vendor.acp!.notify('session/update', {
+      sessionUpdate: 'tool_call_update', toolCallId: 'checklist', status: 'completed', title: '1 todo', rawOutput: { metadata: { todos } },
+    });
+    const answer = 'The sample file contains one configuration entry.';
+    await vendor.say(answer);
+    await vendor.finishTurn();
+
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    const response = await run.readRunResponse();
+    expect(response.run.inputTurns?.last?.result).toEqual({ kind: 'text', value: answer });
+  } finally {
+    await run.dispose();
+  }
+}));
+
 it('keeps the ACP sign-in refusal reason and code in a failed background Run', async () => {
   await withGeminiEngine(async engine => {
     const reason = 'Use the company account selected in your browser.';
