@@ -1196,7 +1196,10 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             timeoutMs?: number;
             probeKind?: PreflightSessionControlsProbeParams['probeKind'] | 'resume_reachability';
         },
-    ): Promise<AgentPreflightSessionControlsProbeContextV1 & Readonly<{ acquireNativeInput(): Promise<AgentPreflightSessionControlsProbeInputV1> }>> => {
+    ): Promise<Readonly<{
+        context: AgentPreflightSessionControlsProbeContextV1 & Readonly<{ acquireNativeInput(): Promise<AgentPreflightSessionControlsProbeInputV1> }>;
+        withDeclaredHostJsonRpcClient<T>(request: PreflightCommandRequest, inspect: HostPreflightJsonRpcInspection<T>): Promise<T>;
+    }>> => {
         const signal = createPreflightProbeSignal(probeParams.signal, params.retirementSignal);
         const assertCurrent = (): void => {
             if (!params.isCurrent() || signal.aborted) {
