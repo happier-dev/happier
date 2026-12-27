@@ -194,10 +194,19 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             }
             const target = !canceledCleanup && machine.wakeOnAcceptedMessage
                 ? firstWakeTargets.get(machine.id) : undefined;
-            const purpose: ManagedPolicyPurposeV1 | null = canceledCleanup ? { kind: 'creation-cleanup' } : target
-                ? { kind: 'accepted-input-start', target }
-                : machine.retention.kind !== 'until-delete' || (renewalEligible ?? await params.supportsNativeLifetimeRenewal?.(machine, lifetime.signal))
-                    ? { kind: 'retention' } : null;
+            let purpose: ManagedPolicyPurposeV1 | null;
+            try {
+                purpose = canceledCleanup ? { kind: 'creation-cleanup' } : target
+                    ? { kind: 'accepted-input-start', target }
+                    : machine.retention.kind !== 'until-delete' || (renewalEligible ?? await params.supportsNativeLifetimeRenewal?.(machine, lifetime.signal))
+                        ? { kind: 'retention' } : null;
+            } catch (error) {
+                lifetime.signal.throwIfAborted();
+                // This census still has the row. A failed lookup leaves its incumbent in place.
+                current.add(machine.id);
+                params.onUnavailable?.(error);
+                return;
+            }
             if (!purpose) return;
             const localGuestPolicy = !machine.controller && machine.enrolledMachineId === params.executorMachineId;
             // Account daemons may observe a resource for accepted input. Its

@@ -34,7 +34,7 @@ import { MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/m
 import { ACTION_API_SERVER_ORIGIN, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { executeManagedMachinePolicyAction } from '@/daemon/startup/managedMachinePolicyAction';
-import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
+import { bindPresetAcquiredMachine, createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
 import { createManagedGuestLocalStop } from '@/daemon/startup/createManagedGuestLocalStop';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -4022,6 +4022,59 @@ describe('managed native intent through the accepted Action', () => {
             decision: { kind: 'idle' },
         } });
     });
+    it('dispatches an unrelated Run once when a managed row lookup is unavailable and cancels it on Stop', async () => {
+        const test = setup();
+        const { launch: _launch, resource: _resource, ...row } = test.readMachine();
+        const machine = ManagedOpaquePresetMachineV1Schema.parse({ ...row, desired: 'start',
+            preset: { id: 'opaque-preset', revision: 1, contentEncryptionMode: 'e2ee' } });
+        const { homeId, controller, token, serverUrl } = test.driverInput;
+        const proof = { homeId, controller, custodianAccountId: 'owner', token, serverUrl,
+            privateKey: test.installationKeys.secretKey };
+        const wake = { homeId, controller, presetId: 'other-preset', runId: 'other-run',
+            runAccountId: 'owner', revision: 1, reason: 'admitted-work' };
+        const home = test.post.getMockImplementation()!;
+        const dispatched: unknown[] = [];
+        const unavailable: unknown[] = [];
+        let cancelled = false;
+        test.post.mockImplementation(async (url, body, config) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/controller/policies')) {
+                return { status: 200, data: { machines: [machine], targets: [], presetAcquisitions: [wake] } };
+            }
+            if (path.endsWith('/controller/context')) {
+                return { status: 503, data: { code: 'database_connection_unavailable' } };
+            }
+            if (path.endsWith('/controller/bind-preset-run')) {
+                dispatched.push(body);
+                const signal = config?.signal;
+                return await new Promise<never>((_, reject) => signal?.addEventListener?.('abort', () => {
+                    cancelled = true;
+                    reject(new axios.CanceledError());
+                }, { once: true }));
+            }
+            return await home(url, body, config);
+        });
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: signal => readManagedMachinePolicyCensus({ ...proof, signal }),
+            supportsNativeLifetimeRenewal: (row, signal) => test.driver.supportsNativeLifetimeRenewal(row, { signal }),
+            executePolicy: async () => { throw new Error('No renewal policy expected'); },
+            acquirePresetForRun: async (item, signal) => {
+                await bindPresetAcquiredMachine({ ...proof, runId: item.runId, managedId: 'run-managed', enrolledMachineId: 'run-guest', signal });
+            },
+            onUnavailable: error => unavailable.push(error),
+        });
+        try {
+            await runtime.notifyChanged();
+            expect(unavailable).toEqual([expect.objectContaining({ code: 'database_connection_unavailable', status: 503 })]);
+            expect(dispatched).toEqual([expect.objectContaining({ runId: wake.runId })]);
+            await runtime.notifyChanged();
+            expect(dispatched).toHaveLength(1);
+        } finally {
+            await runtime.stop();
+        }
+        expect(cancelled).toBe(true);
+    });
+
     it('issues zero controller currentness reads for unrelated own-Machine, Team and Account reconnect changes while idle', async () => {
         const test = setup({ kind: 'busy', reasons: ['finite'] });
         test.setMachine({ desired: 'start', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' } });
