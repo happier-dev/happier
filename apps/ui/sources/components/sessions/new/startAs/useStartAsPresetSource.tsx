@@ -23,6 +23,11 @@ export type StartAsPresetSourceParams = Readonly<{
   profileEnabledById?: ProfileEnabledById;
   machineId: string | null;
   serverId?: string | null;
+  catalog?: Readonly<{
+    status: 'loading' | 'ready' | 'partial' | 'unavailable';
+    hasCompleteData: boolean;
+    retry: () => void;
+  }>;
   /** The Preset a new Session starts as when nothing is chosen ("Code"): it carries the "Default" tag. */
   defaultPresetId: string;
   /** Why a Preset cannot start here (a missing secret, an Agent this Machine lacks); null when it can. */
@@ -57,6 +62,7 @@ export function useStartAsPresetSource(
   });
   const { describeProfile, describeProfileFacts, groups } = model;
   const { defaultPresetId, describeNote, describeTeam, describeUnavailable, onEditPreset } = params;
+  const { hasCompleteData = true, status, retry } = params.catalog ?? {};
   return React.useMemo((): StartAsPresetSource => {
     const profileById = new Map<string, AIBackendProfile>();
     const profiles = [
@@ -119,7 +125,10 @@ export function useStartAsPresetSource(
           : {}),
       };
     });
-    return { source: { status: 'ready', rows }, profileById };
+    const source: StartAsSource = !retry || (status === 'ready' && hasCompleteData) ? { status: 'ready', rows }
+      : status === 'loading' ? { status: 'loading', rows }
+      : { status: 'failed', rows, message: t('common.unavailable'), retry };
+    return { source, profileById };
   }, [
     defaultPresetId,
     describeNote,
@@ -128,7 +137,10 @@ export function useStartAsPresetSource(
     describeTeam,
     describeUnavailable,
     groups,
+    hasCompleteData,
     onEditPreset,
+    retry,
+    status,
     theme.colors.text.secondary,
   ]);
 }

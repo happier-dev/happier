@@ -60,8 +60,8 @@ export type StartAsRow = Readonly<{
 
 /** One owner's rows as it can give them now. A failing source keeps its own section with one line and Retry. */
 export type StartAsSource =
-    | Readonly<{ status: 'loading' }>
-    | Readonly<{ status: 'failed'; message: string; retry: () => void }>
+    | Readonly<{ status: 'loading'; rows?: ReadonlyArray<StartAsRow> }>
+    | Readonly<{ status: 'failed'; rows?: ReadonlyArray<StartAsRow>; message: string; retry: () => void }>
     | Readonly<{
         status: 'ready';
         rows: ReadonlyArray<StartAsRow>;

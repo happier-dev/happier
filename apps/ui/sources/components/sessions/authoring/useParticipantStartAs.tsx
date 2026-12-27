@@ -26,7 +26,8 @@ import { readRememberedEngineSelectionForTargetKey } from '@/sync/domains/sessio
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useAuthoringMemoryField, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useLastUsedBackendSelectionForScope } from '@/sync/domains/state/newSessionTargetUiState';
-import { useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
+import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
+import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
@@ -86,14 +87,16 @@ function useStartedEngine(scope: ServerAccountScope, active: boolean, remembers:
 /** Demand this inventory once for an open participant picker, even when it edits several steps. */
 export function useParticipantStartAsSources(accountLifetime: ServerAccountScopeLifetime, machineId: string | null, active = true) {
     const { scope } = accountLifetime;
-    const savedProfiles = useHomeAiLaunchProfiles(active ? scope : null);
+    const { profiles: savedProfiles, status, hasCompleteData } = useHomeAiLaunchProfileCatalog(active ? scope : null);
+    const retryPresets = React.useCallback(() => { void refreshProfileCatalog(scope); }, [scope]);
     const profiles = React.useMemo(() => savedProfiles
         .filter(profile => !('startsAs' in profile && profile.startsAs?.kind === 'crew'))
         .map(projectAiLaunchProfileForLegacyUi), [savedProfiles]);
     const { settings } = useScopedAccountSettingsValues(active ? scope : null, PROFILE_PREFERENCES);
     const enabled = React.useMemo(() => readProfileEnabledById(settings?.profileEnabledById), [settings?.profileEnabledById]);
     const { source: presets } = useStartAsPresetSource({ profiles, favoriteProfileIds: settings?.favoriteProfiles ?? NO_FAVORITES,
-        profileEnabledById: enabled, defaultPresetId: DEFAULT_SESSION_PRESET_ID, machineId, serverId: scope.serverId });
+        profileEnabledById: enabled, defaultPresetId: DEFAULT_SESSION_PRESET_ID, machineId, serverId: scope.serverId,
+        catalog: { status, hasCompleteData, retry: retryPresets } });
     const roles = useStartAsRoleSource(scope.serverId, { runsAs: 'session', accountLifetime, active });
     const presentEngine = useRoleEnginePresentation(scope.serverId, { namesDefault: false });
     const machines = useMachineListForServer(scope.serverId, active);
@@ -149,7 +152,7 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             const id = `participant-${category}s`;
             const chosen = new Map(selected.flatMap(entry => entry.kind === 'agent' && entry.choice.kind === category
                 ? [[participantStartAsKey(entry.choice), entry] as const] : []));
-            const rows = source.status === 'ready' ? source.rows : [];
+            const rows = source.rows ?? [];
             const listed = new Set(rows.map(startAsChoiceKey));
             // A saved choice that is gone stays in sight with its cause, so it can be taken back; Start refuses it.
             const gone = source.status !== 'ready' ? [] : [...chosen].filter(([key]) => !listed.has(key)).map(([, { choice }]): StartAsRow => ({
