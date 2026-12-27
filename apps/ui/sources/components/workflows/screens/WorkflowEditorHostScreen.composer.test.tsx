@@ -1033,12 +1033,14 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('opens the repository save-conflict comparison and retains the unsaved draft', async () => {
+    it.each(['success', 'conflict', 'failure', 'a pending Reply choice', 'a pending Reply field name', 'a pending Code edit', 'an unapplied Reply schema'] as const)('locks repository Steps during Save and restores editing after %s', async outcome => {
+        const { createDeferred } = await import('@/dev/testkit');
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard');
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the active Account');
         const path = '.happier/workflows/conflict.yaml';
@@ -1048,8 +1050,25 @@ describe('editor workflow composer', () => {
         const diskDigest = 'b'.repeat(64);
         const details = { title: 'Repository review', description: 'Review all tracked changes.' };
         const changedDescription = 'Review the current checkout first.';
-        const definition = savedAgentDefinition();
+        const agent = savedAgentDefinition();
+        const step = agent.blocks[0]!;
+        if (step.kind !== 'step') throw new Error('Expected an Agent step');
+        const reply = outcome === 'a pending Reply choice';
+        const fieldName = outcome === 'a pending Reply field name';
+        const stagedSchema = outcome === 'an unapplied Reply schema';
+        const code = outcome === 'a pending Code edit';
+        const succeeds = outcome !== 'conflict' && outcome !== 'failure';
+        viewport.width = 1280;
+        const decisionStep = { ...step, decisionMode: { kind: 'choice' as const, choices: ['approve', 'reject'] } };
+        const structuredStep = { ...step, result: { kind: 'json' as const, schema: {
+            type: 'object' as const, additionalProperties: false, properties: { note: { type: 'string' as const } },
+        } } };
+        const definition = createWorkflowDefinitionFixture({ ...agent, blocks: [
+            reply ? decisionStep : fieldName || stagedSchema ? structuredStep : step,
+            ...(code ? [{ id: 'check', kind: 'code' as const, input: [], code: 'return 1;' }] : []),
+        ] });
         const writes: unknown[] = [];
+        const releaseWrite = createDeferred<void>();
         let reads = 0;
         const readBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
@@ -1063,35 +1082,131 @@ describe('editor workflow composer', () => {
         });
         const writeBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.update',
-            execute: input => {
+            execute: async input => {
                 writes.push(input);
+                await releaseWrite.promise;
+                return { workflow, path, digest: diskDigest, consent: 'review_required' };
             },
-            failure: () => ({ errorCode: 'currentness_conflict', error: 'currentness_conflict',
-                details: { errorCode: 'hash_mismatch' } }),
+            failure: () => succeeds ? null : outcome === 'conflict'
+                ? { errorCode: 'currentness_conflict', error: 'currentness_conflict', details: { errorCode: 'hash_mismatch' } }
+                : { errorCode: 'target_unavailable', error: 'target_unavailable' },
         });
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...readBoundary,
             async handle(url, init) { return await readBoundary.handle(url, init) ?? writeBoundary.handle(url, init); } });
+        let saveFromKeyboard: () => boolean = () => false;
+        function ObserveKeyboardCommands() {
+            const execute = useKeyboardCommand();
+            saveFromKeyboard = () => execute('workflow.save');
+            return null;
+        }
         const screen = await renderScreen(<AppPaneProvider>
             <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
-        </AppPaneProvider>);
+        </AppPaneProvider>, stagedSchema ? {
+            wrapper: ({ children }) => <KeyboardShortcutProvider handlers={{}}>
+                <ObserveKeyboardCommands />{children}
+            </KeyboardShortcutProvider>,
+        } : undefined);
         try {
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
             const body = () => screen.root.findByType(WorkflowEditorBody);
-            const draft = body().props.draftStore.get();
-            const localDraft = { ...draft, blocks: [{ ...draft.blocks[0]!, id: 'local-step' }] };
-            await act(async () => body().props.onChange(localDraft));
-            expect(body().props.onSave).toBeTypeOf('function');
-            await act(async () => body().props.onSave?.());
-            await waitForHomeGovernance(() => expect({ writes: writes.length,
-                refusal: screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error').map(card => card.props.reason),
-            }).toMatchObject({ writes: 1 }));
-            expect(writes[0]).toMatchObject({ workflow, expectedHash: openingDigest, ...details, definition: { blocks: [{ id: 'local-step' }] } });
-            await waitForHomeGovernance(() => expect(screen.root.findAll(node =>
-                node.props.testID === 'workflow-repository-editor-comparison-sheet-description-saved').length).toBeGreaterThan(0));
-            expect(reads).toBe(2);
+            const prefix = 'workflow-repository-editor';
+            if (screen.findByTestId(prefix + '-view:steps') !== null) {
+                await screen.pressByTestIdAsync(prefix + '-view:steps');
+            }
+            const openPrompt = async () => {
+                if (screen.root.findAllByType(AgentInput).length === 0) {
+                    await screen.pressByTestIdAsync(`${prefix}-step-analyze-summary-prompt`);
+                }
+            };
+            const input = () => screen.root.findByType(AgentInput);
+            await openPrompt();
+            const submittedText = 'Review the tracked changes in this checkout.';
+            await act(async () => input().props.onChangeText(submittedText));
+            const replyChoice = 'review';
+            const script = 'return 2;';
+            const result = { kind: 'json', schema: { properties: { summary: { type: 'string' } } } };
+            if (reply || fieldName || stagedSchema) {
+                await screen.pressByTestIdAsync(prefix + '-step-analyze-customize');
+                await screen.pressByTestIdAsync(prefix + '-inspector-replies');
+                if (stagedSchema) {
+                    const schemaPrefix = prefix + '-inspector';
+                    await screen.pressByTestIdAsync(schemaPrefix + '-edit-schema');
+                    const source = JSON.stringify({ type: 'object', additionalProperties: false, ...result.schema });
+                    await act(async () => screen.changeTextByTestId(schemaPrefix + '-schema-source', source));
+                    await act(async () => { expect(saveFromKeyboard()).toBe(true); });
+                    expect(body().props.saveStatus.kind).toBe('unsaved');
+                    expect(writes).toEqual([]);
+                    await screen.pressByTestIdAsync(schemaPrefix + '-schema-apply');
+                } else {
+                    if (fieldName) await screen.pressByTestIdAsync(prefix + '-inspector-result-field-note-header');
+                    const field = fieldName ? '-inspector-result-field-note-name' : '-inspector-decision-choices-new';
+                    await act(async () => screen.changeTextByTestId(prefix + field, fieldName ? 'summary' : replyChoice));
+                }
+            }
+            if (code) {
+                await screen.pressByTestIdAsync(prefix + '-code-check-open');
+                const { WebView } = await import('react-native-webview');
+                await act(async () => {
+                    yamlWebView.draft = script;
+                    screen.root.findByType(WebView).props.onMessage({ nativeEvent: {
+                        data: JSON.stringify({ v: 1, type: 'ready', payload: {} }),
+                    } });
+                    screen.root.findByType(WebView).props.onMessage({ nativeEvent: {
+                        data: JSON.stringify({ v: 1, type: 'editor.ready', payload: {} }),
+                    } });
+                });
+            }
+            const localDraft = body().props.draftStore.get();
+            await screen.pressByTestIdAsync(`${prefix}-save`);
+            await waitForHomeGovernance(() => expect(writes).toHaveLength(1));
+            expect(writes).toMatchObject([{
+                workflow, expectedHash: openingDigest, ...details,
+                definition: { blocks: [
+                    { document: { text: submittedText }, ...(reply ? { decisionMode: { choices: ['approve', 'reject', replyChoice] } } : {}),
+                        ...(fieldName || stagedSchema ? { result } : {}) },
+                    ...(code ? [{ code: script }] : []),
+                ] },
+            }]);
+            if (reply || fieldName || code || stagedSchema) {
+                await act(async () => releaseWrite.resolve());
+                await waitForHomeGovernance(() => expect(body().props.saveStatus.kind).toBe('saved'));
+                expect(body().props.draftStore.get().blocks).toMatchObject(reply
+                    ? [{ decisionMode: { choices: ['approve', 'reject', replyChoice] } }]
+                    : fieldName || stagedSchema ? [{ result }] : [{ id: 'analyze' }, { code: script }]);
+                return;
+            }
+            expect(body().props.saveStatus).toMatchObject({ kind: 'saving' });
+            expect(input().props).toMatchObject({ value: submittedText, disabled: true });
+            expect(input().props.onChangeText).toBeUndefined();
+            await act(async () => body().props.onChange({ ...localDraft, blocks: [] }));
             expect(body().props.draftStore.get()).toEqual(localDraft);
-            expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
+
+            await act(async () => releaseWrite.resolve());
+            await waitForHomeGovernance(() => expect(body().props.saveStatus).toMatchObject({
+                kind: outcome === 'success' ? 'saved' : 'unsaved',
+            }));
+            if (outcome === 'conflict') {
+                await waitForHomeGovernance(() => expect(screen.root.findAll(node =>
+                    node.props.testID === 'workflow-repository-editor-comparison-sheet-description-saved').length).toBeGreaterThan(0));
+                expect(reads).toBe(2);
+                await screen.pressByTestIdAsync('modal-card-close');
+            } else {
+                expect(reads).toBe(1);
+            }
+            if (outcome !== 'success') {
+                expect(body().props.draftStore.get()).toEqual(localDraft);
+                expect(screen.root.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'error')).toBe(true);
+            }
+            if (screen.findByTestId(prefix + '-view:steps') !== null) {
+                await screen.pressByTestIdAsync(prefix + '-view:steps');
+            }
+            await openPrompt();
+            expect(input().props.value).toBe(submittedText);
+            expect(input().props.disabled).not.toBe(true);
+            await act(async () => input().props.onChangeText('Add a short summary.'));
+            expect(body().props.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Add a short summary.' } });
         } finally {
+            releaseWrite.resolve();
             await screen.unmount();
         }
     });

@@ -45,6 +45,8 @@ import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEdit
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
+import { RepositoryWorkflowSaveBuffers } from '../editor/RepositoryWorkflowSaveBuffers';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 
 type Seed = NonNullable<ReturnType<typeof readRepositoryWorkflowEditorSeed>>;
@@ -53,6 +55,7 @@ type Baseline = Omit<Document, 'document' | 'consent'> & Partial<Pick<Document, 
 const repositorySourceSchema = z.pick(WorkflowRepositoryDefinitionGetResultV1Schema, { workflow: true, path: true, digest: true, yaml: true });
 type ComparisonDocument = Document | Readonly<{ yaml: string }>;
 type ReadComparisonFile = (options?: Readonly<{ afterSaveConflict?: boolean }>) => Promise<ComparisonDocument | null>;
+type ReadVisualDefinition = () => Promise<WorkflowDefinitionV1 | null | undefined>;
 
 export function WorkflowRepositoryEditorRoute(props: Readonly<{ seedId: string; lifetime: ServerAccountScopeLifetime }>) {
     const { seed } = useWorkflowEditorDraftSeed(props.seedId, readRepositoryWorkflowEditorSeed, props.lifetime);
@@ -138,19 +141,24 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [attempt, lifetime, seed]);
-    const save = async ({ definition, compareConflict }: Readonly<{
-        definition?: WorkflowDefinitionV1;
+    const save = async ({ readDefinition, compareConflict }: Readonly<{
+        readDefinition?: ReadVisualDefinition;
         compareConflict?: () => void;
     }> = {}) => {
         if (!baseline || saving.current || !isCurrent()) return false;
-        if (definition && baseline.editability !== undefined) return false;
+        if (readDefinition && baseline.editability !== undefined) return false;
         saving.current = true;
-        setPending(true);
         let value = yaml;
         try {
-            await editor.current?.flushPendingChange();
-            if (!isCurrent()) return false;
-            value = editor.current?.getValue() ?? yaml;
+            // Steps must publish buffered input before the draft becomes read-only.
+            const definition = readDefinition ? await readDefinition() : undefined;
+            if (definition === null || !isCurrent()) return false;
+            setPending(true);
+            if (!readDefinition) {
+                await editor.current?.flushPendingChange();
+                if (!isCurrent()) return false;
+                value = editor.current?.getValue() ?? yaml;
+            }
             const selectedDocument = visualSeed ?? baseline.document;
             const authoredDocument = definition !== undefined && selectedDocument ? { ...selectedDocument, definition } : undefined;
             const authoredYaml = authoredDocument === undefined ? undefined : await serializeWorkflowDocumentYamlV1(authoredDocument);
@@ -158,7 +166,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             const result = await saveRepositoryWorkflowEditorDefinition({ ...seed, accountLifetime: lifetime,
                 expectedHash: baseline.digest,
                 content: definition && authoredDocument ? { ...readWorkflowDocumentAuthoredDetailsV1(authoredDocument), definition } : { yaml: value },
-                changed: definition ? visualDirty : value !== baseline.yaml });
+                changed: definition !== undefined || value !== baseline.yaml });
             if (!result || !isCurrent()) return false;
             // The Machine accepted the write; reuse the document owner to advance the local saved projection.
             const parsed = definition === undefined ? await parseWorkflowDocumentYamlIngressV1(value) : undefined;
@@ -308,7 +316,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                 action={{ label: t('workflows.destination.repository.yaml'), disabled, onPress: () => { void showYaml(); } }} />
         </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
-        onSave={(definition, compareConflict) => save(visualDirty ? { definition, compareConflict } : { compareConflict })}
+        onSave={(readDefinition, compareConflict) => save({ readDefinition, compareConflict })}
         onShowYaml={showYaml}
         onRun={() => { if (isCurrent()) setRun(true); }}
         menuActions={[
@@ -367,7 +375,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     pending: boolean;
     authorized: boolean;
     setDirty: (dirty: boolean) => void;
-    onSave: (definition: WorkflowDefinitionV1, compareConflict: () => void) => Promise<boolean>;
+    onSave: (readDefinition: ReadVisualDefinition, compareConflict: () => void) => Promise<boolean>;
     onShowYaml: (readDraft: () => Promise<string | null>) => Promise<void>;
     onRun: () => void;
     readFile: ReadComparisonFile;
@@ -378,6 +386,9 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     }));
     const [draftStore] = React.useState(() => createWorkflowEditorReadable(openingDraft));
     const readValidation = React.useRef<(() => WorkflowDraftValidation) | null>(null);
+    const field = React.useRef<(() => boolean) | null>(null);
+    const code = React.useRef<(() => Promise<void>) | null>(null);
+    const buffers = React.useMemo(() => ({ field, code }), []);
     const [selected, setSelected] = React.useState<string | null>(null);
     const isPhone = useDeviceType() === 'phone';
     const [view, setView] = React.useState<WorkflowEditorView>(() => resolveDefaultWorkflowEditorView(isPhone));
@@ -419,15 +430,24 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
             onSelect: () => { void props.onShowYaml(readYamlDraft); } },
         ...(props.menuActions ?? []),
     ];
-    const editable = props.authorized && props.baseline.editability === undefined;
-    return <WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
+    const editable = props.authorized && props.baseline.editability === undefined && !props.pending;
+    const hasChanges = (draft: WorkflowEditorDraft) => !workflowEditorSnapshotsEqual(draft, openingDraft);
+    const onChange = useEventCallback((draft: WorkflowEditorDraft) => {
+        if (!editable) return;
+        draftStore.set(draft);
+        props.setDirty(hasChanges(draft));
+    });
+    const readDefinitionForSave: ReadVisualDefinition = async () => {
+        if (field.current?.() === false) return null;
+        if (code.current !== null) await code.current();
+        const validation = readValidation.current?.();
+        if (!validation?.valid || !validation.normalizedDefinition) return null;
+        return hasChanges(draftStore.get()) ? validation.normalizedDefinition : undefined;
+    };
+    return <RepositoryWorkflowSaveBuffers.Provider value={buffers}><WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
         documentPresentation={{ editable }}
         description={props.document.description}
-        onChange={draft => {
-            if (!editable) return;
-            draftStore.set(draft);
-            props.setDirty(!workflowEditorSnapshotsEqual(draft, openingDraft));
-        }}
+        onChange={onChange}
         machineName={props.machineName} projectTarget={props.seed.project}
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
@@ -437,16 +457,13 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onRetrySessionOptions={host.retrySessionOptions} onSessionOptionsDemandChange={host.onSessionOptionsDemandChange}
         onValidationChange={(_result, readCurrent) => { readValidation.current = readCurrent; }}
         onSave={props.dirty && editable ? () => {
-            const validation = readValidation.current?.();
-            if (validation?.valid && validation.normalizedDefinition) {
-                void props.onSave(validation.normalizedDefinition, () => { void compareWithFile({ afterSaveConflict: true }); });
-            }
+            void props.onSave(readDefinitionForSave, () => { void compareWithFile({ afterSaveConflict: true }); });
         } : undefined}
         onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}
         runPending={props.dirty || props.pending || !props.authorized}
         saveStatus={props.pending ? { kind: 'saving' } : props.dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }}
         savePending={props.pending} menuActions={menuActions} reviewNotice={props.notice}
-        testIDPrefix="workflow-repository-editor" />;
+        testIDPrefix="workflow-repository-editor" /></RepositoryWorkflowSaveBuffers.Provider>;
 }
 
 function RepositoryWorkflowCommitSheet({ lifetime, scope, onClose }: CustomModalInjectedProps & Readonly<{
