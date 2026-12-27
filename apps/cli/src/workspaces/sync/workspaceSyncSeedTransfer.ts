@@ -62,6 +62,20 @@ const WORKSPACE_SYNC_SEED_MATERIALIZATION_NAMING = {
   stagingIdPrefix: 'workspace-sync-seed',
 } as const;
 
+/** A copy from a shared Project source uses the seed admitted by that Open. */
+export function isSharedProjectSourceSeed(
+  selection: WorkspaceContentPolicyV1['selection'],
+  context: RpcHandlerContext | undefined,
+): boolean {
+  if (selection !== 'all_files') return false;
+  const binding = context?.callerInputAuthorization?.binding;
+  const source = context?.workspaceSyncSourceWriterTargetRouting?.source ?? context?.workspaceSyncSourceRouting;
+  const admission = source?.sourceContext?.machineAdmission;
+  return binding?.actionId === 'projects.open' && source?.phase === 'prepare'
+    && source.sourceMachineId !== binding.machineId
+    && admission !== undefined && admission.actorAccountId !== admission.custodianAccountId;
+}
+
 /** One content-policy projection for enrolled copy_once and managed Session seeds. */
 export function resolveWorkspaceSyncSeedTransfer(
   contentPolicy: Pick<WorkspaceContentPolicyV1, 'selection' | 'extraIncludePatterns' | 'extraIgnorePatterns' | 'contentOnly'>,

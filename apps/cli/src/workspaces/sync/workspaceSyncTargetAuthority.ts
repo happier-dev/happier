@@ -4145,8 +4145,12 @@ export function createWorkspaceSyncTargetAuthority(
               });
             }
           : null;
+        const { isSharedProjectSourceSeed } = await import('./workspaceSyncSeedTransfer');
+        const completeWithSeed = request.owner.kind === 'copy_once' && !sourceIsLocal
+          && isSharedProjectSourceSeed(owner.contentPolicy.selection, context);
         const prepared = await workspaceSyncTargetBootstrap({
           rootPath: owner.targetRootPath,
+          ...(completeWithSeed ? { completeWithSeed: true as const } : {}),
           ...(localSourceRootPath !== undefined
             ? { sourceRootPath: localSourceRootPath }
             : {}),

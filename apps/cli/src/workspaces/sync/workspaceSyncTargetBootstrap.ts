@@ -51,6 +51,8 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
   contentSelection: 'git_worktree' | 'all_files';
   /** File-only finite seeds materialize before READY, including an empty destination. */
   contentOnly?: true;
+  /** This finite copy finishes with the admitted seed, even into an empty root. */
+  completeWithSeed?: true;
   /** Receiving target's current persisted Home definition; never a caller's transient marker. */
   workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
   requesterCopyCustody?: WorkspaceSyncRequesterCopyCustody;
@@ -743,7 +745,7 @@ export async function workspaceSyncTargetBootstrap(
     let existing = existingBeforeFence;
     const materializerOwnsMissingTarget = existing === null
       && (contentSelection === 'git_worktree'
-        || input.contentOnly && input.targetBootstrap === 'materialize_from_source_workspace');
+        || (input.contentOnly || input.completeWithSeed) && input.targetBootstrap === 'materialize_from_source_workspace');
     if (!existing && !materializerOwnsMissingTarget) {
       const createdTargetMaterialization = await beginWorkspaceTargetMaterialization({
         targetPath: canonicalRoot,
@@ -787,7 +789,7 @@ export async function workspaceSyncTargetBootstrap(
         || !(await lstat(preparedIdentity)).isDirectory()) {
         throw bootstrapError('root_changed', 'workspace sync target root changed during SCM bootstrap');
       }
-    } else if (targetState === 'nonempty' || input.contentOnly) {
+    } else if (targetState === 'nonempty' || input.contentOnly || input.completeWithSeed) {
       if (input.targetBootstrap === 'materialize_from_source_workspace') {
         if (!input.materializeSeed) {
           throw bootstrapError('target_bootstrap_seed_required', 'workspace sync target requires the selected source seed');

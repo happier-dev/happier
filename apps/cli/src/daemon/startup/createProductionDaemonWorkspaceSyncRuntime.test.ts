@@ -2864,11 +2864,12 @@ describe('source handoff through real daemon controllers', () => {
     }
   });
 
-  it.each(['installed source row', 'shared source row', 'plain requester source row', 'shared source row with content-only', 'access withdrawn before release', 'shared source with a moved root'] as const)(
+  it.each(['installed source row', 'shared source row', 'plain requester source row', 'shared source row with content-only', 'access withdrawn before release', 'shared source with a moved root', 'one-way encrypted share', 'one-way plain share'] as const)(
     'copies from a remote source or reports the source refusal (%s)', async (placement) => {
     const movedRoot = placement === 'shared source with a moved root';
     const shared = placement !== 'installed source row';
-    const plainRequester = placement === 'plain requester source row';
+    const oneWayShare = placement === 'one-way encrypted share' || placement === 'one-way plain share';
+    const plainRequester = placement === 'plain requester source row' || placement === 'one-way plain share';
     const withdrawn = placement === 'access withdrawn before release';
     const encryptionMode = shared && !plainRequester ? 'e2ee' : 'plain';
     const actor = shared ? 'friend' : 'owner';
@@ -2886,9 +2887,19 @@ describe('source handoff through real daemon controllers', () => {
       import('@/api/externalActionExecutionAuthorization'), import('@/api/rpc/workspaceSyncTargetContent'),
       import('@happier-dev/protocol/socketRpc'),
     ]);
+    const ordinaryCarrierReads: string[] = [];
     let transport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
       requesterOwnsSourceRow: plainRequester,
+      ...(oneWayShare ? { nativeCarrierHome: {
+        resolveTrustRoots: () => [],
+        readTargetMachine: async (id: string) => {
+          ordinaryCarrierReads.push(id);
+          return null;
+        },
+        mintGrant: async () => { throw new Error('The one-way share carries no grant on the receiver for the installed source owner'); },
+        admitNativeTunnel: async () => { throw new Error('Expected the admitted copy carrier'); },
+      } } : {}),
       ...(shared ? { targetCredentials, withScmRuntime: true, remoteSeed: true } : {}),
       callWorkspaceSeedExport: async (descriptor, context) => {
         if (!transport) throw new Error('The seed transport is unavailable');
@@ -2916,13 +2927,13 @@ describe('source handoff through real daemon controllers', () => {
     const operationId = 'ready63-ordinary';
     const { policyDigest: _policyDigest, ...basePolicy } = fixture.prepareInput.action.contentPolicy;
     const seedPolicy = { ...basePolicy, contentOnly: true as const };
-    const action = placement === 'shared source row with content-only' || movedRoot || plainRequester || withdrawn ? {
+    const action = placement === 'shared source row with content-only' || movedRoot || placement === 'plain requester source row' || withdrawn ? {
       ...fixture.prepareInput.action,
       contentPolicy: { ...seedPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(seedPolicy) },
     } : fixture.prepareInput.action;
     const admission = { actorAccountId: actor, custodianAccountId: 'owner', machineId: selected.machineId,
       installationId: fixture.controller.installationId,
-      role: 'manage' as const, encryptionMode };
+      role: oneWayShare ? 'use' as const : 'manage' as const, encryptionMode };
     const projectInput = OpenProjectInputV1Schema.parse({ serverId: fixture.serverId, machineId: fixture.targetRef.machineId,
       source: { kind: 'workspace', workspaceId: selected.id, checkout: { serverId: fixture.serverId,
         workspaceId: selected.id, machineId: selected.machineId, rootPath: selected.rootPath } },
@@ -2991,7 +3002,7 @@ describe('source handoff through real daemon controllers', () => {
     const result = await source(projectInput, context);
     const settlement = warnings.mock.calls.filter(([message]) => message === '[Project Open] Source Sync settlement failed')
       .map(([, fields]) => fields);
-    const diagnosis = JSON.stringify({ result, settlement, phases: transport.observed.phaseOutcomes.map(({ phase, errorCode, error, result: reply }) => ({
+    const diagnosis = JSON.stringify({ result, settlement, ordinaryCarrierReads, phases: transport.observed.phaseOutcomes.map(({ phase, errorCode, error, result: reply }) => ({
       phase, errorCode, error, reply: reply && typeof reply === 'object' && 'errorCode' in reply ? reply.errorCode : undefined,
     })) });
     if (movedRoot) {
@@ -3009,6 +3020,7 @@ describe('source handoff through real daemon controllers', () => {
       expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     }
     expect(sourceReads).toEqual([]);
+    expect(ordinaryCarrierReads).toEqual([]);
     expect(transport.observed.sourceAdmissionChecks).toBe(0);
     for (const probe of withdrawn ? [fixture.probeSource] : [fixture.probeSource, fixture.probeTarget]) {
       const loan = await probe();

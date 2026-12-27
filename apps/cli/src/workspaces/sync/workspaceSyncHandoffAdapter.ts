@@ -521,8 +521,10 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         let traversed = prepared.traversed;
         if (prepared.action.kind === 'copy_once') {
           if (!preparedInput) throw adapterError('workspace_sync_prepare_missing', 'Workspace sync preparation authority is unavailable');
-          const seededContentOnly = prepared.action.contentPolicy.contentOnly && prepared.copyOnceBaseline !== undefined;
-          if (!seededContentOnly && !sameExecutionWorkspace(preparedInput)) {
+          const { isSharedProjectSourceSeed } = await import('./workspaceSyncSeedTransfer');
+          const seededCopy = prepared.copyOnceBaseline !== undefined
+            && (prepared.action.contentPolicy.contentOnly || isSharedProjectSourceSeed(prepared.action.contentPolicy.selection, operation?.context));
+          if (!seededCopy && !sameExecutionWorkspace(preparedInput)) {
             status = assertWorkspaceSyncStatusClean(await deps.sync.copyOnce(copyOnceInput(preparedInput), input.signal, operation?.fence?.ownershipHandles));
           }
         } else if (prepared.action.kind === 'relationship' && prepared.action.flushBeforeCommit) {
