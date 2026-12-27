@@ -307,6 +307,28 @@ describe('applyMachineSetup', () => {
     expect(f.spawned.at(-1)?.launch.options.env?.PATH).toBe('/native');
   });
 
+  it('activates the retained toolchain when recovering a failed setup script', async () => {
+    let attempts = 0;
+    const f = await fixture(launch => launch.args.at(-1) === 'echo retry' && ++attempts === 1 ? 7 : 0);
+    const setup = { toolchain: f.input.setup.toolchain, scripts: [
+      { body: 'echo completed', affects: 'none' as const },
+      { body: 'echo retry', affects: 'none' as const },
+    ] };
+    const sources = [{ kind: 'direct' as const, setup }];
+
+    expect(await applyMachineSetup({ ...f.input, setup })).toMatchObject({
+      ok: false, errorCode: 'machine_setup_setup_failed', details: { phase: 'setup', step: 1, exitCode: 7 },
+    });
+    expect(f.spawned.at(-1)?.launch.options.env?.PATH).toBe('/native');
+    expect(await applyMachineSetup({ ...f.input, setup,
+      operation: { ...f.input.operation, actionRequestId: 'setup-retry' },
+      sourceChange: { currentSources: sources, sources, currentExclusions: [],
+        currentSourceFacts: { direct: { pendingScripts: [1] } }, mode: 'recovery' },
+    })).toMatchObject({ ok: true });
+    expect(f.spawned.map(process => process.launch.args.at(-1))).toEqual(['install', 'echo completed', 'echo retry', 'echo retry']);
+    expect(f.spawned.at(-1)?.launch.options.env?.PATH).toBe('/native');
+  });
+
   it('retains only the failing ordered command phase, step and exit for Action readers', async () => {
     const f = await fixture(launch => launch.args.at(-1)?.includes('exit 23') ? 23 : 0);
     const result = await applyMachineSetup({ ...f.input, setup: { scripts: [
@@ -352,6 +374,7 @@ describe('applyMachineSetup', () => {
   it('executes new Update scripts in order without deduplicating identical scripts from another attachment', async () => {
     const f = await fixture(true);
     const current = { kind: 'direct' as const, setup: f.input.setup };
+    expect(await applyMachineSetup({ ...f.input, setup: { toolchain: current.setup.toolchain } })).toMatchObject({ ok: true });
     const first = { body: 'echo new first\r\n', affects: 'none' as const };
     const second = { body: 'echo new second\n', affects: 'none' as const };
     const sources = [{ ...current, setup: { ...current.setup, scripts: [...current.setup.scripts, first, second] } },
@@ -359,8 +382,8 @@ describe('applyMachineSetup', () => {
     const input = { ...f.input, setup: sources.map(source => source.setup), recipePlans: [], sourceChange: { currentSources: [current], currentExclusions: [], sources } };
     const before = JSON.stringify(sources);
     expect(await applyMachineSetup(input)).toMatchObject({ ok: true });
-    expect(f.spawned.map(process => process.launch.args.at(-1))).toEqual([first.body, second.body, first.body]);
-    expect(f.nativeRequests).toEqual([]);
+    expect(f.spawned.map(process => process.launch.args.at(-1))).toEqual(['install', first.body, second.body, first.body]);
+    expect(f.spawned.slice(1).map(process => process.launch.options.env?.PATH)).toEqual(['/native', '/native', '/native']);
     expect(JSON.stringify(sources)).toBe(before);
   });
   it('runs a script without declared effects alongside unrelated engine work without probing Docker', async () => {

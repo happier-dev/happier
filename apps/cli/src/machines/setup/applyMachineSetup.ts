@@ -165,7 +165,7 @@ export function prepareMachineSetupStages(sources: readonly MachineSetupV1[], re
     ok: false, errorCode: 'machine_setup_script_check_unsupported', error: 'machine_setup_script_check_unsupported',
   };
   const selectedKeys = new Set(recipeItems.map(entry => machineSetupItemKeyV1(entry.item)));
-  const retainedToolchain = sourceChange?.candidateSourceIndex !== undefined && !execution.setup.toolchain
+  const retainedToolchain = !execution.setup.toolchain
     && execution.setup.scripts?.some(script => script.body) ? merged.setup.toolchain : undefined;
   return { ok: true, setup: execution.setup.items === undefined ? execution.setup : { ...execution.setup,
     items: execution.setup.items.filter(item => !isMachineSetupRecipeItemV1(item) || selectedKeys.has(machineSetupItemKeyV1(item))),
