@@ -249,6 +249,8 @@ function TranscriptFindActive(props: Props & Readonly<{
     }, [corpus, props.model, props.publishCorpus, visible]);
     const phone = useFindBarPresentation() === 'keyboardSeated';
     const coverage = snapshot.status.kind === 'results' ? snapshot.status.coverage : null;
+    const pageDirection = snapshot.pageDirection;
+    const newer = pageDirection === 'newer';
     const onClearance = props.onClearance;
     // The capsule floats over the transcript: its bottom edge plus one gutter is the band content keeps clear.
     const measureClearance = React.useCallback((event: LayoutChangeEvent) => {
@@ -265,21 +267,21 @@ function TranscriptFindActive(props: Props & Readonly<{
             onStep={props.controller.step} onStop={props.controller.stop} onClose={props.controller.close}
             testID="transcript-find"
             // One quiet note under the bar (Find lab ST): what is being searched, why the count is not
-            // everything, and its one way forward; Stop takes the action's place while older pages load.
-            note={snapshot.status.kind === 'searching' ? { icon: 'history', text: t('find.note.searchingOlder') }
+            // everything, and its one way forward; Stop takes the action's place while pages load.
+            note={snapshot.status.kind === 'searching' ? { icon: 'history', text: t(newer ? 'transcriptFind.searchingNewer' : 'find.note.searchingOlder') }
                 : coverage === 'partialErrors' ? { icon: 'info', text: t('transcriptFind.partialErrors'),
-                    ...(history.hasOlder && connection !== 'offline' ? {
-                        action: { label: t('common.retry'), onPress: props.model.searchOlder, testID: 'transcript-find-retry' },
+                    ...(pageDirection && connection !== 'offline' ? {
+                        action: { label: t('common.retry'), onPress: props.model.searchHistory, testID: 'transcript-find-retry' },
                     } : {}) }
-                : connection === 'offline' ? { icon: 'offline', text: t('find.note.offlineOlder') }
+                : connection === 'offline' ? { icon: 'offline', text: t(newer ? 'find.offline' : 'find.note.offlineOlder') }
                 : props.olderLoadFailed && props.onRetryOlderLoad ? { icon: 'info', text: t('session.transcript.olderLoadFailedTitle'),
                     action: { label: t('common.retry'), onPress: props.onRetryOlderLoad, testID: 'transcript-find-older-load-retry' } }
-                : history.hasOlder && snapshot.query && snapshot.status.kind === 'results' ? {
+                : pageDirection && snapshot.status.kind === 'results' ? {
                     icon: 'history',
-                    text: t('transcriptFind.olderRemaining'),
-                    action: { label: t('transcriptFind.searchOlder'), onPress: props.model.searchOlder, testID: 'transcript-find-search-older' },
-                }
-                : coverage === 'olderRemaining' ? { icon: 'history', text: t('transcriptFind.olderRemaining') } : undefined} />
+                    text: t(newer ? 'transcriptFind.newerRemaining' : 'transcriptFind.olderRemaining'),
+                    action: { label: t(newer ? 'transcriptFind.searchNewer' : 'transcriptFind.searchOlder'),
+                        onPress: props.model.searchHistory, testID: `transcript-find-search-${pageDirection}` },
+                } : undefined} />
     }</FindBarPlacement>;
     return <>
         {visible ? workflowMessages.map((message) => <WorkflowFindObservation key={message.id} message={message}

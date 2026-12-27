@@ -246,7 +246,7 @@ describe('transcript Find model', () => {
             const perArrival = calls.mock.calls.length;
 
             calls.mockClear();
-            model.searchOlder();
+            model.searchHistory();
             await model.settled();
             const perOlderPage = calls.mock.calls.length;
             expect(older).toBe(1);
@@ -274,7 +274,7 @@ describe('transcript Find model', () => {
         });
         model.setQuery('needle');
         await model.settled();
-        model.searchOlder();
+        model.searchHistory();
         await model.settled();
         expect(page).toBe(2);
         expect(revealed).toEqual(['loaded', 'older-2']);
@@ -343,7 +343,7 @@ describe('transcript Find model', () => {
         model.setQuery('needle');
         model.step(1);
         expect(model.status).toMatchObject({ kind: 'results', current: 2, total: 4 });
-        model.searchOlder();
+        model.searchHistory();
         expect(model.status).toEqual({ kind: 'searching', current: 2, total: 4 });
     });
     it('loads older pages on demand, marks unreadable content partial, and never cancels the sync page on Stop', async () => {
@@ -364,7 +364,7 @@ describe('transcript Find model', () => {
         model.setQuery('needle');
         expect(loads).toBe(0);
         expect(model.status).toMatchObject({ total: 0, coverage: 'loaded' });
-        model.searchOlder();
+        model.searchHistory();
         expect(model.status.kind).toBe('searching');
         model.stop();
         messages = [message('older', 'needle'), ...messages];
@@ -385,7 +385,7 @@ describe('transcript Find model', () => {
         });
         unreadable.open();
         unreadable.setQuery('needle');
-        unreadable.searchOlder();
+        unreadable.searchHistory();
         await unreadable.settled();
         expect(unreadable.status).toMatchObject({ kind: 'results', total: 0, coverage: 'partialErrors' });
     });
@@ -397,7 +397,7 @@ describe('transcript Find model', () => {
             loadPage: () => new Promise(() => {}), jumpToTarget: noJump, reveal: async () => {},
         });
         model.setQuery('needle');
-        model.searchOlder();
+        model.searchHistory();
         model.stop();
         messages = [...messages, message('live', 'needle', 3)];
         model.refresh();
@@ -441,7 +441,7 @@ describe('transcript Find model', () => {
         });
         model.open();
         model.setQuery('needle');
-        model.searchOlder();
+        model.searchHistory();
         model.close();
         messages = [message('old', 'needle'), ...messages];
         finish?.({ loaded: 1, hasMore: false, status: 'loaded' });
@@ -488,13 +488,13 @@ describe('transcript Find model', () => {
             jumpToTarget: noJump, reveal: async () => {},
         });
         paged.setQuery('needle');
-        paged.searchOlder();
+        paged.searchHistory();
         await paged.settled();
         expect(paged.status).toMatchObject({ coverage: 'partialErrors' });
         failing = false;
         // Retry the same query through the same source, without closing Find.
         // A successful retry must clear only the previous paging failure.
-        paged.searchOlder();
+        paged.searchHistory();
         await paged.settled();
         expect(paged.status).toMatchObject({ coverage: 'complete' });
         paged.close();

@@ -21704,7 +21704,7 @@ return { thisComputerConnectionTranslations };
 })();
 
 const Domain_transcriptFindTranslations = (() => {
-const transcriptFindTranslations = { ja: { searchOlder: '以前のメッセージを検索', partialErrors: '一部のコンテンツを検索できませんでした。結果は不完全です。', olderRemaining: '未検索の以前のメッセージがあります。', findOpen: '検索を開く', findNext: '次の一致', findPrevious: '前の一致' } } as const;
+const transcriptFindTranslations = { ja: { searchOlder: '以前のメッセージを検索', searchNewer: '新しいメッセージを検索', newerRemaining: 'まだ検索していない新しいメッセージがあります。', searchingNewer: '新しいメッセージを検索中（このデバイス上で復号）', partialErrors: '一部のコンテンツを検索できませんでした。結果は不完全です。', olderRemaining: '未検索の以前のメッセージがあります。', findOpen: '検索を開く', findNext: '次の一致', findPrevious: '前の一致' } } as const;
 
 return { transcriptFindTranslations };
 })();
