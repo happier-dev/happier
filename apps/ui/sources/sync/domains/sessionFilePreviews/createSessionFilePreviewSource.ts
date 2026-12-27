@@ -361,40 +361,18 @@ export async function createComposerStagedMediaPreviewSource(input: Readonly<{
     maxBytes: number | null;
     signal?: AbortSignal | null;
 }>): Promise<CreateSessionFilePreviewSourceResult> {
-    const requestedMaxBytes = input.maxBytes === null ? null : Number.isFinite(input.maxBytes)
-        ? Math.max(0, Math.floor(input.maxBytes))
-        : 0;
-    // `inspectComposerContent` is the canonical protocol-owned upper bound;
-    // the shared preview sink also enforces the caller's image limit and the web buffering budget.
-    const maxBytes = requestedMaxBytes;
     return await createPreviewSource({
         filePath: input.handle.name,
         mimeType: input.handle.mimeType,
-        maxBytes,
+        maxBytes: input.maxBytes,
         expectedSizeBytes: input.handle.sizeBytes,
         signal: input.signal ?? null,
-        load: async ({ destination, signal, maxBytes }) => {
-            const { inspectComposerContent } = await import('@/sync/domains/transfers/runtime/transferRuntime');
-            const inspection = await inspectComposerContent(
-                input.handle,
-                {
-                    offset: 0,
-                    maxBytes: Math.min(maxBytes ?? input.handle.sizeBytes, input.handle.sizeBytes),
-                },
-                { signal },
-            );
-            if (!inspection.success) return previewFailure(inspection.error,
-                'errorCode' in inspection && typeof inspection.errorCode === 'string' ? inspection.errorCode : undefined);
-            if (inspection.result.offset !== 0 || !inspection.result.eof) {
-                return { ok: false, error: 'Composer media inspection returned an incomplete preview' };
-            }
-
-            const { decodeBase64 } = await import('@/encryption/base64');
-            const bytes = decodeBase64(inspection.result.bytesBase64, 'base64');
-            if (bytes.byteLength !== input.handle.sizeBytes) {
-                return { ok: false, error: 'Composer media inspection returned an invalid preview size' };
-            }
-            await destination.writeBytes(bytes);
+        load: async ({ destination, signal }) => {
+            const { readComposerContentRanges } = await import('@/sync/domains/transfers/runtime/transferRuntime');
+            const read = await readComposerContentRanges(input.handle, { offset: 0, length: input.handle.sizeBytes }, {
+                signal, writeBytes: bytes => destination.writeBytes(bytes),
+            });
+            if (!read.success) return previewFailure(read.error, read.errorCode);
             await destination.close();
             return { ok: true };
         },

@@ -48,6 +48,7 @@ describe('transferRuntime (public API)', () => {
             'isTransferFinalizeRecoveryFailure',
             'observeTransferOperation',
             'prepareBulkJsonPayloadForUpload',
+            'readComposerContentRanges',
             'readFoundSkillBundle',
             'readTransferFailureCode',
             'releaseComposerContent',

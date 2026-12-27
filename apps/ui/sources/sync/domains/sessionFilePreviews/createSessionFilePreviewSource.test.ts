@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -276,13 +277,34 @@ describe('createSessionFilePreviewSource', () => {
         if (source.ok && source.source.kind === 'object-url') source.source.revoke();
     });
 
+    it('streams a staged 1 MiB image through bounded inspections into the preview', async () => {
+        const sizeBytes = 1024 * 1024;
+        const bytes = Uint8Array.from({ length: sizeBytes }, (_, index) => (index ^ (index >> 18)) & 255);
+        harness = await createWorkspaceFileDownloadHarness({ name: 'capture.png', bytes, composerInspection: { id: 'large_stage' } });
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:large-stage');
+        if (!harness.composerHandle) throw new Error('Expected Composer stage fixture');
+        const source = await createComposerStagedMediaPreviewSource({ handle: harness.composerHandle, maxBytes: sizeBytes });
+        expect(source).toMatchObject({ ok: true, source: { kind: 'object-url', byteLength: sizeBytes } });
+        const blob = createObjectURL.mock.calls[0]![0];
+        if (!(blob instanceof Blob)) throw new Error('Expected preview Blob');
+        expect(Buffer.from(await blob.arrayBuffer()).equals(Buffer.from(bytes))).toBe(true);
+        const bound = MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1;
+        const requests = harness.rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE);
+        expect(requests.map(request => request.payload)).toEqual(Array.from({ length: Math.ceil(sizeBytes / bound) }, (_, index) => ({
+            t: 'composer_media_stage_inspect_v1', handle: harness!.composerHandle, offset: index * bound,
+            maxBytes: Math.min(bound, sizeBytes - index * bound),
+        })));
+        if (source.ok && source.source.kind === 'object-url') source.source.revoke();
+    });
+
     it('rejects an incomplete staged-media range before it can create a preview source', async () => {
         harness = await createWorkspaceFileDownloadHarness({
-            name: 'incident.png', bytes: new Uint8Array([1, 2]), composerInspection: { id: 'stage_partial', sizeBytes: 4 },
+            name: 'incident.png', bytes: new Uint8Array(MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 + 1),
+            composerInspection: { id: 'stage_partial', sizeBytes: MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 + 2 },
         });
         const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:should-not-exist');
         if (!harness.composerHandle) throw new Error('Expected Composer stage fixture');
-        const source = await createComposerStagedMediaPreviewSource({ handle: harness.composerHandle, maxBytes: 16 });
+        const source = await createComposerStagedMediaPreviewSource({ handle: harness.composerHandle, maxBytes: harness.composerHandle.sizeBytes });
         expect(source).toEqual({ ok: false, error: 'Composer media inspection returned an invalid range' });
         expect(createObjectURL).not.toHaveBeenCalled();
     });

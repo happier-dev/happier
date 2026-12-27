@@ -176,7 +176,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     }[] = [];
     const importRecipients = new Map<string, Awaited<ReturnType<typeof createFiniteTransferRecipient>>>();
     const finiteUploads = new Map<string, Awaited<ReturnType<typeof openFiniteTransfer>>>();
-    const publications = new Map<string, string>();
+    const publications = new Map<string, { transferId: string; bytes: Uint8Array; sizeBytes: number; sourceSizeBytes: number; manifestHash: string }>();
     const finiteDownloads = new Map<string, { recipient: string; sender: Awaited<ReturnType<typeof startFiniteTransfer>> }>();
     const manifestHasher = createTransferManifestHasher();
     manifestHasher.update(bytes);
@@ -186,11 +186,15 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         owner: { pluginId: 'acme.images', localId: 'image' }, mediaKind: 'image', mimeType: 'image/png',
         name, sizeBytes: options.composerInspection.sizeBytes ?? bytes.byteLength, sha256: manifestHash.slice('sha256:'.length),
     }) : null;
-    function preparePublication() {
+    function preparePublication(range?: Uint8Array) {
         const transferId = `workspace-download-${++transferCount}`;
         const encodedTransferId = encodeBase64(new TextEncoder().encode(transferId), 'base64url');
-        publications.set(encodedTransferId, transferId);
-        return { transferId, name, manifestHash, sizeBytes: advertisedSizeBytes, expiresAt: Date.now() + 60_000,
+        const rangeHasher = createTransferManifestHasher();
+        if (range) rangeHasher.update(range);
+        const publication = { transferId, bytes: range ?? servedDownloadBytes, sourceSizeBytes: range?.byteLength ?? bytes.byteLength,
+            sizeBytes: range?.byteLength ?? advertisedSizeBytes, manifestHash: range ? rangeHasher.digestManifestHash() : manifestHash };
+        publications.set(encodedTransferId, publication);
+        return { transferId, name, manifestHash: publication.manifestHash, sizeBytes: publication.sizeBytes, expiresAt: Date.now() + 60_000,
             endpointCandidates: (options.downloadEndpointPorts ?? [46001]).map(port => ({ kind: 'http' as const,
                 url: `http://127.0.0.1:${port}/machine-transfers/direct/${encodedTransferId}`,
                 authorizationToken: 'prepared-file-token', expiresAt: Date.now() + 60_000 })) };
@@ -257,11 +261,12 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         }
         const match = /^\/machine-transfers\/direct\/([^/]+)\/(open|chunks\/(0|[1-9]\d*)|complete)$/.exec(path);
         if (!match || !publications.has(match[1]!)) throw new Error(`Unexpected prepared transfer path: ${path}`);
-        const transferId = publications.get(match[1]!)!;
-        const chunkSize = options.downloadChunkSizeBytes ?? Math.max(1, bytes.byteLength);
-        const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
+        const publication = publications.get(match[1]!)!;
+        const { transferId } = publication;
+        const chunkSize = options.downloadChunkSizeBytes ?? Math.max(1, publication.sourceSizeBytes);
+        const totalChunks = Math.max(1, Math.ceil(publication.sourceSizeBytes / chunkSize));
         if (match[2] === 'open') {
-            const manifest = { transferId, manifestHash, totalChunks, sizeBytes: advertisedSizeBytes };
+            const manifest = { transferId, manifestHash: publication.manifestHash, totalChunks, sizeBytes: publication.sizeBytes };
             if (!isFiniteTransferRecipientPublicKeyBase64(recipientPublicKeyBase64)) return json({ error: 'Invalid transfer recipient' }, 400);
             const existing = finiteDownloads.get(transferId);
             if (existing?.recipient === recipientPublicKeyBase64) return json(existing.sender.manifest);
@@ -283,7 +288,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             if (failChunk) { failChunk = false; return json({ error: 'read_failed' }, 500); }
             const sequence = Number(match[3]);
             if (sequence >= totalChunks) throw new Error(`Unexpected prepared transfer chunk: ${path}`);
-            const payload = servedDownloadBytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
+            const payload = publication.bytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
             const finite = finiteDownloads.get(transferId);
             if (!finite) return json({ error: 'Transfer has not been opened' }, 401);
             return json({ transferId, kind: 'chunk', sequence, payloadBase64: await finite.sender.sealChunk(sequence, payload) });
@@ -365,9 +370,9 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                     || payload.t !== 'composer_media_stage_inspect_v1' || !('handle' in payload)
                     || !('offset' in payload) || !('maxBytes' in payload)) throw new Error('Unexpected Composer export request');
                 const handle = ComposerContentHandleV1Schema.parse(payload.handle);
-                ComposerContentInspectRequestV1Schema.parse({ offset: payload.offset, maxBytes: payload.maxBytes });
+                const { offset, maxBytes } = ComposerContentInspectRequestV1Schema.parse({ offset: payload.offset, maxBytes: payload.maxBytes });
                 if (JSON.stringify(handle) !== JSON.stringify(composerHandle)) throw new Error('Wrong Composer stage custody');
-                return { success: true, ...preparePublication() };
+                return { success: true, ...preparePublication(bytes.subarray(offset, offset + maxBytes)) };
             }
             if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE && composerHandle) {
                 return { success: true };
