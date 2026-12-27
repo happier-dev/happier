@@ -8509,10 +8509,6 @@ const zhHant: typeof en = {
             title: '經由這個 Home 的傳輸上限',
             description: '經由這個 Home 的傳輸可攜帶的最大檔案，以位元組為單位。',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: '每個連線的同時傳輸數',
-            description: '一個連線經由這個 Home 同時進行的傳輸數上限。',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: '每個通道的資料量',
             description: '經由這個 Home 的一個通道最多可攜帶的位元組數。',

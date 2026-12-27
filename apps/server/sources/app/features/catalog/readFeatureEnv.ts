@@ -112,7 +112,6 @@ export type MachineTransferFeatureEnv = Readonly<{
   directPeerEnabled: boolean;
   serverRoutedEnabled: boolean;
   serverRoutedMaxBytes: number | null;
-  serverRoutedMaxActiveTransfersPerSocket: number;
 }>;
 
 export type MachineTunnelFeatureEnv = Readonly<{
@@ -611,7 +610,6 @@ export function readMachineTransferFeatureEnv(env: NodeJS.ProcessEnv): MachineTr
     directPeerEnabled: readFeatureConfig(env, 'machinesTransferDirectPeerEnabled'),
     serverRoutedEnabled: readFeatureConfig(env, 'machinesTransferServerRoutedEnabled'),
     serverRoutedMaxBytes: resolvedServerRoutedMaxBytes,
-    serverRoutedMaxActiveTransfersPerSocket: readFeatureConfig(env, 'machinesTransferServerRoutedMaxActiveTransfersPerSocket'),
   };
 }
 

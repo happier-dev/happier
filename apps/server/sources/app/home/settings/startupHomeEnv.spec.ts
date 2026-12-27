@@ -1,6 +1,8 @@
 import { composeServerConfigRegistry, defineServerConfigRegistry, readServerConfig } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
+import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
+import { readMachineTransferFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { projectHomeSettings } from './homeConfigOverlay';
 import { loadStartupHomeEnv } from './startupHomeEnv';
 import { readHomeConfigValueSource } from './homeConfigProvenance';
@@ -51,6 +53,21 @@ describe('loadStartupHomeEnv', () => {
         const rows = projectHomeSettings({ registry: REGISTRY, env: {}, persisted: stored.values, persistedSecretKeys: ['S3_SECRET_KEY'], startup });
         const metrics = rows.find((row) => row.key === 'METRICS_PORT');
         expect(metrics).toMatchObject({ value: 9090, source: 'default', applied: { value: 9090, pending: false, ignoredReason: 'out_of_bounds' } });
+    });
+
+    it('starts on a stored or environment value of a setting that no longer exists', async () => {
+        const removed = 'HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET';
+        const registry = SERVER_CONFIG_REGISTRY;
+        const start = (env: NodeJS.ProcessEnv, values: Record<string, number>) => loadStartupHomeEnv({
+            env, readStored: async () => ({ values, secrets: {} }), registry, log: vi.fn(), now: () => NOW,
+        });
+
+        const stored = await start({}, { [removed]: 5 });
+        expect(stored.env[removed]).toBeUndefined();
+        expect(stored.snapshot).toMatchObject({ applied: [], ignored: {} });
+        expect(readMachineTransferFeatureEnv((await start({ [removed]: '5' }, {})).env)).toEqual(readMachineTransferFeatureEnv({}));
+        const rows = projectHomeSettings({ registry, env: {}, persisted: { [removed]: 5 }, persistedSecretKeys: [], startup: stored });
+        expect(rows.some((row) => row.key === removed)).toBe(false);
     });
 
     it('lets an explicitly set env value win over a stored value, projected as fixed', async () => {

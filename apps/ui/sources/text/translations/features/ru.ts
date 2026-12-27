@@ -8624,10 +8624,6 @@ const ru: typeof en = {
             title: 'Самая большая передача через этот Home',
             description: 'Самый большой файл, который передаётся через этот Home, в байтах.',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Одновременные передачи на соединение',
-            description: 'Максимум передач через этот Home, которые одно соединение ведёт одновременно.',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Данные на туннель',
             description: 'Максимум байтов, которые передаёт один туннель через этот Home.',

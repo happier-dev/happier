@@ -8616,10 +8616,6 @@ const pl: typeof en = {
             title: 'Największy transfer przez ten Home',
             description: 'Największy plik, jaki przenosi transfer przez ten Home, w bajtach.',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Równoczesne transfery na połączenie',
-            description: 'Maksymalna liczba transferów przez ten Home, które jedno połączenie prowadzi jednocześnie.',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Dane na tunel',
             description: 'Maksymalna liczba bajtów, jaką przenosi jeden tunel przez ten Home.',

@@ -8549,10 +8549,6 @@ const ja: typeof en = {
             title: 'この Home 経由の最大転送サイズ',
             description: 'この Home 経由の転送で運べるファイルの最大サイズ（バイト単位）。',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: '接続ごとの同時転送数',
-            description: '1 つの接続がこの Home 経由で同時に実行できる転送の最大数。',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'トンネルあたりのデータ量',
             description: 'この Home 経由の 1 つのトンネルが運べる最大バイト数。',

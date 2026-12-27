@@ -209,14 +209,6 @@ export const FEATURE_READER_DEFAULTS = {
         featureId: 'machines.transfer.serverRouted',
         description: 'Largest file a server-routed transfer carries, in bytes (capped at the protocol hard maximum).',
     },
-    machinesTransferServerRoutedMaxActiveTransfersPerSocket: {
-        type: 'int',
-        default: 128,
-        bounds: { min: 1, max: 10_000 },
-        ...AT_STARTUP,
-        featureId: 'machines.transfer.serverRouted',
-        description: 'Most server-routed transfers one socket may run at once.',
-    },
     machinesTunnelDirectPeerEnabled: { ...ON, ...AT_STARTUP },
     machinesTunnelServerRoutedEnabled: { ...ON, ...AT_STARTUP },
     machinesTunnelServerRoutedMaxActiveTunnelsPerSocket: {

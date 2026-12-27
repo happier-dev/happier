@@ -8600,10 +8600,6 @@ const it: typeof en = {
             title: 'Trasferimento più grande tramite questo Home',
             description: 'File più grande che un trasferimento tramite questo Home trasporta, in byte.',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Trasferimenti simultanei per connessione',
-            description: 'Numero massimo di trasferimenti tramite questo Home che una connessione esegue contemporaneamente.',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Dati per tunnel',
             description: 'Numero massimo di byte che un tunnel tramite questo Home trasporta.',

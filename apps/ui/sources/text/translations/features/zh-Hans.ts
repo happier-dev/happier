@@ -8489,10 +8489,6 @@ const zhHans: typeof en = {
             title: '经由这个 Home 的传输上限',
             description: '经由这个 Home 的传输可携带的最大文件，以字节为单位。',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: '每个连接的同时传输数',
-            description: '一个连接经由这个 Home 同时进行的传输数上限。',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: '每条隧道的数据量',
             description: '经由这个 Home 的一条隧道最多可携带的字节数。',

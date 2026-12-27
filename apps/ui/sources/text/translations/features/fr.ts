@@ -8625,10 +8625,6 @@ const fr: typeof en = {
             title: 'Transfert maximal via ce Home',
             description: 'Plus gros fichier qu’un transfert via ce Home transporte, en octets.',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Transferts simultanés par connexion',
-            description: 'Nombre maximal de transferts via ce Home qu’une connexion mène en même temps.',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Données par tunnel',
             description: 'Nombre maximal d’octets qu’un tunnel via ce Home transporte.',

@@ -8592,10 +8592,6 @@ const ca: typeof en = {
             title: 'Transferència màxima a través d’aquest Home',
             description: 'Fitxer més gran que porta una transferència a través d’aquest Home, en bytes.',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Transferències simultànies per connexió',
-            description: 'Màxim de transferències a través d’aquest Home que una connexió executa alhora.',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Dades per túnel',
             description: 'Màxim de bytes que porta un túnel a través d’aquest Home.',

@@ -561,10 +561,6 @@ export const en = {
             title: 'Largest transfer through this Home',
             description: 'Largest file a transfer through this Home carries, in bytes.',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Transfers at once per connection',
-            description: 'Most transfers through this Home one connection runs at once.',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Data per tunnel',
             description: 'Most bytes one tunnel through this Home carries.',

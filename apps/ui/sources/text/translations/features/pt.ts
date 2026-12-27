@@ -8586,10 +8586,6 @@ const pt: typeof en = {
             title: 'Maior transferência através deste Home',
             description: 'Maior ficheiro que uma transferência através deste Home transporta, em bytes.',
         },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Transferências em simultâneo por ligação',
-            description: 'Máximo de transferências através deste Home que uma ligação executa em simultâneo.',
-        },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Dados por túnel',
             description: 'Máximo de bytes que um túnel através deste Home transporta.',
