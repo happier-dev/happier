@@ -765,6 +765,12 @@ async function exerciseWriters(accountId: string, credentials: AuthCredentials,
     return { results, artifactId, folderId, pet, pluginKvKey, retainedUsage, collection: { rowId, value: collectionValue } };
 }
 
+/** A Home sends Account currentness on connect, waking the device's re-seal. */
+async function deliverHomeConnectCurrentness(credentials: AuthCredentials): Promise<void> {
+    const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: requestFor(credentials) });
+    setSocketInitialCurrentnessBoundary((_url, token) => token === credentials.token ? currentness : undefined);
+}
+
 async function exerciseMountedWriters(
     accountId: string,
     credentials: AuthCredentials,
@@ -772,9 +778,7 @@ async function exerciseMountedWriters(
     beforeRotation?: BeforeRotation,
 ) {
     const resealStatus: number[] = [];
-    // A Home sends the Account's currentness on every Account socket connect; that push wakes the re-seal.
-    const connectCurrentness = await fetchAccountEncryptionCurrentness(credentials, { request: requestFor(credentials) });
-    setSocketInitialCurrentnessBoundary((_url, token) => token === credentials.token ? connectCurrentness : undefined);
+    await deliverHomeConnectCurrentness(credentials);
     const mounted = await restoreServerAccountForTest({
         serverUrl: homeUrl,
         serverIdentityId: homeId,
@@ -1685,11 +1689,13 @@ it('delivers an owed Session key on return only for the share that remains', asy
 });
 
 async function withMountedAccount<T>(credentials: AuthCredentials, run: (resealStatus: readonly number[]) => Promise<T>,
-    source?: 'storage'): Promise<T> {
+    source?: 'storage' | 'replacement'): Promise<T> {
     const resealStatus: number[] = [];
+    if (source === 'replacement') await deliverHomeConnectCurrentness(credentials);
     const mounted = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, credentials,
         ...(source === 'storage' ? { credentialsFromStorage: true as const } : {}),
-        configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+        configureSocket: source === 'replacement'
+            ? configureConnectedServerSocketBoundary : configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
         async request(input, init) {
             const response = await requestRealHome(input, init);
             if (new URL(String(input)).pathname === '/v1/account/encryption/reseal/complete' && init?.method === 'POST') {
@@ -1731,39 +1737,43 @@ async function readDisplayedInvite(hook: ReversePairingHook): Promise<DisplayedI
 
 /** The trusted device scans the displayed invite and completes it through the real approver. */
 async function approveDisplayedInvite(displayed: DisplayedInvite, approver: AuthCredentials) {
-    // One process hosts both devices and they share one Home credential slot. The approver's
-    // sign-in occupies it only while approving; the requester's adoption then replaces it.
-    expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, approver), 'approver sign-in stored').toBe(true);
-    const transport = await resolveHomeEnrollmentTransport(displayed.descriptor);
-    if (!transport.ok) throw new Error(`Approver Home transport: ${transport.reason}`);
-    const target = { ...transport.transport, serverId: homeId };
+    // The test process shares one Home vault. Restore the requester's slot after the approver acts.
+    const approverWrite = await TokenStorage.setCredentialsForServerUrlWithRollback(homeUrl, { serverId: homeId }, approver);
+    if (!approverWrite) throw new Error('Expected to store the approver sign-in');
     try {
-        const { invite, descriptor } = displayed;
-        const qrSecret = decodeBase64(invite.qrSecretBase64Url, 'base64url');
-        const started = await pairingStart({
-            direction: 'requester_displays', pairId: invite.pairId, expiresAtMs: invite.expiresAtMs,
-            secretHash: encodeBase64(deriveHomeQrRendezvousVerifierV2(qrSecret), 'base64url'),
-        }, target);
-        if (!started.ok) return { refusedAt: 'start', reason: started.reason, status: started.status } as const;
-        const status = await vi.waitFor(async () => {
-            const polled = await pairingStatus({ pairId: invite.pairId }, target);
-            if (!polled.ok || polled.data.state !== 'requested') {
-                throw new Error(`Pairing status: ${polled.ok ? polled.data.state : polled.reason}`);
-            }
-            return polled.data;
-        }, { timeout: 30_000, interval: 100 });
-        const requesterPublicKey = verifyHomeQrRequesterProofV2({
-            direction: invite.direction, qrSecret, pairId: invite.pairId, homeServerIdentityId: descriptor.homeServerIdentityId,
-            expiresAtMs: invite.expiresAtMs, issuedAtMs: invite.issuedAtMs, nowMs: Date.now(), status,
-        });
-        if (!requesterPublicKey) throw new Error('The Home-admitted requester key did not match the displayed invite');
-        return await completeTrustedHomeQrPairingRequest({
-            context: { direction: invite.direction, pairId: invite.pairId, homeServerIdentityId: descriptor.homeServerIdentityId,
-                qrSecret, issuedAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs, target },
-            requesterPublicKey,
-        });
+        const transport = await resolveHomeEnrollmentTransport(displayed.descriptor);
+        if (!transport.ok) throw new Error(`Approver Home transport: ${transport.reason}`);
+        const target = { ...transport.transport, serverId: homeId };
+        try {
+            const { invite, descriptor } = displayed;
+            const qrSecret = decodeBase64(invite.qrSecretBase64Url, 'base64url');
+            const started = await pairingStart({
+                direction: 'requester_displays', pairId: invite.pairId, expiresAtMs: invite.expiresAtMs,
+                secretHash: encodeBase64(deriveHomeQrRendezvousVerifierV2(qrSecret), 'base64url'),
+            }, target);
+            if (!started.ok) return { refusedAt: 'start', reason: started.reason, status: started.status } as const;
+            const status = await vi.waitFor(async () => {
+                const polled = await pairingStatus({ pairId: invite.pairId }, target);
+                if (!polled.ok || polled.data.state !== 'requested') {
+                    throw new Error(`Pairing status: ${polled.ok ? polled.data.state : polled.reason}`);
+                }
+                return polled.data;
+            }, { timeout: 30_000, interval: 100 });
+            const requesterPublicKey = verifyHomeQrRequesterProofV2({
+                direction: invite.direction, qrSecret, pairId: invite.pairId, homeServerIdentityId: descriptor.homeServerIdentityId,
+                expiresAtMs: invite.expiresAtMs, issuedAtMs: invite.issuedAtMs, nowMs: Date.now(), status,
+            });
+            if (!requesterPublicKey) throw new Error('The Home-admitted requester key did not match the displayed invite');
+            return await completeTrustedHomeQrPairingRequest({
+                context: { direction: invite.direction, pairId: invite.pairId, homeServerIdentityId: descriptor.homeServerIdentityId,
+                    qrSecret, issuedAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs, target },
+                requesterPublicKey,
+            });
+        } finally {
+            await target.close();
+        }
     } finally {
-        await target.close();
+        expect(await approverWrite.rollback(), 'requester vault restored').toBe(true);
     }
 }
 
@@ -1809,13 +1819,14 @@ it('links a new device by Home QR from a device signed in after the recovery key
         await withPluginAccountKv(account.accountId, async client => {
             await client.set(laterKey, laterValue, { expectedVersion: 'absent' });
         });
-    });
+    }, 'replacement');
     const reopenAllContent = async () => await withPluginAccountKv(account.accountId, async client => {
         expect(await client.get(earlierKey, { fresh: true }), 'content from before the replacement').toMatchObject({ value: earlierValue });
         expect(await client.get(laterKey, { fresh: true }), 'content from after the replacement').toMatchObject({ value: laterValue });
     });
 
     // The replacement signed the earlier device out: the Home refuses it before any pairing starts.
+    const requesterBeforeRefusal = await readStoredHomeCredentials();
     const late = await renderHook(() => useReversePairingSession({ enabled: true, targetProfileId: homeId }));
     try {
         const displayed = await readDisplayedInvite(late);
@@ -1825,7 +1836,7 @@ it('links a new device by Home QR from a device signed in after the recovery key
     } finally {
         await late.unmount();
     }
-    expect(await readStoredHomeCredentials(), 'nothing was stored for the requester').toEqual(earlierDevice);
+    expect(await readStoredHomeCredentials(), 'nothing was stored for the requester').toEqual(requesterBeforeRefusal);
 
     // A device linked after the replacement holds content access only, never the recovery key.
     const linked = await linkDeviceByHomeQr(approver);
@@ -1854,21 +1865,19 @@ it('links a new device by Home QR from a device signed in after the recovery key
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
         vi.setSystemTime(new Date((exp + 60) * 1000));
-        const renewed = await startFromStorage(async booted => {
-            expect(booted, 'boot reads the claimed record').toEqual(claimed);
-            const screen = await renderScreen(React.createElement(AuthProvider, { initialCredentials: booted }));
-            try {
-                await act(async () => { await getCurrentAuth()?.refreshFromActiveServer(); });
-                const current = await readStoredHomeCredentials();
-                if (!current) throw new Error('Expected the renewed device credential');
-                expect(current.token === claimed.token, 'renewed after expiry').toBe(false);
-                expect(getCurrentAuth()?.credentials).toEqual(current);
-                expect(current).toEqual({ ...claimed, token: current.token, refreshCredential: current.refreshCredential });
-                return current;
-            } finally {
-                await screen.unmount();
-            }
-        });
+        const booted = await resolveBootCredentials('web');
+        if (!booted) throw new Error('Expected the claimed device credential at boot');
+        expect(booted, 'boot reads the claimed record').toEqual(claimed);
+        const screen = await renderScreen(React.createElement(AuthProvider, { initialCredentials: booted }));
+        const renewed = await (async () => {
+            await act(async () => { await getCurrentAuth()?.refreshFromActiveServer(); });
+            const current = await readStoredHomeCredentials();
+            if (!current) throw new Error('Expected the renewed device credential');
+            expect(current.token === claimed.token, 'renewed after expiry').toBe(false);
+            expect(getCurrentAuth()?.credentials).toEqual(current);
+            expect(current).toEqual({ ...claimed, token: current.token, refreshCredential: current.refreshCredential });
+            return current;
+        })().finally(() => screen.unmount());
         await startFromStorage(async booted => {
             expect(booted, 'cold start reads the renewed record').toEqual(renewed);
             await reopenAllContent();
