@@ -4090,9 +4090,11 @@ export function useSessionComposerController({
         // reads the same text, so a chip can never outlive its token.
         let editText = readMessageDisplayText(request);
         const messageMeta = readObjectRecord(request.message.rawRecord)?.meta;
-        const attachmentHydration = hydratePendingMessageComposerAttachmentDrafts(messageMeta, editText);
+        const attachmentHydration = hydratePendingMessageComposerAttachmentDrafts(messageMeta, editText, {
+            preserveQueuedImages: mode === 'edit',
+        });
         // An edit in place keeps the message's uploaded files and review comments; the composer can't take them back.
-        const losesContent = request.mode === 'withdraw' && hasContentOutsideComposer(messageMeta);
+        const losesContent = mode === 'withdraw' && hasContentOutsideComposer(messageMeta);
         if (attachmentHydration.status !== 'ready' || losesContent) {
             Modal.alert(
                 t('common.error'),

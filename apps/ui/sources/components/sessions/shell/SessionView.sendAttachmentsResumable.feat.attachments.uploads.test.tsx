@@ -54,7 +54,8 @@ import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema,
     SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
-import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { RawIngressStructuredInputV1Schema, readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { buildAttachmentMessageMeta, buildUploadedAttachment, readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExternalSessionStatusGetResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -745,7 +746,7 @@ seedSessionStorage = () => {
     sessionState.session = storage.getState().sessions.s1;
 };
 
-async function renderScreen(element: Parameters<typeof renderTestkitScreen>[0]) {
+async function renderScreen(element: Parameters<typeof renderTestkitScreen>[0], { requireAttachmentPicker = true } = {}) {
     seedSessionStorage?.();
     const resumesBeforeAdmission = resumeSyncSpy.mock.calls.length;
     readingRouteAdmission = true;
@@ -768,7 +769,7 @@ async function renderScreen(element: Parameters<typeof renderTestkitScreen>[0]) 
     if (compactContinuationSurface.realInput) {
         await vi.waitFor(() => expect(screen.findByTestId('session-composer-input')).not.toBeNull());
     } else {
-        await vi.waitFor(() => expect(findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})?.props.onAttachmentsAdded)
+        await vi.waitFor(() => expect(findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})?.props[requireAttachmentPicker ? 'onAttachmentsAdded' : 'onChangeText'])
             .toBeTypeOf('function'));
     }
     const persistedArm = readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.agentContinuation');
@@ -2782,6 +2783,80 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             act(() => {
                 tree?.unmount();
             });
+            pendingFireAndForget.length = 0;
+        }
+    });
+
+    it.each([
+        { accessLevel: 'owner', mode: 'edit' },
+        { accessLevel: 'edit', mode: 'edit' },
+        { accessLevel: 'edit', mode: 'withdraw' },
+    ] as const)('handles a queued composer image for $accessLevel access in $mode mode', async ({ accessLevel, mode }) => {
+        const previousSession = sessionState.session;
+        sessionState.session = createSessionFixture({ ...previousSession, active: true, presence: 'online', accessLevel,
+            access: createSessionAccessFixture(accessLevel),
+            ownerAccountId: accessLevel === 'owner' ? TEST_SERVER_ACCOUNT_SCOPE.accountId : 'host-account',
+        });
+        const localId = 'queued-image';
+        const image = buildUploadedAttachment({
+            id: 'issued-image', name: 'image.png', path: '.happier/uploads/image.png',
+            mimeType: 'image/png', sizeBytes: 64, sha256: 'a'.repeat(64),
+            attachmentHandle: { v: 1, sessionId: 's1', id: 'issued-image' },
+        });
+        // The daemon projects the issued upload into these two fields before Pending custody.
+        const meta = buildAttachmentMessageMeta([image]);
+        const text = 'Look at this picture';
+        const queuedMessage: PendingMessage = {
+            id: localId, localId, text, createdAt: 1, updatedAt: 1,
+            authorAccountId: TEST_SERVER_ACCOUNT_SCOPE.accountId,
+            source: 'server_pending', deliveryStatus: 'accepted',
+            rawRecord: { role: 'user', content: { type: 'text', text }, meta },
+        };
+        sessionPendingMessagesState.current = [queuedMessage];
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            tree = (await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>, { requireAttachmentPicker: false })).tree;
+            const mountedTree = tree;
+            const originalPendingContent = serverPendingRows.get(localId)?.content;
+            const readInput = () => {
+                const input = findTestInstanceByTypeWithProps(mountedTree, 'AgentInput', {});
+                if (!input) throw new Error('AgentInput did not mount');
+                return input;
+            };
+            const editPendingMessage = chatListPropsSpy.mock.calls.at(-1)?.[0]?.onEditPendingMessage;
+            if (!editPendingMessage) throw new Error('Pending edit did not mount');
+            await act(async () => {
+                await editPendingMessage({ id: localId, text, message: queuedMessage, mode });
+            });
+            if (mode === 'withdraw') {
+                expect(readComposerText(readInput())).toBe('');
+                expect(modalAlertSpy).toHaveBeenCalledTimes(1);
+                expect(serverPendingVersion).toBe(1);
+                expect(serverPendingRows.get(localId)?.content).toEqual(originalPendingContent);
+                return;
+            }
+
+            expect(readComposerText(readInput())).toBe(text);
+            const editedText = 'Describe the color in this picture';
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', editedText, 'AgentInput'));
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput'));
+            await act(async () => { await Promise.all(pendingFireAndForget); });
+
+            expect(serverPendingVersion).toBe(2);
+            expect([...serverPendingRows.keys()]).toEqual([localId]);
+            const stored = SessionStoredMessageContentSchema.parse(serverPendingRows.get(localId)?.content);
+            if (stored.t !== 'plain') throw new Error('Expected the plain Pending record from the Home boundary');
+            expect(stored.v).toMatchObject({ content: { type: 'text', text: editedText } });
+            const record = RawRecordSchema.parse(stored.v);
+            expect(readSessionAttachmentDescriptorsV1(record.meta)).toEqual(readSessionAttachmentDescriptorsV1(meta));
+            const input = readAdmittedHappierStructuredInputV1FromMeta(record.meta);
+            expect(input).toMatchObject({
+                status: 'admitted', structuredInput: { imageInputs: [expect.objectContaining({ id: image.id, path: image.path })] },
+            });
+            expect(modalAlertSpy).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { tree?.unmount(); });
+            sessionState.session = previousSession;
             pendingFireAndForget.length = 0;
         }
     });

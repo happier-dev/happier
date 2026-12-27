@@ -100,6 +100,7 @@ export function hasContentOutsideComposer(messageMeta: unknown): boolean {
 export function hydratePendingMessageComposerAttachmentDrafts(
     metadata: unknown,
     text?: string,
+    options?: Readonly<{ preserveQueuedImages: boolean }>,
 ): PendingMessageComposerAttachmentHydration {
     if (!hasRawStructuredInputSemanticContentV1(metadata)) {
         return { status: 'ready', attachments: [] };
@@ -114,6 +115,8 @@ export function hydratePendingMessageComposerAttachmentDrafts(
 
     for (const [key, value] of Object.entries(rawEnvelope)) {
         if (key === 'v' || key === 'mentions' || key === 'composerAttachments') continue;
+        // The Pending writer retains the row's validated image inputs during an in-place edit.
+        if (key === 'imageInputs' && options?.preserveQueuedImages) continue;
         if (!EMPTY_STRUCTURED_INPUT_FIELDS.has(key) || !Array.isArray(value) || value.length > 0) {
             return { status: 'unavailable' };
         }
