@@ -112,27 +112,32 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   const api = await withHome(() => ApiClient.create(bootstrap.credentials));
   const profileStore = createCliProfileStoreForOperation({ operationContext: savedSecrets, signal: lifetime.signal });
   let profileProjection: Awaited<ReturnType<typeof profileStore.readCatalog>> | null = null;
+  const refreshProfileProjection = async (signal: AbortSignal) => {
+    const snapshot = readSnapshot();
+    const reader = signal === lifetime.signal ? profileStore
+      : createCliProfileStoreForOperation({ operationContext: savedSecrets, signal });
+    let projection: NonNullable<typeof profileProjection>;
+    try {
+      projection = await reader.readCatalog();
+    } catch (error) {
+      if (disposed || signal.aborted) return false;
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      const reason: ProfileCatalogUnavailableReasonV1 = code === 'unsupported' || code === 'unauthorized' || code === 'forbidden'
+        ? code : 'unreachable';
+      const catalog: ProfileCatalogSnapshotV1 = { status: 'unavailable', reason };
+      projection = { catalog, artifactsById: new Map() };
+    }
+    if (disposed || signal.aborted || !await savedSecrets.commitProfileCatalog({ expectedSettingsVersion: snapshot.settingsVersion,
+      catalog: projection.catalog })) return false;
+    profileProjection = projection;
+    return true;
+  };
   const refreshAccountSettings = async (minSettingsVersion?: number, signal?: AbortSignal) => {
     // Readers and publication retain the admitted custody and encryption identity.
     const refreshed = await (async () => {
       if (disposed || signal?.aborted || !await bootstrap.refreshAccountSettings(minSettingsVersion, signal)) return false;
-      const snapshot = readSnapshot();
-      try {
-        const reader = signal ? createCliProfileStoreForOperation({ operationContext: savedSecrets,
-          signal: AbortSignal.any([signal, lifetime.signal]) }) : profileStore;
-        const projection = await reader.readCatalog();
-        if (disposed || signal?.aborted || !await savedSecrets.commitProfileCatalog({ expectedSettingsVersion: snapshot.settingsVersion,
-          catalog: projection.catalog })) return false;
-        profileProjection = projection;
-      } catch (error) {
-        if (disposed || signal?.aborted) { profileProjection = null; return false; }
-        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-        const reason: ProfileCatalogUnavailableReasonV1 = code === 'unsupported' || code === 'unauthorized' || code === 'forbidden'
-          ? code : 'unreachable';
-        const catalog: ProfileCatalogSnapshotV1 = { status: 'unavailable', reason };
-        if (!await savedSecrets.commitProfileCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog })) return false;
-        profileProjection = { catalog, artifactsById: new Map() };
-      }
+      const profileSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+      if (!await refreshProfileProjection(profileSignal)) return false;
       const current = readSnapshot();
       await Promise.all([
         ...(current.connectedPurposeCatalog ? [readActiveConnectedAccountCatalog({ credentials: bootstrap.credentials,
@@ -145,11 +150,19 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     if (!refreshed || disposed || signal?.aborted) return false;
     return true;
   };
-  const readAccountLaunchProfiles: RequesterSessionRuntimeContext['readAccountLaunchProfiles'] = async () => {
-    const snapshot = readSnapshot();
+  const readAccountLaunchProfiles: RequesterSessionRuntimeContext['readAccountLaunchProfiles'] = async signal => {
+    const operationSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+    operationSignal.throwIfAborted();
+    let snapshot = readSnapshot();
+    if (!profileProjection || profileProjection.catalog !== snapshot.profileCatalog) {
+      await refreshProfileProjection(operationSignal).catch(error => { rethrowRequesterHomeReadFailure(error); throw error; });
+      operationSignal.throwIfAborted();
+      snapshot = readSnapshot();
+    }
     const projection = profileProjection;
     if (!projection || projection.catalog !== snapshot.profileCatalog) throw new ProfileCatalogUnavailableError('unavailable');
-    const lastUsedProfile = await withHome(() => readAuthoringMemoryLastUsedProfile(bootstrap.credentials, lifetime.signal));
+    const lastUsedProfile = await withHome(() => readAuthoringMemoryLastUsedProfile(bootstrap.credentials, operationSignal));
+    operationSignal.throwIfAborted();
     const current = readSnapshot();
     if (current.settingsVersion !== snapshot.settingsVersion || current.profileCatalog !== projection.catalog) {
       throw new ProfileCatalogUnavailableError('unavailable');

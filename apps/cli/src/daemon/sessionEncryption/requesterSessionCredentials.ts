@@ -145,7 +145,7 @@ export type RequesterSessionRuntimeContext = Readonly<{
   /** The incumbent daemon observer binds the exact destination's source wake. */
   bindSessionFollowSourceReconciliation(reconcile: (sourceSessionId: string | null) => Promise<void>, signal: AbortSignal): void;
   readAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot;
-  readAccountLaunchProfiles(): Promise<Awaited<ReturnType<typeof import('@/settings/profiles/readProfilesFromAccountSettings').readAccountLaunchProfiles>>>;
+  readAccountLaunchProfiles(signal?: AbortSignal): Promise<Awaited<ReturnType<typeof import('@/settings/profiles/readProfilesFromAccountSettings').readAccountLaunchProfiles>>>;
   subscribeAccountSettingsSnapshot: SavedSecretOperationContextV1['subscribeAccountSettings'];
   qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   qualifiedConnectedAccountEstablishedRuntimeOwner: QualifiedConnectedAccountEstablishedRuntimeOwner;

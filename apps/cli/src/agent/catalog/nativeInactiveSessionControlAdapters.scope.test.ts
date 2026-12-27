@@ -3,7 +3,7 @@ import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/pro
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,9 @@ import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/
 
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { registerMachineSessionGoalRpcHandlers } from '@/api/machine/rpcHandlers.sessionGoals';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcHandler } from '@/api/rpc/types';
 import { buildRecoveryIntentFromUsageLimitIssue } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -52,6 +54,8 @@ type ScopedInactiveFixture = Readonly<{
   quotaProbeCount(): Promise<number>;
   set(profile: string, reportScopeError?: boolean): Promise<unknown>;
   resumeGoal(profile: string): Promise<unknown>;
+  setStoppedGoal(profile: string, useNativeLogin?: boolean): Promise<unknown>;
+  signOutNativeLogin(): Promise<void>;
   homeFor(profile: string): string | undefined;
   editReleasedRole(role: RoleArtifactV1['runsAs']): void;
   removeReleasedPreset(): void;
@@ -78,11 +82,14 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           fs.writeFileSync(${JSON.stringify(join(root, 'account-retired'))}, 'retired');
         process.exit(0);
       }
-      if (process.argv[2] === 'login' && process.argv[3] === 'status') process.exit(0);
+      if (process.argv[2] === 'login' && process.argv[3] === 'status') {
+        process.exit(fs.existsSync(${JSON.stringify(join(root, "native-signed-out"))}) ? 1 : 0);
+      }
       const file = path.join(process.env.CODEX_HOME || ${JSON.stringify(hostHome)}, 'goal.json');
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const m = JSON.parse(line); if (m.id === undefined) return;
         let result = {};
+        if (m.method === 'account/read') result = { account: null, requiresOpenaiAuth: true };
         if (m.method === 'thread/goal/set') {
           const goal = { ...m.params, createdAt: 1776272400, updatedAt: 1776272460,
             tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, scopeProfile: process.env.SCOPE_PROFILE };
@@ -294,6 +301,44 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           if (reportScopeError && admissionError) throw admissionError;
           return result;
         },
+        async signOutNativeLogin() { await writeFile(join(root, 'native-signed-out'), 'signed out'); },
+        async setStoppedGoal(profile, useNativeLogin) {
+          const sessionId = 'c123456789012345678901234';
+          await updateMachineRegistration(() => ({ machineId: 'machine-local' }));
+          const input = inputFor(profile);
+          const session = { ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain' as const,
+            metadata: JSON.stringify({ ...input.metadata,
+              ...(useNativeLogin ? { connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'native' },
+              } } } : {}),
+            }) };
+          const get = vi.mocked(axios.get);
+          const previousGet = get.getMockImplementation()!;
+          get.mockImplementation(async (url, config) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+              return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            }
+            if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+            return previousGet(url, config);
+          });
+          const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
+          registerMachineSessionGoalRpcHandlers({ rpcHandlerManager: {
+            registerHandler: <TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) => {
+              handlers.set(method, async raw => handler(raw as TRequest));
+            },
+          }, deps: { readStoredCredentials: async () => requesterCredentials, currentMachineId: 'machine-local',
+            stageWorkStateMutation: async () => {} } });
+          const restoreHttp = installAxiosRequestMethodAdapter();
+          try {
+            return await handlers.get(RPC_METHODS.DAEMON_SESSION_GOAL_SET)!({
+              sessionId, objective: 'Retained Goal', status: 'paused',
+            });
+          } finally {
+            restoreHttp();
+            get.mockImplementation(previousGet);
+          }
+        },
         async resumeGoal(profile) {
           const signal = new AbortController();
           const scope = await resolveScope({ agentId: 'codex', runtimeRegistryLease: admitted.lease, adapterParams: inputFor(profile), signal: signal.signal });
@@ -334,6 +379,36 @@ describe('admitted inactive daemon launch scope', () => {
     }
   });
   afterEach(async () => { await fixture?.dispose(); fixture = undefined; });
+
+  it('guides a stopped Goal to an available Connected Account', async () => {
+    const current = fixture!;
+    await expect(current.setStoppedGoal('b')).resolves.toMatchObject({ status: 'applied' });
+    const get = vi.mocked(axios.get);
+    const previousGet = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => {
+      const response = await previousGet(url, config);
+      if (new URL(String(url)).pathname !== '/v4/connect/qualified/accounts') return response;
+      const data = response.data as { accounts: Array<{ ref: { accountId: string } }> };
+      return { ...response, data: { ...data, accounts: data.accounts.filter(row => row.ref.accountId !== 'b') } };
+    });
+    try {
+      await expect(current.setStoppedGoal('b')).resolves.toMatchObject({
+        ok: false, errorCode: 'connected_service_profile_missing', error: expect.stringMatching(/select a profile/i),
+      });
+    } finally {
+      get.mockImplementation(previousGet);
+    }
+  });
+
+  it('guides a stopped Goal to sign in or use its selected Connected Account', async () => {
+    const current = fixture!;
+    await current.signOutNativeLogin();
+    await expect(current.setStoppedGoal('a')).resolves.toMatchObject({ status: 'applied' });
+    await expect(current.setStoppedGoal('a', true)).resolves.toMatchObject({
+      ok: false, errorCode: 'agent_signed_out', error: expect.stringMatching(/sign in.*codex/i),
+      details: { agentId: 'codex' },
+    });
+  });
 
   it('uses admitted inactive daemon scope so same-thread Resume sees Set and two profiles remain isolated', async () => {
     if (!fixture) throw new Error('Scope fixture unavailable');

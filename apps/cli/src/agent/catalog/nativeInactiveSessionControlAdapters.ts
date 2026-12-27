@@ -11,7 +11,7 @@ import {
   type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
+import { InactiveSessionControlLaunchRefusal, resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import type { WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -97,7 +97,7 @@ function unavailableGoalResult(code: string, launchError?: PluginError) {
   return Object.freeze({
     ok: false as const,
     errorCode: code,
-    error: code,
+    error: launchError instanceof InactiveSessionControlLaunchRefusal ? launchError.message : code,
     status: 'unavailable' as const,
     diagnostic: unavailableDiagnostic(code),
     retryable: launchError?.retryable ?? true,

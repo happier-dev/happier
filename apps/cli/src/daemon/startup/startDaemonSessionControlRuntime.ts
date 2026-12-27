@@ -1946,7 +1946,7 @@ export async function startDaemonSessionControlRuntime(
         readAccountSettingsSnapshot: readSnapshot,
         ...(context ? { requesterSessionBootstrap: context.bootstrap,
           savedSecretOperationContext: context.bootstrap.savedSecretOperationContext,
-          readAccountLaunchProfiles: () => context.readAccountLaunchProfiles() } : {}),
+          readAccountLaunchProfiles: () => context.readAccountLaunchProfiles(input.signal) } : {}),
         connectedAccountsOwner: context?.connectedAccountsOwner,
         qualifiedConnectedAccountApi: context?.qualifiedConnectedAccountApi ?? qualifiedConnectedAccountApi,
         activatePurposeBindings: context?.activatePurposeBindings ?? params.activatePurposeBindings,

@@ -12,6 +12,8 @@ import {
 } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import { buildConnectedServiceUxDiagnostic } from './connectedServiceUxDiagnostics';
 
+export const CONNECTED_SERVICE_PROFILE_MISSING_CODE = 'connected_service_profile_missing';
+
 type ConnectedServiceCredentialRefreshSpawnError = Readonly<{
   name?: unknown;
   kind?: unknown;
@@ -135,7 +137,7 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
     const kind = readStringField(authorityError, 'kind');
     if (kind === 'confirmed_missing' || kind === 'unknown') {
       const code = kind === 'confirmed_missing'
-        ? 'connected_service_profile_missing'
+        ? CONNECTED_SERVICE_PROFILE_MISSING_CODE
         : 'connected_service_credential_resolution_unavailable';
       const message = kind === 'confirmed_missing'
         ? 'The selected login is no longer available. Open Connected Accounts and select a profile in your own Account. For a Workflow, edit its Connected Account selection before starting a new Run.'

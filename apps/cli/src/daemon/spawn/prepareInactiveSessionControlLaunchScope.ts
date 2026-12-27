@@ -1,4 +1,5 @@
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { CONNECTED_SERVICE_PROFILE_MISSING_CODE } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -35,6 +36,7 @@ import { allowsNativeAccountCredentials } from './scopedSessionLaunch';
 import { projectAdmittedSpawnProfileValues, resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
 import {
   InactiveSessionControlLaunchInputError,
+  InactiveSessionControlLaunchRefusal,
   InactiveSessionControlProviderError,
   type InactiveSessionControlLaunchScope,
   type ResolveInactiveSessionControlLaunchScope,
@@ -190,6 +192,9 @@ export async function prepareInactiveSessionControlLaunchScope(
     });
     if (!connected.ok) {
       const detail = connected.result.errorDetail;
+      if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR && detail.code === CONNECTED_SERVICE_PROFILE_MISSING_CODE) {
+        throw new InactiveSessionControlLaunchRefusal({ code: detail.code, message: detail.message });
+      }
       const failureCause = detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR ? detail.failureCause : undefined;
       if (failureCause?.code === 'usage_limit') {
         throw new PluginError({ code: failureCause.code, retryable: true, details: { failureCause } });
@@ -240,6 +245,10 @@ export async function prepareInactiveSessionControlLaunchScope(
       providerDiagnosticRedactionLease: redaction, launchResourceScope: resources,
     });
     if (!child.ok) {
+      if (child.result.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
+        throw new InactiveSessionControlLaunchRefusal({ code: child.result.errorCode, message: child.result.errorMessage,
+          details: { agentId: child.result.agentId ?? agentId } });
+      }
       if (child.result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
         && child.result.errorMessage === 'agent_cli_not_runnable') {
         throw new PluginError({ code: child.result.errorMessage, retryable: false,
