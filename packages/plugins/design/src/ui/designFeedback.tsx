@@ -10,7 +10,7 @@ import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover, designCommentInputText,
-  type DesignCommentInput, type DesignCommentSubmissionResult } from './editor/designCollaboration.js';
+  type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult } from './editor/designCollaboration.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
 import { designFeedbackDraftKey, designFeedbackDraftTarget } from './editor/designMarkupDrafts.js';
@@ -90,7 +90,7 @@ export type DesignFeedbackSubject = Readonly<{
  * pins a comment on the frame for everyone who can open the Work.
  */
 export function DesignFeedbackSheet(props: Readonly<{
-  presentation: Pick<RenderContext, 'hostApi' | 'surface'>;
+  presentation: Pick<RenderContext, 'hostApi' | 'surface'> & { expressionHost: DesignCommentExpressionHost };
   subject: DesignFeedbackSubject | undefined;
   sessionId: string;
   executeAction: ExecuteAction;
@@ -147,6 +147,7 @@ export function DesignFeedbackSheet(props: Readonly<{
         <div className="dce">
           <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_COLLABORATION_CSS} />
           <DesignCommentPopover thread={null} where={where} placement="sheet" style={{}} tell={{ inSession: true }} canComment
+            expressionHost={props.presentation.expressionHost}
             itemEncryptionMode={subject.storageMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
             draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(subject.ref) }, target, null)}
             onAskAgent={tell} onReply={comment} onClose={close} />

@@ -891,7 +891,7 @@ export async function mountDesignPage(context: RenderContext) {
             ...(panelRunId && typeof hostApi.deviceState === 'function' ? { mixDraft: designPanelMixDraft(hostApi, id, panelRunId, options) } : {}),
             element: card, signal, session: { serverId, sessionId: id }, selfAccountId: accountId, launchInput, executeAction,
             presentFailure: failureWords,
-            feedbackPresentation: { hostApi, surface: context.surface },
+            feedbackPresentation: { hostApi, surface: context.surface, expressionHost },
             readSessionEngine,
             readInvocations,
             observeInvocations: async (runId, receive, watchOptions) => {

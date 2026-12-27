@@ -79,7 +79,7 @@ type MountInput = Readonly<{
     onActivity?: (onActive: () => void) => () => void;
     onFeedbackPart?: (candidate: DesignPanelCandidateSelection, part: DesignMixPart, audience: 'agent' | 'discussion') => void;
     /** The page's presentation for the card's Feedback sheet, the host's flow sheet; without it the card offers no Feedback. */
-    feedbackPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
+    feedbackPresentation?: Parameters<typeof DesignFeedbackSheet>[0]['presentation'];
     /** Shows a Work that was never saved (a Keep improving round the review rejected) read-only, at its frame. */
     onPreviewDraft?: (opened: DesignArtifactEditorOpened, frameId: string) => void;
     /** The host's words for a refused Action (the page's one presenter); without it a refusal reads as Design's own sentence. */

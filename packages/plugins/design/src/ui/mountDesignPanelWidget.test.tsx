@@ -1754,7 +1754,14 @@ describe('Design Panel journeys from the mounted card', () => {
         } } }];
         const discussions = publishedDiscussions(targetSession.serverId, 'account-1');
         let commentAttempt = 0;
+        const sticker = { kind: 'pack_asset', packId: 'published-icons', assetId: 'shipit', version: '2', label: 'shipit' } as const;
         const open = () => mountJourney(runId, {
+            version: () => ({ apiVersion: '1.10.0', wireVersion: 1, methods: ['openExpressionPicker', 'suggestExpressions'] }),
+            openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice: sticker }),
+            suggestExpressions: async ({ text }) => ({
+                rows: text === ':wave' ? [{ key: 'wave', label: ':wave:', choice: { kind: 'unicode', emoji: '👋' },
+                    replacement: { start: 0, end: text.length, text: '👋' } }] : [],
+            }),
             async readResource() { throw new Error('No resource read in this journey'); },
             async watchResource() { return { dispose() {} }; },
             executeAction: (async (id: string, input: unknown) => {
@@ -1801,6 +1808,35 @@ describe('Design Panel journeys from the mounted card', () => {
         page.close();
         const reopened = await open();
         await vi.waitFor(() => expect(comments(reopened.element)).toContain('The price needs more room'));
+
+        await reopened.click('More');
+        await reopened.click('Feedback');
+        expect(reopened.element.querySelector('[aria-label="Add expression"]')).toBeNull();
+        await reopened.click('Comment on design');
+        const field = reopened.element.querySelector('textarea')!;
+        await act(async () => {
+            field.focus();
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, ':wave');
+            field.setSelectionRange(5, 5);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const option = await vi.waitFor(() => {
+            const row = reopened.element.querySelector<HTMLButtonElement>('[role="option"]');
+            expect(row?.textContent).toContain(':wave:');
+            return row!;
+        });
+        await act(async () => option.click());
+        await reopened.click('Post comment');
+        await vi.waitFor(() => expect(comments(reopened.element)).toContain('👋'));
+
+        await reopened.click('More');
+        await reopened.click('Feedback');
+        await reopened.click('Comment on design');
+        await reopened.click('Add expression');
+        expect(discussions.list(source.ref.artifactId).discussions[0]?.firstMessage?.content).toMatchObject({
+            kind: 'canvas_node_comment',
+            content: { v: 1, parts: [{ t: 'expression', attachment: { value: sticker } }] },
+        });
     });
 
     it.each([
