@@ -3,7 +3,7 @@ import { MachineInstallationPairingCandidateV1Schema } from "@happier-dev/protoc
 import type { Tx } from "@/storage/inTx";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { readManagedPairingBinding } from "@/app/machines/managed/managedRead";
-import { readManagedEnrollmentAccountId, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
+import { readManagedEnrollmentAccountId, readManagedSettledRebuildRequestId, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { auth } from "./auth";
 import { MANAGED_PAIRING_SIGN_IN_METHOD } from "./accountSignIns";
 import { hasFullControllerInTx } from "@/app/automations/automationArmingGrant";
@@ -25,6 +25,12 @@ function isPendingManagedEnrollment(row: StoredManagedMachine, accountId: string
         && row.archivedAt === null && row.enrolledMachineId === null;
 }
 
+function readCurrentPairingBinding(row: StoredManagedMachine) {
+    const binding = readManagedPairingBinding(row.admittedInput);
+    return binding && (binding.requestId === row.admittedActionRequestId || binding.requestId === readManagedSettledRebuildRequestId(row))
+        ? binding : null;
+}
+
 /** Read only the active admission named by this server-issued terminal credential. */
 export async function pendingManagedTerminalEnrollmentIsCurrentInTx(tx: Pick<Tx, "managedMachine">, input: Readonly<{
     accountId: string;
@@ -34,9 +40,9 @@ export async function pendingManagedTerminalEnrollmentIsCurrentInTx(tx: Pick<Tx,
     const { scope } = input;
     const row = await tx.managedMachine.findUnique({ where: { id: scope.managedId } });
     if (!row || row.homeId !== scope.homeId || !isPendingManagedEnrollment(row, input.accountId)) return false;
-    const binding = readManagedPairingBinding(row.admittedInput);
+    const binding = readCurrentPairingBinding(row);
     return !!binding && binding.terminalAuthRequestId === input.signInId
-        && binding.requestId === scope.requestId && binding.requestId === row.admittedActionRequestId
+        && binding.requestId === scope.requestId
         && binding.machineId === scope.machineId && binding.installationId === scope.installationId;
 }
 
@@ -52,9 +58,9 @@ export async function resolveManagedTerminalClaimInTx(tx: Tx, input: Readonly<{
     const row = await tx.managedMachine.findFirst({ where: { custodianAccountId: accountId,
         admittedInput: jsonPathEquals(["managedPairingBinding", "terminalAuthRequestId"], authRequest.id) } });
     if (!row || row.homeId !== input.homeId || !isPendingManagedEnrollment(row, accountId)) return { status: "consumed" } as const;
-    const binding = readManagedPairingBinding(row.admittedInput);
+    const binding = readCurrentPairingBinding(row);
     const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
-    if (!binding || binding.requestId !== row.admittedActionRequestId || binding.terminalAuthRequestId !== authRequest.id
+    if (!binding || binding.terminalAuthRequestId !== authRequest.id
         || binding.publicKeyHex !== authRequest.publicKey || !candidate.success
         || candidate.data.machineId !== binding.machineId || candidate.data.installationId !== binding.installationId
         || row.controllerMachineId !== binding.approvingControllerMachineId

@@ -35,7 +35,7 @@ import {
     type ManagedHostedPlainEnrollmentRegistrationV1,
 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedPairingApprovalActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { digestManagedControllerPresetContentV1, ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -979,8 +979,8 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
         }
         const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal, bootstrapRegistration,
             ...(authorization && authorization.binding.accountId === machine.custodianAccountId
-                && (authorization.binding.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || authorization.binding.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1)
-                && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1)
+                && isManagedPairingApprovalActionIdV1(authorization.binding.actionId)
+                && isManagedPairingApprovalActionIdV1(params.action)
                 && readManagedMachineRequesterEnrollmentAccountIdV1(machine) === undefined && homeCorrelation.controller
                 ? { approveManagedPairing: async (pairingApproval: Parameters<NonNullable<EnrollmentInput['approveManagedPairing']>>[0]) => {
                     await params.client.post('/v1/machines/managed/controller/enrollment-context',

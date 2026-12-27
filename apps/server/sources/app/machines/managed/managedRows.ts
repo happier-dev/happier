@@ -8,7 +8,7 @@ import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { withManagedWakeAvailabilityInTx } from './managedWakeAvailability';
 import { resolvePluginLocalizedStringV2Text } from "@happier-dev/protocol/plugins/contributions/publicTypes";
 import { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
-import { MANAGED_RESIZE_ACTION_ID_V1, isManagedResizeActionIdV1, isManagedPowerOrDeleteActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedResizeActionIdV1, isManagedPowerOrDeleteActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 export { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
 import type { Prisma } from "@prisma/client";
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -337,6 +337,13 @@ export function readManagedEnrollmentAccountId(row: Pick<StoredManagedMachine, '
 }
 export function readManagedCurrentRequestId(row: Pick<StoredManagedMachine, "admittedInput" | "admittedActionRequestId">): string {
     return readManagedAdmissionState(row.admittedInput).currentAdmission?.request.requestId ?? row.admittedActionRequestId;
+}
+
+/** Only the current, bound Rebuild can own a replacement's terminal pairing. */
+export function readManagedSettledRebuildRequestId(row: Pick<StoredManagedMachine, 'admittedInput'>): string | undefined {
+    const current = readManagedAdmissionState(row.admittedInput).currentAdmission;
+    return current?.kind === 'control' && current.request.action === MANAGED_REBUILD_ACTION_ID_V1 && current.rebuildSettled
+        ? current.request.requestId : undefined;
 }
 
 /** The managing computer finishes an immediate Delete already admitted by Home. */

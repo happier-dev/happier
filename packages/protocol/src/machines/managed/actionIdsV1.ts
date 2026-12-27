@@ -133,9 +133,13 @@ export const MANAGED_HTTP_EFFECT_ACTION_IDS_V1 = {
   cancel: ['machines.managed.cancel'],
   acquire: [MANAGED_ACQUIRE_ACTION_ID_V1],
   acquireOrRetry: MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1,
+  pairingApproval: [...MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1, MANAGED_REBUILD_ACTION_ID_V1],
   controllerWithCredentialInstall: [...MANAGED_HTTP_CONTROLLER_ACTION_IDS_V1, 'machines.managed.credentials.install'],
   credentialInstall: ['machines.managed.credentials.install'],
 } as const;
+export function isManagedPairingApprovalActionIdV1(actionId: string): boolean {
+  return MANAGED_HTTP_EFFECT_ACTION_IDS_V1.pairingApproval.some(action => action === actionId);
+}
 export const MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 = 'machines.provisioners.list';
 export const MANAGED_MACHINE_ACTION_IDS_V1 = [
   MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, 'machines.provisioners.check', 'machines.provisioners.options',

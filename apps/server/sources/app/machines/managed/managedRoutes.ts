@@ -14,7 +14,7 @@ import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SES
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { reportManagedResize } from './managedMutations';
-import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { z } from 'zod/mini';
 import type { Fastify } from "@/app/api/types";
@@ -37,7 +37,7 @@ import { admitManagedAcquire, workflowRunSandboxClaimWhere } from "./managedAcqu
 import { readPluginInstallationPublisherHeaderValue } from '@/app/plugins/installations/publisherProof';
 import { DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES, resolveWorkflowAutomationWorkerPublisher } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
@@ -224,17 +224,21 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
     return options.snapshot ? verify(options.snapshot) : inReadSnapshot(verify);
 }
 
-/** Both enrollment issuers consume the exact signed acquisition or its admitted Retry. */
+/** Enrollment consumes the signed Acquire or Retry. Full pairing can also finish a bound Rebuild. */
 async function requireSignedManagedEnrollmentInTx(tx: Tx, request: FastifyRequest,
-    correlation: z.infer<typeof ManagedEnrollmentCorrelationV1Schema>) {
-    const proof = await requireManagedOperationRequest(request, correlation,
-        MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry, { snapshot: tx });
+    correlation: z.infer<typeof ManagedEnrollmentCorrelationV1Schema>, purpose: 'pairing' | 'restricted') {
+    const proof = await requireManagedOperationRequest(request, correlation, purpose === 'pairing'
+        ? MANAGED_HTTP_EFFECT_ACTION_IDS_V1.pairingApproval
+        : MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry, { snapshot: tx });
     const binding = request.externalActionExecutionAuthorizationBinding;
     const retry = request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
         && binding?.managedAdmission?.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
         && binding.managedAdmission.input.managedId === correlation.managedId
         && binding.managedAdmission.input.homeId === correlation.homeId;
-    if (!binding || request.externalActionExecutionAuthorized !== true || proof.requestAuthority !== 'creation'
+    const rebuilt = purpose === 'pairing' && request.externalActionEffectActionId === MANAGED_REBUILD_ACTION_ID_V1
+        && readManagedSettledRebuildRequestId(proof.row) === correlation.requestId;
+    if (!binding || request.externalActionExecutionAuthorized !== true
+        || (request.externalActionEffectActionId === MANAGED_REBUILD_ACTION_ID_V1 ? !rebuilt : proof.requestAuthority !== 'creation')
         || (request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? !retry : proof.requestId !== correlation.requestId)
         || request.userId !== proof.row.custodianAccountId) {
         throw new ManagedMachineError('permission_denied');
@@ -996,7 +1000,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             const terminalAuthPolicy = resolveTerminalAuthRequestPolicyFromEnv(requestHomeEnv);
             const isTerminalAuthExpired = (createdAt: Date) => Date.now() > terminalAuthRequestExpiresAt(createdAt, terminalAuthPolicy);
             return await inTx(async tx => {
-                const { row, binding } = await requireSignedManagedEnrollmentInTx(tx, request, correlation);
+                const { row, binding } = await requireSignedManagedEnrollmentInTx(tx, request, correlation, 'pairing');
                 if (readManagedEnrollmentAccountId(row) !== request.userId) throw new ManagedMachineError('permission_denied');
                 if (row.enrolledMachineId || row.desired === 'delete') throw new ManagedMachineError('enrollment_retired');
                 const approvingSignInId = request.externalActionBoundMachineSignInId?.trim() || '';
@@ -1028,8 +1032,8 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     && retained.machineId === pairingApproval.machineId && retained.installationId === pairingApproval.installationId;
                 if (!retainedMatches) {
                     if (retained) {
-                        if (retained.requestId !== correlation.requestId
-                            || request.externalActionEffectActionId !== MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
+                        if (request.externalActionEffectActionId !== MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+                            || (retained.requestId !== correlation.requestId && retained.requestId !== readManagedSettledRebuildRequestId(row))) {
                             throw new ManagedMachineError('enrollment_retired');
                         }
                         const signIn = await tx.accountSignIn.findUnique({ where: { id: retained.terminalAuthRequestId }, select: { id: true } });
@@ -1048,7 +1052,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     } satisfies ManagedPairingBinding;
                     const admittedInput = readManagedJsonEqualityOperand(row.admittedInput);
                     const updated = await tx.managedMachine.updateMany({ where: {
-                        id: row.id, admittedActionRequestId: correlation.requestId, intentRevision: correlation.expectedIntentRevision,
+                        id: row.id, admittedActionRequestId: row.admittedActionRequestId, intentRevision: correlation.expectedIntentRevision,
                         creationState: 'active', allocation: 'bound', desired: { not: 'delete' }, archivedAt: null, enrolledMachineId: null,
                         admittedInput: { equals: admittedInput },
                     }, data: { admittedInput: { ...readManagedAdmissionState(row.admittedInput), managedPairingBinding } } });
@@ -1068,7 +1072,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             reply.header('Cache-Control', 'no-store');
             const { restrictedEnrollment, ...correlation } = body;
             const conduct = async (tx: Tx) => {
-                const { row, binding } = await requireSignedManagedEnrollmentInTx(tx, request, correlation);
+                const { row, binding } = await requireSignedManagedEnrollmentInTx(tx, request, correlation, 'restricted');
                 if (restrictedEnrollment.kind !== 'prepare') await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
                 const context = await readRestrictedControllerEnrollmentInTx(tx, row, correlation.requestId,
                     { machineId: binding.machineId, installationId: binding.installationId });

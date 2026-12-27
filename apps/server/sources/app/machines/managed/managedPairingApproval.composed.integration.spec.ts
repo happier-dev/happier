@@ -11,7 +11,7 @@ import { tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/
 import { TerminalApprovalSuccessSchema } from '@happier-dev/protocol/auth/terminalApproval';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
@@ -130,7 +130,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         registerAccountProfileRoute(app);
         onTestFinished(() => app.close());
         const signed = (url: string, payload: Record<string, unknown>, authorization = root,
-            effectActionId: typeof MANAGED_ACQUIRE_ACTION_ID_V1 | typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 = MANAGED_ACQUIRE_ACTION_ID_V1) => app.inject({ method: 'POST', url, payload,
+            effectActionId: typeof MANAGED_ACQUIRE_ACTION_ID_V1 | typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 | typeof MANAGED_REBUILD_ACTION_ID_V1 = MANAGED_ACQUIRE_ACTION_ID_V1) => app.inject({ method: 'POST', url, payload,
             headers: {
                 [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                 [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
@@ -198,12 +198,26 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 response: candidate.response, responseKind: candidate.responseKind,
             } }, retry, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
         }
+        async function approveViaRebuild(candidate: Awaited<ReturnType<typeof guest>>, rebuildRequest: Awaited<ReturnType<typeof submitRebuild>>['current']) {
+            const { requestId, expectedIntentRevision } = rebuildRequest;
+            const input = { homeId, managedMachineId: correlation.managedId, expectedRevision: expectedIntentRevision - 1,
+                kind: 'rebuild', reviewedEffectDigest: 'reviewed' } as const;
+            const envelope = { v: 1, requestId, target, input } as const;
+            const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId: homeId,
+                machineId: host.id, actionId: MANAGED_REBUILD_ACTION_ID_V1, requestId, target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                authentication: { kind: 'terminal', tokenEpoch: account.tokenEpoch } }, { input });
+            return signed(path, { ...correlation, ...rebuildRequest, pairingApproval: {
+                publicKey: candidate.publicKey, machineId: candidate.machineId, installationId: candidate.installationId,
+                response: candidate.response, responseKind: candidate.responseKind,
+            } }, authorization, MANAGED_REBUILD_ACTION_ID_V1);
+        }
         const pending = async (candidate: Awaited<ReturnType<typeof guest>>) => {
             expect(await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: candidate.publicKeyHex } }))
                 .toMatchObject({ response: null, responseAccountId: null });
         };
         const approveViaRetry = async (candidate: Awaited<ReturnType<typeof guest>>) => (await prepareRetry(candidate))();
-        return { app, account, contentBinding, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, prepareRetry, pending,
+        return { app, account, contentBinding, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, approveViaRebuild, prepareRetry, pending,
             launch: input.selection.launch, observedAuth, afterAuthentication };
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -678,6 +692,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const replacement = { ...resource, value: { id: randomUUID() } };
         await reportManagedIntent({ ...current, result: { kind: 'bound', resource: replacement } });
         Object.assign(f.correlation, { resource: replacement, expectedIntentRevision: current.expectedIntentRevision });
+        return current;
     }
     const approveAsPerson = async (f: Fixture, guest: Guest, accountId = f.account.id) => f.app.inject({ method: 'POST', url: '/v1/auth/response',
         headers: { authorization: `Bearer ${await auth.createToken(accountId, undefined,
@@ -697,7 +712,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const firstRegistered = await register(f, first, firstToken);
         expect(firstRegistered.statusCode, firstRegistered.body).toBe(200);
         const original = { ...f.correlation };
-        await rebuild(f);
+        const rebuildRequest = await rebuild(f);
 
         // The old container can't come back as this computer, not with its answered request and not with its sign-in.
         expect((await claim(f, first)).json()).not.toHaveProperty('token');
@@ -705,9 +720,10 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             expect((await register(f, first, firstToken, { managedEnrollment })).statusCode).toBe(409);
         }
         const second = await f.guest();
-        const approved = approver === 'controller' ? await f.approveViaRetry(second) : await approveAsPerson(f, second);
+        const approved = approver === 'controller' ? await f.approveViaRebuild(second, rebuildRequest) : await approveAsPerson(f, second);
         expect(approved.statusCode, approved.body).toBe(200);
-        const registered = await register(f, second, await claimToken(f, second));
+        const registered = await register(f, second, await claimToken(f, second),
+            approver === 'controller' ? { managedEnrollment: { ...f.correlation, ...rebuildRequest } } : {});
         expect(registered.statusCode, registered.body).toBe(200);
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } }))
             .toMatchObject({ enrolledMachineId: second.machineId });
