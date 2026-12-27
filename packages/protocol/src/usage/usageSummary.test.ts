@@ -20,6 +20,7 @@ import * as usageSummary from './usageSummary.js';
 import { buildUsageSummaryCalendarPricing, usageSummaryCalendarHourPricingKey } from './usageSummaryCalendarPricing.js';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from './usageAnalyticsBatchDelivery.js';
 import { createUsagePricingReuseResolver } from './resolveUsagePageAggregation.js';
+import * as joinedContributions from './usageJoinedContributions.js';
 
 const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
 const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate' as const };
@@ -325,6 +326,30 @@ describe('compact Usage summary', () => {
             expect(JSON.stringify(compact)).toBe(expected);
             expect(moneyReads, 'rich and compact consumers share the admitted money partitions').toBe(0);
         }
+    });
+
+    it('counts joined rows once across admitted ranks and preserves their reported costs', () => {
+        const rows = Array.from({ length: 20 }, (_, index) => ({
+            ...contribution(index, { modelId: index % 2 ? 'model' : 'other',
+                cost: { ...cost, reportedUsd: 2, costSource: 'provider_reported' } }),
+            [joinedContributions.joinedUsageContributions]: { count: 3, lastAtMs: 1_000 + index, turns: [], withoutTurn: false },
+        }));
+        const demand = { ...query, includeActivity: false, includeModelTimeline: false, costMode: 'reported' as const,
+            breakdowns: ['model', 'agent'] as const, topLimit: 2 };
+        const rich = usageCost.repriceUsageAnalyticsResponse({ v: 1, contributions: rows,
+            totals: { eventCount: rows.length, tokens, cost } }, catalog, {}, 'reported', { ...demand, breakdowns: [...demand.breakdowns] });
+        const count = vi.spyOn(joinedContributions, 'countUsageContributions');
+        let compact: UsageAnalyticsQueryResponse;
+        try {
+            compact = usageSummary.projectUsageAnalyticsSummary(rich, { ...demand, breakdowns: [...demand.breakdowns] });
+            expect(count.mock.calls.filter(([population]) => population === rich.contributions)).toHaveLength(1);
+        } finally {
+            count.mockRestore();
+        }
+        const repriced = usageSummary.repriceUsageAnalyticsSummary(compact, catalog, {}, 'reported');
+        expect(repriced.totals.cost.reportedUsd).toBe(40);
+        expect(repriced.breakdowns?.model?.map(entry => entry.cost.reportedUsd)).toEqual([20, 20]);
+        expect(repriced.leaders?.agents?.map(entry => entry.cost?.reportedUsd)).toEqual([40]);
     });
 
     it('preserves row-order provenance when reported totals interleave their covered source rows', () => {
