@@ -32,6 +32,8 @@ import {
 import {
   createBufferTransferPayloadSource,
   readTransferPayloadChunk,
+  readTransferPayloadFileChunk,
+  resolveTransferPayloadChunkRange,
   resolveTransferPayloadManifestHash,
   resolveTransferPayloadSizeBytes,
   disposeTransferPayloadSource,
@@ -886,22 +888,21 @@ export function createDirectPeerTransferApp(params: Readonly<{
     return entry;
   };
 
-  const readCachedFileChunk = (key: string, filePath: string, offset: number, length: number): Promise<Buffer> => {
+  const readCachedFileChunk = (
+    key: string, filePath: string, range: Readonly<{ offset: number; length: number }>,
+  ): Promise<Buffer> => {
     const entry = openFileHandleCache.get(key) ?? cacheFileHandle(key, filePath);
-    if (entry.closing) return entry.closing.then(() => readCachedFileChunk(key, filePath, offset, length));
+    if (entry.closing) return entry.closing.then(() => readCachedFileChunk(key, filePath, range));
 
     // Register the read before an eviction can register the close. FileHandle.close
     // waits for reads that have started on the handle.
-    return entry.handle.then(async (handle) => {
-      const buffer = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, offset);
-      return buffer.subarray(0, bytesRead);
-    });
+    return entry.handle.then(handle => readTransferPayloadFileChunk(handle, range));
   };
 
   const readTransferPayloadChunkForRequest = async (input: Readonly<{
     payloadSource: TransferPayloadSource;
     cacheKey: string;
+    sizeBytes: number;
     offset: number;
     length: number;
   }>): Promise<Buffer> => {
@@ -914,7 +915,8 @@ export function createDirectPeerTransferApp(params: Readonly<{
     }
 
     await input.payloadSource.assertCurrentAuthority?.();
-    return await readCachedFileChunk(input.cacheKey, input.payloadSource.filePath, input.offset, input.length);
+    const range = resolveTransferPayloadChunkRange(input.payloadSource.sourceOffsetBytes, input.sizeBytes, input);
+    return range ? await readCachedFileChunk(input.cacheKey, input.payloadSource.filePath, range) : Buffer.alloc(0);
   };
 
   const app = fastify({
@@ -1303,7 +1305,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
 
     try {
       const offset = request.params.sequence * chunkBytes;
-      const payload = await readTransferPayloadChunkForRequest({ payloadSource, cacheKey, offset, length: chunkBytes });
+      const payload = await readTransferPayloadChunkForRequest({ payloadSource, cacheKey, sizeBytes, offset, length: chunkBytes });
       if (!canReadPublication(publication, admission)) {
         reply.code(401);
         return { ok: false as const, error: 'Direct peer transfer not available' };

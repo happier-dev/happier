@@ -18,6 +18,9 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { configuration } from '@/configuration';
+import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
+import { requestDirectPeerTransferToFile } from '@/machines/transfer/directPeerTransport';
+import { bindTransferEnvelope } from '@happier-dev/transfers';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { resolveDirectPeerTransferChunkBytes } from '@/machines/transfer/transferRuntimeConfig';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -29,6 +32,16 @@ import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from './bootstrapMachineSyncRuntime';
+
+const fileOpens = vi.hoisted(() => vi.fn());
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
+        const handle = await actual.open(...args);
+        fileOpens(args[0]);
+        return handle;
+    } };
+});
 
 describe('production Machine Plugin UI Artifact export composition', () => {
     it('registers the digest reader and serves a cold multi-megabyte Artifact through the incumbent bounded Home phases', async () => {
@@ -124,7 +137,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
                 expect(result.status).toBe(200);
                 return result;
             };
-            const opened = JSON.parse((await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, 'open', 'POST')).body) as { totalChunks: number; sizeBytes: number };
+            const opened = JSON.parse((await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, 'open', 'POST')).body) as Parameters<typeof openFiniteTransfer>[0]['manifest'];
             const receiver = await openFiniteTransfer({ recipient, manifest: opened, context: { homeId: 'artifact-home', accountId: 'owner',
                 transferId: prepared.transferId, grantId: prepared.transferId, direction: 'download' } });
             expect(opened.sizeBytes).toBeGreaterThan(5_000_000);
@@ -154,18 +167,51 @@ describe('production Machine Plugin UI Artifact export composition', () => {
                 }
             });
             // The same prepared export previews a file staged for a message.
+            vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_CHUNK_BYTES', '32');
+            const chunkBytes = resolveDirectPeerTransferChunkBytes();
             const staged = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlW6UYAAAAASUVORK5CYII=', 'base64');
             const stagedPath = join(configuration.happyHomeDir, 'incoming.png');
             await fs.writeFile(stagedPath, staged);
             const executionTarget = { serverId: configuration.activeServerId, machineId: 'artifact-machine' };
-            const stage = await createActiveDaemonComposerMediaStageStore(executionTarget).finalizeUpload({
+            const stageStore = createActiveDaemonComposerMediaStageStore(executionTarget);
+            const stage = await stageStore.finalizeUpload({
                 tempPath: stagedPath, sizeBytes: staged.byteLength, sha256: createHash('sha256').update(staged).digest('hex'),
                 executionTarget, owner: { pluginId: 'com.example.media', localId: 'composer' },
                 mediaKind: 'image', mimeType: 'image/png', name: 'camera.png' });
             if (!stage.success) throw new Error(stage.error);
-            expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, {
-                t: 'composer_media_stage_inspect_v1', handle: stage.handle, offset: 2, maxBytes: 5,
-            })).toMatchObject({ success: true, name: stage.handle.name, sizeBytes: 5 });
+            const stagedSource = await stageStore.inspectForFinalization({
+                handle: stage.handle, executionTarget, owner: stage.handle.owner,
+            });
+            if (stagedSource.status !== 'ready') throw new Error('Missing staged Composer attachment');
+            for (const { offset, maxBytes } of [{ offset: 0, maxBytes: 5 }, { offset: 19, maxBytes: chunkBytes + 5 }]) {
+                fileOpens.mockClear();
+                const inspection = await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, {
+                    t: 'composer_media_stage_inspect_v1', handle: stage.handle, offset, maxBytes,
+                });
+                expect(inspection).toMatchObject({ success: true, name: stage.handle.name, sizeBytes: maxBytes });
+                const preview = inspection as typeof prepared & { expiresAt: number };
+                const admission = { homeId: 'artifact-home', accountId: 'owner', grantId: preview.transferId };
+                const carrier = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+                    admission.grantId, new AbortController().signal, admission));
+                try {
+                    const envelope = bindTransferEnvelope(admission);
+                    if (envelope.format === 'unavailable') throw new Error('Expected admitted Composer preview');
+                    const destinationPath = join(configuration.happyHomeDir, 'preview.png');
+                    const receipt = await requestDirectPeerTransferToFile({
+                        transferId: preview.transferId, envelope, destinationPath,
+                        endpointCandidates: [{ kind: 'http',
+                            url: 'http://127.0.0.1:' + carrier.localPort + new URL(preview.endpointCandidates[0]!.url).pathname,
+                            authorizationToken: preview.endpointCandidates[0]!.authorizationToken,
+                            expiresAt: preview.expiresAt }],
+                    });
+                    const expected = staged.subarray(offset, offset + maxBytes);
+                    expect(await fs.readFile(destinationPath)).toEqual(expected);
+                    expect(receipt.manifestHash).toBe(`sha256:${createHash('sha256').update(expected).digest('hex')}`);
+                    expect(fileOpens.mock.calls.filter(([path]) => path === stagedSource.filePath)).toHaveLength(1);
+                    expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
+                        { transferId: preview.transferId }, { rpcContext })).toEqual({ success: true });
+                } finally { await carrier.close(); }
+            }
             expect(fixture.registry.activatedPluginIds.has(author.manifest.id)).toBe(false);
             expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
                 { ...request, request: { ...request.request, path: '/outside/artifact' } })).toMatchObject({ success: false });
@@ -173,6 +219,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
             if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
             await registration?.dispose(); await lifecycle.stop(); await fixture.dispose();
             payloadWrites.mockRestore();
+            vi.unstubAllEnvs();
         }
     });
 });
