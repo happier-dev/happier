@@ -2247,16 +2247,19 @@ describe('Project deployments page', () => {
   });
 
   it.each([
-    { origin: 'created' as const, starts: 'remove', recovery: false },
-    { origin: undefined, starts: 'detach', recovery: false },
-    { origin: 'created' as const, starts: 'detach', recovery: true },
-  ])('reviews the provider disposition (origin $origin, recovery $recovery, starts on $starts)', async ({ origin, starts, recovery }) => {
+    { origin: 'created' as const, starts: 'remove', recovery: false, state: 'queued' as const },
+    { origin: 'created' as const, starts: 'remove', recovery: false, state: 'succeeded' as const },
+    { origin: undefined, starts: 'detach', recovery: false, state: 'queued' as const },
+    { origin: 'created' as const, starts: 'detach', recovery: true, state: 'queued' as const },
+  ])('reviews the provider disposition (origin $origin, recovery $recovery, starts on $starts, teardown $state)', async ({ origin, starts, recovery, state }) => {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
     const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('./deploymentPlatformTargetPlugin.testFixture');
     const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
     const { createDeploymentActions } = await import('./deploymentActions');
     const { ModalProvider } = await import('@/modal');
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.alertAsync).mockClear();
     const authored = createDeploymentTargetsTestPlugin('com.example.provider-delete', undefined, { teardown: true, database: true });
     const serverUrl = `https://provider-delete-${origin ?? 'linked'}.test`;
     const serverIdentityId = `srv_provider_delete_${origin ?? 'linked'}`;
@@ -2295,7 +2298,8 @@ describe('Project deployments page', () => {
       listDomains: async () => ({ ok: true as const, value: { items: [], nextCursor: null } }) } });
     const actions = createDeploymentActions(context.accountLifetime, scope.projectSourceId);
     const teardown = vi.fn(async (_input: Parameters<typeof actions.teardown>[0]) => ({ ok: true as const, environmentId: detail.environment.id,
-      revision: detail.environment.revision, deploymentId: 'provider-teardown', deploymentRevision: 1, state: 'queued' as const }));
+      revision: detail.environment.revision, deploymentId: 'provider-teardown', deploymentRevision: 1, state,
+      ...(state === 'succeeded' ? { environmentRemoved: true as const } : {}) }));
     const targetLinkId = detail.targetLinks[0]!.targetLink.id;
     const unlink = vi.fn<typeof actions.unlink>(async () => ({ ok: true, targetLinkId,
       targetLinkRevision: detail.targetLinks[0]!.targetLink.revision + 1, environmentId: detail.environment.id,
@@ -2349,6 +2353,8 @@ describe('Project deployments page', () => {
         await waitForHomeGovernance(() => expect(homes.requestsFor(deletionPath).at(-1)?.input).toMatchObject({
           environmentId: detail.environment.id, detachKeepRunning: true,
         }));
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
+          expect.any(String), expect.stringMatching(/Happier unlinked acme‑web on Beta\s+runtime/)));
         expect(teardown).not.toHaveBeenCalled();
         return;
       }
@@ -2364,6 +2370,12 @@ describe('Project deployments page', () => {
       // Deleting the Environment deletes its provider resource first, then removes the Environment.
       expect(teardown.mock.calls[0]![0]).toMatchObject({ targetLinkId: detail.environment.runtimeTargetLinkId,
         providerRemoval: 'delete', removeEnvironment: true });
+      if (state === 'succeeded') {
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
+          expect.any(String), expect.stringMatching(/acme‑web is no longer on Beta\s+runtime/)));
+      } else {
+        expect(Modal.alertAsync).not.toHaveBeenCalled();
+      }
     } finally { await screen.unmount(); controller.retire(); await installed.dispose(); }
   });
 

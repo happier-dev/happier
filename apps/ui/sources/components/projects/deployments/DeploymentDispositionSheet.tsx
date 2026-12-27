@@ -224,8 +224,11 @@ function DeploymentDispositionSheet(
           t('projects.deployments.factSecretsValue'),
           t('projects.deployments.factCostsValue', { machine }),
         ].join('\n\n'));
-      } else if (outcome.kind === 'deleted' && resource) {
-        await Modal.alertAsync(t('projects.deployments.platformLink.environmentRemoved', { name: props.name }));
+      } else if (outcome.kind === 'deleted' && resourceName && platform) {
+        const consequence = outcome.detached
+          ? t('projects.deployments.platformLink.resourceUnlinked', { resource: resourceName, platform })
+          : choice === 'remove' ? t('projects.deployments.platformLink.resourceAbsent', { resource: resourceName, platform }) : undefined;
+        await Modal.alertAsync(t('projects.deployments.platformLink.environmentRemoved', { name: props.name }), consequence);
       } else if (choice === 'remove' && outcome.kind === 'deleted') {
         // The Environment and its receipts leave with it, so what went is said once here, before its page closes.
         const stopped = props.running && services?.length ? services.join(', ') : null;
