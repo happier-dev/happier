@@ -727,6 +727,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           timeoutMs: boundedTimeoutMs,
           errorCode: 'provider_inactivity_timeout',
           livenessProbe,
+          occurredAt: args.getNowMs(),
         });
       }
     }

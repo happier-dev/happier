@@ -116,13 +116,15 @@ export function createExecutionRunTimeoutError(params: Readonly<{
   timeoutMs: number;
   errorCode: string;
   livenessProbe: unknown;
+  occurredAt: number;
 }>): ExecutionRunTimeoutError {
-  const error = new Error(`Timed out after ${params.timeoutMs}ms`) as ExecutionRunTimeoutError;
-  Object.assign(error, {
+  const message = `Timed out after ${params.timeoutMs}ms`;
+  return Object.assign(createExecutionRunDiagnosticError({
+    code: params.errorCode, message, severity: 'error',
+  }, params.occurredAt), {
     executionRunErrorCode: params.errorCode,
     livenessProbe: params.livenessProbe,
   });
-  return error;
 }
 
 export function readExecutionRunErrorCode(error: unknown): string | null {

@@ -1080,7 +1080,8 @@ describe('executeBoundedBackendRun', () => {
             'run_no_liveness_proof_1',
             expect.objectContaining({
                 status: 'timeout',
-                error: expect.objectContaining({ code: 'provider_inactivity_timeout' }),
+                error: expect.objectContaining({ code: 'provider_inactivity_timeout',
+                    runtimeIssueV1: expect.objectContaining({ status: 'failed', code: 'provider_inactivity_timeout' }) }),
             }),
             expect.objectContaining({
                 output: expect.objectContaining({
