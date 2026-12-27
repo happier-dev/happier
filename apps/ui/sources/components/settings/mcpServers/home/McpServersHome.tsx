@@ -23,8 +23,6 @@ import { Text } from '@/components/ui/text/Text';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   mcpServerRoute,
@@ -61,10 +59,7 @@ const SIDE_BY_SIDE_MIN_PX = MAP_BOX.width + REACH_GAP_PX + LEGEND_MIN_PX;
 function useGo() {
   const router = useRouter();
   return React.useCallback(
-    (href: string) => {
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true) fireAndForget(result, { tag: 'McpServersHome.go' });
-    },
+    (href: string) => router.push(href as never),
     [router],
   );
 }
