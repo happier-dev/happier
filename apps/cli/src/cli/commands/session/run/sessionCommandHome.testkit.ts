@@ -5,7 +5,8 @@ import type { Mock } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -42,11 +43,15 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   metadata?: Readonly<Record<string, unknown>>;
   /** What the Session's own Machine calls itself. */
   machineName?: string;
-  /** Lets this Home carry out an Action on the person's own Machine; the result is the Machine's. */
-  actionResult?: unknown;
+  /** The installed Machine's Action response, received through the plain Home transport. */
+  answerPlainMachineAction?: (action: Readonly<{ actionId: string; input: unknown; token: string }>) =>
+    Promise<ActionExecuteResult>;
   answer: (call: SessionRpcCall) => unknown;
 }>) {
-  const mode = options.mode ?? 'e2ee';
+  const mode = options.mode ?? (options.answerPlainMachineAction ? 'plain' : 'e2ee');
+  const accountClaims = { sub: ACCOUNT_ID, ...(options.answerPlainMachineAction
+    ? { tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } } : {}) };
+  const token = `e30.${Buffer.from(JSON.stringify(accountClaims)).toString('base64url')}.sig`;
   const encrypted = mode === 'e2ee';
   const contentKey = new Uint8Array(32).fill(3);
   const machineKey = new Uint8Array(32).fill(8);
@@ -76,7 +81,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       const output = captureConsoleJsonOutput();
       try {
         await handleSessionCommand([...argv, '--json'], { readCredentialsFn: async () => (home.credentialReads += 1, {
-          token: `e30.${Buffer.from(JSON.stringify({ sub: ACCOUNT_ID })).toString('base64url')}.sig`,
+          token,
           encryption: encrypted
             ? { type: 'dataKey', publicKey: deriveBoxPublicKeyFromSeed(machineKey), machineKey } : null,
         }) });
@@ -109,8 +114,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     homeDir: '/home/them', happyHomeDir: '/home/them/.happier' }), metadataVersion: 1 } : {};
   const read = (route: string): unknown => {
     switch (route) {
-      // Only an authorization for someone else's Machine names this Home.
-      case 'GET /v1/features': case 'GET /v1/features/authenticated': return options.machineOwner
+      case 'GET /v1/features': case 'GET /v1/features/authenticated': return options.machineOwner || options.answerPlainMachineAction
         ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_command_home' } } } : undefined;
       case 'GET /v2/account/settings': return { version: 1, content: home.settings };
       case 'GET /v1/account/encryption': return { mode, updatedAt: 1 };
@@ -140,9 +144,12 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       for await (const chunk of request) chunks.push(chunk);
       const asked = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       home.actionRequests.push({ path, request: asked });
-      if (options.actionResult !== undefined) {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.safeParse(asked);
+      if (options.answerPlainMachineAction && envelope.success && request.headers.authorization === `Bearer ${token}`) {
+        const actionId = path.slice('/v1/actions/'.length);
+        const execution = await options.answerPlainMachineAction({ actionId, input: envelope.data.input, token });
         response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ v: 1, actionId: path.split('/').at(-1), requestId: asked.requestId, execution: { ok: true, result: options.actionResult } }));
+        response.end(JSON.stringify({ v: 1, actionId, requestId: envelope.data.requestId, execution }));
         return;
       }
       response.writeHead(403, { 'content-type': 'application/json' });

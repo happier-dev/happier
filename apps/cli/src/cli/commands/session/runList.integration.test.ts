@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EXECUTION_RUN_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { listExecutionRuns } from '@/session/services/executionRuns';
 import { writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
 import { startSessionCommandHome } from './run/sessionCommandHome.testkit';
 
@@ -18,12 +20,18 @@ describe('happier session run list (integration)', () => {
   let home: Home;
 
   beforeEach(async () => {
-    home = await startSessionCommandHome(mockIo, { sessionId, answer: () => ({ runs: [{
-      runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', intent: 'review',
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
-    }] }) });
+    home = await startSessionCommandHome(mockIo, {
+      sessionId, answer: () => ({ error: 'unexpected_session_rpc' }),
+      async answerPlainMachineAction({ actionId, input, token }) {
+        if (actionId !== EXECUTION_RUN_LIST_ACTION_ID_V1 || !input || typeof input !== 'object'
+          || !('sessionId' in input) || input.sessionId !== sessionId) {
+          return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+        }
+        const { sessionId: receivedSessionId, ...request } = input;
+        const result = await listExecutionRuns({ token, mode: 'plain', ctx: null, sessionId: receivedSessionId, request, skipLiveRpc: true });
+        return result.ok ? { ok: true, result: result.data } : { ok: false, errorCode: result.code, error: result.message ?? result.code };
+      },
+    });
   });
   afterEach(async () => { await home.stop(); });
 
@@ -39,6 +47,7 @@ describe('happier session run list (integration)', () => {
 
   it('forwards backend, status, and limit filters from the direct cli wrapper', async () => {
     await writeMarker('run_filter_match', {});
+    await writeMarker('run_filter_later_match', { pid: 126, startedAtMs: 12, updatedAtMs: 13 });
     await writeMarker('run_filter_status_hidden', { pid: 124, status: 'succeeded', startedAtMs: 20, finishedAtMs: 21, updatedAtMs: 21 });
     await writeMarker('run_filter_backend_hidden', { pid: 125, backendTarget: { kind: 'backend', backendId: 'opencode' },
       startedAtMs: 30, updatedAtMs: 31 });
