@@ -2321,6 +2321,7 @@
 | `./database` | `TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1` | value | any |
 | `./database` | `TELEMETRY_FUNNEL_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_FUNNEL_SET_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1` | value | any |

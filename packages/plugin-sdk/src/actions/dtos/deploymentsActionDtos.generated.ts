@@ -430,6 +430,10 @@ export type DeploymentsActionInputById = {
                 installationKeyFingerprint: string;
                 installationId: string;
             };
+            completedCopyRestore?: undefined | {
+                service: string;
+                snapshotId: string;
+            };
             previewTemplate?: null | undefined | {
                 v: 1;
                 enabled: boolean;
