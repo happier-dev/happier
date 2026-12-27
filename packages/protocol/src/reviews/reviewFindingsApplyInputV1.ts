@@ -36,9 +36,10 @@ export function buildAcceptedReviewFindingsForVerifyV1(
   reviews: readonly Readonly<{ runId: string; findings: readonly ReviewFindingForVerifyV1[] }>[], comments: readonly ReviewCommentV1[],
   selectedCommentIds?: readonly string[],
 ): ReviewFindingForVerifyV1[] {
+  // A removed comment's finding still lies in its Run; neither its text nor its missing decision counts here.
   const groups = groupReviewFindingSourcesV1(reviews.flatMap(review => review.findings.map(finding => ({
     runId: review.runId, finding, comment: findReviewCommentForFindingV1(comments, finding, review.runId),
-  }))));
+  }))).filter(source => source.comment?.flags.redacted !== true));
   const included = new Set<string>();
   const selected = selectedCommentIds === undefined ? undefined : new Set(selectedCommentIds);
   return groups.flatMap(group => {
