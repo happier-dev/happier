@@ -195,7 +195,8 @@ describe('saved MCP detail recovery wiring', () => {
     let catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] };
     const execute = createMcpServerActionExecuteV1({
       readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
-        readRow: async () => ({ status: 'present', revision: catalogRevision, content: { t: 'plain', v: catalog } }) }),
+        readRow: async () => ({ status: 'present', revision: catalogRevision,
+          content: { t: 'plain', v: JSON.parse(JSON.stringify(catalog)) } }) }),
       mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision: catalogRevision, change, scope: null,
         writeCatalog: async candidate => {
           expect(candidate.expectedRevision).toBe(expectedRevision);

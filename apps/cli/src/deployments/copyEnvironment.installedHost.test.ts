@@ -27,6 +27,7 @@ import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentAction
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as railwayData from '../../../../packages/plugins/deployment-railway/src/index.js';
 
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { installCopyDataProvider } from './copyEnvironment.installedHost.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -53,7 +54,7 @@ it.each(['ready', 'adoption'] as const)('copies through reviewed children withou
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const { runtime, pluginId, account } = await installCopyDataProvider({
         credentials, serverHttpBaseUrl, serverId: 'home', machineId: 'controller',
-        ...(railway ? { adoptionResultSchema: railwayProvision.resultSchema } : {}),
+        ...(railway ? { adoptionResultSchema: railwayProvision.resultSchema! } : {}),
     });
     try {
         expect(runtime.registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
@@ -136,7 +137,7 @@ it.each(['ready', 'adoption'] as const)('copies through reviewed children withou
             boundaryFailures.push({ method: request.method, path, error: 'unexpected_path' });
             return { status: 404, data: { error: 'not_found' } };
         });
-        const providerRequests: Record<string, unknown>[] = [];
+        const providerRequests: Record<string, JsonValue>[] = [];
         // Home HTTP and third-party provider HTTP are the only substituted boundaries.
         vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
             const endpoint = new URL(url instanceof Request ? url.url : String(url));

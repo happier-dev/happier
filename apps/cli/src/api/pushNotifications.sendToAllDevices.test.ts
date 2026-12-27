@@ -179,7 +179,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_health_home_b' } },
     }), { status: 200 }));
     vi.stubGlobal('fetch', fetchFeatures);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     vi.mocked(axios.get)
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'health-phone', token: 'ExponentPushToken[health]' }] } })
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });

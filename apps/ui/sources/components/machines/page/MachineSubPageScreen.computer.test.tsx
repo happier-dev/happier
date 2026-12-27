@@ -136,7 +136,7 @@ it('connects the person’s browser from the Machine page without a Session, on 
             }
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             return await relay.handle({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers),
-                ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) }) ?? http.request(input, init);
+                body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }) ?? http.request(input, init);
         } });
     onTestFinished(() => connection.dispose());
     storage.setState({ isDataReady: true, isSessionDraftsReady: true });
