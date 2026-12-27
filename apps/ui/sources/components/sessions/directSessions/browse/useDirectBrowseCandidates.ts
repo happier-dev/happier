@@ -48,6 +48,7 @@ function compareDirectBrowseCandidates(a: DirectBrowseCandidate, b: DirectBrowse
 function mergeDirectBrowseCandidates(
     current: readonly DirectBrowseCandidate[],
     next: readonly DirectBrowseCandidate[],
+    mode: 'append' | 'merge',
 ): readonly DirectBrowseCandidate[] {
     const merged = new Map<string, DirectBrowseCandidate>();
     for (const candidate of current) {
@@ -57,7 +58,8 @@ function mergeDirectBrowseCandidates(
         const existing = merged.get(candidate.remoteSessionId);
         merged.set(candidate.remoteSessionId, existing ? mergeDirectBrowseCandidate(existing, candidate) : candidate);
     }
-    return Array.from(merged.values()).sort(compareDirectBrowseCandidates);
+    const candidates = Array.from(merged.values());
+    return mode === 'merge' ? candidates.sort(compareDirectBrowseCandidates) : candidates;
 }
 
 export function useDirectBrowseCandidates(params: Readonly<{
@@ -137,11 +139,9 @@ export function useDirectBrowseCandidates(params: Readonly<{
                 details: candidate.details,
             })) satisfies readonly DirectBrowseCandidate[];
 
-            setCandidates((current) => {
-                if (mode === 'append') return [...current, ...nextItems];
-                if (mode === 'merge') return mergeDirectBrowseCandidates(current, nextItems);
-                return nextItems;
-            });
+            setCandidates((current) => mode === 'replace'
+                ? nextItems
+                : mergeDirectBrowseCandidates(current, nextItems, mode));
             if (mode === 'merge') {
                 setNextCursor((current) => result.nextCursor ?? (result.searchIncomplete ? current : null));
             } else {
