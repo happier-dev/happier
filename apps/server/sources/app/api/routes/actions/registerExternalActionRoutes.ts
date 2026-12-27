@@ -1915,6 +1915,15 @@ export function registerExternalActionRoutes(
                 }
             }
 
+            // The Home runs these itself, so it is the one that asks what a limited token may do.
+            const refuseUngrantedHomeAction = (grantedActionId: string, facts: Pick<Parameters<typeof evaluateApiTokenGrantV1>[0],
+                'target' | 'spawnInput' | 'sessionSpawnInputKind'>) => {
+                if (!('grant' in principal)) return null;
+                const decision = evaluateApiTokenGrantV1({ grant: principal.grant, actionId: grantedActionId, ...facts });
+                return decision.ok ? null : sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission',
+                    envelope.requestId, undefined, { admissionStage: 'execution_authorization', grantReason: decision.reason,
+                        ...(decision.reason === 'action_not_granted' ? { actionId: decision.deniedActionId ?? grantedActionId } : {}) });
+            };
             const start = canUseHomeSession && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
                 ? SessionSpawnNewApiInputSchema.safeParse(envelope.input) : undefined;
             if (start?.success && isSessionSpawnNewHomeActionInputV2(start.data)
@@ -1922,6 +1931,9 @@ export function registerExternalActionRoutes(
                 if (envelope.target && !signedSessionCarrier) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
                 }
+                const ungranted = refuseUngrantedHomeAction(SESSION_SPAWN_NEW_ACTION_ID_V1,
+                    { spawnInput: start.data, sessionSpawnInputKind: 'public_api' });
+                if (ungranted) return ungranted;
                 const admission = await admitHeadlessAction({
                     actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionInput: start.data, principal, surface: 'api',
                 });
@@ -1981,15 +1993,8 @@ export function registerExternalActionRoutes(
                         // The envelope is untargeted, so a token limited to a Session or Machine is judged on the one the input names.
                         const target = homeClearInput
                             ? resolveExternalActionTargetFromInputV1(publicAction.data, input.data, { surface: 'api' }) : undefined;
-                        if ('grant' in principal) {
-                            const grantDecision = evaluateApiTokenGrantV1({ grant: principal.grant, actionId: publicAction.data,
-                                ...(target ? { target } : {}) });
-                            if (!grantDecision.ok) {
-                                return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission',
-                                    envelope.requestId, undefined, { admissionStage: 'execution_authorization', grantReason: grantDecision.reason,
-                                        ...(grantDecision.reason === 'action_not_granted' ? { actionId: publicAction.data } : {}) });
-                            }
-                        }
+                        const ungranted = refuseUngrantedHomeAction(publicAction.data, target ? { target } : {});
+                        if (ungranted) return ungranted;
                         const surface = 'grant' in principal ? readExternalActionPatAdmissionSurfaceV1(principal.patSurface) : 'api';
                         const admission = await admitHeadlessAction({ actionId: publicAction.data,
                             actionInput: input.data, principal, surface });

@@ -36,7 +36,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { SessionSpawnNewHomeActionSuccessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema, projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
@@ -1427,9 +1427,22 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const unnamedInput = { ...startInput, configuration: {
                 ...startInput.configuration, permissionIntent: { value: null, updatedAtMs: 0 },
             } };
-            const program = async (permissionModes: ('default')[] | null) => ({ authorization: `Bearer ${(await auth.createApiToken({
+            const program = async (permissionModes: ('default')[] | null, limits: Partial<ApiTokenGrantV1> = {}) => ({ authorization: `Bearer ${(await auth.createApiToken({
                 accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Starts Sessions'),
-                grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes } })).token}` });
+                grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes, ...limits } })).token}` });
+            if (branch === 'default') {
+                for (const limits of [
+                    { actions: { families: [], ids: [SESSION_MESSAGE_SEND_ACTION_ID_V1] } },
+                    { targets: { machines: ['another-computer'], sessions: [] } },
+                ] satisfies Partial<ApiTokenGrantV1>[]) {
+                    const refused = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, await program(null, limits), targetApp);
+                    expect(refused.statusCode, refused.body).toBe(403);
+                    expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+                }
+                expect(vendorRequests).toEqual([]);
+                expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                expect(await db.sessionPendingMessage.count({ where: { session: { accountId: owner.id } } })).toBe(0);
+            }
             if (branch === 'default' || branch === 'saved_default' || branch === 'saved_yolo' || branch === 'encrypted') {
                 // A first message that nobody present can let through must not leave a Session behind.
                 const refusesStart = async (input: object, headers = startHeaders, errorCode = 'cloud_permission_policy_unsupported') => {
