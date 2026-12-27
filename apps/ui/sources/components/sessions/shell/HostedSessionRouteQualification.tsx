@@ -7,7 +7,7 @@ import { useSessionRouteQualification, type SessionRouteQualification } from '@/
 import { useDestinationFocus, useDestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 
 // The shell loads with every page; the chooser and its navigation load only for an unclear link.
-const LazySessionInvalidLinkFallback = retryableLazy<React.ComponentProps<typeof import('@/components/sessions/shell/SessionInvalidLinkFallback')['SessionInvalidLinkFallback']>>(
+const LazySessionInvalidLinkFallback = retryableLazy<NonNullable<React.ComponentProps<typeof import('@/components/sessions/shell/SessionInvalidLinkFallback')['SessionInvalidLinkFallback']>>>(
     () => import('@/components/sessions/shell/SessionInvalidLinkFallback').then((module) => ({ default: module.SessionInvalidLinkFallback })),
 );
 
