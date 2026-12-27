@@ -27,9 +27,7 @@ export async function requestExplicitRunnerStop(input: Readonly<{
   abortActiveTurn: () => Promise<void>;
   disposeRuntime: (reason: RuntimeTurnDisposeReason) => Promise<void>;
   requestTermination: (event: RunnerTerminationEvent) => void;
-  whenTerminated: Promise<unknown>;
 }>): Promise<void> {
   await abortAndDisposeRunnerRuntime({ ...input, reason: 'session_closed' });
   input.requestTermination({ kind: 'killSession' });
-  await input.whenTerminated;
 }

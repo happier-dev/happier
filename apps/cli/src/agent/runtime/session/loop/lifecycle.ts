@@ -1719,18 +1719,20 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       suppressUserEcho: true,
     });
   });
-  const requestRuntimeStop = async () => {
+  const initiateRuntimeStop = async () => {
     logger.debug(`${params.config.uiLogPrefix} Kill session requested`);
     await requestExplicitRunnerStop({
       retireUndispatchedInput: () => params.session.retireUndispatchedProviderInput(),
       abortActiveTurn: () => cancelCurrentTurn('foreground', 'sessionDispose').completed,
       disposeRuntime: disposeRuntimeOnce,
       requestTermination: terminationHandlers.requestTermination,
-      whenTerminated: terminationHandlers.whenTerminated,
     });
   };
-  params.config.onRuntimeStopReady?.(requestRuntimeStop);
-  registerKillSessionHandlerFn(params.session.rpcHandlerManager, requestRuntimeStop);
+  params.config.onRuntimeStopReady?.(async () => {
+    await initiateRuntimeStop();
+    await terminationHandlers.whenTerminated;
+  });
+  registerKillSessionHandlerFn(params.session.rpcHandlerManager, initiateRuntimeStop);
 
   try {
     if (!shouldExit) {

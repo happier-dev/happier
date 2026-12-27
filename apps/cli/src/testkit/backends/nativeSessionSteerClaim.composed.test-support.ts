@@ -47,7 +47,6 @@ export function bindNativeSessionSteerClaim(params: Readonly<{
                 abortActiveTurn: () => host.cancelTurn('sessionDispose'),
                 disposeRuntime: reason => host.resetOrDisposeRuntime(reason),
                 requestTermination() {},
-                whenTerminated: Promise.resolve(),
             });
         },
         select(localId: string, requestedAction: PendingRequestedActionV1) {

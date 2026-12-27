@@ -30,7 +30,6 @@ describe('runner runtime disposal', () => {
         await nativeExit;
       },
       requestTermination: () => { terminationRequested = true; },
-      whenTerminated: Promise.resolve(),
     }).then(() => { settled = true; });
     try {
       await vi.waitFor(() => expect(
@@ -61,7 +60,6 @@ describe('runner runtime disposal', () => {
       requestTermination: () => {
         order.push('termination_requested');
       },
-      whenTerminated: Promise.resolve(),
     });
 
     expect(order).toEqual([
@@ -83,7 +81,6 @@ describe('runner runtime disposal', () => {
         throw disposalError;
       },
       requestTermination,
-      whenTerminated: Promise.resolve(),
     })).rejects.toBe(disposalError);
 
     expect(requestTermination).not.toHaveBeenCalled();
@@ -120,7 +117,6 @@ describe('runner runtime disposal', () => {
       abortActiveTurn: async () => { throw new Error('native cancel rejected'); },
       disposeRuntime: async () => { disposed = true; },
       requestTermination: () => { terminationRequested = true; },
-      whenTerminated: Promise.resolve(),
     });
     expect(disposed).toBe(true);
     expect(terminationRequested).toBe(true);
