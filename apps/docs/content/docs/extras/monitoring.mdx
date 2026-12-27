@@ -20,6 +20,10 @@ target.
 3. Open the check from **Monitoring**. **Needs you** shows checks that need
    attention first. Open a row to see its latest result and available history.
 
+When a failed check sends an alert, the Inbox and configured notifications
+include the reason if the check recorded one, such as the HTTP status it got and
+the status it expected. That reason comes from the check that opened the alert.
+
 **Waiting for the first check** means there is no result yet. If the Machine
 that runs a check goes offline, look at the last-check time before relying on
 its result. Verify that a new result arrives once the Machine returns.

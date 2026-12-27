@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { caCrews } from './features/crews.ca';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -20804,7 +20805,7 @@ La meva pregunta: `,
               checkMissingTitle: "Aquesta comprovació no és aquí",
               checkMissingBody: "Potser s’ha eliminat o pertany a un altre compte.",
               causeAddressRemoved: "Aquesta adreça s’ha eliminat, així que no es pot comprovar",
-              causeKeywordMissing: "El text esperat no és a la pàgina",
+              causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.ca.causeKeywordMissing,
               causeFromOutside: "comprovat des de fora",
               causeFromSameMachine: "comprovat des de la màquina on s’executa",
               failingFor: "Fallant des de fa",
@@ -20814,7 +20815,7 @@ La meva pregunta: `,
               checkNow: "Comprova ara",
               checkNowFailed: "La comprovació no s’ha pogut executar. Torna-ho a provar quan la màquina estigui disponible.",
               checkNowRunning: "Comprovant des de la seva Màquina…",
-              causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Respon ${status}, s’esperava ${expected}`,
+              causeAnswered: HEALTH_CHECK_FAILURE_COPY.ca.causeAnswered,
               failureStreak: ({ count }: { count: number }) => `${count} comprovacions seguides`,
               editCheck: "Edita la comprovació",
               deleteCheck: "Suprimeix la comprovació",

@@ -25,6 +25,7 @@ import { HealthCheckSourceConfigV1Schema, HealthCheckTransitionV1Schema, createH
     healthAlertIdentityTupleV1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactHeaderV1,
     type ServiceHealthNoticePageV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { formatHealthCheckFailureSentence } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 
 type CheckNotice = Readonly<{
     source: Extract<Parameters<ReturnType<typeof createCredentialedAccountArtifactStore>['writeNotice']>[0]['source'], { kind: 'host' }>;
@@ -199,6 +200,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         input.signal.throwIfAborted();
         const recovered = transition.transition === 'recovered';
         const degraded = !recovered && transition.failureStatus === 'degraded';
+        const reason = recovered ? undefined : formatHealthCheckFailureSentence(transition.failureFact, transition.observedAt);
         const checkLabel = check.name?.trim() || 'check';
         const probeCoverage = transition.vantage === 'sameMachine'
             ? ' Checked from the server itself, not from outside.'
@@ -210,7 +212,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
                     domainId: check.binding.domainId, condition: check.binding.condition }
                 : { kind: 'healthCheck', subject, checkId: check.checkId } }, page,
             title: `${name}: ${checkLabel} ${recovered ? 'recovered' : degraded ? 'degraded' : 'needs attention'}`,
-            body: `The check ${recovered ? 'recovered' : degraded ? 'degraded' : 'failed'}.${probeCoverage}`,
+            body: `The check ${recovered ? 'recovered' : degraded ? 'degraded' : 'failed'}.${reason ? ` ${reason}` : ''}${probeCoverage}`,
             recovered, protection, controllerMachineId, signal: input.signal,
         }, { kind: 'available', alerts: source.data.alerts });
         return { kind: 'consumed' as const, changed: committed.changed, artifactId: committed.artifactId };

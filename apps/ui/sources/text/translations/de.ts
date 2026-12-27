@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { deCrews } from './features/crews.de';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -22041,7 +22042,7 @@ settingsSession: {
               checkMissingTitle: "Dieser Check ist nicht hier",
               checkMissingBody: "Er wurde vielleicht entfernt oder gehört zu einem anderen Konto.",
               causeAddressRemoved: "Diese Adresse wurde entfernt und kann deshalb nicht geprüft werden",
-              causeKeywordMissing: "Der erwartete Text steht nicht auf der Seite",
+              causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.de.causeKeywordMissing,
               causeFromOutside: "von außen geprüft",
               causeFromSameMachine: "von dem Rechner geprüft, auf dem es läuft",
               failingFor: "Fehlschlag seit",
@@ -22051,7 +22052,7 @@ settingsSession: {
               checkNow: "Jetzt prüfen",
               checkNowFailed: "Der Check konnte nicht laufen. Versuche es erneut, wenn sein Rechner erreichbar ist.",
               checkNowRunning: "Wird von ihrem Rechner geprüft …",
-              causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Antwortet ${status}, erwartet ${expected}`,
+              causeAnswered: HEALTH_CHECK_FAILURE_COPY.de.causeAnswered,
               failureStreak: ({ count }: { count: number }) => `${count} Checks in Folge`,
               editCheck: "Check bearbeiten",
               deleteCheck: "Check löschen",

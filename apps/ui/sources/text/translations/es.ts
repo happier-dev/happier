@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { esCrews } from './features/crews.es';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -21931,7 +21932,7 @@ settingsSession: {
           checkMissingTitle: "Esta comprobación no está aquí",
           checkMissingBody: "Puede que se haya eliminado o que pertenezca a otra cuenta.",
           causeAddressRemoved: "Esta dirección se eliminó, así que no se puede comprobar",
-          causeKeywordMissing: "El texto esperado no está en la página",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.es.causeKeywordMissing,
           causeFromOutside: "comprobado desde fuera",
           causeFromSameMachine: "comprobado desde la máquina donde se ejecuta",
           failingFor: "Fallando desde hace",
@@ -21941,7 +21942,7 @@ settingsSession: {
           checkNow: "Comprobar ahora",
           checkNowFailed: "La comprobación no se pudo ejecutar. Inténtalo cuando su máquina esté disponible.",
           checkNowRunning: "Comprobando desde su Máquina…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Responde ${status}, se esperaba ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY.es.causeAnswered,
           failureStreak: ({ count }: { count: number }) => `${count} comprobaciones seguidas`,
           editCheck: "Editar comprobación",
           deleteCheck: "Eliminar comprobación",

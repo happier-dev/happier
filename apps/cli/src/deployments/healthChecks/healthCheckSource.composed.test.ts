@@ -935,7 +935,8 @@ describe('saved health source registration and finite cycles', () => {
             && noticeSource.subject.condition === 'certificate_renewal_failed');
         expect(certificate?.header).toMatchObject({ type: 'blocked', healthPhase: 'open' });
         expect(opened.find(row => row.id !== certificate?.id)?.header).toMatchObject({ type: 'blocked', healthPhase: 'open',
-            source: { subject: { kind: 'domain', condition: 'domain_probe_failed' } } });
+            source: { subject: { kind: 'domain', condition: 'domain_probe_failed' } },
+            body: 'The check failed. Answers 503, expected 204. Checked from outside.' });
 
         leaf = null;
         certificateRenewal = { kind: 'unknown' };

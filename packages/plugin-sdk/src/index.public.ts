@@ -49,6 +49,7 @@ export { HealthCheckContributedSetupIntentV1ProtocolSchema, HealthCheckDomainSet
 export type { HealthCheckSetupPreviewInputV1, HealthCheckSetupPreviewResultV1 } from './healthCheckKinds.js';
 export { HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema } from './healthCheckKinds.js';
 export { createHealthCheckSourceInstanceIdV1, HEALTH_CHECK_KINDS_V1, readHealthCheckTransitionV1, HealthCheckSubjectV1ProtocolSchema, HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema, HealthCheckTransitionV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema } from './healthCheckKinds.js';
+export { projectHealthCheckFailureFactV1 } from './healthCheckKinds.js';
 export { HealthCheckTcpConfigV1ProtocolSchema, HealthCheckDnsConfigV1ProtocolSchema, HealthCheckHeartbeatConfigV1ProtocolSchema } from './healthCheckKinds.js';
 export { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, EnvironmentSavedHealthReadActionMetadataV1, EnvironmentHealthSampleV1ProtocolSchema,
     EnvironmentSavedHealthReadInputV1ProtocolSchema } from './healthCheckKinds.js';

@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { ptCrews } from './features/crews.pt';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -22031,7 +22032,7 @@ settingsSession: {
           checkMissingTitle: "Esta verificação não está aqui",
           checkMissingBody: "Ela pode ter sido removida ou pertence a outra conta.",
           causeAddressRemoved: "Este endereço foi removido, por isso não pode ser verificado",
-          causeKeywordMissing: "O texto esperado não está na página",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.pt.causeKeywordMissing,
           causeFromOutside: "verificado de fora",
           causeFromSameMachine: "verificado na máquina onde roda",
           failingFor: "Falhando há",
@@ -22041,7 +22042,7 @@ settingsSession: {
           checkNow: "Verificar agora",
           checkNowFailed: "A verificação não pôde ser executada. Tente quando a máquina estiver disponível.",
           checkNowRunning: "Verificando a partir da Máquina…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Responde ${status}, esperado ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY.pt.causeAnswered,
           failureStreak: ({ count }: { count: number }) => `${count} verificações seguidas`,
           editCheck: "Editar verificação",
           deleteCheck: "Excluir verificação",

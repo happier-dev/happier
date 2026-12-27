@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { itCrews } from './features/crews.it';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -21936,7 +21937,7 @@ settingsSession: {
           checkMissingTitle: "Questo controllo non è qui",
           checkMissingBody: "Potrebbe essere stato rimosso o appartenere a un altro account.",
           causeAddressRemoved: "Questo indirizzo è stato rimosso, quindi non può essere controllato",
-          causeKeywordMissing: "Il testo atteso non è nella pagina",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.it.causeKeywordMissing,
           causeFromOutside: "controllato dall’esterno",
           causeFromSameMachine: "controllato dalla macchina su cui gira",
           failingFor: "In errore da",
@@ -21946,7 +21947,7 @@ settingsSession: {
           checkNow: "Controlla ora",
           checkNowFailed: "Il controllo non è stato eseguito. Riprova quando la macchina è disponibile.",
           checkNowRunning: "Controllo dalla sua Macchina…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Risponde ${status}, atteso ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY.it.causeAnswered,
           failureStreak: ({ count }: { count: number }) => `${count} controlli di fila`,
           editCheck: "Modifica controllo",
           deleteCheck: "Elimina controllo",

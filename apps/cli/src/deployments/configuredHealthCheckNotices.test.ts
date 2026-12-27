@@ -101,6 +101,8 @@ it('commits one configured-check condition, keeps equal failures silent, and rec
         definition, admitted: true, observation: observation(transition, time), signal: new AbortController().signal });
     expect(await consume('failed', 100)).toMatchObject({ kind: 'consumed', changed: true });
     expect(f.rows.size).toBe(1);
+    expect(decodePlainArtifactStoredContent(String([...f.rows.values()][0]!.header)))
+        .toMatchObject({ healthPhase: 'open', body: 'The check failed.' });
     expect(f.writes).toHaveBeenCalledTimes(1);
     expect(await consume('failed', 200)).toMatchObject({ kind: 'consumed', changed: false });
     expect(f.writes).toHaveBeenCalledTimes(1);
@@ -115,7 +117,7 @@ it('commits one configured-check condition, keeps equal failures silent, and rec
     const storedHeader = [...f.rows.values()][0]!.header;
     if (typeof storedHeader !== 'string') throw new Error('Artifact header must use its encoded HTTP carrier');
     const header = decodePlainArtifactStoredContent(storedHeader);
-    expect(header).toMatchObject({ healthPhase: 'recovered', source: { kind: 'host', topic: 'service_health',
+    expect(header).toMatchObject({ healthPhase: 'recovered', body: 'The check recovered.', source: { kind: 'host', topic: 'service_health',
         subject: { kind: 'healthCheck', subject, checkId: 'public-http' } }, page: { page: 'machine_service',
         machine: { serverId: 'home', machineId: subject.machineId }, service: { kind: 'adopted', watchId: 'watch' } } });
     expect(JSON.stringify(header)).not.toContain('secret-path');

@@ -1,5 +1,5 @@
 import { HealthCheckResultV1ProtocolSchema, HealthCheckTransitionV1ProtocolSchema, SavedHealthTransitionSourceV1ProtocolSchema, createSavedHealthTransitionSourceInstanceIdV1,
-    type SavedHealthTransitionSourceV1,
+    projectHealthCheckFailureFactV1, type SavedHealthTransitionSourceV1,
     computeCanonicalDomainSeparatedDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createProtocolStoredReadSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber,
     defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -38,13 +38,18 @@ export function projectCommittedHealthTransition(
     value: ReturnType<typeof transition.parse>,
 ): ReturnType<typeof HealthCheckTransitionV1ProtocolSchema.parse> {
     const vantage = value.result.cause?.vantage;
+    const recovered = committedHealthStatus(value) === 'up';
+    const failureFact = recovered ? undefined : value.renewalFailureAt === undefined
+        ? projectHealthCheckFailureFactV1(value.result.cause)
+        : { kind: 'endpoint' as const, reason: 'certificate_renewal_failed' as const };
     return {
         sourceInstanceId,
         subject,
         checkId: value.checkId,
-        transition: committedHealthStatus(value) === 'up' ? 'recovered' : 'failed',
+        transition: recovered ? 'recovered' : 'failed',
         observedAt: value.renewalFailureAt ?? value.result.observedAt,
         ...(value.result.status === 'degraded' ? { failureStatus: 'degraded' as const } : {}),
+        ...(failureFact === undefined ? {} : { failureFact }),
         ...(vantage === undefined ? {} : { vantage }),
     };
 }

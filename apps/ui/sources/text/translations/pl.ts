@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { plCrews } from './features/crews.pl';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -21749,7 +21750,7 @@ settingsSession: {
           checkMissingTitle: "Tego sprawdzenia tu nie ma",
           checkMissingBody: "Mogło zostać usunięte albo należy do innego konta.",
           causeAddressRemoved: "Ten adres został usunięty, więc nie można go sprawdzić",
-          causeKeywordMissing: "Oczekiwanego tekstu nie ma na stronie",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.pl.causeKeywordMissing,
           causeFromOutside: "sprawdzono z zewnątrz",
           causeFromSameMachine: "sprawdzono z maszyny, na której działa",
           failingFor: "Błąd od",
@@ -21759,7 +21760,7 @@ settingsSession: {
           checkNow: "Sprawdź teraz",
           checkNowFailed: "Nie udało się uruchomić sprawdzenia. Spróbuj, gdy maszyna będzie dostępna.",
           checkNowRunning: "Sprawdzanie z jej Maszyny…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Odpowiada ${status}, oczekiwano ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY.pl.causeAnswered,
           failureStreak: ({ count }: { count: number }) => `${count} sprawdzeń z rzędu`,
           editCheck: "Edytuj sprawdzenie",
           deleteCheck: "Usuń sprawdzenie",

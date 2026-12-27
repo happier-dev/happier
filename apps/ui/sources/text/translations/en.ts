@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { AGENT_STOPPED_WITH_ERROR_MESSAGE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
@@ -24352,7 +24353,7 @@ const enProjects = {
         checkMissingTitle: "This check isn’t here",
         checkMissingBody: "It may have been removed, or it belongs to another Account.",
         causeAddressRemoved: "This address was removed, so it can’t be checked",
-        causeKeywordMissing: "The expected text isn’t in the page",
+        causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.en.causeKeywordMissing,
         causeFromOutside: "checked from outside",
         causeFromSameMachine: "checked from the Machine it runs on",
         failingFor: "Failing for",
@@ -24362,7 +24363,7 @@ const enProjects = {
         checkNow: "Check now",
         checkNowFailed: "The check couldn’t run. Try again when its Machine is available.",
         checkNowRunning: "Checking from its Machine…",
-        causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Answers ${status}, expected ${expected}`,
+        causeAnswered: HEALTH_CHECK_FAILURE_COPY.en.causeAnswered,
         failureStreak: ({ count }: { count: number }) =>
           `${count} ${plural({ count, singular: 'check', plural: 'checks' })} in a row`,
         editCheck: "Edit check",

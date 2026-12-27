@@ -16,6 +16,7 @@ import type { DeploymentDomainHealthCheckV1 } from './deploymentDomainHealthChec
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '../actions/specs/storageActionIdsV1.js';
 import { MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION } from '../storage/storageV1.js';
+import { HealthCheckFailureFactV1Schema } from './healthCheckFailureFactV1.js';
 
 /** A listener reads saved transitions; it does not enroll or execute a probe. */
 export const SavedHealthTransitionSourceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -319,6 +320,7 @@ export const HealthCheckTransitionV1Schema = lazyZodSchema(() => z.strictObject(
     sourceInstanceId: z.string(), subject: HealthCheckSubjectV1Schema, checkId: z.string(),
     transition: z.enum(['failed', 'recovered']), observedAt: z.number().check(z.int(), z.minimum(0)),
     failureStatus: z.optional(z.literal('degraded')),
+    failureFact: z.optional(HealthCheckFailureFactV1Schema),
     vantage: z.optional(HealthCheckProbeVantageV1Schema),
 }));
 export type HealthCheckTransitionV1 = z.infer<typeof HealthCheckTransitionV1Schema>;

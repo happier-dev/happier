@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { zhHansCrews } from './features/crews.zh-Hans';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -21561,7 +21562,7 @@ settingsSession: {
           checkMissingTitle: "此检查不在这里",
           checkMissingBody: "它可能已被删除，或属于另一个账户。",
           causeAddressRemoved: "此地址已移除，因此无法检查",
-          causeKeywordMissing: "页面中没有期望的文本",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY['zh-Hans'].causeKeywordMissing,
           causeFromOutside: "从外部检查",
           causeFromSameMachine: "从其运行的机器检查",
           failingFor: "已失败",
@@ -21571,7 +21572,7 @@ settingsSession: {
           checkNow: "立即检查",
           checkNowFailed: "检查无法运行。请在其机器可用时重试。",
           checkNowRunning: "正在从其机器检查…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `响应 ${status}，期望 ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY['zh-Hans'].causeAnswered,
           failureStreak: ({ count }: { count: number }) => `连续 ${count} 次检查`,
           editCheck: "编辑检查",
           deleteCheck: "删除检查",

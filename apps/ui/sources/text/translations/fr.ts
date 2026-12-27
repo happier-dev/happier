@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { frCrews } from './features/crews.fr';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -21813,7 +21814,7 @@ settingsSession: {
           checkMissingTitle: "Cette vérification n’est pas ici",
           checkMissingBody: "Elle a peut-être été supprimée, ou elle appartient à un autre compte.",
           causeAddressRemoved: "Cette adresse a été supprimée, elle ne peut donc plus être vérifiée",
-          causeKeywordMissing: "Le texte attendu n’est pas dans la page",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.fr.causeKeywordMissing,
           causeFromOutside: "vérifié depuis l’extérieur",
           causeFromSameMachine: "vérifié depuis la machine où il tourne",
           failingFor: "En échec depuis",
@@ -21823,7 +21824,7 @@ settingsSession: {
           checkNow: "Vérifier maintenant",
           checkNowFailed: "La vérification n’a pas pu s’exécuter. Réessayez quand sa machine est disponible.",
           checkNowRunning: "Vérification depuis sa Machine…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Répond ${status}, attendu ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY.fr.causeAnswered,
           failureStreak: ({ count }: { count: number }) => `${count} vérifications d’affilée`,
           editCheck: "Modifier la vérification",
           deleteCheck: "Supprimer la vérification",

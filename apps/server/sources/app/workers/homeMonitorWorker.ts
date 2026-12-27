@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { projectHealthCheckFailureFactV1 } from '@happier-dev/protocol/deployments/healthCheckFailureFactV1';
+import { formatHealthCheckFailureSentence } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
@@ -219,6 +221,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                 return observed && !state.pending ? next : null;
             });
             if (tellsPerson) {
+                const reason = formatHealthCheckFailureSentence(projectHealthCheckFailureFactV1(cause), checkedAt);
                 // Commit the notice and its link together. Failure here cannot undo the recorded check result.
                 await inTx(async tx => {
                     // Placement and deletion read the current trigger after taking the Account fence.
@@ -226,14 +229,14 @@ export function startHomeMonitorWorker(options: Readonly<{
                     // Only a check of a production Environment the person can read asks for them now. Any other is an update.
                     const environment = state.subject?.environmentId ? await loadDeploymentEnvironmentInTx(tx, accountId,
                         await readCurrentServerIdentityId(process.env, tx), state.subject.environmentId) : null;
-                    const openNoticeId = await publishHomeMonitorNotice(notice, 'open', tx,
+                    const openNoticeId = await publishHomeMonitorNotice({ ...notice, body: reason }, 'open', tx,
                         environment?.ok === true && environment.row.protection === 'production');
                     if (!openNoticeId) return;
                     const saved = await tx.automationTrigger.updateMany({ where: claimed,
                         data: { definitionEnvelope: JSON.stringify({ ...tellsPerson, openNoticeId }) } });
                     if (saved.count === 0) throw new SupersededMonitorClaim();
                 }, { transactionClass: 'artifact-create' }).catch(noticeFailed);
-                await submitHomeCheckAlert({ accountId, automationId: trigger.automationId, triggerId: trigger.id });
+                await submitHomeCheckAlert({ accountId, automationId: trigger.automationId, triggerId: trigger.id }, reason);
             }
         };
         const { definition } = state;

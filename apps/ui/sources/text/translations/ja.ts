@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { jaCrews } from './features/crews.ja';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -21850,7 +21851,7 @@ settingsSession: {
           checkMissingTitle: "このチェックはここにありません",
           checkMissingBody: "削除されたか、別のアカウントのものです。",
           causeAddressRemoved: "このアドレスは削除されたため、チェックできません",
-          causeKeywordMissing: "期待したテキストがページにありません",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.ja.causeKeywordMissing,
           causeFromOutside: "外部からチェック",
           causeFromSameMachine: "実行中のマシンからチェック",
           failingFor: "失敗の継続時間",
@@ -21860,7 +21861,7 @@ settingsSession: {
           checkNow: "今すぐチェック",
           checkNowFailed: "チェックを実行できませんでした。マシンが利用可能になったら再試行してください。",
           checkNowRunning: "マシンから確認しています…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `応答 ${status}、期待値 ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY.ja.causeAnswered,
           failureStreak: ({ count }: { count: number }) => `${count} 回連続`,
           editCheck: "チェックを編集",
           deleteCheck: "チェックを削除",

@@ -128,7 +128,7 @@ describe('a failing check of the Home (real SQLite)', () => {
         const noticeIds: string[] = [];
         vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'false');
         try {
-            await look(saved, [200, 503, 503, 503, 200, 200, 503, 503], { startsNothing: true }, async (reading, triggerId) => {
+            await look(saved, [200, 503, 503, 404, 200, 200, 503, 503], { startsNothing: true }, async (reading, triggerId) => {
                 const rows = await activeArtifacts(accountId);
                 if (reading < 3) {
                     expect(rows).toHaveLength(0);
@@ -152,7 +152,8 @@ describe('a failing check of the Home (real SQLite)', () => {
                 const update = headers.findIndex(header => header.healthPhase === 'recovered');
                 if (!recovered || reopened) {
                     expect(headers[open]).toMatchObject({ type: 'update', source: { kind: 'host', topic: 'home_check' },
-                        homeCheck: { automationId, triggerId, name: 'Private checkout' }, title: 'Private checkout is failing' });
+                        homeCheck: { automationId, triggerId, name: 'Private checkout' }, title: 'Private checkout is failing',
+                        body: 'Answers 503, expected 200.' });
                     if (reading === 3) {
                         noticeIds.push(rows[open]!.id);
                         const { automations } = await listAutomationDefinitionsPage({ accountId, limit: 10, details: true });
@@ -168,6 +169,7 @@ describe('a failing check of the Home (real SQLite)', () => {
                 } else expect(open).toBe(-1);
                 if (recovered) {
                     expect(headers[update]).toMatchObject({ type: 'update', title: 'Private checkout is passing again' });
+                    expect(headers[update]).not.toHaveProperty('body');
                     if (reading === 5) noticeIds.push(rows[update]!.id);
                     expect(rows[update]!.id).toBe(noticeIds[1]);
                 }
@@ -276,7 +278,7 @@ describe('a failing check of the Home (real SQLite)', () => {
         await save({});
         const triggerId = await look(saved, [200, 503, 503, 503, 200]);
         expect(sent()).toHaveLength(1);
-        expect(sent()[0]).toMatchObject({ to: saved.token, title: 'Happier', body: 'A check your Home runs is failing.', priority: 'normal',
+        expect(sent()[0]).toMatchObject({ to: saved.token, title: 'Happier', body: 'A check your Home runs is failing. Answers 503, expected 200.', priority: 'normal',
             data: { v: 1, topic: 'home_check', serverId: 'srv_check_home', accountId: saved.accountId, automationId: saved.automationId, triggerId } });
         expect(sent()[0]).not.toHaveProperty('sound');
         expect(JSON.stringify(sent())).not.toMatch(/private/i);

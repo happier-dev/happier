@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { ruCrews } from './features/crews.ru';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -21879,7 +21880,7 @@ settingsSession: {
           checkMissingTitle: "Этой проверки здесь нет",
           checkMissingBody: "Возможно, её удалили, или она принадлежит другой учётной записи.",
           causeAddressRemoved: "Этот адрес удалён, поэтому его нельзя проверить",
-          causeKeywordMissing: "Ожидаемого текста нет на странице",
+          causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.ru.causeKeywordMissing,
           causeFromOutside: "проверено снаружи",
           causeFromSameMachine: "проверено с машины, где он работает",
           failingFor: "Не проходит уже",
@@ -21889,7 +21890,7 @@ settingsSession: {
           checkNow: "Проверить сейчас",
           checkNowFailed: "Проверку не удалось запустить. Повторите, когда машина будет доступна.",
           checkNowRunning: "Проверка с её машины…",
-          causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Отвечает ${status}, ожидалось ${expected}`,
+          causeAnswered: HEALTH_CHECK_FAILURE_COPY.ru.causeAnswered,
           failureStreak: ({ count }: { count: number }) => `${count} проверок подряд`,
           editCheck: "Изменить проверку",
           deleteCheck: "Удалить проверку",
