@@ -193,9 +193,10 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
         const config = loadMetroConfig({ NODE_ENV: 'production' });
         const sentinel = { type: 'sourceFile', filePath: '/sentinel/zod-locales' };
 
-        const zodCoreOrigin = join(REPO_ROOT, 'node_modules/zod/v4/core/index.js');
-        const zodMiniOrigin = join(REPO_ROOT, 'node_modules/zod/v4/mini/external.js');
-        const zodClassicOrigin = join(REPO_ROOT, 'node_modules/zod/v4/classic/external.js');
+        const zodRoot = dirname(createRequire(join(UI_DIR, 'package.json')).resolve('zod/package.json'));
+        const zodCoreOrigin = join(zodRoot, 'v4/core/index.js');
+        const zodMiniOrigin = join(zodRoot, 'v4/mini/external.js');
+        const zodClassicOrigin = join(zodRoot, 'v4/classic/external.js');
 
         for (const originModulePath of [zodCoreOrigin, zodMiniOrigin, zodClassicOrigin]) {
             for (const specifier of ['../locales/index.js', '../locales/index.cjs']) {
@@ -222,10 +223,12 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
             ),
         ).toEqual(sentinel);
 
-        // Native platforms are untouched by the web-only shim
+        // CI can resolve explicit native file extensions before delegating to Metro.
+        const nativeLocale = { type: 'sourceFile', filePath: join(zodRoot, 'v4/locales/index.js') };
+        expect(existsSync(nativeLocale.filePath)).toBe(true);
         expect(
-            config.resolver.resolveRequest({ originModulePath: zodCoreOrigin, resolveRequest: () => sentinel }, '../locales/index.js', 'ios'),
-        ).toEqual(sentinel);
+            config.resolver.resolveRequest({ originModulePath: zodCoreOrigin, resolveRequest: () => nativeLocale }, '../locales/index.js', 'ios'),
+        ).toEqual(nativeLocale);
 
         // Shim exports only `en` and returns a valid Zod locale config
         const shim = await import(expectedShimPath);
