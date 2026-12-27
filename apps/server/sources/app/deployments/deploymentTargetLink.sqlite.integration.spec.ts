@@ -11,6 +11,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, compu
     DeploymentReceiptResultV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -460,6 +461,7 @@ describe('current runtime membership replacement', () => {
         { count: 1, state: 'succeeded' as const, baseline: false, domain: undefined },
         { count: 2, state: 'succeeded' as const, baseline: false, domain: undefined },
         { count: 2, state: 'succeeded' as const, baseline: false, domain: 'up' },
+        { count: 3, state: 'succeeded' as const, baseline: false, domain: 'serve', preserve: true },
         { count: 2, state: 'succeeded' as const, baseline: false, domain: 'up', reinstalled: true },
         { count: 2, state: 'succeeded' as const, baseline: false, domain: 'down' },
         { count: 2, state: 'succeeded' as const, baseline: false, domain: 'pending' },
@@ -600,7 +602,33 @@ describe('current runtime membership replacement', () => {
                 expectedRevision: receipt.revision, requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) },
         }, privateKey: keys.secretKey });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            if (domain) {
+            let serveDomain: Awaited<ReturnType<typeof db.deploymentDomain.findUniqueOrThrow>> | undefined;
+            if (domain === 'serve') {
+                const url = `/v1/deployments/environments/${environment.id}/domains`;
+                const headers = { 'x-test-user-id': owner.id };
+                const domainId = crypto.randomUUID();
+                const workload = { machineId: first.id, installationId: first.installationId! };
+                const created = await app.inject({ method: 'POST', url, headers, payload: {
+                    serverId, environmentId: environment.id, domainId,
+                    expectedRevision: (await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } })).revision,
+                    targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: crypto.randomUUID(),
+                    actionOperationId: crypto.randomUUID(), requestId: crypto.randomUUID(),
+                    provider: true, placements: [], temporaryOrigin: workload,
+                    ...await artifact('deployment-domain.v1', { hostname: 'app.example.ts.net' }),
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+                const added = requireDomainMutationApplied(DeploymentDomainMutationResultV1Schema.parse(created.json()));
+                expect(added.domain.providerPlacement?.workload).toEqual(workload);
+                const observation = { placement: added.domain.providerPlacement!, state: 'active' as const };
+                const active = await app.inject({ method: 'POST', url: `${url}/${domainId}/transitions`, headers, payload: {
+                    serverId, environmentId: environment.id, domainId, expectedDomainRevision: added.domain.revision, observations: [],
+                    providerObservation: { ...observation, proof: signMachineInstallationProof({ privateKey: keys.secretKey,
+                        payload: deploymentDomainProviderObservationProofPayloadV1({ expectedDomainRevision: added.domain.revision, observation }) }) },
+                } });
+                expect(active.statusCode, active.body).toBe(200);
+                expect(active.json()).toMatchObject({ ok: true, domain: { state: 'active' } });
+                serveDomain = await db.deploymentDomain.findUniqueOrThrow({ where: { id: domainId } });
+            } else if (domain) {
                 const domainId = crypto.randomUUID();
                 const created = await app.inject({ method: 'POST',
                     url: `/v1/deployments/environments/${environment.id}/domains`, headers: { 'x-test-user-id': owner.id },
@@ -774,7 +802,7 @@ describe('current runtime membership replacement', () => {
             const settled = await app.inject({ method: 'POST',
                 url: `/v1/deployments/environments/${environment.id}/deployments/${receipt.id}/transitions`,
                 headers: { 'x-test-user-id': owner.id }, payload: { ...body, proof } });
-            const successful = (state === 'succeeded' || state === 'running_unverified') && (!domain || domain === 'up');
+            const successful = (state === 'succeeded' || state === 'running_unverified') && (!domain || domain === 'up' || domain === 'serve');
             expect(settled.statusCode, settled.body).toBe(domain === 'down' || domain === 'pending' ? 409 : successful || baseline ? 200 : 400);
             expect((await db.deploymentTargetLinkMachine.findMany({ where: { targetLinkId: link.id } })).map(member => member.state))
                 .toEqual(Array.from({ length: count }, () => baseline || successful ? 'active' : 'joining'));
@@ -785,14 +813,15 @@ describe('current runtime membership replacement', () => {
                 expect((await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } })).state).toBe('failed');
                 expect(await db.artifact.findUniqueOrThrow({ where: { id: originalArtifact.id } })).toEqual(originalArtifact);
             }
-            if (domain === 'up') {
+            const drainMembers = domain === 'up' ? [members[1]!] : serveDomain ? [members[2]!, first] : [];
+            for (const drainedMember of drainMembers) {
                 const replacementApp = app;
                 const currentLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } });
                 const operation = crypto.randomUUID();
                 const teardownInput = { serverId, environmentId: environment.id, targetLinkId: link.id,
                     expectedRevision: (await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } })).revision,
                     expectedTargetLinkRevision: currentLink.revision, requestKey: crypto.randomUUID(), reason: 'manual' as const,
-                    machines: [members[1]!.id], ...await artifact('deployment-receipt.v1', {}) };
+                    machines: [drainedMember.id], ...await artifact('deployment-receipt.v1', {}) };
                 const teardownEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: teardownInput };
                 const teardownAuthorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
                     accountId: owner.id, authentication: { kind: 'account', tokenEpoch: owner.tokenEpoch },
@@ -814,7 +843,7 @@ describe('current runtime membership replacement', () => {
                     expect(accepted.statusCode, accepted.body).toBe(200);
                     const reserved = DeploymentReceiptResultV1Schema.parse(accepted.json());
                     if (!reserved.ok || !('deploymentId' in reserved)) throw new Error('Expected selective teardown receipt');
-                    const selected = { machineId: members[1]!.id, installationId: members[1]!.installationId! };
+                    const selected = { machineId: drainedMember.id, installationId: drainedMember.installationId! };
                     expect((await db.deployment.findUniqueOrThrow({ where: { id: reserved.deploymentId } })).teardownProof)
                         .toEqual({ admittedMachines: [selected] });
                     const domainRow = await db.deploymentDomain.findFirstOrThrow({ where: { environmentId: environment.id } });
@@ -840,6 +869,14 @@ describe('current runtime membership replacement', () => {
                     const settle = { ...stage, expectedRevision: runningReceipt.deploymentRevision, kind: 'settle' as const,
                         state: 'succeeded' as const, teardownProof };
                     const premature = await transition(settle);
+                    if (serveDomain) {
+                        const removesWorkload = drainedMember.id === first.id;
+                        expect(premature.statusCode, premature.body).toBe(removesWorkload ? 409 : 200);
+                        expect(premature.json()).toMatchObject(removesWorkload
+                            ? { ok: false, error: 'deployment_conflict' } : { ok: true, state: 'succeeded' });
+                        expect(await db.deploymentDomain.findUniqueOrThrow({ where: { id: serveDomain.id } })).toEqual(serveDomain);
+                        return;
+                    }
                     expect(premature.statusCode, premature.body).toBe(409);
                     expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } })).activeDeploymentId).toBe(receipt.id);
                     const domainInput = { serverId, environmentId: environment.id, domainId: domainRow.id,

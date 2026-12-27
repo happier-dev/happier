@@ -6,6 +6,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 import { isDeploymentMembershipActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { Tx } from '@/storage/inTx';
 import { readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
+import { readProviderCapture } from './deploymentDomainProviderCapture';
 
 /** Native selection is admitted once and retained in the existing receipt until signed settlement. */
 export const deploymentTeardownMembershipAdmissionSchema = z.object({ admittedMachines: DeploymentOwnServerTargetMachinesV1Schema });
@@ -46,6 +47,12 @@ export async function haveDeploymentMembershipRoutesInTx(tx: Tx, input: Readonly
     const domains = await tx.deploymentDomain.findMany({ where: { environmentId: input.environmentId, deletedAt: null },
         select: { state: true, capturedPlacements: true } });
     return domains.every(domain => {
+        const provider = readProviderCapture(domain);
+        if (provider) {
+            const workload = provider.placement.workload;
+            return input.mode === 'join' || !workload || !input.members.some(member =>
+                member.machineId === workload.machineId && member.installationId === workload.installationId);
+        }
         const parsed = DeploymentDomainCapturedPlacementsV1Schema.safeParse(domain.capturedPlacements);
         if (!parsed.success || parsed.data.length === 0) return false;
         if (input.mode === 'drain') return parsed.data.every(capture => !input.members.some(member =>

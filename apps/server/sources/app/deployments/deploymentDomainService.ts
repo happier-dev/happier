@@ -36,6 +36,7 @@ import type { DeploymentChildAdmission } from './deploymentChildAuthorization';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { readDeploymentMembershipAdmissionInTx } from './deploymentMembershipService';
 import { readDeploymentAppEnrollmentsForMachinesInTx } from './deploymentAppEnrollment';
+import { readProviderCapture } from './deploymentDomainProviderCapture';
 import { DeploymentDomainProviderCaptureV1Schema, deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 
 type DeploymentDomainRow = NonNullable<Awaited<ReturnType<Tx['deploymentDomain']['findUnique']>>>;
@@ -83,11 +84,6 @@ function readCaptures(row: Readonly<{ capturedPlacements: unknown }>): Captures 
     if (!Array.isArray(row.capturedPlacements) || row.capturedPlacements.length === 0) return null;
     const parsed = DeploymentDomainCapturedPlacementsV1Schema.safeParse(row.capturedPlacements);
     return parsed.success && parsed.data.length > 0 ? parsed.data : null;
-}
-function readProviderCapture(row: Readonly<{ capturedPlacements: unknown }>) {
-    if (!row.capturedPlacements || typeof row.capturedPlacements !== 'object' || Array.isArray(row.capturedPlacements)) return null;
-    const parsed = DeploymentDomainProviderCaptureV1Schema.safeParse(row.capturedPlacements);
-    return parsed.success ? parsed.data : null;
 }
 
 function observedPublicHttps(observation: Readonly<{ publicHttpsVerified?: true; analyticsOrigin?: string }>): boolean {
