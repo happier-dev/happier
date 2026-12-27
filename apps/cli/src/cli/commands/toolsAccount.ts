@@ -105,6 +105,7 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   sessionConnections?: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['sessionConnections'];
   settingsByName?: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['settingsByName'];
   prepareTransport?: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['prepareTransport'];
+  materializationWarnings: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['warnings'];
   accountSettings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'];
   operationContext: SavedSecretOperationContextV1;
   cleanup: () => void;
@@ -207,6 +208,7 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
     sessionConnections: customContext.sessionConnections,
     settingsByName: customContext.settingsByName,
     prepareTransport: customContext.prepareTransport,
+    materializationWarnings: customContext.warnings,
     accountSettings: accountSettingsContext.settings,
     operationContext: accountSettingsContext.operationContext,
     cleanup: customContext.cleanup,
@@ -283,10 +285,20 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
   }
 }
 
+function presentMaterializationWarning(warning: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['warnings'][number]) {
+  const { serverName: source, code } = warning;
+  if (code === 'missing_value_ref') {
+    return { source, code, detail: warning.detail, error: `Missing configured value for ${warning.detail}.` };
+  }
+  return { source, code, error: 'Invalid MCP server configuration.' };
+}
+
 export async function listAccountTools(request: ToolsRequestContext, overrides?: Partial<ToolsCommandDeps>): Promise<Readonly<{
   builtInTools: ReadonlyArray<BuiltInToolEntry>;
   customTools: ReadonlyArray<CustomToolEntry>;
-  warnings: Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['warnings'];
+  warnings: ReadonlyArray<
+    Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['warnings'][number] | ReturnType<typeof presentMaterializationWarning>
+  >;
 }>> {
   if (request.surface === 'agent') refuseMcpExecutionSource('session_requester_unavailable');
   const deps = resolveToolsCommandDeps(overrides);
@@ -309,7 +321,11 @@ export async function listAccountTools(request: ToolsRequestContext, overrides?:
       }),
     ]);
     if (!await context.operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-    return { builtInTools, customTools, warnings };
+    return {
+      builtInTools,
+      customTools,
+      warnings: [...context.materializationWarnings.map(presentMaterializationWarning), ...warnings],
+    };
   } finally {
     context.cleanup();
   }
@@ -344,6 +360,11 @@ export async function callAccountTool(request: ToolsRequestContext & Readonly<{
   try {
     const refusal = context.readCustomCallRefusal();
     if (refusal) return refusal;
+    const skipped = context.materializationWarnings.find(({ serverName }) => serverName === request.source);
+    if (skipped) {
+      const { code, error } = presentMaterializationWarning(skipped);
+      return { ok: false, errorCode: code, error };
+    }
     return await deps.callResolvedCustomHappierTool({
       source: request.source,
       toolName: request.toolName,

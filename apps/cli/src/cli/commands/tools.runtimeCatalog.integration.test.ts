@@ -424,6 +424,61 @@ describe('happier tools --json', () => {
     }
   });
 
+  it('reports the skipped source and keeps healthy and unknown sources distinct', async () => {
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    const configuredValue = 'fixture-value-that-must-stay-private';
+    mcpCatalog = { v: 1, servers: [
+      { id: 'ready-server', name: 'ready-source', transport: 'stdio',
+        stdio: { command: 'ready-fixture', args: [] }, env: {}, createdAt: 1, updatedAt: 1 },
+      { id: 'skipped-server', name: 'skipped-source', transport: 'stdio',
+        stdio: { command: 'skipped-fixture', args: [] }, env: {
+          PRESENT: { t: 'literal', v: configuredValue },
+          REQUIRED: { t: 'literal', v: '${HAPPIER_FIXTURE_TOOL_VALUE_ABSENT}' },
+        }, createdAt: 1, updatedAt: 1 },
+    ], bindings: [
+      { id: 'ready-binding', serverId: 'ready-server', enabled: true,
+        target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 },
+      { id: 'skipped-binding', serverId: 'skipped-server', enabled: true,
+        target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 },
+    ] };
+    const deps = { readCredentials: createBaseDeps().readCredentials,
+      bootstrapAccountSettingsContext: bootstrapToolSettings(), listBuiltInHappierTools: projectBuiltInHappierTools };
+    const warning = { source: 'skipped-source', code: 'missing_value_ref', detail: 'env:REQUIRED' };
+    const call = (source: string) => handleToolsCommand([
+      'call', '--session-id', 'sess-1', '--source', source, '--tool', 'open_page', '--args-json', '{}', '--json',
+    ], deps);
+    try {
+      process.exitCode = undefined;
+      await handleToolsCommand(['list', '--json'], deps);
+      const listed = output.json();
+      expect(listed).toMatchObject({ ok: true, data: { sources: { 'ready-source': [{ name: 'open_page' }] },
+        warnings: [warning] } });
+      expect(JSON.stringify(listed)).not.toContain(configuredValue);
+      expect(process.exitCode).toBe(0);
+      output.chunks.length = 0;
+
+      await call('ready-source');
+      expect(output.json()).toMatchObject({ ok: true });
+      expect(process.exitCode).toBe(0);
+      output.chunks.length = 0;
+
+      await call('skipped-source');
+      const skipped = output.json();
+      expect(skipped).toMatchObject({ ok: false, error: { code: warning.code, message: expect.stringContaining(warning.detail) } });
+      expect(JSON.stringify(skipped)).not.toContain(configuredValue);
+      expect(process.exitCode).toBe(1);
+      output.chunks.length = 0;
+
+      await call('unknown-source');
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'server_not_found' } });
+      expect(outwardCalls).toEqual(['open_page']);
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it('prints a tools_call JSON envelope for built-in Happier tools', async () => {
     const output = captureStdoutJsonOutput();
     const initializeBackendApiContext = vi.fn(async () => ({ api: {} as any, machineId: 'machine-1' }));
