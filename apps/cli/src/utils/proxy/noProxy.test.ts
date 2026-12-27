@@ -28,6 +28,15 @@ describe('noProxy', () => {
     expect(isNoProxyMatch({ hostname: 'sub.example.com', port: 443, rules })).toBe(true);
   });
 
+  it('lets an exact entry match the wildcard apex in either order', () => {
+    for (const raw of ['*.example.com,example.com:443', 'example.com:443,*.example.com']) {
+      const rules = parseNoProxy(raw);
+      expect(isNoProxyMatch({ hostname: 'example.com', port: 443, rules })).toBe(true);
+      expect(isNoProxyMatch({ hostname: 'example.com', port: 80, rules })).toBe(false);
+      expect(isNoProxyMatch({ hostname: 'sub.example.com', port: 80, rules })).toBe(true);
+    }
+  });
+
   it('matches host:port rules only for that port', () => {
     const rules = parseNoProxy('example.com:443,example.net:80');
     expect(isNoProxyMatch({ hostname: 'example.com', port: 443, rules })).toBe(true);

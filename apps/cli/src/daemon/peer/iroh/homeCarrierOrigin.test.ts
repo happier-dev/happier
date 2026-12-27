@@ -17,7 +17,7 @@ import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { createHomeCarrierOrigin } from './homeCarrierOrigin';
@@ -276,6 +276,45 @@ describe('Home carrier client lifetime', () => {
       await new Promise<void>(resolve => { elsewhere.close(() => resolve()); elsewhere.closeAllConnections(); });
     }
     expect(readHomeCarrierAdmissionHeaders(carrier.origin)).toBeUndefined();
+  });
+
+  it('takes readiness, Axios and sockets directly to the exact registered carrier', async () => {
+    const home = createServer((request, response) => {
+      if (!request.url?.startsWith('/v1/updates')) response.end('home');
+    });
+    const io = new SocketIoServer(home, { path: '/v1/updates/' });
+    const connectAuthorities: string[] = [];
+    const proxy = createServer();
+    proxy.on('connect', (request, socket) => {
+      connectAuthorities.push(request.url ?? '');
+      socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    });
+    const [homeOrigin, proxyOrigin] = await Promise.all([listen(home), listen(proxy)]);
+    const carrier = await createHomeCarrierOrigin(homeOrigin);
+    const env = createEnvKeyScope(['HTTP_PROXY', 'NO_PROXY', 'no_proxy']);
+    const client = createHomeSocket({
+      endpoint: carrier.origin, token: 'fixture', clientType: 'user-scoped', transports: ['websocket'],
+    }, () => process.env);
+    try {
+      env.patch({ HTTP_PROXY: proxyOrigin, NO_PROXY: '', no_proxy: '' });
+      const outcomes = await Promise.allSettled([
+        fetchHomeConnectionObservation(`${carrier.origin}/v1/features`).then(response => response.text()),
+        axios.get(`${carrier.origin}/v1/account`).then(response => response.data),
+        client.transport.connect(),
+      ]);
+      expect(outcomes.map(outcome => outcome.status === 'fulfilled' ? outcome.value : 'failed'))
+        .toEqual(['home', 'home', undefined]);
+      expect(connectAuthorities).toEqual([]);
+      // An ordinary request to another port on the same host still takes CONNECT.
+      await expect(fetchHomeConnectionObservation(homeOrigin)).rejects.toThrow();
+      expect(connectAuthorities).toEqual([new URL(homeOrigin).host]);
+    } finally {
+      env.restore();
+      await client.transport.destroy();
+      await carrier.release();
+      await io.close();
+      await new Promise<void>(resolve => proxy.close(() => resolve()));
+    }
   });
 
   it.each(['upload', 'waiting-response', 'partial-response'] as const)(

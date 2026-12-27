@@ -25,6 +25,10 @@ export function openHomeCarrierAdmission(origin: string) {
   };
 }
 
+export function isRegisteredHomeCarrierOrigin(origin: string): boolean {
+  return admissions.has(origin);
+}
+
 export function readHomeCarrierAdmissionHeaders(url: string): Readonly<Record<string, string>> | undefined {
   if (admissions.size === 0 || !URL.canParse(url)) return undefined;
   const secret = admissions.get(new URL(url).origin);

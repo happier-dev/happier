@@ -1,4 +1,5 @@
 import { isNoProxyMatch, parseNoProxy } from './noProxy';
+import { isRegisteredHomeCarrierOrigin } from './homeCarrierAdmission';
 import { normalizeProxyUrl } from './parseProxyUrl';
 
 export type ProxyResolution =
@@ -41,6 +42,8 @@ export function resolveProxyForUrl(params: Readonly<{ targetUrl: string; env: No
   } catch {
     return { mode: 'none' };
   }
+
+  if (isRegisteredHomeCarrierOrigin(url.origin)) return { mode: 'bypass' };
 
   const proxyRaw = readProxyValueForTarget({ targetProtocol: url.protocol === 'https:' ? 'https:' : 'http:', env: params.env });
   if (!proxyRaw) return { mode: 'none' };

@@ -283,8 +283,9 @@ async function fetchWithSelectedHomeTransport(input: string | URL | Request, ini
     if ('managed' in transport) return transport.fetch(input, init);
     return transport.fetch(input, init, fresh);
   }
-  const send: typeof fetch = fresh
-    ? (input, init) => resolveHomeTransportForUrl({ targetUrl: url, env: process.env }).fetch(input, init, true)
+  const resolution = resolveProxyForUrl({ targetUrl: url, env: process.env });
+  const send: typeof fetch = fresh || resolution.mode !== 'none'
+    ? (input, init) => resolveHomeTransportForUrl({ targetUrl: url, env: process.env, resolution }).fetch(input, init, true)
     : fetch;
   const admission = readHomeCarrierAdmissionHeaders(url);
   if (!admission) return send(input, init);
@@ -388,17 +389,23 @@ export function resolveHomeTransportForUrl(params: Readonly<{
       if (!targetTls && direct && !fresh) return fetch(input, init);
       const redirect = init?.redirect === 'error' ? 'error' : 'manual';
       try {
-        if (typeof process.versions.bun === 'string' && direct) {
+        const bun = typeof process.versions.bun === 'string';
+        if (bun && direct) {
           return await fetch(input, {
-            ...init, ...(targetTls ? { redirect, tls: targetTls } : {}), ...(fresh ? { keepalive: false } : {}),
+            ...init,
+            ...(targetTls ? { redirect, tls: targetTls } : {}),
+            ...(resolution.mode === 'bypass' ? { proxy: false } : {}),
+            ...(fresh ? { keepalive: false } : {}),
           } as RequestInit);
         }
         const dispatcher = await (fresh ? createFetchDispatcher() : (dispatcherPromise ??= createFetchDispatcher()));
         try {
           const undici = await loadUndici();
           // Node 22 and 24 bring an older undici, whose Fetch takes the package's dispatcher only through this wrapper.
-          if (!targetTls && direct) {
-            return await fetch(input, { ...init, dispatcher: new undici.Dispatcher1Wrapper(dispatcher) } as unknown as RequestInit);
+          if (!targetTls && !bun) {
+            return await fetch(input, {
+              ...init, ...(!direct ? { redirect } : {}), dispatcher: new undici.Dispatcher1Wrapper(dispatcher),
+            } as unknown as RequestInit);
           }
           return await undici.fetch(
             input as Parameters<typeof undici.fetch>[0],
