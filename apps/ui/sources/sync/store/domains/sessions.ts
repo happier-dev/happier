@@ -130,6 +130,7 @@ import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from 
 import {
     admitOpenedSessionListDisplayMetadata,
     areSessionListDocumentAdmissionsEqual,
+    hasCurrentSessionListDisplayMetadata,
     SESSION_LIST_DOCUMENT_ADMISSION,
 } from '@/sync/domains/session/sessionDocumentAdmission';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -1963,13 +1964,21 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     if (changedSinceBaseline) {
                         const admission = previous?.[SESSION_LIST_DOCUMENT_ADMISSION];
                         const incomingAdmission = incoming[SESSION_LIST_DOCUMENT_ADMISSION];
-                        const owner = incoming[SESSION_OWNER_METADATA_PROJECTION];
+                        if (!previous || !admission || !areSessionListDocumentAdmissionsEqual(admission, incomingAdmission)) {
+                            continue;
+                        }
                         // A concurrent compact publication wins for membership and runtime facts,
                         // while the matching admitted document can complete its unopened row.
-                        if (!previous || !admission || !owner?.ownerMetadataView
-                            || previous[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadataView
-                            || !areSessionListDocumentAdmissionsEqual(admission, incomingAdmission)
-                            || admission.observedMetadataVersion !== owner.admittedMetadataVersion) continue;
+                        const owner = incoming[SESSION_OWNER_METADATA_PROJECTION];
+                        const completesMetadata = admission.metadataLayoutVersion === 0
+                            ? previous.metadata == null
+                                && admission.observedMetadataVersion === incoming.metadataVersion
+                                && (admission.observedMetadataLayoutVersion ?? admission.metadataLayoutVersion) === admission.metadataLayoutVersion
+                                && hasCurrentSessionListDisplayMetadata(incoming)
+                            : owner?.ownerMetadataView
+                                && !previous[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadataView
+                                && admission.observedMetadataVersion === owner.admittedMetadataVersion;
+                        if (!completesMetadata) continue;
                         candidate = applySessionListRenderablePatch(previous, {
                             metadata: incoming.metadata,
                             metadataVersion: incoming.metadataVersion,

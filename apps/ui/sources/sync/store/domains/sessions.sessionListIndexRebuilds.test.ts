@@ -8,6 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { storage } from '@/sync/domains/state/storageStore';
+import { admitOpenedSessionListDisplayMetadata, SESSION_LIST_DOCUMENT_ADMISSION } from '@/sync/domains/session/sessionDocumentAdmission';
 import { captureSessionFullPublicationBaseline } from '@/sync/domains/session/sessionRuntimeObservation';
 import { sortSessionListRenderableSessionsNewestUpdatedFirstIfNeeded } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { StorageState } from '@/sync/store/types';
@@ -419,6 +420,38 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
         domain.applyServerScopedSessionListRows(remote.id, [refreshed], { source: 'ordinary', mode: 'replace' });
         expect(get().sessionListRowsByServerId[canonicalId]).toBe(publishedRows);
         expect(getSetCalls()).toBe(notifications);
+    });
+
+    it('completes a matching unopened legacy inventory row after ordinary Sync publishes it', () => {
+        const { domain, get, getSetCalls } = createHarness();
+        const serverId = 'srv_active';
+        const admission = {
+            scope: 'captured-home-account', encryptionMode: 'plain', metadataLayoutVersion: 0,
+            dataEncryptionKey: null, metadataAudience: 'owner', observedMetadataVersion: 1,
+        } as const;
+        const saved = buildSessionListRenderableFromSession(currentSession({
+            id: 'legacy-inventory-row', encryptionMode: 'plain', metadataLayoutVersion: 0,
+            metadataVersion: 1, metadata: { name: 'Opened legacy metadata', path: '/work/legacy' },
+        }));
+        const opened = { ...saved, [SESSION_LIST_DOCUMENT_ADMISSION]: admitOpenedSessionListDisplayMetadata(admission, saved) };
+        const compact = { ...saved, updatedAt: saved.updatedAt + 1, metadata: null, metadataVersion: 0,
+            [SESSION_LIST_DOCUMENT_ADMISSION]: admission };
+        const updated = { ...compact, id: 'newer-legacy-row',
+            [SESSION_LIST_DOCUMENT_ADMISSION]: { ...admission, observedMetadataVersion: 2 } };
+        const options = { source: 'rowOnly', mode: 'append', baseline: { rows: {}, fullPublicationBaseline: {} } } as const;
+        replaceSessionListRows(domain, [compact, updated]);
+
+        domain.applyServerScopedSessionListRows(serverId, [opened, { ...opened, id: updated.id }], options);
+
+        const rows = get().sessionListRowsByServerId[serverId];
+        expect(rows?.[saved.id]).toMatchObject({
+            metadata: { name: 'Opened legacy metadata' }, metadataVersion: 1, updatedAt: compact.updatedAt,
+        });
+        expect(rows?.[updated.id]?.metadata).toBeNull();
+        expect(get().ordinarySessionListMembershipByServerId[serverId]).toEqual([saved.id, updated.id]);
+        const publications = getSetCalls();
+        domain.applyServerScopedSessionListRows(serverId, [opened], options);
+        expect(getSetCalls()).toBe(publications);
     });
 
     it.each(['hydration', 'merge', 'reconcile'] as const)('publishes a captured alias through the real %s row owner after Home promotion', async mode => {
