@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { SESSION_LIST_KINDS_V1, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { SESSION_LIST_KINDS_V1, type SessionListFilterV1, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import type { View } from 'react-native';
@@ -27,7 +27,7 @@ import { getMyWorkKindOptions } from './sessionListViewFilters';
 import { buildSessionListFilterTagOptions } from './sessionListFilterTagOptions';
 import { SessionListQueryHomeIdentityRefusal } from '../SessionListQueryHomeIdentityRefusal';
 import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
-import { toStoredSessionListFilter } from './storedSessionListFilter';
+import { fromStoredSessionListFilter, toStoredSessionListFilter } from './storedSessionListFilter';
 import { useSessionListSpaceNavigation } from './useSessionListSpaceNavigation';
 import { suggestSessionSpaceIcon } from './sessionSpaceIconSuggestion';
 import { SessionSpaceTabDropZone, type SessionSpaceDrop } from './SessionSpaceTabDropZone';
@@ -39,6 +39,9 @@ import type { SessionListConditionToken } from './SessionListFilterEditor';
 const TOGGLE_FIELDS: ReadonlySet<string> = new Set(['attention', 'coordinator', 'includeInactive']);
 
 const isToggleToken = (token: SessionListConditionToken) => TOGGLE_FIELDS.has(token.fieldId);
+
+const summarizeConditions = (tokens: readonly SessionListConditionToken[]) =>
+  tokens.map(token => isToggleToken(token) ? token.field : token.values.join(', '));
 
 function suggestSpaceName(
   tokens: readonly SessionListConditionToken[],
@@ -161,13 +164,19 @@ export function useSessionListSpaceChrome(
   }), [allTokens, suggestedIcon]);
   /** What narrows the list beyond its space, one word or value list per condition. */
   const conditionWords = React.useMemo(
-    () => allTokens.map((token) => isToggleToken(token) ? token.field : token.values.join(', ')),
+    () => summarizeConditions(allTokens),
     [allTokens],
   );
   const summary = React.useMemo(() => [
     readSessionListScopeLabel(controller.filters.scope),
     ...conditionWords,
   ], [conditionWords, controller.filters.scope]);
+  const { describeConditions } = filter;
+  const mountedHomeIds = controller.contextDefaultFilters.homeServerIds;
+  const summarizeSavedFilter = React.useCallback((savedFilter: SessionListFilterV1) => {
+    const saved = fromStoredSessionListFilter(savedFilter, mountedHomeIds);
+    return [readSessionListScopeLabel(saved.scope), ...summarizeConditions(describeConditions(saved))];
+  }, [describeConditions, mountedHomeIds]);
   const editing = useCollectionSpaceEditing({
     entityKind: 'sessionWork',
     testIDPrefix: 'session-list-space',
@@ -177,6 +186,7 @@ export function useSessionListSpaceChrome(
     currentFilter: storedFilter,
     suggestion,
     summary,
+    summarizeSavedFilter,
     everywhereChoice: true,
     anchorRef,
     onWillOpenForm: closeFilter,

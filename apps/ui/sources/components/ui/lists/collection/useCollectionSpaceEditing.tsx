@@ -33,6 +33,7 @@ import {
 import { collectionSpaceIconKey, unwornCollectionSpaceIcon } from './collectionSpaceGlyphs';
 
 const FORM_POPOVER_WIDTH_PX = 340;
+const NO_SUMMARY: readonly string[] = [];
 
 /** The membership a create and an edit carry, per list kind: Session and Review spaces have one. */
 type SpaceMembershipFor = {
@@ -79,8 +80,10 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
     currentFilter: CollectionFilterMapV1[K];
     /** A new space's prefill, from the conditions on screen. */
     suggestion: Readonly<{ name: string; icon: CollectionSpaceIconV1 }>;
-    /** What the space keeps, one short phrase per condition. */
+    /** What creating a space from this list will keep. */
     summary: readonly string[];
+    /** Phrases the conditions of the saved space being edited, when the caller can describe them. */
+    summarizeSavedFilter?: (filter: CollectionFilterMapV1[K]) => readonly string[];
     /** Whether the list offers "Include needs-you from everywhere" (Sessions). */
     everywhereChoice?: boolean;
     anchorRef: React.RefObject<View | null>;
@@ -103,6 +106,10 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
   const [form, setForm] = React.useState<SpaceForm | null>(null);
   const editTarget = form?.mode === 'edit' ? spaces.find(space => space.id === form.spaceId) : undefined;
   if (form?.mode === 'edit' && !editTarget) setForm(null);
+  const savedFilter = editTarget?.filter;
+  const summarizeSavedFilter = input.summarizeSavedFilter;
+  const editSummary = React.useMemo(() => savedFilter === undefined
+    ? NO_SUMMARY : summarizeSavedFilter?.(savedFilter) ?? NO_SUMMARY, [savedFilter, summarizeSavedFilter]);
 
   const invoke = React.useCallback(
     async (mutation: CollectionSpaceMutationV1<K>, operation?: UiActionOperation): Promise<boolean> => {
@@ -255,7 +262,7 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
                 ...(membershipKind ? { membershipMode: 'filter_or_manual' as const } : {}) }
         }
         suggestedIcons={[suggestedIcon]}
-        summary={input.summary}
+        summary={form.mode === 'edit' ? editSummary : input.summary}
         {...(membershipKeys ? { membershipDescriptions: {
           smart: t(membershipKeys.smart), manual: t(membershipKeys.manual) } } : {})}
         busy={form.busy}

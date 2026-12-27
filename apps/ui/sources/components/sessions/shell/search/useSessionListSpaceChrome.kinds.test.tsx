@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { Text } from '@/components/ui/text/Text';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { createSessionListViewFilterDefaults } from './sessionListViewFilters';
 import { clearSessionListViewFilterRetentionForTests, useSessionListViewFilters } from './useSessionListViewFilters';
 import { useSessionListViewFilterController, type SessionListViewFilterController } from './useSessionListViewFilterController';
@@ -141,7 +142,7 @@ describe('Kinds through the real space title and Filter editor', () => {
                     availableKinds: ['sessions', 'runs', 'discussions', 'reviews'] });
                 return <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
                     <SessionListFilterControl controller={controller} spaceChrome={chrome} keyboardEnabled={false} />
-                    {chrome.filterTokens}{chrome.filterMenu}{chrome.overlays}
+                    {chrome.strip}{chrome.filterTokens}{chrome.filterMenu}{chrome.overlays}
                 </HappierUiPlatformProvider>;
             }
             // Native/web node measurement is absent from react-test-renderer; submenu anchors need a laid-out box.
@@ -188,6 +189,22 @@ describe('Kinds through the real space title and Filter editor', () => {
             await screen.pressByTestIdAsync('session-list-space-menu:sessions-space');
             await vi.waitFor(() => expect(current.selectedSpaceId).toBe('sessions-space'));
             expect(current.filters.show).toEqual(['runs']);
+            // Edit a different tab while both views have live filters that differ from its saved conditions.
+            await openTitle();
+            await screen.pressByTestIdAsync('session-list-space-menu:my-work');
+            await vi.waitFor(() => expect(current.selectedSpaceId).toBe('my-work'));
+            const spaceTabs = screen.findAllByType(SegmentedTabBar).find(tab => tab.props.onTabContextMenu)!;
+            await act(async () => spaceTabs.props.onTabContextMenu('sessions-space', layout.createNodeMock()));
+            await vi.waitFor(() => expect(screen.findByTestId('session-list-spaces-menu-edit')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-list-spaces-menu-edit');
+            await vi.waitFor(() => expect(screen.findByTestId('session-list-space-name')).not.toBeNull());
+            const formWords = (formScreen: typeof screen) => formScreen.findByTestId('session-list-space-form')!
+                .findAllByType(Text).map(node => node.props.children);
+            expect(formWords(screen)).toContain(t('sessionsList.filtersShowSessions'));
+            expect(formWords(screen)).not.toContain(t('sessionsList.filtersShowRuns'));
+            await screen.pressByTestIdAsync('session-list-space-cancel');
+            await vi.waitFor(() => expect(current.selectedSpaceId).toBe('sessions-space'));
+            expect(current.filters.show).toEqual(['runs']);
             expect(boundary.http.requests.slice(requestStart).filter(request => request.path === '/v2/account/settings' && request.method !== 'GET')).toEqual([]);
             expect(storage.getState().settings.collectionSpacesV1).toEqual(settings.collectionSpacesV1);
             await screen.unmount();
@@ -202,6 +219,7 @@ describe('Kinds through the real space title and Filter editor', () => {
             await vi.waitFor(() => expect(reloaded.findByTestId('session-list-space-menu-save-as')).not.toBeNull());
             await reloaded.pressByTestIdAsync('session-list-space-menu-save-as');
             await vi.waitFor(() => expect(reloaded.findByTestId('session-list-space-name')).not.toBeNull());
+            expect(formWords(reloaded)).toContain(t('sessionsList.filtersShowRuns'));
             await act(async () => reloaded.changeTextByTestId('session-list-space-name', 'Saved Runs'));
             await reloaded.pressByTestIdAsync('session-list-space-submit');
             const settingsWrites = () => boundary.http.requests.slice(requestStart)

@@ -154,6 +154,7 @@ export type SessionListFilter = Readonly<{
     build: CollectionFilterBuilder;
     activeCount: number;
     tokens: readonly SessionListConditionToken[];
+    describeConditions: (filters: SessionListViewFilters) => readonly SessionListConditionToken[];
 }>;
 
 /**
@@ -582,16 +583,18 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
             && !(row.fieldId === 'includeInactive' && props.includeInactive));
         return rows.length === heldModel.rows.length ? heldModel : { ...heldModel, rows };
     }, [fixedShow, heldModel, library, props.includeInactive]);
-    const hiddenFieldIds = React.useMemo(() => {
+    const resolveHiddenFieldIds = React.useCallback((filters: SessionListViewFilters, includeInactive: boolean) => {
         const hidden = new Set(resolveSessionListBaseConditionFields({
-            filters: props.filters, base: baseFilters, includeInactive: props.includeInactive, baseIncludeInactive,
+            filters, base: baseFilters, includeInactive, baseIncludeInactive,
         }));
         // Whose is where the list starts: a token only once it differs from its base's.
-        if (props.filters.scope === baseFilters.scope) hidden.add('scope');
+        if (filters.scope === baseFilters.scope) hidden.add('scope');
         // A surface without inactive visibility (archived, a stored selector) has no such condition to show.
         if (props.inactiveVisibilityAvailable === false) hidden.add('includeInactive');
         return hidden;
-    }, [baseFilters, baseIncludeInactive, props.filters, props.includeInactive, props.inactiveVisibilityAvailable]);
+    }, [baseFilters, baseIncludeInactive, props.inactiveVisibilityAvailable]);
+    const hiddenFieldIds = React.useMemo(() => resolveHiddenFieldIds(props.filters, props.includeInactive),
+        [resolveHiddenFieldIds, props.filters, props.includeInactive]);
     const handleEdit = React.useCallback((edit: CollectionConditionEdit) => {
         // Removing a condition returns its field to where the list starts (its space, or nothing).
         const removed = edit.type === 'remove' ? conditionModel.rows.find((row) => row.id === edit.rowId) : undefined;
@@ -701,15 +704,20 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         testID: 'session-list-filter-conditions',
     }), [activeCount, addableFieldIds, choices.formatValue, conditionModel, doneLabel, fieldGroups, handleEdit,
         handleValuePickerChange, hiddenFieldIds, library, onSaveAsSpace, renderValuePicker]);
-    const tokens = React.useMemo(() => heldModel.rows.flatMap(row => {
-        if (hiddenFieldIds.has(row.fieldId)) return [];
-        if (row.fieldId === 'scope' && props.filters.scope === baseFilters.scope) return [];
+    const describeRows = React.useCallback((rows: typeof heldModel.rows, hiddenFields: ReadonlySet<string>) => rows.flatMap(row => {
+        if (hiddenFields.has(row.fieldId)) return [];
         const field = row.operator === 'is_not'
             ? `${row.field.label} ${conditionLabels.operators.is_not}` : row.field.label;
         return [{ rowId: row.id, fieldId: row.fieldId, field,
             values: collectionConditionValueLabels(row.field, row.values, choices.formatValue) }];
-    }), [baseFilters.scope, choices.formatValue, conditionLabels, heldModel.rows, hiddenFieldIds, props.filters.scope]);
-    return React.useMemo(() => ({ build, activeCount, tokens }), [activeCount, build, tokens]);
+    }), [choices.formatValue, conditionLabels]);
+    const tokens = React.useMemo(() => describeRows(heldModel.rows, hiddenFieldIds), [describeRows, heldModel.rows, hiddenFieldIds]);
+    const describeConditions = React.useCallback((filters: SessionListViewFilters) => {
+        const includeInactive = filters.includeInactive ?? baseIncludeInactive;
+        const model = buildSessionListConditionModel(filters, includeInactive, choices.bindings);
+        return describeRows(model.rows, resolveHiddenFieldIds(filters, includeInactive));
+    }, [baseIncludeInactive, choices.bindings, describeRows, resolveHiddenFieldIds]);
+    return React.useMemo(() => ({ build, activeCount, tokens, describeConditions }), [activeCount, build, tokens, describeConditions]);
 }
 
 const styles = StyleSheet.create((theme) => ({

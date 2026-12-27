@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { hasHappierCollectionSpacesStrip, neighbourHappierCollectionSpaceId } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
-import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
+import { conditionModelFromFilter, type CollectionConditionBindings, type CollectionConditionRow, type HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
 import type {
   CollectionEntityKindV1,
   CollectionSpaceIconV1,
@@ -37,6 +37,9 @@ import { CollectionSpaceSwipeTitle, CollectionSpaceSwipeZone, useCollectionSpace
 import { CollectionSpaceTitle } from './CollectionSpaceTitle';
 import { useCollectionSpaceEditing } from './useCollectionSpaceEditing';
 import { useSetCollectionSpacesEnabled } from './useSetCollectionSpacesEnabled';
+
+const summarizeConditions = (rows: readonly CollectionConditionRow[]) =>
+  rows.map(row => collectionConditionValueWords(row.field, row.values));
 
 /** What a mounted entity list hands its header: the space binding and its own typed filter writer. */
 export type CollectionSpaceHeaderView<K extends CollectionEntityKindV1> =
@@ -108,9 +111,11 @@ export function useCollectionSpaceHeader<
   });
   const model = conditions.model;
   const summary = React.useMemo(
-    () => model.rows.map((row) => collectionConditionValueWords(row.field, row.values)),
+    () => summarizeConditions(model.rows),
     [model.rows],
   );
+  const summarizeSavedFilter = React.useCallback((filter: CollectionFilterMapV1[K]) =>
+    summarizeConditions(conditionModelFromFilter(registry, filter, bindings).rows), [registry, bindings]);
   const suggestion = React.useMemo(
     () => ({
       name: summary.join(' · ').trim() || t('sessionsList.spacesNew'),
@@ -130,6 +135,7 @@ export function useCollectionSpaceHeader<
     currentFilter: view.filters,
     suggestion,
     summary,
+    summarizeSavedFilter,
     anchorRef,
     onWillOpenForm: conditions.closeEditor,
   });
