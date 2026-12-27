@@ -573,7 +573,7 @@ test('a revision that selects no tests keeps the previous results at their own r
   assert.match(page, /at this commit: 0 test files run, 0 errors/u);
   assert.ok(page.includes(`at older commits: 1 test files, 0 errors (${passed.sha.slice(0, 11)}: 1 test files, 0 errors)`));
   assert.doesNotMatch(page, /\*\*tests\*\*: green at /u);
-  assert.match(page, /no tests ran/u);
+  assert.match(page, /not run: tests: no edited test files/u);
 });
 
 test('a file with cases that ran and cases that were skipped ran in part, and does not wait for another turn', async t => {
@@ -738,6 +738,7 @@ test('a change of an Agent brings the tests of the engines and of Runs back, eac
   commit('feat: change a plugin', 'FOUR');
   const after = await tests();
   assert.deepEqual([after.ran[engine], after.ran[run], waiting()], [after.sha, after.sha, []]);
+  assert.doesNotMatch(after.page, /no tests ran/u);
 });
 
 test('the slow tests have a loop of their own, and a file that lands again while it runs keeps its turn', async t => {

@@ -465,7 +465,7 @@ export async function tests({ entry, sha, tell, quick }) {
     if ([...landed.keys()].some(file => AGENT_CODE.test(file) && SOURCE.test(file) && !isTest(file))) {
       for (const file of known) if (ENGINE_TEST.test(file) && isTest(file) && !waits(file) && entry.open[file]?.next !== 'change') entry.open[file] = { from: entry.ran[file] ?? null, reason: AGENTS, next: 'round', tried: Date.now() };
     }
-    if (!changed.length) entry.notRun.push('tests: no tests ran at this commit');
+    if (!changed.length) entry.notRun.push('tests: no edited test files at this commit');
     entry.sha = entry.at = sha;
   }
   for (const list of [entry.open, entry.ran]) for (const file of Object.keys(list)) if (!known.has(file)) delete list[file];
