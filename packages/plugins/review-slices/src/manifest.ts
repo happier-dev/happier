@@ -35,9 +35,18 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     optionsSchema: { type: 'object', additionalProperties: false, properties: {
       provider: { type: 'string', title: 'Native provider' },
       model: { type: 'string', title: 'Model' },
+      jobs: { type: 'integer', minimum: 1, title: 'Parallel slices' },
+      folder: { type: 'string', minLength: 1, title: 'Folder' },
+      changedSince: { type: 'string', minLength: 1, title: 'Changed since' },
+      reviewAll: { type: 'boolean', title: 'Review all slices again' },
       featureIds: { type: 'array', title: 'Selected slice IDs', items: { type: 'string' } },
     } },
     optionsInputHints: { fields: [
+      { path: 'jobs', title: { key: 'bundledPlugins.reviewSlices.text.parallelSlices', fallback: 'Parallel slices' }, widget: 'integer' },
+      { path: 'folder', title: { key: 'bundledPlugins.reviewSlices.text.folder', fallback: 'Folder' }, widget: 'text' },
+      { path: 'changedSince', title: { key: 'bundledPlugins.reviewSlices.text.changedSince', fallback: 'Changed since' }, widget: 'text',
+        description: { key: 'bundledPlugins.reviewSlices.text.changedSinceDescription', fallback: 'A Git branch, tag or commit.' } },
+      { path: 'reviewAll', title: { key: 'bundledPlugins.reviewSlices.text.reviewAll', fallback: 'Review all slices again' }, widget: 'boolean' },
       { path: 'featureIds', title: { key: 'bundledPlugins.reviewSlices.text.selectedSliceIds', fallback: 'Selected slice IDs' }, widget: 'text_list', listSeparator: 'newline' },
     ] },
     metadata: { reviewScopes: ['repository'] },

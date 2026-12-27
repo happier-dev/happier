@@ -55,8 +55,13 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
   const unsets: (readonly string[] | undefined)[] = [];
   const configs: unknown[] = [];
   let selected: string[] = [];
+  let abandonedSlice: string | undefined;
   let pausedReview: (() => void) | undefined;
-  const pauseNextReview = () => new Promise<void>(resolve => { pausedReview = resolve; });
+  let completeFirstSlice = false;
+  const pauseNextReview = (options?: { completeFirstSlice: boolean }) => new Promise<void>(resolve => {
+    pausedReview = resolve;
+    completeFirstSlice = options?.completeFirstSlice ?? false;
+  });
   const exec: Pick<ExecService, 'run' | 'spawn'> = { async run(request, options) {
     const args = [...request.args ?? []]; commands.push(args); environments.push(request.env); unsets.push(request.unsetEnvKeys);
     if (args.includes('--config')) configs.push(JSON.parse(await readFile(args[args.indexOf('--config') + 1]!, 'utf8')));
@@ -64,38 +69,84 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
     expect(options?.signal?.aborted).toBe(false);
     expect(args.slice(-5)).toEqual(['--root', directory, '--state-dir', state, '--json']);
     if (args[0] === 'init') {
-      await mkdir(state, { recursive: true }); await writeFile(join(state, 'project.json'), '{}');
+      await mkdir(join(state, 'runs'), { recursive: true });
+      await writeFile(join(state, 'project.json'), '{}');
       await writeFile(join(state, 'config.json'), JSON.stringify({ schemaVersion: 1, provider: { name: 'codex', model: null },
         review: { preservedNativeSetting: true } }));
       return completed({ initialized: true });
     }
+    if (args[0] === 'clean-locks') {
+      expect(args).toContain('--stale-only');
+      if (!abandonedSlice) return completed({ cleared: 0, lockFilesCleared: 0 });
+      await writeFile(join(state, 'features', `${abandonedSlice}.json`),
+        JSON.stringify({ schemaVersion: 1, featureId: abandonedSlice, status: 'pending', findingIds: [], analysisHistory: [] }));
+      abandonedSlice = undefined;
+      return completed({ cleared: 1, lockFilesCleared: 1 });
+    }
     if (args[0] === 'map') {
       await mkdir(join(state, 'features'), { recursive: true });
-      for (const featureId of ['slice-a', 'slice-b', 'stale']) await writeFile(join(state, 'features', `${featureId}.json`),
-        JSON.stringify({ schemaVersion: 1, featureId, status: featureId === 'stale' ? 'skipped' : 'reviewed' }));
+      for (const featureId of ['slice-a', 'slice-b', 'stale']) {
+        const path = join(state, 'features', `${featureId}.json`);
+        await writeFile(path, JSON.stringify({ schemaVersion: 1, featureId,
+          status: featureId === 'stale' ? 'skipped' : 'pending', findingIds: [], analysisHistory: [] }), { flag: 'wx' }).catch(error => {
+          if (error.code !== 'EEXIST') throw error;
+        });
+      }
       return completed({ features: 2 });
     }
     expect(args[0]).toBe('review');
-    selected = (await readFile(args[args.indexOf('--feature-list') + 1]!, 'utf8')).trim().split('\n');
-    await mkdir(join(state, 'runs'), { recursive: true });
-    await mkdir(join(state, 'findings'), { recursive: true });
-    for (const [id, slice] of [['one', 'slice-a'], ['two', 'slice-b'], ['old', 'stale']]) {
-      await writeFile(join(state, 'findings', `${id}.json`), JSON.stringify(finding(id!, slice!)));
-    }
-    if (mode !== 'counts-only') await writeFile(join(state, 'runs', 'native-run.json'), JSON.stringify({
-      schemaVersion: 1, runId: 'native-run', status: mode === 'failed' ? 'failed' : 'completed',
-      claimedFeatureIds: ['slice-a', 'slice-b'], findingIds: ['one', 'two'], errors: mode === 'failed' ? [{ message: 'provider unavailable', code: 'provider-failed' }] : [],
-    }));
+    if (args.includes('--since')) return completed({ next: 'no features touched by diff' });
+    const featureList = args.indexOf('--feature-list');
+    const limit = args.indexOf('--limit');
+    selected = featureList !== -1
+      ? (await readFile(args[featureList + 1]!, 'utf8')).trim().split('\n')
+      : (await Promise.all(['slice-a', 'slice-b'].map(async id => {
+        const feature = JSON.parse(await readFile(join(state, 'features', `${id}.json`), 'utf8'));
+        return feature.status === 'pending' || feature.status === 'error' ? [id] : [];
+      }))).flat().slice(0, limit === -1 ? 1 : Number(args[limit + 1]));
     if (pausedReview) {
       const started = pausedReview;
       pausedReview = undefined;
       // The native process boundary observes the runtime's local Stop signal.
+      if (completeFirstSlice) {
+        await mkdir(join(state, 'runs'), { recursive: true });
+        await mkdir(join(state, 'findings'), { recursive: true });
+        await writeFile(join(state, 'runs', 'interrupted.json'), JSON.stringify({
+          schemaVersion: 1, runId: 'interrupted', command: 'review', status: 'running', finishedAt: null,
+          startedAt: '2026-11-17T00:00:00Z', claimedFeatureIds: selected, findingIds: [], errors: [],
+        }));
+        await writeFile(join(state, 'findings', 'one.json'), JSON.stringify({
+          ...finding('one', 'slice-a'), updatedAt: '2026-11-17T00:00:00.500Z', createdByRunId: 'interrupted',
+        }));
+        await writeFile(join(state, 'features', 'slice-a.json'), JSON.stringify({
+          schemaVersion: 1, featureId: 'slice-a', status: 'needs-fix', findingIds: ['one'],
+          analysisHistory: [{ kind: 'review', runId: 'interrupted', createdAt: '2026-11-17T00:00:01Z' }],
+        }));
+      }
+      abandonedSlice = selected[completeFirstSlice ? 1 : 0]!;
+      await writeFile(join(state, 'features', `${abandonedSlice}.json`),
+        JSON.stringify({ schemaVersion: 1, featureId: abandonedSlice, status: 'claimed', findingIds: [], analysisHistory: [] }));
       await new Promise<void>(resolve => {
         options!.signal!.addEventListener('abort', () => resolve(), { once: true });
         started();
       });
       return { ...completed({}), termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } } };
     }
+    await mkdir(join(state, 'runs'), { recursive: true });
+    await mkdir(join(state, 'findings'), { recursive: true });
+    for (const [id, slice] of [['one', 'slice-a'], ['two', 'slice-b'], ['old', 'stale']]) {
+      await writeFile(join(state, 'findings', `${id}.json`), JSON.stringify(finding(id!, slice!)), { flag: 'wx' }).catch(error => {
+        if (error.code !== 'EEXIST') throw error;
+      });
+    }
+    for (const id of selected) await writeFile(join(state, 'features', `${id}.json`),
+      JSON.stringify({ schemaVersion: 1, featureId: id, status: 'reviewed', findingIds: [id === 'slice-a' ? 'one' : 'two'],
+        analysisHistory: [{ kind: 'review', runId: 'native-run', createdAt: '2026-11-17T00:00:02Z' }] }));
+    if (mode !== 'counts-only') await writeFile(join(state, 'runs', 'native-run.json'), JSON.stringify({
+      schemaVersion: 1, runId: 'native-run', command: 'review', startedAt: '2026-11-17T00:00:01Z',
+      status: mode === 'failed' ? 'failed' : 'completed',
+      claimedFeatureIds: selected, findingIds: selected.map(id => id === 'slice-a' ? 'one' : 'two'), errors: mode === 'failed' ? [{ message: 'provider unavailable', code: 'provider-failed' }] : [],
+    }));
     await reviewCompletion;
     return mode === 'failed' ? completed({}, 1, 'clawpatch review start run=native-run features=2 jobs=2\n')
       : completed({ run: 'native-run', reviewed: 2, findings: 2 });

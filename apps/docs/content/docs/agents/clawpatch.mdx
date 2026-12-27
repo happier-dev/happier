@@ -27,10 +27,19 @@ Happier prepares that runner's selected Provider, Connected Account or admitted
 Machine login and passes it to the native review. An unavailable selected account
 fails visibly instead of using another login.
 
-The reviewer maps the repository and passes an explicit list of active slices
-to the native engine. You can supply selected slice IDs through the engine
-options. The native engine owns scheduling. Change-only or captured comparison
-reviews are unsupported by this reviewer.
+clawpatch maps the repository and picks up new, changed and failed slices. Choose
+**Review all slices again** to rerun every active slice, or enter **Selected
+slice IDs** to review specific slices. The Review overview reports how many
+mapped slices the default Hunt reviewed. After an interrupted Hunt, the next
+default Hunt also includes open findings saved by slices that finished before
+the interruption.
+
+Use **Folder** to select slices touching a repository folder, or **Changed
+since** to select slices touching committed changes since a Git branch, tag or
+commit. These options scope the Hunt in the current checkout. They cannot be combined
+with an explicit slice selection. **Parallel slices** overrides how many slices
+clawpatch reviews at once. If you leave it blank, clawpatch chooses the number.
+The tool does not report review cost.
 
 While a review runs, its output reports each slice as native work starts and
 finishes, with the slice's position and total supplied by the engine.

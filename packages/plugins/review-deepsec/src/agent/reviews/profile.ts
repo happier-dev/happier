@@ -31,6 +31,8 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
     compatibleAgents: ['deepsec'],
     metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', savedReviewImport: true },
     optionsInputHints: { fields: [
+      { path: 'concurrency', title: { key: 'bundledPlugins.reviewDeepsec.text.parallelBatches', fallback: 'Parallel batches' }, widget: 'integer' as const },
+      ...(repositoryAudit ? [{ path: 'folder', title: { key: 'bundledPlugins.reviewDeepsec.text.folder', fallback: 'Folder' }, widget: 'text' as const }] : []),
       {
         path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,
         options: DEEPSEC_THINKING_LEVEL_OPTIONS,
@@ -40,6 +42,8 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       type: 'object' as const,
       additionalProperties: false as const,
       properties: {
+        concurrency: { type: 'integer' as const, minimum: 1, title: 'Parallel batches' },
+        ...(repositoryAudit ? { folder: { type: 'string' as const, minLength: 1, title: 'Folder' } } : {}),
         mode: { type: 'string' as const, enum: [...DEEPSEC_REVIEW_MODES], title: 'Review scope' },
         profileId: { type: 'string' as const, enum: [DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID] },
         thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort' },

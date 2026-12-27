@@ -5,11 +5,14 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 import { DEEPSEC_THINKING_LEVELS } from './agent/reviews/command.js';
 
 describe('DeepSec strict plugin manifest', () => {
-  it('declares only reasoning effort as a public profile option', () => {
+  it('declares reasoning effort, parallel batches and a folder only where the whole repository is read', () => {
     const ingestion = ingestPluginManifestV2(PLUGIN_MANIFEST);
     expect(ingestion.ok, JSON.stringify(ingestion)).toBe(true);
     for (const profile of PLUGIN_MANIFEST.contributes.executionRunProfiles) {
-      expect(profile.optionsInputHints?.fields).toEqual([{
+      expect(profile.optionsInputHints?.fields).toEqual([
+        { path: 'concurrency', title: expect.objectContaining({ fallback: 'Parallel batches' }), widget: 'integer' },
+        ...(profile.id === 'repository-security-audit'
+          ? [{ path: 'folder', title: expect.objectContaining({ fallback: 'Folder' }), widget: 'text' }] : []), {
         path: 'thinkingLevel', title: expect.objectContaining({ fallback: 'Reasoning effort' }), widget: 'select',
         options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: expect.objectContaining({ fallback: value }) })),
       }]);

@@ -19,7 +19,7 @@ const CLAWPATCH_RUNNERS = [
 export const CLAWPATCH_RUNNER_AGENTS = CLAWPATCH_RUNNERS.map(runner => runner.declaration);
 const runnerNames = new Map(CLAWPATCH_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
-export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds'>;
+export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince'>;
 
 function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
   return Array.isArray(value);
@@ -91,13 +91,23 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
                 text: `${progress.phase === 'start' ? 'Started' : 'Finished'} slice ${progress.featureId} (${progress.index}/${progress.total}).\n` });
             },
           });
-          if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed', diagnostic: clawpatchFailure(result.errors[0]?.message) };
+          if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed', diagnostic: clawpatchFailure(result.errors.map(error => error.message).join('\n') || undefined) };
+          const coverage = result.status !== 'failed' ? result.coverage : undefined;
+          const overview = coverage?.reviewed === 0
+            ? `Nothing new to review: ${coverage.mapped === 0 ? 'no slices were mapped.' : `none of the ${coverage.mapped} slices changed since they were last reviewed.`}`
+            : coverage && coverage.reviewed < coverage.mapped
+              ? `Reviewed ${coverage.reviewed} of ${coverage.mapped} slices. The others have not changed since they were last reviewed.`
+              : 'Native clawpatch repository review.';
           const output: ReviewFindingsV2 = {
             runRef: { runId: request.runId, callId: request.runId, backendId: 'clawpatch' },
             reviewOutcome: result.status === 'completed' ? 'complete' : result.status,
             summary: `${result.findings.length} clawpatch findings (${result.status})`,
-            overviewMarkdown: result.errors.length
-              ? `Some native clawpatch work could not finish: ${projectPluginFailureText(new Error(result.errors[0]!.message))}` : 'Native clawpatch repository review.',
+            overviewMarkdown: [
+              overview,
+              ...(result.recoveredCount ? [`Recovered ${result.recoveredCount} open findings from unfinished Hunts.`] : []),
+              ...(result.errors.length ? ['Some native clawpatch work could not finish.',
+                ...result.errors.map(error => projectPluginFailureText(new Error(error.message)))] : []),
+            ].join('\n\n'),
             findings: result.findings.map((finding, index) => {
               const evidence = result.findingEvidence[index]!;
               return { ...finding, extensions: { 'happier.review.clawpatch': {

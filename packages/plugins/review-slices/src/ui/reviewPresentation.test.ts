@@ -30,6 +30,10 @@ describe('clawpatch contributed presentation', () => {
       });
       const copy = mounted.nodes.find(node => node.kind === 'action' && 'hostAction' in node);
       if (!copy || !('hostAction' in copy) || !copy.hostAction) throw new Error('Opened finding offers no slice ID copy Action');
+      expect(copy.label).toMatchObject({ key: 'bundledPlugins.reviewSlices.text.copySliceId' });
+      expect(mounted.nodes).toContainEqual(expect.objectContaining({
+        kind: 'group', title: expect.objectContaining({ key: 'bundledPlugins.reviewSlices.text.slice' }),
+      }));
       const clipboard: string[] = [];
       const executor = createActionExecutor({
         clipboardWrite: async ({ text }) => { clipboard.push(text); return { status: 'copied' }; },

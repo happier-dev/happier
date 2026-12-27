@@ -11,11 +11,10 @@ and plugin-owned repository storage path. Native state lives beneath the existin
 plugin data root, outside the repository. Initialization happens only when native
 project state is absent; subsequent runs preserve the engine's state.
 
-The engine owns mapping and slice scheduling. The adapter supplies an explicit
-list of active slice IDs because the native default selects only one slice. A
-temporary selection file uses the SDK's existing temporary-directory owner and
-is removed when the native review command settles. No host slice loop, retry
-budget, hook or fix command is added.
+The engine owns mapping, stale-claim cleanup and slice selection. By default,
+it reviews new, changed and failed slices. Choose **Review all slices again**
+to rerun every active slice, or enter slice IDs to select specific slices.
+The Review records partial coverage when only part of the repository is checked.
 
 The selected native run's finding IDs are joined to full native records. Historical
 report totals cannot become findings. Normalization retains reasoning, evidence,

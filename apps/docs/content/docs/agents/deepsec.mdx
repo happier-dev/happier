@@ -49,6 +49,10 @@ In unreleased 0.3 development source, choose the review's Codex or Claude runner
 model and account. Happier prepares that runner's Provider, Connected Account or
 admitted Machine login once and passes it to DeepSec.
 
+With Codex, OpenAI can refuse an entire security review, and retrying will not
+lift the restriction, so choose Claude or use an account enrolled in OpenAI’s
+trusted access program for cybersecurity work.
+
 The **Codex harness with OpenAI Responses** requires a credentialed endpoint
 ending in `/v1` without a query or fragment. The **Claude harness** uses the
 selected runner's Anthropic key or token and endpoint. You can select your
@@ -105,7 +109,10 @@ provider-reported cost for their admitted Run. The Review result says when
 usage was unavailable.
 
 Repository audits scan and investigate the selected workspace, then export native
-JSON findings into the Run's temporary workspace for normalization. A missing or
+JSON findings into the Run's temporary workspace for normalization. Set **Folder**
+to investigate files under a repository-relative folder. **Parallel batches**
+overrides how many batches DeepSec investigates at once. If you leave it blank,
+DeepSec chooses the number. A missing or
 invalid export fails visibly; only an explicit valid empty result establishes
 zero findings. Standard investigation does not produce the direct-review Markdown
 report.
@@ -136,7 +143,7 @@ chose; deleted files are left out because there is nothing to read.
   must have no uncommitted changes. Changes to other files do not matter.
 
 When one of these does not hold, the review stops before DeepSec starts and says
-what to do. A repository audit reads the whole repository instead of a change.
+what to do. A repository audit reads the repository or the selected folder.
 
 DeepSec 2.3.12's native `--diff` selects filenames and then reads current root
 files, so that flag alone cannot review arbitrary captured endpoint bytes.

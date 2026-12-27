@@ -42,6 +42,8 @@ type NormalizedDeepSecStart = Readonly<{
   preferredExecutablePath?: string | null;
   agentCli?: DeepSecAgentCli | null;
   thinkingLevel?: DeepSecThinkingLevel;
+  concurrency?: number;
+  folder?: string;
   projectId?: string;
   workspaceId?: string;
 }>;
@@ -121,6 +123,8 @@ function normalizeDeepSecStart(params: Readonly<{
   return {
     mode,
     instructions: readString(reviewInput.instructions),
+    concurrency: typeof engineConfig.concurrency === 'number' ? engineConfig.concurrency : undefined,
+    folder: mode === 'repository_security_audit' ? readString(engineConfig.folder) : undefined,
     ...(scmScope ? { scmScope } : {}),
     confirmedCostWarning:
       readBoolean(engineConfig.confirmedCostWarning)
@@ -212,6 +216,7 @@ function createOutput(params: Readonly<{
   runId: string;
   findings: ReturnType<typeof normalizeDeepSecFindings>;
   runResult: DeepSecReviewRunResult;
+  folder?: string;
 }>): string {
   const count = params.findings.length;
   const readiness = params.runResult.status === 'readiness_failed'
@@ -244,7 +249,7 @@ function createOutput(params: Readonly<{
       callId: `deepsec:${params.runId}`,
       backendId: 'deepsec',
     },
-    reviewOutcome: params.runResult.status === 'completed' ? 'complete'
+    reviewOutcome: params.runResult.status === 'completed' ? (params.folder ? 'partial' : 'complete')
       : params.runResult.status === 'partial' ? 'partial' : 'failed',
     summary: readiness
       ? 'DeepSec review readiness failed.'
@@ -428,6 +433,8 @@ function createRuntime(
         selectedFiles: selectedScope?.paths,
         preferredExecutablePath: startInput.preferredExecutablePath,
         thinkingLevel: startInput.thinkingLevel,
+        concurrency: startInput.concurrency,
+        folder: startInput.folder,
         agentCli: agentCli === 'both' ? 'codex' : agentCli ?? undefined,
         exec: context.services.exec,
         tempFiles: await createDeepSecTempFiles(),
@@ -452,7 +459,7 @@ function createRuntime(
 
       const findings = normalizeDeepSecFindings('exportedEntries' in runResult && runResult.exportedEntries
         ? runResult.exportedEntries : parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));
-      emit({ kind: 'output-delta', channel: 'assistant', text: createOutput({ runId: request.runId, findings, runResult }) });
+      emit({ kind: 'output-delta', channel: 'assistant', text: createOutput({ runId: request.runId, findings, runResult, folder: startInput.folder }) });
       if (runResult.status === 'failed') {
         return { status: 'failed', diagnostic: runResult.diagnostic };
       }

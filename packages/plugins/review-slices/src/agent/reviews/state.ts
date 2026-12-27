@@ -40,11 +40,28 @@ export function readSliceSelection(value: unknown): Readonly<{ featureId: string
   return { featureId: text(native.featureId), status: text(native.status) };
 }
 
+export function readSliceReviewCheckpoint(value: unknown, expectedId: string) {
+  const native = versioned(value);
+  if (native.featureId !== expectedId) throw new Error('Native slice identity mismatch');
+  const analysis = array(native.analysisHistory).map(record).findLast(entry => entry.kind === 'review');
+  return analysis ? { runId: text(analysis.runId), finishedAt: Date.parse(text(analysis.createdAt)),
+    findingIds: array(native.findingIds).map(text) } : null;
+}
+
 export function readSliceRun(value: unknown, expectedId: string) {
   const native = versioned(value);
   if (native.runId !== expectedId) throw new Error('Native slice run identity mismatch');
-  return { status: text(native.status), findingIds: array(native.findingIds).map(text),
+  return { status: text(native.status), command: nullableText(native.command),
+    startedAt: Date.parse(nullableText(native.startedAt) ?? ''), claimedFeatureIds: array(native.claimedFeatureIds).map(text),
+    findingIds: array(native.findingIds).map(text),
     errors: array(native.errors).map(value => { const error = record(value); return { message: text(error.message), code: nullableText(error.code) }; }) };
+}
+
+export function wasOpenFindingSavedInReview(value: unknown, featureId: string, startedAt: number, finishedAt: number): boolean {
+  const native = versioned(value);
+  if (native.status !== 'open' || native.featureId !== featureId) return false;
+  const updatedAt = Date.parse(text(native.updatedAt));
+  return updatedAt >= startedAt && updatedAt <= finishedAt;
 }
 
 const categories: Readonly<Record<string, ReviewFinding['category']>> = {

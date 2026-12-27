@@ -5,11 +5,14 @@ import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/e
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
-import { readSliceFinding, readSliceRun, readSliceSelection, type SliceFindingEvidence } from './state.js';
+import { readSliceFinding, readSliceReviewCheckpoint, readSliceRun, readSliceSelection,
+  wasOpenFindingSavedInReview, type SliceFindingEvidence } from './state.js';
 
 export type ClawpatchReviewResult = Readonly<{
   status: 'completed' | 'partial' | 'failed';
   nativeRunId: string | null;
+  coverage?: Readonly<{ reviewed: number; mapped: number }>;
+  recoveredCount?: number;
   findings: readonly ReviewFinding[];
   findingEvidence: readonly SliceFindingEvidence[];
   errors: readonly Readonly<{ message: string; code: string | null }>[];
@@ -22,6 +25,10 @@ export type RunClawpatchReviewInput = Readonly<{
   /** Plugin-owned configuration/repository subdirectory beneath the SDK root. */
   stateRelativePath: string;
   featureIds?: readonly string[];
+  reviewAll?: boolean;
+  jobs?: number;
+  folder?: string;
+  changedSince?: string;
   provider?: string;
   model?: string;
   reasoningEffort?: string;
@@ -67,12 +74,31 @@ function decode(result: PluginProcessResult): unknown {
 }
 
 /** Native 0.8.4 owns mapping, scheduling and retained state. This adapter only
- * selects explicit slices and joins this invocation's run IDs to native records. */
+ * selects explicit slices and joins native run and finding records. */
 export async function runClawpatchReview(input: RunClawpatchReviewInput): Promise<ClawpatchReviewResult> {
   checkCancellation(input.signal);
+  const scoped = Boolean(input.folder || input.changedSince);
+  if (scoped && (input.reviewAll || input.featureIds !== undefined)) throw new PluginError({
+    code: 'clawpatch_scope_unsupported',
+    message: 'Choose a folder or changed-since scope, or choose slices to rerun.',
+  });
   const directory = await input.fs.getPluginDataDirectory({ relativePath: input.stateRelativePath, signal: input.signal });
   const statePath = (name: string) => ({ root: 'pluginData' as const, relativePath: `${input.stateRelativePath}/${name}` });
   const readState = async (name: string) => new TextDecoder().decode(await input.fs.readFile(statePath(name), { signal: input.signal }));
+  const readRecord = async (folder: string, id: string): Promise<unknown> =>
+    JSON.parse(await readState(`${folder}/${safeRecordId(id)}.json`));
+  const listRecordIds = async (folder: string) => {
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await input.fs.list(statePath(folder), { cursor, signal: input.signal });
+      for (const item of page.items) {
+        if (item.kind === 'file' && /^[A-Za-z0-9_-]+\.json$/u.test(item.name)) ids.push(item.name.slice(0, -5));
+      }
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return ids.sort();
+  };
   const common = ['--no-input', '--root', input.cwd, '--state-dir', directory, '--json'];
   const providerArgs = [
     ...(input.provider ? ['--provider', input.provider] : []),
@@ -83,7 +109,9 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     checkCancellation(input.signal);
     input.onProgress?.();
     const request = { executable: { kind: 'managedDependency', id: 'review-executable' } as const,
-      args: [...args, ...common], cwd: input.cwd, env: input.environment, unsetEnvKeys: input.unsetEnvKeys };
+      args: [...args, ...common], cwd: input.cwd,
+      // Clawpatch has no unlimited option. The containing Run ends a slice.
+      env: { ...input.environment, CLAWPATCH_PROVIDER_TIMEOUT_MS: '2147483647' }, unsetEnvKeys: input.unsetEnvKeys };
     const options = { signal: input.signal, outputDelivery: 'invocation' } as const;
     let result: PluginProcessResult;
     if (args[0] === 'review') {
@@ -130,6 +158,10 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
   }
   if (!initialized) {
     requireSuccess(await invoke(['init']));
+  } else {
+    // A hard stop can leave a claimed feature. Only the native lock owner
+    // knows which claims are stale and can return them to its pending queue.
+    requireSuccess(await invoke(['clean-locks', '--stale-only']));
   }
   // Invocation-only CLI files are absolute secure temp paths, outside the rooted
   // FileSystemService contract; retained native state uses pluginData above.
@@ -144,43 +176,127 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       await writeFile(configPath, JSON.stringify({ ...config, provider: { ...config.provider, codexConfig: input.codexConfig } }));
       common.unshift('--config', configPath);
     }
-    requireSuccess(await invoke(['map', ...providerArgs]));
+    const mapResult = await invoke(['map', ...providerArgs]);
+    requireSuccess(mapResult);
+    const mappedRepository = decode(mapResult);
+    if (!mappedRepository || typeof mappedRepository !== 'object' || !('features' in mappedRepository)
+        || typeof mappedRepository.features !== 'number' || !Number.isSafeInteger(mappedRepository.features)
+        || mappedRepository.features < 0) throw new Error('Invalid native clawpatch mapped feature count');
+    const mappedCount = mappedRepository.features;
     let featureIds = input.featureIds;
-    if (featureIds === undefined) {
-      const names: string[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await input.fs.list(statePath('features'), { cursor, signal: input.signal });
-        names.push(...page.items.filter(item => item.kind === 'file' && item.name.endsWith('.json')).map(item => item.name));
-        cursor = page.nextCursor;
-      } while (cursor !== undefined);
-      names.sort();
-      featureIds = (await Promise.all(names.map(async name => readSliceSelection(JSON.parse(
-        await readState(`features/${name}`)))))).filter(item => item.status !== 'skipped').map(item => item.featureId);
+    if (featureIds === undefined && input.reviewAll) {
+      const ids = await listRecordIds('features');
+      featureIds = (await Promise.all(ids.map(async id => readSliceSelection(await readRecord('features', id)))))
+        .filter(item => item.status !== 'skipped').map(item => item.featureId);
     }
-    if (featureIds.length === 0) return { status: 'completed', nativeRunId: null, findings: [], findingEvidence: [], errors: [] };
+    const defaultHunt = !scoped && featureIds === undefined;
+    const recoveryErrors: ClawpatchReviewResult['errors'][number][] = [];
+    const recovered = defaultHunt && initialized
+      ? await readUnfinishedReviewFindings(listRecordIds, readRecord, recoveryErrors) : new Map<string, UnfinishedFinding>();
+    checkCancellation(input.signal);
+    if (mappedCount === 0 || featureIds?.length === 0) {
+      const mapped = await collectFindings(null, [], recovered, readRecord, recoveryErrors);
+      checkCancellation(input.signal);
+      return {
+        status: mappedCount === 0 && !scoped && !recoveryErrors.length ? 'completed' : 'partial', nativeRunId: null,
+        ...(defaultHunt ? { coverage: { reviewed: 0, mapped: mappedCount }, recoveredCount: mapped.length } : {}),
+        findings: mapped.map(item => item.finding), findingEvidence: mapped.map(item => item.evidence), errors: recoveryErrors,
+      };
+    }
+    // Without an explicit limit the native selector takes just one eligible slice.
     const selectionPath = join(selection.path, 'slices.txt');
-    await writeFile(selectionPath, featureIds.join('\n') + '\n');
+    if (featureIds) await writeFile(selectionPath, featureIds.join('\n') + '\n');
+    const selectionArgs = featureIds ? ['--feature-list', selectionPath] : ['--limit', String(mappedCount)];
     const promptPath = join(selection.path, 'instructions.txt');
     if (input.instructions) await writeFile(promptPath, input.instructions);
-    const result = await invoke(['review', '--feature-list', selectionPath,
+    const result = await invoke(['review', ...selectionArgs,
+      ...(input.jobs === undefined ? [] : ['--jobs', String(input.jobs)]),
+      ...(input.folder ? ['--project', input.folder] : []),
+      ...(input.changedSince ? ['--since', input.changedSince] : []),
       ...(input.instructions ? ['--prompt-file', promptPath] : []), ...providerArgs]);
     // A failed native review still writes its run and full findings. Its start
     // diagnostic identifies that run; never discover it by scanning old history.
     const response = succeeded(result) ? decode(result) : null;
+    if (input.changedSince && response && typeof response === 'object'
+        && 'next' in response && response.next === 'no features touched by diff') {
+      return { status: 'partial', nativeRunId: null, findings: [], findingEvidence: [], errors: [] };
+    }
     const runId = response && typeof response === 'object' && 'run' in response && typeof response.run === 'string'
       ? response.run
       : !result.stderrTruncated ? /(?:^|\n)clawpatch review start run=([A-Za-z0-9_-]+)(?:\s|$)/u.exec(Buffer.from(result.stderr).toString('utf8'))?.[1] : undefined;
     if (!runId) throw new PluginError(clawpatchFailure(readFailureReason(result)));
-    const run = readSliceRun(JSON.parse(await readState(`runs/${safeRecordId(runId)}.json`)), runId);
-    const mapped = await Promise.all(run.findingIds.map(async (id, index) => readSliceFinding(JSON.parse(
-      await readState(`findings/${safeRecordId(id)}.json`)), id, runId, index)));
-    return { status: !succeeded(result) || run.status !== 'completed' ? 'failed' : run.errors.length ? 'partial' : 'completed',
-      nativeRunId: runId, findings: mapped.map(item => item.finding), findingEvidence: mapped.map(item => item.evidence), errors: run.errors };
+    const run = readSliceRun(await readRecord('runs', runId), runId);
+    const errors = [...run.errors, ...recoveryErrors];
+    const mapped = await collectFindings(runId, run.findingIds, recovered, readRecord, errors);
+    checkCancellation(input.signal);
+    const reviewed = run.claimedFeatureIds.length;
+    return { status: !succeeded(result) || run.status !== 'completed' ? 'failed'
+      : errors.length || scoped || reviewed < mappedCount ? 'partial' : 'completed',
+      ...(defaultHunt ? { coverage: { reviewed, mapped: mappedCount },
+        recoveredCount: mapped.filter(item => item.evidence.runId !== runId).length } : {}),
+      nativeRunId: runId, findings: mapped.map(item => item.finding), findingEvidence: mapped.map(item => item.evidence), errors };
   } finally {
     try { selection.cleanup(); }
     catch { input.onCleanupFailure?.(); }
   }
+}
+
+type UnfinishedFinding = Readonly<{ runId: string; native: unknown }>;
+
+async function collectFindings(
+  runId: string | null,
+  findingIds: readonly string[],
+  recovered: ReadonlyMap<string, UnfinishedFinding>,
+  readRecord: (folder: string, id: string) => Promise<unknown>,
+  errors: ClawpatchReviewResult['errors'][number][],
+) {
+  const recordedNow = new Set(findingIds);
+  const ids = [...new Set([...findingIds, ...recovered.keys()])];
+  const records = await Promise.allSettled(ids.map(async (id, index) => {
+    if (runId !== null && recordedNow.has(id)) return readSliceFinding(await readRecord('findings', id), id, runId, index);
+    const prior = recovered.get(id)!;
+    return readSliceFinding(prior.native, id, prior.runId, index);
+  }));
+  return records.flatMap((record, index) => {
+    if (record.status === 'fulfilled') return [record.value];
+    errors.push({ code: 'clawpatch_finding_unreadable', message: `Saved finding ${ids[index]} could not be read.` });
+    return [];
+  });
+}
+
+async function readUnfinishedReviewFindings(
+  listRecordIds: (folder: string) => Promise<string[]>,
+  readRecord: (folder: string, id: string) => Promise<unknown>,
+  errors: ClawpatchReviewResult['errors'][number][],
+): Promise<Map<string, UnfinishedFinding>> {
+  const readForRecovery = async <T>(folder: string, id: string, read: (native: unknown) => T): Promise<T | undefined> => {
+    try { return read(await readRecord(folder, id)); }
+    catch {
+      errors.push({ code: 'clawpatch_recovery_record_unreadable', message: `Saved clawpatch record ${folder}/${id} could not be read for recovery.` });
+      return undefined;
+    }
+  };
+  const runIds = await listRecordIds('runs');
+  const unfinished = new Map<string, ReturnType<typeof readSliceRun>>();
+  await Promise.all(runIds.map(async id => {
+    const run = await readForRecovery('runs', id, native => readSliceRun(native, id));
+    if (run?.command === 'review' && run.status === 'running') unfinished.set(id, run);
+  }));
+  const featureIds = [...new Set([...unfinished.values()].flatMap(run => run.claimedFeatureIds))].sort();
+  // Native writes the finding before the slice checkpoint and indexes it in the
+  // run only at settlement. The checkpoint's ids are cumulative, so limit the
+  // replay to open records written between that run's start and the checkpoint.
+  const recovered = await Promise.all(featureIds.map(async featureId => {
+    const checkpoint = await readForRecovery('features', featureId, native => readSliceReviewCheckpoint(native, featureId));
+    if (!checkpoint) return [];
+    const run = unfinished.get(checkpoint.runId);
+    if (!run?.claimedFeatureIds.includes(featureId)) return [];
+    return (await Promise.all(checkpoint.findingIds.map(id => readForRecovery('findings', id, native => {
+      if (!wasOpenFindingSavedInReview(native, featureId, run.startedAt, checkpoint.finishedAt)) return undefined;
+      return [id, { runId: checkpoint.runId, native }] as const;
+    })))).flatMap(entry => entry ? [entry] : []);
+  }));
+  return new Map(recovered.flat());
 }
 
 function safeRecordId(id: string): string {

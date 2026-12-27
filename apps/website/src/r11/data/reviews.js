@@ -87,7 +87,7 @@ const REVIEWERS_B = [
   { id: 'coderabbit', kind: 'engines', mark: 'coderabbit', name: 'CodeRabbit', sub: 'Change review', engine: 'coderabbit', not: { repo: 'Reviews changes, not the whole repository.' } },
   { id: 'deepsec', kind: 'engines', mark: 'deepsec', name: 'DeepSec', sub: 'Security review', repoSub: 'Repository security audit', engine: 'deepsec' },
   { id: 'roborev', kind: 'engines', mark: 'roborev', name: 'RoboRev', sub: 'Panel: security-pair', engine: 'roborev' },
-  { id: 'clawpatch', kind: 'engines', mark: 'clawpatch', name: 'Clawpatch', sub: 'Repository Hunt', engine: 'clawpatch', only: 'repo', onlyWhy: 'Whole repository only. Start it from a Hunt.' },
+  { id: 'clawpatch', kind: 'engines', mark: 'clawpatch', name: 'Clawpatch', sub: 'Repository Hunt', engine: 'clawpatch', only: 'repo', onlyWhy: 'Start Clawpatch from a repository Hunt.' },
 ];
 const FILTERS = [['all', 'All'], ['sessions', 'Sessions'], ['bots', 'Bots'], ['people', 'People'], ['engines', 'Engines']];
 
@@ -133,7 +133,7 @@ const rbSay = (S) => {
   let say = sel.length ? `${sel.length} reviewer${sel.length === 1 ? '' : 's'} on ${subjName}${S.dc ? ', then a read-only Double-check of their findings' : ''}.` : 'Pick at least one reviewer.';
   if (deep && !S.accept) say += ' DeepSec waits for you to acknowledge its paid run before starting.';
   if (S.subj === 'repo' && S.on.has('coderabbit')) say += ' CodeRabbit reviews changes, not the whole repository, so it sits this one out.';
-  if (S.subj !== 'repo' && S.on.has('clawpatch')) say += ' Clawpatch only reviews the whole repository; it waits for a Hunt.';
+  if (S.subj !== 'repo' && S.on.has('clawpatch')) say += ' Clawpatch runs from a repository Hunt.';
   return say;
 };
 const RB_SAVED = 'Saved as a workflow: the same roster, steps and options are one press away next time, or on a trigger in Workflows.';
@@ -1233,7 +1233,7 @@ export default {
         ['What happens when reviewers find the same bug, or disagree?', 'Duplicates merge into one finding that shows who found it and who agrees, such as “Claude found it · Codex agrees”. In a RoboRev panel each member’s pass or fail stays visible, and a reviewer that fails or hits a rate limit is reported as a coverage gap, never as clean.'],
         ['Can I leave line comments and decide on fixes from my phone?', 'Yes. The iOS and Android apps show the full diff, Viewed marks and line comments that stay anchored when lines shift. Decide on findings, send fixes and read Round 2 right from your phone.'],
         ['Can reviewers see the conversation, not just the code?', 'Yes, if you turn on Include the session’s transcript (it is off by default). Reviewers then read what the agent said as well as what it changed, which catches claims like “all tests pass” that the code doesn’t back up.'],
-        ['What is a Hunt?', 'A Hunt is a saved Repository review workflow that reviews the whole repository on demand or on a schedule, with Test, Stop, Retry and history. Clawpatch hunts in slices with reproduction steps and test gaps; DeepSec runs a repository security audit and asks you to accept its cost on every paid start.'],
+        ['What is a Hunt?', 'A Hunt is a saved Repository review workflow that runs on demand or on a schedule, with Test, Stop, Retry and history. Clawpatch reviews new, changed and failed slices by default. Scope it to a folder or changes since a Git ref, or ask it to review all slices again. DeepSec audits the repository or a selected folder and asks you to accept its cost on every paid start.'],
         ['Does Reviews work with GitLab, Bitbucket and Azure DevOps?', 'Yes. You can publish a review to GitHub, GitLab, Bitbucket and Azure DevOps. A committed <code>.happier/review-rules.json</code> decides which pull requests get an automated review; author-kind rules work on GitHub only. PRs from authors outside your team wait for your approval before any workspace is set up.'],
         ['Where do my reviews live, and who gets notified?', 'Every review, manual or automatic, is on the Reviews page, with Needs your decision at the top and a glance on Home. Happier adds an Inbox item only when a Review needs you; clean Reviews never notify. You can sort reviews into your own spaces.'],
         ['Can my team share and approve a Review?', 'Yes. Share a Review with View, Edit or Admin access, or set a Team policy so Reviews are shared by default. Required people are asked again on every new round, verdicts come only from people, and records stay end-to-end encrypted. Sharing a Review never shares your Machine.'],

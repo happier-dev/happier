@@ -34,7 +34,7 @@ describe('Review finding facts', () => {
     expect(reviewHistoryFacts({ priorRunCount: 0, openReviewCount: 0, newSincePrevious: true, inCurrentReview: true, inPreviousReview: false }))
       .toEqual(['reviewWalkthrough.detail.historyNewSincePrevious']);
     expect(reviewHistoryFacts({ priorRunCount: 1, openReviewCount: 0, newSincePrevious: null, inCurrentReview: false, inPreviousReview: true }))
-      .toEqual(['reviewWalkthrough.detail.historyEarlierRuns(count=1)', 'reviewWalkthrough.detail.historyNotFoundThisTime']);
+      .toEqual(['reviewWalkthrough.detail.historyEarlierRuns(count=1)']);
   });
 
   it('says who decided a finding and when, from its latest decision transition (lab detail-finding-vB)', () => {

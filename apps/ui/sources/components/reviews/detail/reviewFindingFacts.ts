@@ -43,7 +43,7 @@ export function reviewHistoryFacts(item: Pick<ReviewHistoryItem,
     if (item.newSincePrevious === true) facts.push(t('reviewWalkthrough.detail.historyNewSincePrevious'));
     if (item.priorRunCount > 0) facts.push(t('reviewWalkthrough.detail.historyEarlierRuns', { count: item.priorRunCount }));
     if (item.openReviewCount > 0) facts.push(t('reviewWalkthrough.detail.historyOpenElsewhere', { count: item.openReviewCount }));
-    if (item.inPreviousReview && !item.inCurrentReview) facts.push(t('reviewWalkthrough.detail.historyNotFoundThisTime'));
+    // History records sightings. Coverage belongs to the individual review round.
     return facts;
 }
 

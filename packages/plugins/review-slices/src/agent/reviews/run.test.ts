@@ -11,7 +11,7 @@ import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 describe('native clawpatch review', () => {
-  it.each([{ featureIds: undefined }, { featureIds: ['slice-b'] }, { featureIds: [] }])('discovers native features only when selection is absent ($featureIds)', async ({ featureIds }) => {
+  it.each([{ featureIds: ['slice-b'] }, { featureIds: [] }])('passes the requested slice selection ($featureIds)', async ({ featureIds }) => {
     const f = await fixture();
     const list = vi.fn(f.fs.list);
     let featureReads = 0;
@@ -20,11 +20,121 @@ describe('native clawpatch review', () => {
         if (path.relativePath.includes('/features/')) featureReads++;
         return f.fs.readFile(path, options);
       } }, cwd: f.directory, stateRelativePath: 'repository-a', featureIds, signal: f.controller.signal });
-    expect(result.status).toBe('completed');
-    expect(list).toHaveBeenCalledTimes(featureIds ? 0 : 3);
-    expect(featureReads).toBe(featureIds ? 0 : 3);
-    expect(f.selected()).toEqual(featureIds ?? ['slice-a', 'slice-b']);
-    expect(result.findings).toHaveLength(featureIds?.length === 0 ? 0 : 2);
+    expect(result.status).toBe('partial');
+    expect(list).not.toHaveBeenCalled();
+    expect(featureReads).toBe(0);
+    expect(f.selected()).toEqual(featureIds);
+    expect(result.findings).toHaveLength(featureIds.length);
+  });
+  it('gives both providers the maximum common native timeout while keeping provider overrides', async () => {
+    const f = await fixture();
+    const environment = { CLAWPATCH_CODEX_TIMEOUT_MS: '350000', CLAWPATCH_CLAUDE_TIMEOUT_MS: '360000' };
+    await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      environment, signal: f.controller.signal });
+    expect(f.environments).toHaveLength(3);
+    for (const nativeEnv of f.environments) expect(nativeEnv).toMatchObject({
+      ...environment, CLAWPATCH_PROVIDER_TIMEOUT_MS: '2147483647',
+    });
+  });
+  it('uses native selection on repeated runs and leaves omitted slices without coverage', async () => {
+    const f = await fixture();
+    expect((await f.run()).findings).toHaveLength(2);
+    const repeated = await f.run();
+    expect(f.selected()).toEqual([]);
+    expect(repeated).toMatchObject({ status: 'partial', findings: [] });
+    expect(f.commands.at(-3)).toEqual(expect.arrayContaining(['clean-locks', '--stale-only']));
+    const full = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      reviewAll: true, signal: f.controller.signal });
+    expect(full).toMatchObject({ status: 'completed' });
+    expect(full.findings).toHaveLength(2);
+  });
+  it('explains partial and empty default Hunts in the Review overview', async () => {
+    const f = await fixture();
+    await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      featureIds: ['slice-a'], signal: f.controller.signal });
+    const run = async () => {
+      const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'host-run', cwd: f.directory,
+        profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+        input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: {
+          scope: 'repository', status: 'supported', worktreeRoot: f.directory,
+        } } },
+      }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
+      const output: string[] = [];
+      try {
+        await new Promise<void>(resolve => { runtime.watch(event => {
+          if (event.kind === 'output-delta' && event.channel === 'assistant') output.push(event.text);
+          if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve();
+        }); });
+        return ReviewFindingsV2Schema.parse(JSON.parse(output.join('')));
+      } finally { await runtime.dispose(); }
+    };
+    expect((await run()).overviewMarkdown).toMatch(/Reviewed 1 of 2 slices\./u);
+    expect((await run()).overviewMarkdown).toMatch(/^Nothing new to review: /u);
+  });
+  it('lets the native process release an abandoned slice after Stop and start', async () => {
+    const f = await fixture();
+    const started = f.pauseNextReview();
+    const interrupted = expect(f.run()).rejects.toMatchObject({ name: 'AbortError' });
+    await started;
+    f.controller.abort();
+    await interrupted;
+
+    const restarted = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      signal: new AbortController().signal });
+    expect(restarted).toMatchObject({ status: 'completed', findings: [{ title: 'Defect one' }, { title: 'Defect two' }] });
+    expect(f.commands.map(([command]) => command)).toEqual(['init', 'map', 'review', 'clean-locks', 'map', 'review']);
+  });
+  it('delivers the finding from a slice saved before a native process stop', async () => {
+    const f = await fixture();
+    const started = f.pauseNextReview({ completeFirstSlice: true });
+    const interrupted = expect(f.run()).rejects.toMatchObject({ name: 'AbortError' });
+    await started;
+    f.controller.abort();
+    await interrupted;
+
+    const restart = () => runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      signal: new AbortController().signal });
+    const resumed = await restart();
+    expect(f.selected()).toEqual(['slice-b']);
+    expect(resumed.findingEvidence.map(evidence => evidence.nativeFindingId).sort()).toEqual(['one', 'two']);
+    expect(resumed.findingEvidence.find(evidence => evidence.nativeFindingId === 'one')?.runId).toBe('interrupted');
+    const repeated = await restart();
+    expect(f.selected()).toEqual([]);
+    // Native state alone cannot acknowledge Happier's delivery. A replay must
+    // preserve the same finding identity and contain each finding just once.
+    expect(repeated.findings.map(({ id: _id, ...finding }) => finding)).toEqual(
+      resumed.findings.filter(finding => finding.title === 'Defect one').map(({ id: _id, ...finding }) => finding));
+  });
+  it('forwards a parallel slice count and otherwise uses native defaults', async () => {
+    const f = await fixture();
+    await f.run();
+    expect(f.commands.at(-1)).not.toContain('--jobs');
+    await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      jobs: 3, reviewAll: true, signal: f.controller.signal });
+    const args = f.commands.at(-1)!;
+    expect(args.slice(args.indexOf('--jobs'), args.indexOf('--jobs') + 2)).toEqual(['--jobs', '3']);
+  });
+  it('uses the native folder and git ref selectors and keeps an empty diff partial', async () => {
+    const f = await fixture();
+    const result = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      folder: 'packages/app', changedSince: 'release/v1', signal: f.controller.signal });
+    const args = f.commands.at(-1)!;
+    expect(args.slice(args.indexOf('--project'), args.indexOf('--project') + 2)).toEqual(['--project', 'packages/app']);
+    expect(args.slice(args.indexOf('--since'), args.indexOf('--since') + 2)).toEqual(['--since', 'release/v1']);
+    expect(result).toMatchObject({ status: 'partial', findings: [], nativeRunId: null });
+    await expect(runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      folder: 'packages/app', reviewAll: true, signal: f.controller.signal })).rejects.toMatchObject({
+      code: 'clawpatch_scope_unsupported',
+    });
+  });
+  it('returns readable findings and identifies an unreadable native record', async () => {
+    const f = await fixture();
+    const result = await runClawpatchReview({ exec: f.exec, fs: { ...f.fs, readFile: async (path, options) => {
+      if (path.relativePath.endsWith('/findings/one.json')) return Buffer.from('{');
+      return f.fs.readFile(path, options);
+    } }, cwd: f.directory, stateRelativePath: 'repository-a', signal: f.controller.signal });
+    expect(result).toMatchObject({ status: 'partial', findings: [{ title: 'Defect two' }],
+      errors: [{ code: 'clawpatch_finding_unreadable', message: expect.stringContaining('one') }] });
   });
   it('preserves the host filesystem refusal when retained native state cannot be read', async () => {
     const f = await fixture();
@@ -336,7 +446,7 @@ describe('native clawpatch review', () => {
     await runtime.dispose();
     await activation.dispose();
   });
-  it('explicitly reviews every active slice and joins only the selected run IDs to full finding evidence', async () => {
+  it('reviews the native pending queue and joins only the selected run IDs to full finding evidence', async () => {
     const f = await fixture(); const result = await f.run();
     expect(f.selected()).toEqual(['slice-a', 'slice-b']);
     expect(result.status).toBe('completed');

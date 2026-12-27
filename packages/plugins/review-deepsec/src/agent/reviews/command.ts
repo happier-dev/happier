@@ -1,4 +1,5 @@
 import type { DeepSecProviderRoute } from '../providerBinding.js';
+import { normalizeSafeOutputPath } from './commentOut.js';
 
 export const DEEPSEC_REVIEW_MODES = ['repository_security_audit', 'current_diff', 'staged', 'working_tree', 'selected_files'] as const;
 export type DeepSecReviewMode = typeof DEEPSEC_REVIEW_MODES[number];
@@ -31,6 +32,8 @@ export type DeepSecCommandInput = Readonly<{
   nativeLogin?: boolean;
   model?: string;
   thinkingLevel?: DeepSecThinkingLevel;
+  concurrency?: number;
+  folder?: string;
   agentCli?: 'claude' | 'codex';
   rootPath?: string;
   exportPath?: string;
@@ -47,7 +50,8 @@ export function buildDeepSecCommand(input: DeepSecCommandInput): readonly string
   if (input.mode === 'repository_security_audit') return ['scan', ...PROJECT_ARGS, ...(input.rootPath ? ['--root', input.rootPath] : [])];
   const model = input.provider?.model ?? input.model;
   const args = [...buildProcessCommand(input), ...(model ? ['--model', model] : []),
-    ...(input.thinkingLevel ? ['--thinking-level', input.thinkingLevel] : [])];
+    ...(input.thinkingLevel ? ['--thinking-level', input.thinkingLevel] : []),
+    ...(input.concurrency === undefined ? [] : ['--concurrency', String(input.concurrency)])];
   if (input.claudeSubscription) {
     // An explicit endpoint prevents a persisted DeepSec model route replacing
     // the access-only native Claude environment selected for this finite Run.
@@ -75,7 +79,12 @@ export function buildDeepSecCommand(input: DeepSecCommandInput): readonly string
 
 function buildProcessCommand(input: DeepSecCommandInput): readonly string[] {
   const command = ['process', ...PROJECT_ARGS, ...(input.rootPath ? ['--root', input.rootPath] : [])];
-  if (input.mode === 'repository_security_audit_process') return command;
+  if (input.mode === 'repository_security_audit_process') {
+    if (input.folder === undefined) return command;
+    const folder = normalizeSafeOutputPath(input.folder);
+    if (!folder) throw new Error('DeepSec requires a folder path relative to the repository.');
+    return [...command, '--filter', `${folder}/`];
+  }
   const commentOutPath = requirePath(input.commentOutPath, 'commentOutPath');
   if (input.mode === 'staged') return [...command, '--diff-staged', '--comment-out', commentOutPath];
   if (input.mode === 'working_tree') return [...command, '--diff-working', '--comment-out', commentOutPath];

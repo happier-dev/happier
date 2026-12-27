@@ -2,6 +2,10 @@ import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resou
 import { definePluginDeclarativeDocumentV1, PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2, PluginUiJsonObjectV1 } from '@happier-dev/plugin-sdk/ui';
 
+function panelText(key: string, fallback: string) {
+  return { key: `bundledPlugins.reviewSlices.text.${key}`, fallback };
+}
+
 /** The Resource reads only the demanded context; execution and Review access stay with their owners. */
 const runtime: PluginDynamicResourceRuntime = {
   read({ context }) {
@@ -12,9 +16,12 @@ const runtime: PluginDynamicResourceRuntime = {
         // Array.isArray's type predicate does not eliminate readonly JSON arrays.
         ? review.extension as PluginUiJsonObjectV1 : {};
       for (const [field, label] of [
-        ['featureId', 'Slice'], ['confidence', 'Confidence'], ['reproduction', 'Reproduction'],
-        ['whyTestsDoNotAlreadyCoverThis', 'Existing coverage'], ['suggestedRegressionTest', 'Regression test'],
-        ['minimumFixScope', 'Minimum fix'],
+        ['featureId', panelText('slice', 'Slice')],
+        ['confidence', panelText('confidence', 'Confidence')],
+        ['reproduction', panelText('reproduction', 'Reproduction')],
+        ['whyTestsDoNotAlreadyCoverThis', panelText('existingCoverage', 'Existing coverage')],
+        ['suggestedRegressionTest', panelText('regressionTest', 'Regression test')],
+        ['minimumFixScope', panelText('minimumFix', 'Minimum fix')],
       ] as const) {
         const value = evidence[field];
         if (typeof value === 'string' && value.length > 0) children.push({ kind: 'group', title: label,
@@ -24,13 +31,17 @@ const runtime: PluginDynamicResourceRuntime = {
         children.push({
           kind: 'action',
           hostAction: 'clipboard.write',
-          label: 'Copy slice ID',
+          label: panelText('copySliceId', 'Copy slice ID'),
           input: { text: evidence.featureId },
         });
       }
     } else if (review?.kind === 'engineOptions') {
-      children.push({ kind: 'text', text: 'clawpatch uses the selected provider, model and repository slices.' });
-      for (const [field, label] of [['provider', 'Native provider'], ['model', 'Model'], ['featureIds', 'Selected slices']] as const) {
+      children.push({ kind: 'text', text: panelText('costNotReported', 'clawpatch does not report review cost.') });
+      for (const [field, label] of [
+        ['provider', panelText('nativeProvider', 'Native provider')],
+        ['model', panelText('model', 'Model')],
+        ['featureIds', panelText('selectedSliceIds', 'Selected slice IDs')],
+      ] as const) {
         const value = review.options[field];
         const display = Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').join(', ')
           : typeof value === 'string' ? value : '';

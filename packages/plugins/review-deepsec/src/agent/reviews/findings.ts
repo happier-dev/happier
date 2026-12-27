@@ -3,13 +3,12 @@ import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ParsedDeepSecCommentOutEntry } from './commentOut.js';
 
 function firstLine(text: string): string {
-  return text.trim().split('\n')[0]?.trim() || 'DeepSec security finding';
+  return text.trim().split('\n')[0]?.trim() || 'DeepSec finding';
 }
 
-function mapSeverity(severity: string | undefined): ReviewFinding['severity'] {
-  const normalized = String(severity ?? '').trim().toLowerCase();
+function mapSeverity(normalized: string): ReviewFinding['severity'] {
   if (normalized === 'critical' || normalized === 'blocker') return 'blocker';
-    if (normalized === 'high' || normalized === 'high_bug' || normalized === 'error') return 'high';
+  if (normalized === 'high' || normalized === 'high_bug' || normalized === 'error') return 'high';
   if (normalized === 'medium' || normalized === 'moderate' || normalized === 'warning') return 'medium';
   if (normalized === 'low') return 'low';
   if (normalized === 'nit' || normalized === 'info' || normalized === 'informational') return 'nit';
@@ -43,12 +42,14 @@ export function normalizeDeepSecFindings(entries: readonly ParsedDeepSecCommentO
         : undefined;
     const filePath = 'filePath' in entry.anchor ? entry.anchor.filePath : undefined;
     const ruleId = entry.ruleId?.trim() || undefined;
-    const taxonomy = taxonomyId(ruleId, entry.category);
+    const severity = (entry.severity ?? '').trim().toLowerCase();
+    const category = severity === 'high_bug' || severity === 'bug' ? 'correctness' : 'security';
+    const taxonomy = category === 'security' ? taxonomyId(ruleId, entry.category) : undefined;
     return {
       id: `deepsec-${index + 1}`,
       title: firstLine(entry.body),
-      severity: mapSeverity(entry.severity),
-      category: 'security',
+      severity: mapSeverity(severity),
+      category,
       ...(filePath ? { filePath } : {}),
       ...(startLine && endLine ? { startLine, endLine } : {}),
       summary: entry.body,

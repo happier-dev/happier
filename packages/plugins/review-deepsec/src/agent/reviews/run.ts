@@ -106,6 +106,8 @@ export type RunDeepSecReviewParams = Readonly<{
   nativeLogin?: boolean;
   model?: string;
   thinkingLevel?: DeepSecThinkingLevel;
+  concurrency?: number;
+  folder?: string;
   agentCli?: 'claude' | 'codex';
   readiness?: Readonly<{
     toolRuntime?: DeepSecReadiness['toolRuntime'];
@@ -344,6 +346,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       nativeLogin: params.nativeLogin,
       model: params.model,
       thinkingLevel: params.thinkingLevel,
+      concurrency: params.concurrency,
       agentCli: params.agentCli,
       rootPath: params.cwd,
     });
@@ -405,6 +408,8 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         nativeLogin: params.nativeLogin,
         model: params.model,
         thinkingLevel: params.thinkingLevel,
+        concurrency: params.concurrency,
+        folder: params.folder,
         agentCli: params.agentCli,
         rootPath: params.cwd,
       }));
