@@ -100,10 +100,10 @@ describe.each(targets)('Home starts with unavailable public S3 (%s)', dbProvider
 
             const features = await fetch(`${baseUrl}/v1/features`);
             expect(features.status).toBe(200);
-            expect(await features.json()).toMatchObject({ capabilities: { server: { fileStorage: {
+            expect(await features.json()).toMatchObject({ capabilities: { fileStorage: {
                 public: { status: 'unavailable', reason },
                 private: { status: 'unavailable', reason: 'backend_unavailable' },
-            } } } });
+            } } });
             expect(startupLogs.mock.calls.filter(([entry]) => entry?.module === 'files')).toEqual([
                 [expect.objectContaining({ level: 'warn', status: 'unavailable', reason }), expect.any(String)],
             ]);

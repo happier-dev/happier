@@ -51,12 +51,15 @@ import {
 } from './peerMediationCapabilities.js';
 import {
   DEFAULT_SERVER_CAPABILITIES,
+  FileStorageCapabilitySchema,
   ServerCapabilitiesSchema,
 } from './serverCapabilities.js';
 import {
   DEFAULT_SERVER_IDENTITY_CAPABILITIES,
   ServerIdentityCapabilitiesSchema,
 } from './serverIdentityCapabilities.js';
+import { ServerRetentionCapabilitiesSchema } from './serverRetentionCapabilities.js';
+import { ServerUsageAnalyticsCapabilitiesSchema } from './serverUsageAnalyticsCapabilities.js';
 import { ServerReleaseCapabilitiesSchema } from './serverReleaseCapabilities.js';
 import { GuestCliIdentityV1Schema } from './guestCliIdentityV1.js';
 import {
@@ -115,6 +118,9 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   pets: z._default(z.optional(PetsCapabilitiesSchema), DEFAULT_PETS_CAPABILITIES),
   encryption: z._default(z.optional(EncryptionCapabilitiesSchema), DEFAULT_ENCRYPTION_CAPABILITIES),
   server: z._default(z.optional(ServerCapabilitiesSchema), DEFAULT_SERVER_CAPABILITIES),
+  retention: z.optional(ServerRetentionCapabilitiesSchema),
+  usageAnalytics: z.optional(ServerUsageAnalyticsCapabilitiesSchema),
+  fileStorage: z.optional(FileStorageCapabilitySchema),
   serverIdentity: z._default(z.optional(ServerIdentityCapabilitiesSchema), DEFAULT_SERVER_IDENTITY_CAPABILITIES),
   serverRelease: z.optional(ServerReleaseCapabilitiesSchema),
   guestCli: z.catch(z.optional(GuestCliIdentityV1Schema), undefined),

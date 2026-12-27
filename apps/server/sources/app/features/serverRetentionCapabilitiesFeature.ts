@@ -14,9 +14,7 @@ export function resolveServerRetentionCapabilitiesFeature(
 
     return {
         capabilities: {
-            server: {
-                retention: retentionPolicyToCapabilities(policy),
-            },
+            retention: retentionPolicyToCapabilities(policy),
         },
     };
 }

@@ -183,6 +183,30 @@ describe("featuresRoutes", () => {
         descriptorContinuityDir = await mkdtemp(join(tmpdir(), "features-descriptor-"));
     });
 
+    it('serves a features response the released 0.2.28 daemon can parse', async () => {
+        resetEnv({
+            HAPPIER_SERVER_RETENTION__ENABLED: "true",
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: "delete_inactive",
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: "30",
+        });
+        const { featuresRoutes } = await import('./featuresRoutes');
+        await withAuthenticatedTestApp((app) => featuresRoutes(app), async (app) => {
+            const response = await app.inject({ method: 'GET', url: '/v1/features' });
+            expect(response.statusCode).toBe(200);
+            const { capabilities } = response.json();
+            // The released daemon uses a strict object for this branch. Other
+            // capability branches are allowed beside it in the released reader.
+            expect(Object.keys(capabilities.server).filter(key => ![
+                'canonicalServerUrl', 'webappUrl',
+            ].includes(key))).toEqual([]);
+            expect(capabilities.usageAnalytics?.version).toBe(1);
+            expect(capabilities.retention).toMatchObject({
+                enabled: true,
+                sessions: { mode: 'delete_inactive', inactivityDays: 30 },
+            });
+        });
+    });
+
     it.each(['personal-home', 'generic', undefined])('publishes the observed host fact only to an authenticated Account (relay purpose %s)', async (purpose) => {
         const { featuresRoutes } = await import('./featuresRoutes');
         const known = { kind: 'known' as const, machineName: 'Studio', platform: 'darwin' as const, mobility: 'stationary' as const };
@@ -1470,7 +1494,7 @@ describe("featuresRoutes", () => {
 
             const { payload } = await getFeaturesPayload();
 
-            expect(payload.capabilities.server.retention).toMatchObject({
+            expect(payload.capabilities.retention).toMatchObject({
                 policyVersion: 1,
                 enabled: true,
                 sessions: {
@@ -1503,7 +1527,7 @@ describe("featuresRoutes", () => {
 
             const { payload } = await getFeaturesPayload();
 
-            expect(payload.capabilities.server.retention).toBeUndefined();
+            expect(payload.capabilities.retention).toBeUndefined();
         });
     });
 });

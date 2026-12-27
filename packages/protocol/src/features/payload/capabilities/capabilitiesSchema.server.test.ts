@@ -402,7 +402,7 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     });
 
     expect(parsed.server.canonicalServerUrl).toBe('https://stack.example.test');
-    expect(parsed.server.usageAnalytics).toBeUndefined();
+    expect(parsed.usageAnalytics).toBeUndefined();
   });
 
   it('preserves server url capabilities when provided', () => {
@@ -423,32 +423,30 @@ describe('CapabilitiesSchema (server capabilities)', () => {
 
   it('parses server retention capabilities when provided', () => {
     const parsed = CapabilitiesSchema.parse({
-      server: {
-        retention: {
-          policyVersion: 1,
-          enabled: true,
-          sessions: {
-            mode: 'delete_inactive',
-            inactivityDays: 30,
-            requires: ['updatedAt', 'lastActiveAt'],
-          },
-          accountChanges: { mode: 'delete_older_than', days: 30 },
-          voiceSessionLeases: { mode: 'keep_forever' },
-          userFeedItems: { mode: 'delete_older_than', days: 90 },
-          publicShareAccessLogs: { mode: 'delete_older_than', days: 30 },
-          terminalAuthRequests: { mode: 'delete_older_than', days: 7 },
-          accountAuthRequests: { mode: 'delete_older_than', days: 7 },
-          authPairingSessions: { mode: 'delete_older_than', days: 7 },
-          repeatKeys: { mode: 'delete_older_than', days: 7 },
-          globalLocks: { mode: 'delete_older_than', days: 7 },
-          automationRuns: { mode: 'delete_older_than', days: 30 },
-          automationRunEvents: { mode: 'delete_older_than', days: 30 },
-          usageEvents: { mode: 'keep_forever' },
+      retention: {
+        policyVersion: 1,
+        enabled: true,
+        sessions: {
+          mode: 'delete_inactive',
+          inactivityDays: 30,
+          requires: ['updatedAt', 'lastActiveAt'],
         },
+        accountChanges: { mode: 'delete_older_than', days: 30 },
+        voiceSessionLeases: { mode: 'keep_forever' },
+        userFeedItems: { mode: 'delete_older_than', days: 90 },
+        publicShareAccessLogs: { mode: 'delete_older_than', days: 30 },
+        terminalAuthRequests: { mode: 'delete_older_than', days: 7 },
+        accountAuthRequests: { mode: 'delete_older_than', days: 7 },
+        authPairingSessions: { mode: 'delete_older_than', days: 7 },
+        repeatKeys: { mode: 'delete_older_than', days: 7 },
+        globalLocks: { mode: 'delete_older_than', days: 7 },
+        automationRuns: { mode: 'delete_older_than', days: 30 },
+        automationRunEvents: { mode: 'delete_older_than', days: 30 },
+        usageEvents: { mode: 'keep_forever' },
       },
     });
 
-    expect(parsed.server.retention).toMatchObject({
+    expect(parsed.retention).toMatchObject({
       policyVersion: 1,
       enabled: true,
       sessions: {
@@ -498,20 +496,18 @@ describe('CapabilitiesSchema (server capabilities)', () => {
 
   it('parses usage analytics capabilities when provided', () => {
     const parsed = CapabilitiesSchema.parse({
-      server: {
-        usageAnalytics: {
-          version: 1,
-          eventsIngest: { path: '/v2/usage-events' },
-          query: { path: '/v2/usage/query' },
-          legacy: {
-            usageReportsPath: '/v2/usage-reports',
-            usageQueryPath: '/v1/usage/query',
-          },
+      usageAnalytics: {
+        version: 1,
+        eventsIngest: { path: '/v2/usage-events' },
+        query: { path: '/v2/usage/query' },
+        legacy: {
+          usageReportsPath: '/v2/usage-reports',
+          usageQueryPath: '/v1/usage/query',
         },
       },
     });
 
-    expect(parsed.server.usageAnalytics).toMatchObject({
+    expect(parsed.usageAnalytics).toMatchObject({
       version: 1,
       query: { path: '/v2/usage/query' },
     });
@@ -521,20 +517,20 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     const parsed = CapabilitiesSchema.parse({
       server: {
         canonicalServerUrl: 'https://stack.example.test',
-        usageAnalytics: {
-          version: 1,
-          eventsIngest: { path: '/v2/usage-events' },
-          query: { path: '/v2/usage/query' },
-          legacy: {
-            usageReportsPath: '/v2/usage-reports',
-            usageQueryPath: '/v1/usage/query',
-          },
+      },
+      usageAnalytics: {
+        version: 1,
+        eventsIngest: { path: '/v2/usage-events' },
+        query: { path: '/v2/usage/query' },
+        legacy: {
+          usageReportsPath: '/v2/usage-reports',
+          usageQueryPath: '/v1/usage/query',
         },
       },
     });
 
-    expect(parsed.server).toMatchObject({
-      canonicalServerUrl: 'https://stack.example.test',
+    expect(parsed).toMatchObject({
+      server: { canonicalServerUrl: 'https://stack.example.test' },
       usageAnalytics: {
         legacy: {
           usageReportsPath: '/v2/usage-reports',

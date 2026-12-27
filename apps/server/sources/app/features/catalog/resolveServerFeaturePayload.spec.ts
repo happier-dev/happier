@@ -100,8 +100,8 @@ describe("resolveServerFeaturePayload", () => {
         expect(readServerEnabledBit(direct, 'usage.compactBatch')).toBe(true);
         expect(readServerEnabledBit(registered, 'usage.compactBatch')).toBe(true);
         // Existing strict diagnostic children stay byte-shape compatible with incumbent readers.
-        expect(registered.capabilities.server.usageAnalytics).toEqual(direct.capabilities.server.usageAnalytics);
-        expect(registered.capabilities.server.usageAnalytics).not.toHaveProperty('compactBatch');
+        expect(registered.capabilities.usageAnalytics).toEqual(direct.capabilities.usageAnalytics);
+        expect(registered.capabilities.usageAnalytics).not.toHaveProperty('compactBatch');
     });
 
     it('advertises public Account profiles by default with a live operator opt-out independent of Friends', () => {
@@ -796,28 +796,26 @@ describe("resolveServerFeaturePayload", () => {
                 }),
                 fromPartial({
                     capabilities: {
-                        server: {
-                            retention: {
-                                enabled: true,
-                                policyVersion: 1,
-                                sessions: {
-                                    mode: "delete_inactive",
-                                    inactivityDays: 30,
-                                    requires: ["updatedAt", "lastActiveAt"],
-                                },
-                                accountChanges: { mode: "delete_older_than", days: 30 },
-                                usageEvents: { mode: "keep_forever" },
-                                voiceSessionLeases: { mode: "keep_forever" },
-                                userFeedItems: { mode: "delete_older_than", days: 30 },
-                                publicShareAccessLogs: { mode: "delete_older_than", days: 30 },
-                                terminalAuthRequests: { mode: "delete_older_than", days: 7 },
-                                accountAuthRequests: { mode: "delete_older_than", days: 7 },
-                                authPairingSessions: { mode: "delete_older_than", days: 7 },
-                                repeatKeys: { mode: "delete_older_than", days: 7 },
-                                globalLocks: { mode: "delete_older_than", days: 7 },
-                                automationRuns: { mode: "delete_older_than", days: 30 },
-                                automationRunEvents: { mode: "delete_older_than", days: 30 },
+                        retention: {
+                            enabled: true,
+                            policyVersion: 1,
+                            sessions: {
+                                mode: "delete_inactive",
+                                inactivityDays: 30,
+                                requires: ["updatedAt", "lastActiveAt"],
                             },
+                            accountChanges: { mode: "delete_older_than", days: 30 },
+                            usageEvents: { mode: "keep_forever" },
+                            voiceSessionLeases: { mode: "keep_forever" },
+                            userFeedItems: { mode: "delete_older_than", days: 30 },
+                            publicShareAccessLogs: { mode: "delete_older_than", days: 30 },
+                            terminalAuthRequests: { mode: "delete_older_than", days: 7 },
+                            accountAuthRequests: { mode: "delete_older_than", days: 7 },
+                            authPairingSessions: { mode: "delete_older_than", days: 7 },
+                            repeatKeys: { mode: "delete_older_than", days: 7 },
+                            globalLocks: { mode: "delete_older_than", days: 7 },
+                            automationRuns: { mode: "delete_older_than", days: 30 },
+                            automationRunEvents: { mode: "delete_older_than", days: 30 },
                         },
                     },
                 }),
@@ -825,8 +823,8 @@ describe("resolveServerFeaturePayload", () => {
         );
 
         expect(payload.capabilities.server.canonicalServerUrl).toBe("https://stack.example.test");
-        expect(payload.capabilities.server.retention?.enabled).toBe(true);
-        expect(payload.capabilities.server.usageAnalytics).toMatchObject({
+        expect(payload.capabilities.retention?.enabled).toBe(true);
+        expect(payload.capabilities.usageAnalytics).toMatchObject({
             version: 1,
             eventsIngest: { path: accountUsageRoutePaths.analyticsEventsIngest },
             query: { path: accountUsageRoutePaths.analyticsQuery },

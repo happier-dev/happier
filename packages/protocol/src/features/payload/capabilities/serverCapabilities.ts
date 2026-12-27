@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { ServerRetentionCapabilitiesSchema, type ServerRetentionCapabilities } from './serverRetentionCapabilities.js';
-import { ServerUsageAnalyticsCapabilitiesSchema, type ServerUsageAnalyticsCapabilities } from './serverUsageAnalyticsCapabilities.js';
+import type { ServerUsageAnalyticsCapabilities } from './serverUsageAnalyticsCapabilities.js';
 import { PrivateBinaryStorageUnavailableReasonV1Schema } from '../../../storage/binaryBlobV1.js';
 
 const OptionalNonEmptyString = z.optional(z.string().check(z.trim(), z.minLength(1)));
@@ -15,7 +15,7 @@ const PublicFileStorageUnavailableSchema = z.union([
 ]);
 export type PublicFileStorageUnavailable = z.infer<typeof PublicFileStorageUnavailableSchema>;
 
-const FileStorageCapabilitySchema = z.object({
+export const FileStorageCapabilitySchema = z.object({
     public: z.union([FileStorageAvailableSchema, PublicFileStorageUnavailableSchema]),
     private: z.union([FileStorageAvailableSchema, z.object({
         status: z.literal('unavailable'),
@@ -27,9 +27,8 @@ export type FileStorageCapability = z.infer<typeof FileStorageCapabilitySchema>;
 export const ServerCapabilitiesSchema = lazyZodSchema(() => z.object({
     canonicalServerUrl: OptionalNonEmptyString,
     webappUrl: OptionalNonEmptyString,
+    // Older Homes send it here; 0.3 Homes use capabilities.retention.
     retention: z.optional(ServerRetentionCapabilitiesSchema),
-    usageAnalytics: z.optional(ServerUsageAnalyticsCapabilitiesSchema),
-    fileStorage: z.optional(FileStorageCapabilitySchema),
   }));
 
 export type ServerCapabilities = z.infer<typeof ServerCapabilitiesSchema>;

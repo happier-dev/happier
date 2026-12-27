@@ -70,10 +70,10 @@ describe('FeaturesResponseSchema', () => {
           maxAccountRows: 4, maxAccountBytes: 4096, futureDiagnostic: true,
         },
         liveActivities: { remoteUpdates: { ...defaults.liveActivities.remoteUpdates, futureDiagnostic: true } },
-        server: { usageAnalytics: {
+        usageAnalytics: {
           version: 1, eventsIngest: { path: '/events', futureDiagnostic: true },
           query: { path: '/query' }, legacy: { usageReportsPath: '/reports', usageQueryPath: '/usage' },
-        } },
+        },
         machines: { liveStream: { serverRouted: { caps: { maxBitrateBps: 64_000, futureDiagnostic: true }, futureDiagnostic: true } } },
       },
     });
@@ -90,7 +90,7 @@ describe('FeaturesResponseSchema', () => {
     expect(parsed.capabilities.session.state.intent?.model).not.toHaveProperty('futureDiagnostic');
     expect(parsed.capabilities.pluginDataCollections).not.toHaveProperty('futureDiagnostic');
     expect(parsed.capabilities.liveActivities.remoteUpdates).toEqual(defaults.liveActivities.remoteUpdates);
-    expect(parsed.capabilities.server.usageAnalytics?.eventsIngest).toEqual({ path: '/events' });
+    expect(parsed.capabilities.usageAnalytics?.eventsIngest).toEqual({ path: '/events' });
     expect(parsed.capabilities.machines.liveStream.serverRouted.caps).toEqual({ maxBitrateBps: 64_000 });
     expect(parsed.capabilities.machines.liveStream.serverRouted).not.toHaveProperty('futureDiagnostic');
     expect(SessionStateCapabilitiesV1Schema.safeParse({

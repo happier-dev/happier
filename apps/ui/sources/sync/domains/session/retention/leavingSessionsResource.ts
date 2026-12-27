@@ -31,7 +31,7 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
  */
 
 export function readLeavingSessionPolicy(snapshot: ServerFeaturesRuntimeSnapshot | null) {
-    const policy = snapshot?.status === 'ready' ? snapshot.features.capabilities.server.retention : undefined;
+    const policy = snapshot?.status === 'ready' ? snapshot.features.capabilities.retention : undefined;
     if (!policy?.enabled || policy.sessions.mode === 'keep_forever'
         || policy.startsAt === undefined || policy.noticeDays === undefined) return null;
     return { startsAt: policy.startsAt, noticeDays: policy.noticeDays, sessions: policy.sessions };

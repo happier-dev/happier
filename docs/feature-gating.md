@@ -259,7 +259,7 @@ Features that declare `sessions.direct` as a dependency, including the current C
 Usage slices and grouped private-price operands, not an Account preference or
 operator rollout switch. The existing `resolveServerUsageAnalyticsCapabilitiesFeature`
 producer publishes its additive enabled bit through its existing registry entry;
-the strict diagnostic `capabilities.server.usageAnalytics` object is unchanged.
+the strict diagnostic `capabilities.usageAnalytics` object is unchanged.
 The one Usage batch API owner reads the captured Home's existing feature discovery
 and uses `readServerEnabledBit(..., 'usage.compactBatch') === true`. Missing,
 disabled or unreadable support selects the exact incumbent request bytes without

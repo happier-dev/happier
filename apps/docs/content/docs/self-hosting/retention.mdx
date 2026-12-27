@@ -277,8 +277,7 @@ Today that information is exposed in:
 Clients first read the unauthenticated `GET /v2/retention-policy` endpoint. It returns a complete array
 of effective domains, including the cloud-copy removal policy. Clients reading older servers use `GET /v1/features`, under
 `capabilities.server.retention`; that legacy response is explicitly treated as partial because v1
-cannot represent cloud-copy removal, message-level, or usage-event policies. This keeps independently upgraded servers
-parseable by released strict v1 clients.
+cannot represent cloud-copy removal, message-level, or usage-event policies. Happier 0.3 Homes publish the features summary under `capabilities.retention` so released strict v1 clients can still parse the response.
 
 ## Operational notes
 

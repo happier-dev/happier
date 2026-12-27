@@ -10958,7 +10958,7 @@ aggregate/pricing delivery with detail for the named subset. Optional
 `contributionOffset`, while NDJSON completes the captured snapshot's pages in one
 response. Current readers send the compact request directly and Home rejects
 `includeContributions: true` on this unreleased batch route. The scalar v2 and
-retained v1 grammars and the strict `capabilities.server.usageAnalytics`
+retained v1 grammars and the strict `capabilities.usageAnalytics`
 children remain compatible. Private tariffs remain client-side;
 typed grouped tariff operands feed the same exact decimal-integer arithmetic
 owner as rich pricing. The 2026-10-31 orchestrator ruling authorizes correcting

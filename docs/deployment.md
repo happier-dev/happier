@@ -6646,7 +6646,7 @@ Secret rows expose whether a value is set.
 
 If the public S3 bucket is missing, denies access, or cannot be reached, the
 Home still starts with sign-in, API and Sessions available. Check the public
-S3 startup warning or `capabilities.server.fileStorage` in `/v1/features`. An
+S3 startup warning or `capabilities.fileStorage` in `/v1/features`. An
 invalid configuration reports the setting name. Correct the reported issue
 and restart the Home.
 

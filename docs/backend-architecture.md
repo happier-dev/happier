@@ -737,7 +737,7 @@ The files lifecycle probes public and private S3 separately at startup. If the
 public probe fails or its configuration is invalid, the lifecycle retains a
 typed unavailable state and writes one startup warning with its reason. Auth,
 API and Session readiness proceed. `GET /v1/features` exposes the two states in
-`capabilities.server.fileStorage`. An unavailable public bucket rejects public
+`capabilities.fileStorage`. An unavailable public bucket rejects public
 file operations and a separately healthy private bucket remains usable. An
 unavailable private bucket rejects private content access and uploads whose
 destination is that backend. Fix the storage fault and restart the Home to

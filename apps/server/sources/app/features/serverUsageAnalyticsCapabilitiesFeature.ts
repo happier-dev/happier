@@ -7,19 +7,17 @@ export function resolveServerUsageAnalyticsCapabilitiesFeature(): FeaturesPayloa
         // clients discard this additive feature family and keep their grammar.
         features: { usage: { compactBatch: { enabled: true } } },
         capabilities: {
-            server: {
-                usageAnalytics: {
-                    version: 1,
-                    eventsIngest: {
-                        path: accountUsageRoutePaths.analyticsEventsIngest,
-                    },
-                    query: {
-                        path: accountUsageRoutePaths.analyticsQuery,
-                    },
-                    legacy: {
-                        usageReportsPath: accountUsageRoutePaths.legacyReportsIngest,
-                        usageQueryPath: accountUsageRoutePaths.legacyQuery,
-                    },
+            usageAnalytics: {
+                version: 1,
+                eventsIngest: {
+                    path: accountUsageRoutePaths.analyticsEventsIngest,
+                },
+                query: {
+                    path: accountUsageRoutePaths.analyticsQuery,
+                },
+                legacy: {
+                    usageReportsPath: accountUsageRoutePaths.legacyReportsIngest,
+                    usageQueryPath: accountUsageRoutePaths.legacyQuery,
                 },
             },
         },

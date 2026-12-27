@@ -121,10 +121,7 @@ function publishPlansFeatures(serverId: string, paid: boolean, supporter = true,
         features: { plans: { enabled: true, paid: { enabled: paid } }, supporter: { enabled: supporter } },
     });
     if (retention) {
-        features.capabilities.server = {
-            ...features.capabilities.server,
-            retention: ServerRetentionCapabilitiesSchema.parse(retentionFeatures(Date.now(), 60).capabilities.server.retention),
-        };
+        features.capabilities.retention = ServerRetentionCapabilitiesSchema.parse(retentionFeatures(Date.now(), 60).capabilities.retention);
     }
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     return features;

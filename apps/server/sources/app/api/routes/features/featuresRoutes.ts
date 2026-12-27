@@ -259,7 +259,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                 ...(homeHostFact ? { homeHostFact } : {}),
                 capabilities: {
                     ...payload.capabilities,
-                    ...(fileStorage ? { server: { ...payload.capabilities.server, fileStorage } } : {}),
+                    ...(fileStorage ? { fileStorage } : {}),
                     serverIdentity: { serverIdentityId },
                     ...(homeSearch ? { homeSearch } : {}),
                 },
