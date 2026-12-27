@@ -92,16 +92,20 @@ export function createPeerTcpTunnelFrameAccounting(input: Readonly<{
             direction.windowBytes = Math.min(initialWindowBytes, direction.windowBytes + direction.pendingAckBytes);
             const ack = {
                 ok: true as const,
-                nextSequence: direction.nextSequence,
-                windowBytes: direction.windowBytes,
+                // The receive window also reserves bytes queued for TCP. Only
+                // writes completed before this flush advance the credit edge.
+                nextSequence: direction.nextSequence - (initialWindowBytes - direction.windowBytes),
+                windowBytes: initialWindowBytes,
             };
             direction.pendingAckBytes = 0;
             direction.lastAckMs = nowMs();
             return ack;
         },
-        markHalfClosed(input: Readonly<{ direction: PeerTcpTunnelDirectionV1 }>): Readonly<{ ok: true }> {
-            state[input.direction].halfClosed = true;
-            return { ok: true };
+        markHalfClosed(input: Readonly<{ direction: PeerTcpTunnelDirectionV1 }>): boolean {
+            const direction = state[input.direction];
+            const wasOpen = !direction.halfClosed;
+            direction.halfClosed = true;
+            return wasOpen;
         },
     };
 }

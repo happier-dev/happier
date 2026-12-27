@@ -311,7 +311,8 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                                 closeSocket(socket);
                                 return;
                             }
-                            await entry.substreamMux?.acceptBinaryFrame(binaryPayload);
+                            // The mux owns work and receive credit per TCP connection.
+                            void entry.substreamMux?.acceptBinaryFrame(binaryPayload).catch(() => closeSocket(socket));
                             return;
                         }
                         if (

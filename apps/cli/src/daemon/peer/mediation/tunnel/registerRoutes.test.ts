@@ -10,7 +10,7 @@ import {
     type DirectRouteGrantPayloadV2,
     type PeerTcpTunnelOpenV2,
 } from '@happier-dev/protocol';
-import { createServer, type Socket } from 'node:net';
+import { createConnection, createServer, type Socket } from 'node:net';
 import { Agent, request as httpRequest } from 'node:http';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -21,6 +21,7 @@ import { createLocalServicePreviewRoutes } from '@/daemon/local/services/preview
 import { createLocalServicePreviewRegistry, registerLocalServicePreview } from '@/daemon/local/services/preview/registry';
 
 import { createPeerMediationLoopbackApp } from '../loopback/server';
+import { peerTcpTunnelSocketConnection } from './open';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createDaemonPeerMediationDirectFlowObserver } from '../observability/events';
 
@@ -1158,6 +1159,92 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
 
         ws.terminate();
         await app.close();
+    });
+
+    it('keeps a second TCP connection moving while the first write is stalled', async () => {
+        const firstWrite = createDeferred();
+        const releaseWrite = createDeferred();
+        const peers: Socket[] = [];
+        const clients: Socket[] = [];
+        const received: string[] = [];
+        const destination = createServer({ allowHalfOpen: true }, (socket) => {
+            const index = peers.push(socket) - 1;
+            received[index] = '';
+            socket.on('data', (bytes: Buffer) => { received[index] += bytes.toString(); });
+        });
+        await new Promise<void>((resolve) => destination.listen(0, '127.0.0.1', resolve));
+        const address = destination.address();
+        if (!address || typeof address === 'string') throw new Error('TCP destination did not bind');
+        const app = createPeerMediationLoopbackApp(loopbackOptions);
+        const mod = await loadRegisterRoutesModule();
+        if (!mod) throw new Error('expected direct tunnel route module');
+        const writes: string[] = [];
+        registerRealDirectOpenRoute(mod, app, {
+            connectTcp: async ({ host, port }) => {
+                const socket = createConnection({ host, port, allowHalfOpen: true });
+                const index = clients.push(socket) - 1;
+                await once(socket, 'connect');
+                const connection = peerTcpTunnelSocketConnection(socket);
+                if (index !== 0) return connection;
+                return {
+                    ...connection,
+                    write: async (bytes) => {
+                        writes.push(Buffer.from(bytes).toString());
+                        await connection.write?.(bytes);
+                        if (writes.length === 1) {
+                            firstWrite.resolve();
+                            await releaseWrite.promise;
+                        }
+                    },
+                };
+            },
+        });
+        const tunnelId = 'tun_independent_tcp';
+        let ws: WebSocket | undefined;
+        try {
+            const opened = await app.inject({
+                method: 'POST',
+                url: '/peer-mediation/v2/tunnel/open',
+                payload: createSignedDirectOpen({ grantId: 'independent-tcp', tunnelId, destinationPort: address.port }),
+            });
+            expect(opened.statusCode).toBe(200);
+            await app.listen({ host: '127.0.0.1', port: 0 });
+            const loopback = app.server.address();
+            if (!loopback || typeof loopback === 'string') throw new Error('HTTP listener did not bind');
+            ws = new WebSocket(`ws://127.0.0.1:${loopback.port}/peer-mediation/v1/tunnel/stream`);
+            await once(ws, 'open');
+
+            const send = (substreamId: string, text?: string, sequence = 0) => {
+                const payload = text === undefined ? undefined : Buffer.from(text);
+                ws?.send(encodePeerTcpTunnelBinaryFrameV2({ header: {
+                    version: 2, tunnelId, substreamId, payloadLength: payload?.length ?? 0,
+                    ...(payload ? { kind: 'data', direction: 'client_to_daemon', sequence } : { kind: 'open' }),
+                }, payload }));
+            };
+            send('slow');
+            send('fast');
+            send('slow', 'first');
+            await firstWrite.promise;
+            send('slow', 'second', 5);
+            send('fast', 'independent');
+            await vi.waitFor(() => expect(received[1]).toBe('independent'));
+            expect(writes).toEqual(['first']);
+
+            releaseWrite.resolve();
+            await vi.waitFor(() => expect(received[0]).toBe('firstsecond'));
+
+            const closed = clients.map((socket) => once(socket, 'close'));
+            ws.send(encodePeerTcpTunnelBinaryFrameV2({
+                header: { version: 2, kind: 'close', tunnelId, payloadLength: 0, reasonCode: 'test_complete' },
+            }));
+            await Promise.all(closed);
+        } finally {
+            releaseWrite.resolve();
+            ws?.terminate();
+            await app.close();
+            for (const socket of [...clients, ...peers]) socket.destroy();
+            await new Promise<void>((resolve, reject) => destination.close(error => error ? reject(error) : resolve()));
+        }
     });
 
     it('dispatches voice-bound binary_frame_v2 substream data to the append consumer without opening a substream TCP socket', async () => {

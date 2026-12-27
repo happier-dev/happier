@@ -139,30 +139,32 @@ export function createServiceExportMachineForward(input: Readonly<{
           if (server.listening) notifyObserver(() => request.onFailure?.(machineCarrierUnavailableError()));
         });
         const send = (bytes: Uint8Array): Promise<void> => new Promise((resolve, reject) => transport.send(bytes, error => error ? reject(error) : resolve()));
-        let inbound = Promise.resolve();
+        const acceptFrame = async (bytes: Uint8Array): Promise<void> => {
+          const decoded = decodePeerTcpTunnelBinarySubstreamFrame({ frame: bytes, maxBinaryHeaderBytes: admitted.maxFrameBytes, maxRawPayloadBytes: admitted.maxFrameBytes });
+          if (disposing || signal.aborted) return;
+          if (!decoded.ok || decoded.frame.tunnelId !== tunnelId) { onAbort(); return; }
+          const active = sessions.get(decoded.substreamId);
+          if (active) {
+            if (decoded.frame.kind === 'abort') {
+              // Retire the child before a second terminal frame can change the diagnosis.
+              sessions.delete(decoded.substreamId);
+              destinationFailed = decoded.frame.reasonCode === 'tcp_connect_failed';
+              // Existing sibling traffic cannot prove a subsequent destination dial recovered.
+              for (const entry of sessions.values()) entry.recoveryEligible = false;
+              const failure = new MachineCarrierError(decoded.frame.reasonCode, 'The service connection failed.');
+              notifyObserver(() => request.onFailure?.(failure));
+            }
+            const accepted = await active.session.acceptFrame(decoded.frame);
+            if (accepted.ok && destinationFailed && active.recoveryEligible && !disposing && !signal.aborted
+              && (decoded.frame.kind === 'data' || decoded.frame.kind === 'ack' && decoded.frame.nextSequence > 0)) {
+              destinationFailed = false;
+              notifyObserver(() => request.onRecovered?.());
+            }
+          }
+        };
         socket.on('message', raw => {
           const bytes = Array.isArray(raw) ? Buffer.concat(raw) : raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
-          inbound = inbound.then(async () => {
-            const decoded = decodePeerTcpTunnelBinarySubstreamFrame({ frame: bytes, maxBinaryHeaderBytes: admitted.maxFrameBytes, maxRawPayloadBytes: admitted.maxFrameBytes });
-            if (disposing || signal.aborted) return;
-            if (!decoded.ok || decoded.frame.tunnelId !== tunnelId) { onAbort(); return; }
-            const active = sessions.get(decoded.substreamId);
-            if (active) {
-              if (decoded.frame.kind === 'abort') {
-                destinationFailed = decoded.frame.reasonCode === 'tcp_connect_failed';
-                // Existing sibling traffic cannot prove a subsequent destination dial recovered.
-                for (const entry of sessions.values()) entry.recoveryEligible = false;
-                const failure = new MachineCarrierError(decoded.frame.reasonCode, 'The service connection failed.');
-                notifyObserver(() => request.onFailure?.(failure));
-              }
-              const accepted = await active.session.acceptFrame(decoded.frame);
-              if (accepted.ok && destinationFailed && active.recoveryEligible && !disposing && !signal.aborted
-                && (decoded.frame.kind === 'data' || decoded.frame.kind === 'ack' && decoded.frame.nextSequence > 0)) {
-                destinationFailed = false;
-                notifyObserver(() => request.onRecovered?.());
-              }
-            }
-          }).catch(onAbort);
+          void acceptFrame(bytes).catch(onAbort);
         });
         const accept = (client: Socket): void => {
           if (disposing || signal.aborted || transport.readyState !== WebSocket.OPEN) { client.destroy(); return; }

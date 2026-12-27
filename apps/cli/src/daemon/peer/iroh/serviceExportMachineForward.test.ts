@@ -1,7 +1,8 @@
 import { once } from 'node:events';
-import { createServer, connect, type Socket } from 'node:net';
+import { createServer, connect, Socket } from 'node:net';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createDirectRouteGrantSigningInputV2, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol';
 import type { TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { startPeerMediationLoopbackServer } from '../mediation/loopback/server';
@@ -21,7 +22,7 @@ async function readAll(socket: Socket): Promise<Buffer> {
 }
 
 describe('Machine service export forward', () => {
-  it.each(['privacy', 'commitment mismatch', 'binary and recovery'] as const)('protects service export %s through the real inner HTTP owner', async mode => {
+  it.each(['privacy', 'commitment mismatch', 'binary and recovery', 'concurrent responses'] as const)('protects service export %s through the real inner HTTP owner', async mode => {
     const sockets = new Set<Socket>();
     const destination = createServer({ allowHalfOpen: true }, socket => {
       sockets.add(socket);
@@ -87,6 +88,50 @@ describe('Machine service export forward', () => {
           allowedPorts: [binding.destination.port], serviceExport: { commitment: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u) } });
         return;
       }
+      if (mode === 'concurrent responses') {
+        const slow = connect({ host: forward.host, port: forward.port, allowHalfOpen: true });
+        sockets.add(slow);
+        await once(slow, 'connect');
+        const slowPort = slow.localPort;
+        const slowResponse = readAll(slow);
+        const firstWrite = createDeferred();
+        const releaseWrite = createDeferred();
+        const socketWrite = Socket.prototype.write;
+        const writes = vi.spyOn(Socket.prototype, 'write').mockImplementation(function (
+          this: Socket,
+          data: string | Uint8Array,
+          encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+          callback?: (error?: Error | null) => void,
+        ) {
+          if (this.remotePort === slowPort && typeof encodingOrCallback === 'function') {
+            return socketWrite.call(this, data, undefined, error => {
+              firstWrite.resolve();
+              void releaseWrite.promise.then(() => encodingOrCallback(error));
+            });
+          }
+          return typeof encodingOrCallback === 'function'
+            ? socketWrite.call(this, data, undefined, encodingOrCallback)
+            : socketWrite.call(this, data, encodingOrCallback, callback);
+        });
+        try {
+          slow.end('slow response');
+          await firstWrite.promise;
+          const fast = connect({ host: forward.host, port: forward.port, allowHalfOpen: true });
+          sockets.add(fast);
+          let fastResponse: Buffer | undefined;
+          const completed = readAll(fast).then(value => { fastResponse = value; });
+          fast.end('fast response');
+          await vi.waitFor(() => expect(fastResponse).toEqual(Buffer.from('fast response').reverse()));
+          releaseWrite.resolve();
+          expect(await slowResponse).toEqual(Buffer.from('slow response').reverse());
+          await completed;
+          expect(grants).toBe(1);
+        } finally {
+          releaseWrite.resolve();
+          writes.mockRestore();
+        }
+        return;
+      }
       expect(forward.host).toBe('127.0.0.1');
       expect(forward.observedPath).toBe('relay');
       const values = [Buffer.from([0, 255, 128, 1]), Buffer.alloc(256 * 1024, 17)];
@@ -136,6 +181,7 @@ describe('Machine service export forward', () => {
         const clientClosed = once(failedClient, 'close');
         failedClient.end(Buffer.from('first real dial'));
         await clientClosed;
+        expect(failures).toEqual(['tcp_connect_failed']);
         expect(recoveries).toBe(0);
         const oldResponse = readAll(oldClient);
         oldClient.end(Buffer.from('older connected client'));

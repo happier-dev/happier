@@ -78,6 +78,7 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
     let outboundHalfClosed = false;
     let outboundHalfCloseSent = false;
     let inboundHalfClosed = false;
+    let inboundWrites = Promise.resolve<PeerTcpTunnelStreamSessionResult>({ ok: true });
     let outboundReadPaused = false;
     let drainingOutboundQueue = false;
     const pendingOutboundChunks: PendingOutboundChunk[] = [];
@@ -484,24 +485,32 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
                     return accepted;
                 }
 
-                try {
-                    await input.connection.write?.(frame.payload);
-                } catch {
-                    return failConnectionWrite();
-                }
+                if (frame.payload.byteLength === 0) return { ok: true };
                 recordActivity(frame.payload.byteLength);
-                const pendingAck = accounting.recordPendingAck({
-                    direction: frame.direction,
-                    decodedBytes: frame.payload.byteLength,
-                });
-                if (pendingAck.pendingAckBytes >= ackAfterBytes || pendingAck.elapsedMs >= ackAfterMs) {
-                    const sent = await sendPendingAck(frame.direction);
-                    if (!sent.ok) return sent;
-                } else {
-                    schedulePendingAck(frame.direction, pendingAck.elapsedMs);
-                }
+                // Admission above reserves the window before retaining the data.
+                // Only this connection waits for its preceding write.
+                inboundWrites = inboundWrites.then(async (): Promise<PeerTcpTunnelStreamSessionResult> => {
+                    if (closed) return { ok: false, reasonCode: 'tunnel_closed' };
+                    try {
+                        await input.connection.write?.(frame.payload);
+                    } catch {
+                        return failConnectionWrite();
+                    }
+                    if (closed) return { ok: false, reasonCode: 'tunnel_closed' };
+                    const pendingAck = accounting.recordPendingAck({
+                        direction: frame.direction,
+                        decodedBytes: frame.payload.byteLength,
+                    });
+                    if (pendingAck.pendingAckBytes >= ackAfterBytes || pendingAck.elapsedMs >= ackAfterMs) {
+                        const sent = await sendPendingAck(frame.direction);
+                        if (!sent.ok) return sent;
+                    } else {
+                        schedulePendingAck(frame.direction, pendingAck.elapsedMs);
+                    }
 
-                return { ok: true };
+                    return { ok: true };
+                });
+                return inboundWrites;
             }
 
             if (frame.kind === 'ack') {
@@ -517,8 +526,11 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
 
             if (frame.kind === 'close') {
                 if (frame.halfClose && frame.direction) {
-                    accounting.markHalfClosed({ direction: frame.direction });
+                    if (!accounting.markHalfClosed({ direction: frame.direction })) return { ok: true };
                     if (frame.direction === inboundDirection) {
+                        const drained = await inboundWrites;
+                        if (!drained.ok) return drained;
+                        if (closed) return { ok: false, reasonCode: 'tunnel_closed' };
                         inboundHalfClosed = true;
                         try {
                             await input.connection.endWrite?.();

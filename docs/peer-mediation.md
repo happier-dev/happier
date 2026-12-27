@@ -974,8 +974,9 @@ do not require rebuilding the workspace runtime (`createWorkspaceMachineCarrierT
 TCP admission creates one signed mux authority, not an unused parent TCP connection.
 Each child opens its own connection at the admitted destination. The shared
 `createPeerTcpTunnelStreamSession` owner carries native EOF, error and close events: queued
-bytes drain before directional EOF, reverse writes remain available, and both completed
-halves or a reset release the child. Parent close, abort or carrier loss releases its children.
+bytes drain in order before directional EOF, and a stalled write leaves sibling connections
+free to proceed. Receive credit returns when the child delivers bytes to TCP. Reverse writes remain
+available, and both completed halves or a reset release the child. Parent close, abort or carrier loss releases its children.
 The Provider broker's consumed application stream remains a distinct, intentional parent path.
 
 TCP tunnels live with their consumer. Grant expiry bounds admission, not the lifetime of an

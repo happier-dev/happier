@@ -403,6 +403,10 @@ export function registerPeerTcpTunnelRelayTerminator(
     async function drainFramesForOpenedTunnel(tunnelId: string): Promise<void> {
         const pending = pendingFramesByOpeningTunnel.get(tunnelId) ?? [];
         pendingFramesByOpeningTunnel.delete(tunnelId);
+        if (activeTunnels.get(tunnelId)?.substreamMux) {
+            await Promise.all(pending.map(handleEnvelope));
+            return;
+        }
         for (const envelope of pending) {
             await handleEnvelope(envelope);
         }
