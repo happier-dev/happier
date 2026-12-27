@@ -3793,10 +3793,11 @@ accounting identity, counters, ordinary attribution, and the earliest affected
 observation separately from its checkpoint time. Bounded queries report
 incomplete history when that affected interval overlaps the request. Older
 markers lacking the first affected observation leave the interval's start
-unknown. The sweep removes private metadata and execution details. The retained
-row supplies no period totals, event counts, or transcript activity. When it cannot establish a
-cumulative baseline, the query marks coverage incomplete and withholds the
-unwitnessed amount. A runtime checkpoint outlives its Session like the Session's
+unknown. The sweep removes private metadata, execution details, and Team
+credential and Group attribution from checkpoints. The retained row supplies no
+period totals, event counts, transcript activity, or Team credential spend.
+Without a cumulative baseline, the query marks coverage incomplete and withholds
+the unwitnessed amount. A runtime checkpoint outlives its Session like the Session's
 other Usage events. Native source deletion removes checkpoints from that import,
 and Account erasure removes both. Upgrade the Home reader and sweeper together because earlier 0.3
 development readers do not recognize the retained scope. The 0.2 frontier
