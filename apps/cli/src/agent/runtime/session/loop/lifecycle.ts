@@ -820,11 +820,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           ?? (params.opts.modelSelection?.v === 2 ? params.opts.modelSelection.ref : undefined);
         const connectedModel = activeModel !== undefined && 'source' in activeModel && activeModel.source === 'connected_account';
         const providerFailure = issue.failureCause;
+        // The request-auth owner keeps the original refusal when the Agent's
+        // terminal diagnostic omits the HTTP status and structured error.
         const requestAuthFailure = issue.source === 'usage_limit' || providerFailure?.failureReason === 'usage_limit'
           || providerFailure?.failureReason === 'unclassified_provider_error'
+          || (providerFailure?.phase === 'turn' && providerFailure.failureReason === 'unknown')
           || providerFailure?.failureReason === 'rate_limit' || providerFailure?.httpStatus === 402;
-        // The request-auth owner has the original refusal for a model using its credentials.
-        // An Agent can surface a generic rate limit or name its own login service.
         if (connectedModel && !requestAuthFailure) return;
         const parsed = connectedModel ? null : (() => {
           const catalogEntry = params.agentCatalogEntry !== undefined ? params.agentCatalogEntry

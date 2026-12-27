@@ -63,10 +63,19 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
   return {
     session, context,
     countPrompts: () => process.write.mock.calls.filter(([row]) => isJsonObject(row) && row.type === 'prompt').length,
-    async refuse(response: { status: number; body: string }) {
+    async answer() {
+      await process.emit({ type: 'agent_start' });
+      const message = { role: 'assistant', provider: 'openai', model: modelId,
+        stopReason: 'stop', content: [{ type: 'text', text: 'Done' }] };
+      await process.emit({ type: 'message_update', message,
+        assistantMessageEvent: { type: 'text_delta', delta: 'Done' } });
+      await process.emit({ type: 'message_end', message });
+      await process.emit({ type: 'agent_end', willRetry: false });
+    },
+    async refuse(response: { status: number; body: string; errorMessage?: string }) {
       await process.emit({ type: 'agent_start' });
       await process.emit({ type: 'message_end', message: { role: 'assistant', provider: 'openai', model: modelId,
-        stopReason: 'error', errorMessage: `${response.status} ${response.body}` } });
+        stopReason: 'error', errorMessage: response.errorMessage ?? `${response.status} ${response.body}` } });
       await process.emit({ type: 'agent_end', willRetry: false });
     },
   };
@@ -85,6 +94,15 @@ export async function startModelSourcePoolAppSession(params: {
   const native = await openNativeSession(agent, sessionId, cwd);
   const base = createLifecycleParams({ sessionId, policyAgentId: agent, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   base.session.getProjectKey = () => null;
+  if (agent === 'pi') {
+    // The stand-in Home acknowledges each transcript row so the resumed turn can settle.
+    let committedSequence = 0;
+    Object.assign(base.session, {
+      enqueueAgentMessageCommitted: vi.fn<NonNullable<SessionLoopLifecycleParams['session']['enqueueAgentMessageCommitted']>>(async () => ({
+        persisted: true, delivered: true, committedSequence: ++committedSequence,
+      })),
+    });
+  }
   const runtime = createNativeAgentSessionInteractionOperations({
     session: native.session, context: native.context, sessionId, cwd,
     capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
@@ -115,13 +133,18 @@ export async function startModelSourcePoolAppSession(params: {
       base.permissionModeState.messageQueue.push({ ...input, userMessageSeq: promptCount }, { permissionMode: 'default' });
       await expect.poll(native.countPrompts).toBe(promptCount);
     },
-    async refuse(response: { status: number; body: string; resetAtMs: number | null }) {
+    async refuse(response: { status: number; body: string; resetAtMs: number | null; errorMessage?: string }) {
       await native.refuse(response);
       failedCount += 1;
       await expect.poll(() => mutations.mock.calls.filter(([row]) => row.action === 'fail').length).toBe(failedCount);
       const failed = mutations.mock.calls.filter(([row]) => row.action === 'fail').at(-1)?.[0];
       if (!failed || failed.action !== 'fail') throw new Error('Expected the App Session failure');
       return failed.issue;
+    },
+    async answerPiTurn() {
+      if (!native.answer) throw new Error('Expected the Pi stand-in');
+      await native.answer();
+      await expect.poll(() => mutations.mock.calls.filter(([row]) => row.action === 'complete').length).toBe(1);
     },
     async dispose() {
       stop();

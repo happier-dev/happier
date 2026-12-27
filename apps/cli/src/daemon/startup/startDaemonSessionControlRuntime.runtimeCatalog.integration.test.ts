@@ -19,6 +19,7 @@ import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '@/daemon/con
 import { computeConnectedServiceAccessTokenFingerprint } from '@/daemon/connectedServices/refresh/credentialFreshness/tokenFingerprint';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../../../../packages/plugins/claude/src/agent/runtime/accountUsage';
 import { readCodexOrdinaryUsageAllowed } from '../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
+import { CODEX_ACCOUNT_USAGE_PROVIDER_ID } from '../../../../../packages/plugins/codex/src/agent/auth/services/usage/identity';
 import { mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot } from '../../../../../packages/plugins/codex/src/agent/auth/services/usage/snapshot';
 import { createPersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -8386,6 +8387,7 @@ describe('startDaemonSessionControlRuntime', () => {
         enableLimitWait: () => Promise<unknown>;
         checkLimitNow: (attemptId: string, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
+        resumedPiRequests: readonly string[];
         advancePastPoolCooldown: () => void;
         /** The Session's process ended; only its saved state is left. */
         endRunner: () => void;
@@ -8406,7 +8408,7 @@ describe('startDaemonSessionControlRuntime', () => {
     const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
-        const clock = gatewayAgent ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
+        const clock = gatewayAgent || piSignIn ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
         onTestFinished(() => { clock?.mockRestore(); });
         const service = piSignIn ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
             : gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
@@ -8709,8 +8711,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     normalizedFailure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
                         providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } } } });
             };
+            const resumedPiRequests: string[] = [];
             let runner: Awaited<ReturnType<typeof startModelSourcePoolAppSession>> | undefined;
-            let vendorRefusal: { status: number; body: string; resetAtMs: number | null } | undefined;
+            let vendorRefusal: { status: number; body: string; resetAtMs: number | null; errorMessage?: string } | undefined;
             let consumer: Awaited<ReturnType<typeof import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess').createRunnerManagedProviderConsumerAccess>> | undefined;
             let requestVendor: (() => Promise<Response>) | undefined;
             let closeDirect: (() => Promise<void>) | undefined;
@@ -8808,6 +8811,17 @@ describe('startDaemonSessionControlRuntime', () => {
                     notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
                     readFailureEvidence: async () => ({ denial: null }),
                 });
+                sendSessionMessageMock.mockImplementation(async ({ idOrPrefix, message, localId }) => {
+                    const subject = await readRequestSubject(idOrPrefix);
+                    if (!subject || !runner || !localId) throw new Error('Expected the admitted Pi continuation');
+                    await runner.prompt({ text: message, localId });
+                    const { credentialContext } = await requestAuth.lookupRequestAuth({
+                        subject, purpose: subject.listPurposeUses()[0]!.binding.purpose,
+                    });
+                    await runner.answerPiTurn();
+                    resumedPiRequests.push(credentialContext.account.accountId);
+                    return { ok: true, sessionId: idOrPrefix, localId, waited: false };
+                });
                 requestVendor = async () => {
                     const response = vendorRefusal;
                     const subject = await readRequestSubject('pool-session');
@@ -8817,7 +8831,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
                         return await requestAuth.reportQuotaFailure({ subject, request: { credentialContext, normalizedFailure: {
                             class: 'quota', evidence: { httpStatus: response.status, limitCategory: 'usage_limit',
-                                quotaScope: 'account', providerCode: 'usage_limit_reached', evidenceSource: { kind: 'structured' } },
+                                quotaScope: 'account', evidenceSource: { kind: 'structured' } },
                         } } });
                     };
                     const first = await report();
@@ -8833,9 +8847,9 @@ describe('startDaemonSessionControlRuntime', () => {
             const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, fromRun, httpStatus = 403,
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
                 if (piSignIn) {
-                    vendorRefusal = { status: 429, resetAtMs: null, body: JSON.stringify({ error: {
-                        type: 'usage_limit_reached', message: 'Usage limit reached',
-                    } }) };
+                    const message = 'You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.';
+                    vendorRefusal = { status: 429, resetAtMs: null, errorMessage: message,
+                        body: JSON.stringify({ error: { type: 'usage_limit_reached', message } }) };
                     return;
                 }
                 if (gatewayAgent) {
@@ -8872,7 +8886,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     vendorRefusal = undefined;
                     runtimeIssue = await runner.refuse(response);
                     expect(actual).toEqual([response.status, response.body]);
-                    if (!piSignIn) {
+                    if (piSignIn) {
+                        expect(runtimeIssue.failureCause).toMatchObject({ phase: 'turn', failureReason: 'unknown' });
+                    } else {
                         expect(runtimeIssue.source).toBe('usage_limit');
                         expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
                     }
@@ -9008,7 +9024,25 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                     checkLimitNow: async (attemptId, resumePromptMode) =>
                         await runtime.checkRuntimeAuthUsageLimitRecovery({ sessionId: 'pool-session', attemptId, resumePromptMode }),
+                    resumedPiRequests,
                     refreshPoolQuota: async (accountId, spent) => {
+                        if (piSignIn) {
+                            const now = Date.now();
+                            const observed = mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
+                                subject: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID, kind: 'providerSubject', accountSubjectId: 'user-' + accountId,
+                                    proof: 'connected_service_provider_account_id' },
+                                rawSnapshot: { rateLimits: { primary: { usedPercent: spent ? 100 : 25 } } },
+                                observedAtMs: now, fetchedAtMs: now,
+                            });
+                            const source = { serviceId, profileId: accountId } as const;
+                            expect(runtime.providerAccountUsageStore.recordSnapshot({
+                                ...observed, recordId: buildProviderAccountUsageRecordId(observed.recordKey),
+                            }, { live: true, sources: [
+                                { ...source, bindingKind: 'profile' },
+                                { ...source, bindingKind: 'group_member', groupId: 'two-keys', groupGeneration: generation },
+                            ] })).toMatchObject({ status: 'snapshot_advanced' });
+                            return;
+                        }
                         const coordinator = quotaCoordinator;
                         if (!coordinator) throw new Error('Expected the daemon quota coordinator');
                         const account = { service, accountId };
@@ -9132,7 +9166,8 @@ describe('startDaemonSessionControlRuntime', () => {
             settings: { usageLimitRecoverySettingsV1: { mode, resumePromptMode: 'standard' } },
         }) as never);
         try {
-            await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readActive, readLimitWait, readRecoveryStatus }) => {
+            await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readActive, readLimitWait,
+                readRecoveryStatus, refreshPoolQuota, advancePastPoolCooldown, resumedPiRequests }) => {
                 await refuseCurrentAccount();
                 const result = await reportFailedTurn();
                 const expectedStatus = mode === 'auto_wait' ? 'waiting' : 'cancelled';
@@ -9149,6 +9184,22 @@ describe('startDaemonSessionControlRuntime', () => {
                     resetAtMs: null,
                 }), { timeout: 5000 });
                 expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                await refreshPoolQuota('first', true);
+                advancePastPoolCooldown();
+                await refreshPoolQuota('first', false);
+                if (mode === 'auto_wait') {
+                    await vi.waitFor(() => {
+                        expect({ requests: resumedPiRequests, status: readRecoveryStatus(), active: readActive() }, diagnostics())
+                            .toMatchObject({ requests: ['first'], active: 'first' });
+                    }, { timeout: 5000 });
+                    await refreshPoolQuota('second', false);
+                    expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation));
+                } else {
+                    expect(readRecoveryStatus()).toBe('cancelled');
+                    expect(readActive()).toBe('second');
+                    expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                    expect(resumedPiRequests).toEqual([]);
+                }
             }, true, undefined, undefined, true);
         } finally {
             getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
