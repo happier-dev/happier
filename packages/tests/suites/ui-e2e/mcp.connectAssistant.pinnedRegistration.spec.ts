@@ -70,7 +70,7 @@ test('pinned rmcp registration survives sign-in and returns to the native callba
         expect(effective.client_name).toBe(registration.client_name);
         expect(effective.token_endpoint_auth_method).toBe(registration.token_endpoint_auth_method);
         expect(effective.response_types).toEqual(registration.response_types);
-        expect(effective.grant_types).toEqual(['authorization_code']);
+        expect(effective.grant_types).toEqual(registration.grant_types);
 
         const raw = await createTestAuth(homeOrigin, { allowPlain: true });
         accountToken = raw.token;
@@ -105,6 +105,8 @@ test('pinned rmcp registration survives sign-in and returns to the native callba
         }, { timeout: 90_000 }).toBe(true);
         await manual.fill(formatRecoveryKey(raw.accountSigningSeed));
         await page.getByTestId('restore-manual-submit').click();
+        await page.getByRole('dialog', { name: 'This account isn’t encrypted on this Home', exact: true })
+            .getByRole('button', { name: 'Continue', exact: true }).click();
         const connect = page.getByTestId('mcp-oauth-consent-connect');
         await expect(connect).toBeVisible({ timeout: 90_000 });
         await resumed;
@@ -122,7 +124,7 @@ test('pinned rmcp registration survives sign-in and returns to the native callba
         expect(exchange.status).toBe(200);
         const token = await exchange.json();
         expect(typeof token.access_token).toBe('string');
-        expect('refresh_token' in token).toBe(false);
+        expect(token.refresh_token === token.access_token, 'Refresh renews the same connection').toBe(true);
     } finally {
         if (receiver.listening) {
             receiver.closeAllConnections();

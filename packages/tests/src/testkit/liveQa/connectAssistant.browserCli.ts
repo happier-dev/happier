@@ -172,7 +172,10 @@ async function signIn(page: Page, home: string, signingSeed: Uint8Array) {
         await secret.fill(formatRecoveryKey(signingSeed));
         const signedIn = page.waitForResponse(response => response.ok()
             && new URL(response.url()).origin === home && new URL(response.url()).pathname === '/v1/account/profile');
+        void signedIn.catch(() => {});
         await page.getByTestId('restore-manual-submit').click();
+        await page.getByRole('dialog', { name: 'This account isn’t encrypted on this Home', exact: true })
+            .getByRole('button', { name: 'Continue', exact: true }).click();
         await signedIn;
     } catch {
         throw new Error('The disposable Account did not complete recovery sign-in');

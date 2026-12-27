@@ -1,5 +1,5 @@
 /**
- * Replay Machine Processes against a compatible shared App and Home.
+ * Replay Machine Processes against an App and a disposable E2EE Home.
  * Supply --bed-url, --home-url, --home-id and --app-sha. Use --frames
  * to capture both the Machine Overview and Processes pages. Use --board-widget
  * to exercise the separately mounted Using the most widget on a private Board.
@@ -16,6 +16,7 @@ import {
     ACCOUNT_ERASURE_CONFIRMATION_V1,
     ACCOUNT_ERASURE_HTTP_PATH_V1,
 } from '@happier-dev/protocol/auth/accountErasure';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
@@ -89,10 +90,10 @@ async function replay() {
     try {
         const features = await fetch(new URL('/v1/features', home), { redirect: 'error' });
         assert.equal(features.status, 200);
-        assert.equal((await features.json()).homeConnectionDescriptor?.homeServerIdentityId, serverId);
-        auth = await createTestAccountRecoveryAuth(home, await createTestAuth(home, { allowPlain: true }));
+        assert.equal(FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId, serverId);
+        auth = await createTestAccountRecoveryAuth(home, await createTestAuth(home));
         const recoveryKey = formatRecoveryKey(auth.accountSigningSeed);
-        const signed = await cli(['auth', 'login', '--secrets-json-stdin', '--json'],
+        const signed = await cli(['auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json'],
             JSON.stringify({ v: 1, secrets: { recoveryKey } }));
         assert(signed.ok);
 

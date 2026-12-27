@@ -229,6 +229,8 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 }, { timeout: 60_000 }),
                 page.getByTestId('restore-manual-submit').click(),
             ]);
+            if (!('accountMachineKey' in auth)) await page.getByRole('dialog', { name: 'This account isn’t encrypted on this Home', exact: true })
+            .getByRole('button', { name: 'Continue', exact: true }).click();
         } catch {
             // A locator failure can contain the recovery key.
             throw new Error('The recovery key did not sign in to the disposable Account');

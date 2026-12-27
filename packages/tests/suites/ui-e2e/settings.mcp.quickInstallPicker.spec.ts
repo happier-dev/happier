@@ -1,18 +1,34 @@
 import { test, expect } from '@playwright/test';
+import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createTestAuth } from '../../src/testkit/auth';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
-import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
+import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 import { enableEnhancedSessionWizard } from '../../src/testkit/uiE2e/enableEnhancedSessionWizard';
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+
+const playwrightRegistryId = 'io.github.microsoft/playwright-mcp';
+const playwrightVersion = '0.0.86';
+const playwrightListing = {
+    server: {
+        name: playwrightRegistryId,
+        title: 'Playwright',
+        version: playwrightVersion,
+        description: 'Browser automation',
+        packages: [{ registryType: 'npm', identifier: '@playwright/mcp', version: playwrightVersion, transport: { type: 'stdio' } }],
+    },
+    _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
+};
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -27,27 +43,38 @@ test.describe('ui e2e: MCP settings quick install and new-session picker', () =>
     let ui: StartedUiWeb | null = null;
     let uiBaseUrl: string | null = null;
     let daemon: StartedDaemon | null = null;
+    let fixtureToken: string | undefined;
 
     test.beforeAll(async () => {
         test.setTimeout(900_000);
         await mkdir(suiteDir, { recursive: true });
         await mkdir(cliHomeDir, { recursive: true });
 
+        const homePort = await reserveAvailablePort();
+        const uiPort = await reserveAvailablePort();
         server = await startServerLight({
             testDir: suiteDir,
-            dbProvider: 'sqlite',
+            dbProvider: 'pglite',
+            port: homePort,
             extraEnv: {
-                HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
+                HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
+                HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${homePort}`,
+                HAPPIER_WEBAPP_URL: `http://127.0.0.1:${uiPort}`,
+                AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
                 HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
             },
         });
 
         ui = await startUiWeb({
             testDir: suiteDir,
+            port: uiPort,
             env: {
                 ...process.env,
                 EXPO_PUBLIC_DEBUG: '1',
-                EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
+                EXPO_PUBLIC_HAPPIER_SERVER_URL: server.baseUrl,
                 EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: mcpStorageScope,
             },
         });
@@ -55,9 +82,21 @@ test.describe('ui e2e: MCP settings quick install and new-session picker', () =>
         uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
     });
 
+    test.afterEach(async () => {
+        await daemon?.stop().catch(() => {});
+        daemon = null;
+        if (!server || !fixtureToken) return;
+        const headers = { authorization: `Bearer ${fixtureToken}`, 'content-type': 'application/json' };
+        const erased = await fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, server.baseUrl), {
+            method: 'POST', headers, body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }),
+        });
+        expect.soft(erased.status, 'Fixture erasure').toBe(200);
+        const former = await fetch(new URL('/v1/account/profile', server.baseUrl), { headers });
+        expect.soft(former.status, 'Former fixture Profile').toBe(401);
+    });
+
     test.afterAll(async () => {
         test.setTimeout(120_000);
-        await daemon?.stop().catch(() => {});
         await ui?.stop().catch(() => {});
         await server?.stop().catch(() => {});
     });
@@ -67,13 +106,38 @@ test.describe('ui e2e: MCP settings quick install and new-session picker', () =>
         if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
 
         await page.setViewportSize({ width: 1440, height: 900 });
-        const auth = await createTestAuth(server.baseUrl);
+        const features = await fetch(new URL('/v1/features', server.baseUrl));
+        expect(features.status).toBe(200);
+        const identity = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
+        if (!identity) throw new Error('Missing fixture Home identity');
+        const fixture = await createTestAuth(server.baseUrl);
+        fixtureToken = fixture.token;
+        const { auth } = await createPqEnrolledTestAccount(server.baseUrl, identity, fixture);
+        fixtureToken = auth.token;
+        const terminal = await createTestTerminalAuth(server.baseUrl, auth, 'ml-dsa-65');
+        const { machineId } = await seedCliAuthForTestAccount({
+            cliHome: cliHomeDir, serverUrl: server.baseUrl, auth: terminal, mode: 'dataKey',
+            expectedHomeServerIdentityId: identity,
+        });
+        await page.route(url => url.hostname === 'registry.modelcontextprotocol.io' && url.pathname.startsWith('/v0.1/servers'), route => {
+            const path = decodeURIComponent(new URL(route.request().url()).pathname);
+            const headers = { 'Access-Control-Allow-Origin': '*' };
+            if (path === '/v0.1/servers') {
+                return route.fulfill({ json: { servers: [playwrightListing], metadata: { count: 1 } }, headers });
+            }
+            if (path === `/v0.1/servers/${playwrightRegistryId}/versions/${playwrightVersion}`
+                || path === `/v0.1/servers/${playwrightRegistryId}/versions/latest`) {
+                return route.fulfill({ json: playwrightListing, headers });
+            }
+            return route.fulfill({ status: 404, headers });
+        });
         await installAuthBootstrapStorageSnapshot(
             page,
             buildAuthBootstrapStorageSnapshot({
                 serverUrl: server.baseUrl,
                 auth,
-                mode: 'legacy',
+                serverIdentityId: identity,
+                mode: 'dataKey',
                 storageScope: mcpStorageScope,
             }),
         );
@@ -83,44 +147,42 @@ test.describe('ui e2e: MCP settings quick install and new-session picker', () =>
 
         const connectDir = resolve(join(suiteDir, 't1-connect-daemon'));
         await mkdir(connectDir, { recursive: true });
-        daemon = await authenticateAndStartDaemon({
-            page,
-            testDir: connectDir,
-            cliHomeDir,
-            serverUrl: server.baseUrl,
-            uiBaseUrl,
-            createAccount: false,
-            terminalConnectUrlTimeoutMs: 180_000,
-            daemonStartupTimeoutMs: 180_000,
-            extraEnv: {
-                HAPPIER_E2E_CLI_TERMINAL_CONNECT_SUCCESS_TIMEOUT_MS: '240000',
+        daemon = await startTestDaemon({
+            testDir: connectDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true,
+            env: {
+                ...process.env, CI: '1', HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: server.baseUrl,
+                HAPPIER_WEBAPP_URL: uiBaseUrl, HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_VARIANT: 'dev',
+                HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
 
         await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/mcp`, 180_000);
-        await expect(page.getByTestId('settings.mcpServers.segment:configured')).toHaveCount(1, { timeout: 180_000 });
-        await page.getByTestId('settings.mcpServers.addServer').click();
-        const quickInstallTabByTestId = page.getByTestId('mcp.server.addFlow.tab.quickInstall');
-        if ((await quickInstallTabByTestId.count()) > 0) {
-            await quickInstallTabByTestId.click();
-        } else {
-            await page.getByRole('tab', { name: 'Quick install' }).click();
-        }
-        await page.getByTestId('mcp.server.quickInstall.preset.playwright').click();
-        await page.getByTestId('mcp.server.quickInstall.install').click();
+        const visible = (id: string) => page.getByTestId(id).filter({ visible: true });
+        await visible('mcp.home.browse').or(visible('settings.mcpServers.invitation.add')).first().click({ timeout: 180_000 });
+        await visible(`mcp.add.row.${playwrightRegistryId}`).first().click({ timeout: 60_000 });
+        const add = page.getByRole('button', { name: 'Add server', exact: true }).filter({ visible: true }).first();
+        await add.click({ timeout: 60_000 });
+        await expect(visible('mcp.add:added').first()).toBeVisible({ timeout: 60_000 });
 
-        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/new`, 180_000);
+        const draft = `${uiBaseUrl}/new?${new URLSearchParams({ machineId, directory: connectDir, agentType: 'claude' })}`;
+        await gotoDomContentLoadedWithRetries(page, draft, 180_000);
         if ((await page.getByTestId('new-session-composer-input').count()) === 0) {
             await enableEnhancedSessionWizard({ page, baseUrl: uiBaseUrl, timeoutMs: 180_000 });
-            await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/new`, 180_000);
+            await gotoDomContentLoadedWithRetries(page, draft, 180_000);
         }
         await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 180_000 });
 
-        const mcpChip = page.getByTestId('new-session-mcp-chip');
-        await mcpChip.click();
-
-        await expect(page.getByText('playwright', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
-
-        await page.getByTestId('new-session.mcp.managed-enabled').click();
+        await visible('agent-input-action-menu-button').first().click();
+        const menu = visible('agent-input-action-menu-overlay').first();
+        await menu.getByText('Capabilities', { exact: true }).click();
+        const row = page.getByTestId(/^session-capabilities:row:mcp_server:[^:]+$/)
+            .filter({ hasText: /playwright/i, visible: true });
+        await expect(row).toBeVisible({ timeout: 60_000 });
+        const enable = row.getByTestId(/:turn-on$/);
+        const remove = row.getByTestId(/:remove$/);
+        await expect(enable.or(remove)).toBeVisible();
+        const wasOff = await enable.isVisible();
+        await (wasOff ? enable : remove).click();
+        await expect(wasOff ? remove : enable).toBeVisible();
     });
 });
