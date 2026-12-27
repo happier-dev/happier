@@ -20,7 +20,7 @@ export function readDefaultsPlacementApprovalReference(
   path: string, value: unknown, parent: unknown,
 ): ApprovalActionReference | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
-  const placement = /^(?:sessionDefaults|managedDefaults\.(?:team|groups\.\[\]\.defaults)|managedGroupDefaults\.defaults)\.placement\.(.+)$/.exec(path)?.[1];
+  const placement = /^(?:sessionDefaults|managedDefaults\.(?:team|groups\.\[\]\.defaults)|managedTeamDefaults|managedGroupDefaults\.defaults)\.placement\.(.+)$/.exec(path)?.[1];
   if (!placement) return undefined;
   const id = value.trim();
   const { kind, homeId, serverId } = readRecord(parent);

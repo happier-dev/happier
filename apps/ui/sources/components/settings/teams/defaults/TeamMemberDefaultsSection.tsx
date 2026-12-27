@@ -166,7 +166,7 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
               : await setTeamPolicy({
                   scope: context.scope,
                   address: context.address,
-                  ...buildMemberDefaultsPatch(stored, scope, next),
+                  ...buildMemberDefaultsPatch(scope, next, repairRequired),
                 });
             if (outcome.kind === 'failed') {
               if ('projection' in context && outcome.failure.code !== 'managed_default_machine_not_member_usable') {
@@ -193,7 +193,7 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
           }
         })();
       },
-      [context, scope, stored, props.testID],
+      [context, scope, repairRequired, props.testID],
     );
 
     const sessionConflicts = home ? NO_CONFLICTS : memberDefaultsConflicts(stored, scope, '', policy?.homeDefaults);

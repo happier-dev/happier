@@ -1,3 +1,4 @@
+import { countTeamManagedDefaultsEditsV1 } from '../../teams/team.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { describeTeamMemberSeatApproval } from './teamMemberApproval.js';
@@ -142,6 +143,7 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('authenticationPolicy.mode', 'Authentication policy'),
   approvalField('authenticationPolicy.accepted', 'Accepted sign-in methods', { widget: 'json' }),
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
+  approvalField('managedTeamDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
 ] };
 /** The review reads the replaced defaults by the words the Team page uses. */
@@ -150,6 +152,7 @@ const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
   'managedDefaults.team': 'teams.settings.memberDefaults.teamDefault',
   'managedDefaults.groups': 'teams.groups.title',
   'managedDefaults.groups.[].defaults': 'teams.settings.memberDefaults.groupDefault',
+  managedTeamDefaults: 'teams.settings.memberDefaults.teamDefault',
   managedGroupDefaults: 'teams.settings.memberDefaults.title',
   'managedGroupDefaults.defaults': 'teams.settings.memberDefaults.groupDefault',
 };
@@ -1070,10 +1073,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     },
     // The default approval profile decides what members' later Sessions may do without asking. These saves
     // replace the stored defaults, so leaving the profile out removes it.
-    permissionChangingForInput: input => {
-      const { managedDefaults, managedGroupDefaults } = readRecord(input);
-      return managedDefaults !== undefined || managedGroupDefaults !== undefined;
-    },
+    permissionChangingForInput: input => countTeamManagedDefaultsEditsV1(readRecord(input)) > 0,
     mcp: true,
     voiceClientToolName: 'teams_policy_set',
     approvalPolicy: { uiConfirmation: 'direct' },
@@ -1086,16 +1086,20 @@ function createTeamActionSpecs(): TeamActionSpecs {
         'managedDefaults.team.approvalProfileId', 'managedDefaults.team.[]',
         'managedDefaults.groups.[]', 'managedDefaults.groups.[].teamGroupId',
         'managedDefaults.groups.[].defaults.approvalProfileId', 'managedDefaults.groups.[].defaults.[]',
+        'managedTeamDefaults.approvalProfileId', 'managedTeamDefaults.[]',
         'managedGroupDefaults.teamGroupId', 'managedGroupDefaults.defaults.approvalProfileId', 'managedGroupDefaults.defaults.[]',
       ],
       referenceForField: (path, value, input, parent) => {
-        if (path === 'managedDefaults.team.approvalProfileId') return readDefaultsProfileApprovalReference(value, 'notSetForTeam');
+        if (path === 'managedDefaults.team.approvalProfileId' || path === 'managedTeamDefaults.approvalProfileId') {
+          return readDefaultsProfileApprovalReference(value, 'notSetForTeam');
+        }
         if (path === 'managedGroupDefaults.defaults.approvalProfileId' || path === 'managedDefaults.groups.[].defaults.approvalProfileId') {
           return readDefaultsProfileApprovalReference(value, 'notSetForGroup');
         }
         if (path === 'managedDefaults.groups.[]') return value === undefined
           ? { kind: 'approvalProfile', id: null, unset: 'unlistedGroups' } : undefined;
-        if (path === 'managedDefaults.team.[]' || path === 'managedDefaults.groups.[].defaults.[]' || path === 'managedGroupDefaults.defaults.[]') {
+        if (path === 'managedDefaults.team.[]' || path === 'managedTeamDefaults.[]'
+          || path === 'managedDefaults.groups.[].defaults.[]' || path === 'managedGroupDefaults.defaults.[]') {
           return readReplacedDefaultsApprovalReference(value, parent);
         }
         if (typeof value !== 'string' || !value.trim()) return undefined;

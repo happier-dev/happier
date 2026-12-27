@@ -1136,7 +1136,7 @@ describe('TeamSettingsScreen defaults for members', () => {
         return entry!.backendTargetKey!;
     }
 
-    it('saves a member default through teams.policy.set and keeps every Group default', async () => {
+    it('saves the Team layer through teams.policy.set', async () => {
         const key = await claudeTargetKey();
         const groups = { 'group-1': { placement: { kind: 'machine' as const, target: { serverId: 'home', machineId: 'm1' } } } };
         const team = teamSummaryFixture({
@@ -1164,7 +1164,7 @@ describe('TeamSettingsScreen defaults for members', () => {
         expect(harness.requestsFor(TEAM_POLICY_PATH)[0]?.input).toEqual({
             v: 1,
             teamId: 'team-1',
-            managedDefaults: { team: { permissionModeByAgentTargetKey: { [key]: 'read-only' } }, groups },
+            managedTeamDefaults: { permissionModeByAgentTargetKey: { [key]: 'read-only' } },
         });
     });
 

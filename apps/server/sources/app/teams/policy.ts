@@ -1,7 +1,7 @@
 import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, type TeamRestrictedAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 import { type TeamAuthenticationPolicyComparisonBasisV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
-import { type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
+import { countTeamManagedDefaultsEditsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { changeTeamUsageBudgetsV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
@@ -69,7 +69,7 @@ export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
     | Readonly<{ ok: false; error: TeamPolicyError }>;
 
-export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets'> & {
+export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets' | 'managedTeamDefaults'> & {
     actorAccountId: string;
     teamId: string;
     env?: NodeJS.ProcessEnv;
@@ -117,6 +117,7 @@ type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "admissionMode"
     | "authenticationPolicy"
     | "managedDefaults"
+    | "managedTeamDefaults"
     | "managedGroupDefaults"
     | "userBrowserExtension"
     | "autoApproveSeats"
@@ -150,7 +151,7 @@ export function authorizeTeamPolicyPatch(
         || patch.authenticationPolicy !== undefined;
     return (!changesResourcePolicy || capabilities.managePolicy)
         && (!changesAuthentication || capabilities.manageAuthentication)
-        && (patch.managedDefaults === undefined || capabilities.manageSettings)
+        && ((patch.managedDefaults === undefined && patch.managedTeamDefaults === undefined) || capabilities.manageSettings)
         && (patch.managedGroupDefaults === undefined || capabilities.manageGroups)
         // It agrees to pay for later seats, so it takes who approves a seat.
         && (patch.autoApproveSeats === undefined || capabilities.manageOwners);
@@ -182,7 +183,8 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         return { ok: false, error: archived && administersTeam ? "team_archived" : "team_forbidden" };
     }
 
-    if (input.managedDefaults !== undefined && input.managedGroupDefaults !== undefined) {
+    const defaultsEdits = countTeamManagedDefaultsEditsV1(input);
+    if (defaultsEdits > 1) {
         return { ok: false, error: "invalid_team_input" };
     }
     const current = readCanonicalAuthenticationPolicy(viewer.team.authenticationPolicy);
@@ -205,8 +207,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         && input.reviewCreationPolicy === undefined
         && input.externalSharingPolicy === undefined
         && input.defaultSessionHistoryAccess === undefined
-        && input.managedDefaults === undefined
-        && input.managedGroupDefaults === undefined
+        && defaultsEdits === 0
         && input.userBrowserExtension === undefined
         && input.usageBudgets === undefined
         && input.autoApproveSeats === undefined
@@ -223,7 +224,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
 
     let managedDefaults = input.managedDefaults;
     const changesOtherPolicy = input.userBrowserExtension !== undefined || input.usageBudgets !== undefined;
-    const storedPolicy = input.managedGroupDefaults !== undefined || managedDefaults !== undefined || changesOtherPolicy
+    const storedPolicy = defaultsEdits > 0 || changesOtherPolicy
         ? readStoredTeamPolicyDocument(viewer.team.managedDefaults)
         : null;
     const stored = storedPolicy?.managedDefaults;
@@ -235,12 +236,19 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
             context: context!, teamGroupId: input.managedGroupDefaults.teamGroupId,
         });
         if (error) return { ok: false, error };
-        // A scoped Group edit cannot discard malformed Team or sibling data.
-        // A settings administrator repairs the complete document explicitly.
-        if (stored?.status === "repair_required") return { ok: false, error: "invalid_team_input" };
+    }
+    // A scoped edit preserves the other layers. An unreadable document needs a full replacement.
+    const scopedTeamDefaults = input.managedTeamDefaults;
+    const scopedGroupDefaults = input.managedGroupDefaults;
+    if ((scopedTeamDefaults !== undefined || scopedGroupDefaults !== undefined) && stored?.status === "repair_required") {
+        return { ok: false, error: "invalid_team_input" };
+    }
+    if (scopedTeamDefaults !== undefined) {
+        managedDefaults = { team: scopedTeamDefaults, groups: stored?.defaults?.groups ?? {} };
+    } else if (scopedGroupDefaults !== undefined) {
         const groups = { ...stored?.defaults?.groups };
-        if (input.managedGroupDefaults.defaults === null) delete groups[input.managedGroupDefaults.teamGroupId];
-        else groups[input.managedGroupDefaults.teamGroupId] = input.managedGroupDefaults.defaults;
+        if (scopedGroupDefaults.defaults === null) delete groups[scopedGroupDefaults.teamGroupId];
+        else groups[scopedGroupDefaults.teamGroupId] = scopedGroupDefaults.defaults;
         managedDefaults = { team: stored?.defaults?.team ?? {}, groups };
     } else if (managedDefaults !== undefined && managedDefaults !== null) {
         const groupIds = Object.keys(managedDefaults.groups);

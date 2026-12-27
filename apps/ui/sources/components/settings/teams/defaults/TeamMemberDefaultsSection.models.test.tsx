@@ -88,6 +88,7 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
         } } }),
     });
     const groups = { engineering: { permissionModeByAgentTargetKey: { [agentTargetKey]: 'read-only' as const } } };
+    const updatedGroups = { engineering: { permissionModeByAgentTargetKey: { [agentTargetKey]: 'plan' as const } } };
     let team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageSettings: true }), policy: teamPolicyFixture({
         managedDefaultsStatus: 'available', managedDefaults: { team: { placement: { kind: 'machine', target: {
             serverId, machineId: 'machine-5964',
@@ -99,7 +100,10 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
     answerTeamModels(home, serverId);
     home.answer(serverId, '/v1/teams/policy/set', { select: input => {
         const request = TeamPolicySetInputV1Schema.parse(input);
-        team = TeamSummaryV1Schema.parse({ ...team, policy: { ...team.policy, managedDefaults: request.managedDefaults } });
+        const managedDefaults = request.managedTeamDefaults !== undefined
+            ? { team: request.managedTeamDefaults, groups: updatedGroups }
+            : request.managedDefaults;
+        team = TeamSummaryV1Schema.parse({ ...team, policy: { ...team.policy, managedDefaults } });
         return { body: team };
     } });
 
@@ -128,7 +132,7 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
     } };
     expect(team.policy.managedDefaults).toMatchObject({ team: { modelByAgentTargetKey: {
         [agentTargetKey]: { ...expected, updatedAt: expect.any(Number) },
-    } }, groups });
+    } }, groups: updatedGroups });
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('GPT-6.1-Sol'));
 });
 

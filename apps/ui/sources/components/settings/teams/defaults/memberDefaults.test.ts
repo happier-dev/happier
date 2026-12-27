@@ -51,20 +51,15 @@ describe('member defaults', () => {
       .toMatchObject({ approvalProfile: false });
   });
 
-  it('saves a Team edit as a whole Team replacement that keeps every Group default', () => {
+  it('saves a Team edit as one layer and repairs an unreadable document explicitly', () => {
     const current = stored();
     const next = withPlacement(
       readMemberDefaults(current, { kind: 'team' }),
       machineA,
     );
-    expect(buildMemberDefaultsPatch(current, { kind: 'team' }, next)).toEqual({
-      managedDefaults: {
-        team: {
-          permissionModeByAgentTargetKey: { [CLAUDE]: 'read-only' },
-          placement: machineA,
-        },
-        groups: current.groups,
-      },
+    expect(buildMemberDefaultsPatch({ kind: 'team' }, next)).toEqual({ managedTeamDefaults: next });
+    expect(buildMemberDefaultsPatch({ kind: 'team' }, next, true)).toEqual({
+      managedDefaults: { team: next, groups: {} },
     });
   });
 
@@ -76,7 +71,7 @@ describe('member defaults', () => {
       CLAUDE,
       'plan',
     );
-    expect(buildMemberDefaultsPatch(current, scope, changed)).toEqual({
+    expect(buildMemberDefaultsPatch(scope, changed)).toEqual({
       managedGroupDefaults: {
         teamGroupId: 'design',
         defaults: {
@@ -89,7 +84,7 @@ describe('member defaults', () => {
       readMemberDefaults(current, scope),
       undefined,
     );
-    expect(buildMemberDefaultsPatch(current, scope, cleared)).toEqual({
+    expect(buildMemberDefaultsPatch(scope, cleared)).toEqual({
       managedGroupDefaults: { teamGroupId: 'design', defaults: null },
     });
   });

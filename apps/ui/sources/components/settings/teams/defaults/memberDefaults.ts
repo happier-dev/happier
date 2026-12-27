@@ -24,7 +24,7 @@ export type MemberDefaultsScope =
 type ModelDefault = SessionModelSelectionV1 | SessionModelSelectionV2;
 type MemberDefaultsPatch = Pick<
   TeamPolicySetInputV1,
-  'managedDefaults' | 'managedGroupDefaults'
+  'managedDefaults' | 'managedTeamDefaults' | 'managedGroupDefaults'
 >;
 
 const NO_DEFAULTS: ManagedSessionDefaultsV1 = Object.freeze({});
@@ -141,17 +141,18 @@ export function withConnectedService(
 }
 
 /**
- * The `teams.policy.set` input for one edit. A Team edit replaces the whole
- * document and carries every Group layer unchanged (its editor reads them all);
- * a Group edit sends only that Group's layer, and an emptied layer is removed.
+ * The `teams.policy.set` input for one layer. A full Team save repairs an
+ * unreadable document. An empty Group layer is removed.
  */
 export function buildMemberDefaultsPatch(
-  stored: ManagedDefaultsV1 | null | undefined,
   scope: MemberDefaultsScope,
   next: ManagedSessionDefaultsV1,
+  repairRequired = false,
 ): MemberDefaultsPatch {
   if (scope.kind === 'team') {
-    return { managedDefaults: { team: next, groups: stored?.groups ?? {} } };
+    return repairRequired
+      ? { managedDefaults: { team: next, groups: {} } }
+      : { managedTeamDefaults: next };
   }
   return {
     managedGroupDefaults: {

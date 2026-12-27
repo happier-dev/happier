@@ -78,6 +78,42 @@ describe("Team routes (SQLite integration)", () => {
         });
     }
 
+    it("keeps a Group's newer defaults when a stale Team editor saves", async () => {
+        const owner = await account();
+        const reader = await account();
+        const team = await db.team.create({ data: { name: "Managed defaults" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: reader.id, role: "member" },
+        ] });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Group") } });
+        const save = (patch: Record<string, unknown>, accountId = owner.id) =>
+            post("/v1/teams/policy/set", accountId, { v: 1, teamId: team.id, ...patch });
+        const created = await save({ managedDefaults: { team: {}, groups: { [group.id]: { approvalProfileId: null } } } });
+        expect(created.statusCode, created.body).toBe(200);
+        const teamEdit = { managedTeamDefaults: { approvalProfileId: "team-profile" } };
+        const groupEdit = { approvalProfileId: "group-profile" };
+        const groupSave = await save({ managedGroupDefaults: { teamGroupId: group.id, defaults: groupEdit } });
+        expect(groupSave.statusCode, groupSave.body).toBe(200);
+
+        const teamSave = await save(teamEdit);
+        expect(teamSave.statusCode, teamSave.body).toBe(200);
+        expect(teamSave.json().policy.managedDefaults).toEqual({ team: teamEdit.managedTeamDefaults, groups: { [group.id]: groupEdit } });
+        const conflicting = await save({ ...teamEdit, managedDefaults: null });
+        expect(conflicting.statusCode).toBe(400);
+        expect(conflicting.json()).toEqual({ error: "invalid_team_input" });
+        expect((await save(teamEdit, reader.id)).json()).toEqual({ error: "team_forbidden" });
+
+        const cleared = await save({ managedTeamDefaults: {} });
+        expect(cleared.statusCode, cleared.body).toBe(200);
+        expect(cleared.json().policy.managedDefaults).toEqual({ team: {}, groups: { [group.id]: groupEdit } });
+        await db.team.update({ where: { id: team.id }, data: { managedDefaults: { team: "broken" } } });
+        expect((await save(teamEdit)).statusCode).toBe(400);
+        const repaired = await save({ managedDefaults: null });
+        expect(repaired.statusCode, repaired.body).toBe(200);
+        expect(repaired.json().policy).toMatchObject({ managedDefaults: null, managedDefaultsStatus: "available" });
+    });
+
     it("publishes retained paid Seats only to the billing owner in Team detail", async () => {
         const owner = await account();
         const member = await account();

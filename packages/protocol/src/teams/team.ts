@@ -226,6 +226,16 @@ export type TeamAuthenticationPolicyComparisonBasisV1 = z.infer<
   typeof TeamAuthenticationPolicyComparisonBasisV1Schema
 >;
 
+export function countTeamManagedDefaultsEditsV1(input: Readonly<{
+  managedDefaults?: unknown;
+  managedTeamDefaults?: unknown;
+  managedGroupDefaults?: unknown;
+}>): number {
+  return Number(input.managedDefaults !== undefined)
+    + Number(input.managedTeamDefaults !== undefined)
+    + Number(input.managedGroupDefaults !== undefined);
+}
+
 export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdV1Schema,
@@ -242,13 +252,14 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   previousAuthenticationPolicy: z.optional(TeamAuthenticationPolicyComparisonBasisV1Schema),
   authenticationPolicy: z.optional(z.nullable(TeamAuthenticationPolicyV1Schema)),
   managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
+  managedTeamDefaults: z.optional(ManagedSessionDefaultsV1Schema),
   managedGroupDefaults: z.optional(z.strictObject({
     teamGroupId: TeamIdV1Schema,
     defaults: z.nullable(ManagedSessionDefaultsV1Schema),
   })),
 }).check(z.superRefine((input, context) => {
-  if (input.managedDefaults !== undefined && input.managedGroupDefaults !== undefined) {
-    context.addIssue({ code: 'custom', message: 'Choose a Team replacement or a Group patch', path: ['managedGroupDefaults'] });
+  if (countTeamManagedDefaultsEditsV1(input) > 1) {
+    context.addIssue({ code: 'custom', message: 'Choose one member defaults edit', path: ['managedDefaults'] });
   }
   if ((input.authenticationPolicy !== undefined) !== (input.previousAuthenticationPolicy !== undefined)) {
     context.addIssue({
@@ -265,8 +276,7 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     || input.userBrowserExtension !== undefined
     || input.autoApproveSeats !== undefined
     || input.usageBudgets !== undefined
-    || input.managedDefaults !== undefined
-    || input.managedGroupDefaults !== undefined
+    || countTeamManagedDefaultsEditsV1(input) > 0
     || input.authenticationPolicy !== undefined, { message: 'Team policy patch changes nothing' })));
 export type TeamPolicySetInputV1 = z.infer<typeof TeamPolicySetInputV1Schema>;
 

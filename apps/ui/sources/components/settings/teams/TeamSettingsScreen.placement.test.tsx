@@ -73,7 +73,7 @@ it('selects a pool preset in mounted Team Settings, retains its name, and clears
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
     harness.answer(serverId, policyPath, { select: input => {
         const request = TeamPolicySetInputV1Schema.parse(input);
-        team = TeamSummaryV1Schema.parse({ ...team, policy: { ...team.policy, managedDefaults: request.managedDefaults } });
+        team = TeamSummaryV1Schema.parse({ ...team, policy: { ...team.policy, managedDefaults: { team: request.managedTeamDefaults, groups } } });
         return { body: team };
     } });
 
@@ -104,8 +104,8 @@ it('selects a pool preset in mounted Team Settings, retains its name, and clears
     expect(menu()!.props.items.map((item: { id: string }) => item.id)).toEqual(['__none__', offerId]);
     await act(async () => menu()!.props.onSelect(offerId));
     await waitForHomeGovernance(() => expect(harness.requestsFor(policyPath)).toHaveLength(1));
-    expect(harness.requestsFor(policyPath)[0]!.input).toMatchObject({ managedDefaults: {
-        team: { placement: { kind: 'preset', homeId, presetId: preset.id } }, groups,
+    expect(harness.requestsFor(policyPath)[0]!.input).toMatchObject({ managedTeamDefaults: {
+        placement: { kind: 'preset', homeId, presetId: preset.id },
     } });
     expect(team.policy.managedDefaults).toMatchObject({ team: { placement: { kind: 'preset', homeId, presetId: preset.id } }, groups });
     await waitForHomeGovernance(() => expect(menu()!.props.selectedId).toBe(offerId));
@@ -120,7 +120,7 @@ it('selects a pool preset in mounted Team Settings, retains its name, and clears
     await waitForHomeGovernance(() => expect(menu()!.props.items.map((item: { id: string }) => item.id)).toContain(offerId));
     await act(async () => menu()!.props.onSelect('__none__'));
     await waitForHomeGovernance(() => expect(harness.requestsFor(policyPath)).toHaveLength(2));
-    expect(harness.requestsFor(policyPath)[1]!.input).toMatchObject({ managedDefaults: { team: {}, groups } });
+    expect(harness.requestsFor(policyPath)[1]!.input).toMatchObject({ managedTeamDefaults: {} });
     await waitForHomeGovernance(() => expect(menu()!.props.selectedId).toBe('__none__'));
     // The Account/Home collection owner retains settled rows across menu reopen.
     expect(harness.requestsFor(listPath)).toHaveLength(1);
@@ -158,8 +158,8 @@ it('offers owned and foreign-shared Machines and renders the typed refusal for a
     expect(menu()!.props.items.map((item: { id: string }) => item.id)).toContain(owned.id);
     await act(async () => menu()!.props.onSelect(owned.id));
     await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/teams/policy/set')).toHaveLength(1));
-    expect(harness.requestsFor('/v1/teams/policy/set')[0]!.input).toMatchObject({ managedDefaults: {
-        team: { placement: { kind: 'machine', target: { serverId, machineId: owned.id } } }, groups: {},
+    expect(harness.requestsFor('/v1/teams/policy/set')[0]!.input).toMatchObject({ managedTeamDefaults: {
+        placement: { kind: 'machine', target: { serverId, machineId: owned.id } },
     } });
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain("Members can't use this Machine. Share it with the Team, or pick another."));
     expect(menu()!.props.selectedId).toBe('__none__');

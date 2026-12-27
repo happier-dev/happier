@@ -579,20 +579,22 @@ implicit-Default behavior. Carried-over remembered placement, including older dr
 marker, ranks below Group, Team and Home defaults; without a managed default, the remembered
 target remains selected.
 
-The existing `teams.policy.set` replaces the document under `manageSettings`, or applies a
-scoped `managedGroupDefaults` change under existing Team/Group management authority. Omission
-preserves the document; `null` clears it. Point and directory projections expose only a
-member's applicable Group defaults unless that viewer holds the existing management
-authority. Denied Team readers receive no defaults. Malformed storage projects no defaults
+The `teams.policy.set` Action accepts a whole `managedDefaults` replacement under `manageSettings`;
+`null` clears the whole document. Scoped `managedTeamDefaults` and `managedGroupDefaults` saves
+replace one layer under its existing settings or Group management authority. The server keeps
+the other layers from the current document under the Team mutation lock. Point and directory
+projections expose only a member's applicable Group defaults unless that viewer holds the
+existing management authority. Denied Team readers receive no defaults. Malformed storage projects no defaults
 and `managedDefaultsStatus: 'repair_required'` for repair through the same writer.
 
 The person path is "Defaults for members" in Team settings (Team layer) and on the Group page
 (that Group's layer): `components/settings/teams/defaults/TeamMemberDefaultsSection.tsx`. It reuses
 New Session's Machine dropdown, permission options, exact-model picker and connected-account
 purpose chooser (Team resources only, since a Team default is chosen for other people), and saves
-through the same `teams.policy.set` Action; `memberDefaults.ts` builds the Team replacement or Group
-patch. Group disagreement shown there is read from `resolveManagedSessionDefaults`. Machine choices
-reuse New Session's preset reader and selectable-offer projection, including Team pool-backed
+through the same `teams.policy.set` Action. `memberDefaults.ts` builds the scoped edit or the whole
+replacement for an explicit Team repair. Group disagreement shown there is read from
+`resolveManagedSessionDefaults`. Machine choices reuse New Session's preset reader and
+selectable-offer projection, including Team pool-backed
 creation presets. Only saved presets can be defaults; one-off configurations are excluded. The menu
 loads presets while open, and a closed field reads only its selected preset for its name. Selecting
 a preset stores its existing Home/preset identity without acquiring a Machine; an unavailable stored

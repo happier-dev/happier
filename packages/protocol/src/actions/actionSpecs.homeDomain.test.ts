@@ -281,6 +281,11 @@ describe('Home runtime Action parity', () => {
       reviewedValue: { team: { approvalProfileId: 'team-profile' }, groups: {} },
     },
     {
+      change: { managedTeamDefaults: { approvalProfileId: 'team-profile' } },
+      path: 'managedTeamDefaults',
+      reviewedValue: { approvalProfileId: 'team-profile' },
+    },
+    {
       change: { managedGroupDefaults: { teamGroupId: 'group-a', defaults: { approvalProfileId: 'group-profile' } } },
       path: 'managedGroupDefaults',
       reviewedValue: { teamGroupId: 'group-a', defaults: { approvalProfileId: 'group-profile' } },
@@ -346,6 +351,7 @@ describe('Home runtime Action parity', () => {
     ['teams.policy.set', 'managedDefaults', { managedDefaults: { groups: { 'group-a': placementOnly, 'group-b': {} }, team: {} } },
       ['notSetForTeam', 'unlistedGroups', 'notSetForGroup', 'notSetForGroup']],
     ['teams.policy.set', 'managedDefaults', { managedDefaults: null }, ['notSetForTeam', 'unlistedGroups']],
+    ['teams.policy.set', 'managedTeamDefaults', { managedTeamDefaults: placementOnly }, ['notSetForTeam']],
     ['teams.policy.set', 'managedGroupDefaults', { managedGroupDefaults: { teamGroupId: 'group-a', defaults: placementOnly } }, ['notSetForGroup']],
     ['teams.policy.set', 'managedGroupDefaults', { managedGroupDefaults: { teamGroupId: 'group-a', defaults: null } }, ['notSetForGroup']],
   ] as const)('reads the approval profiles %s drops from %s (%j) without changing the request', (actionId, path, change, unset) => {
