@@ -179,7 +179,7 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'home_check') return !value.page && !value.notice && !value.investigation
     && !value.recoveryChoices && !value.reviewAttention
-    && (value.healthPhase === 'open' && value.type === 'blocked' && !value.resolved
+    && (value.healthPhase === 'open' && (value.type === 'blocked' || value.type === 'update') && !value.resolved
       || value.healthPhase === 'recovered' && value.type === 'update');
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic
     && value.page === undefined && value.healthPhase === undefined && value.investigation === undefined && value.recoveryChoices === undefined;

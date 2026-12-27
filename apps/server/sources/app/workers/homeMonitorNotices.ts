@@ -14,10 +14,11 @@ export async function publishHomeMonitorNotice(
     { accountId, automationId, triggerId, name }: HomeMonitorNotice,
     healthPhase: 'open' | 'recovered',
     tx?: Tx,
+    production = false,
 ): Promise<string | null> {
     const title = `${name ?? 'Check'} ${healthPhase === 'open' ? 'is failing' : 'is passing again'}`;
     const input: Parameters<typeof writeAccountNotice>[0] = { accountId, title, logModule: 'home-monitor', body: {
-        v: 1, source: { kind: 'host', topic: 'home_check' }, type: healthPhase === 'open' ? 'blocked' : 'update',
+        v: 1, source: { kind: 'host', topic: 'home_check' }, type: healthPhase === 'open' && production ? 'blocked' : 'update',
         resolved: false, healthPhase, homeCheck: { automationId, triggerId, ...(name ? { name } : {}) },
     } };
     return tx ? await writeAccountNoticeInTx(tx, input) : await writeAccountNotice(input);

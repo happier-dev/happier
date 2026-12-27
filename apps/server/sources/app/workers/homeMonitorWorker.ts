@@ -11,10 +11,12 @@ import { markAutomationChangedTx } from '@/app/automations/automationCrudService
 import { admitHomeMonitorFailureInTx } from '@/app/automations/automationEventAdmissionService';
 import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
+import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { db } from '@/storage/db';
@@ -221,7 +223,11 @@ export function startHomeMonitorWorker(options: Readonly<{
                 await inTx(async tx => {
                     // Placement and deletion read the current trigger after taking the Account fence.
                     await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive', includeSingleAccount: true });
-                    const openNoticeId = await publishHomeMonitorNotice(notice, 'open', tx);
+                    // Only a check of a production Environment the person can read asks for them now. Any other is an update.
+                    const environment = state.subject ? await loadDeploymentEnvironmentInTx(tx, accountId,
+                        await readCurrentServerIdentityId(process.env, tx), state.subject.environmentId) : null;
+                    const openNoticeId = await publishHomeMonitorNotice(notice, 'open', tx,
+                        environment?.ok === true && environment.row.protection === 'production');
                     if (!openNoticeId) return;
                     const saved = await tx.automationTrigger.updateMany({ where: claimed,
                         data: { definitionEnvelope: JSON.stringify({ ...tellsPerson, openNoticeId }) } });

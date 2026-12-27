@@ -17,7 +17,9 @@ import { toAutomationDefinitionDetailApiDto } from '@/app/automations/automation
 import { createAutomation, deleteAutomationTrigger, listAutomationDefinitionsPage } from '@/app/automations/automationCrudService';
 import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
 import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 
@@ -87,7 +89,8 @@ describe('a failing check of the Home (real SQLite)', () => {
     }
 
     /** Runs one check on a freshly started Home: what each look finds, in order. */
-    async function look(saved: Readonly<{ accountId: string; automationId: string }>, found: readonly number[], { unnamed, ...added }: Readonly<{ startsNothing?: true; unnamed?: true }> = {},
+    async function look(saved: Readonly<{ accountId: string; automationId: string }>, found: readonly number[],
+        { unnamed, ...added }: Readonly<{ startsNothing?: true; unnamed?: true; subject?: { kind: 'environment'; environmentId: string } }> = {},
         afterLook?: (reading: number, triggerId: string) => Promise<void>) {
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         let clock = Date.now();
@@ -148,7 +151,7 @@ describe('a failing check of the Home (real SQLite)', () => {
                 const open = headers.findIndex(header => header.healthPhase === 'open');
                 const update = headers.findIndex(header => header.healthPhase === 'recovered');
                 if (!recovered || reopened) {
-                    expect(headers[open]).toMatchObject({ type: 'blocked', source: { kind: 'host', topic: 'home_check' },
+                    expect(headers[open]).toMatchObject({ type: 'update', source: { kind: 'host', topic: 'home_check' },
                         homeCheck: { automationId, triggerId, name: 'Private checkout' }, title: 'Private checkout is failing' });
                     if (reading === 3) {
                         noticeIds.push(rows[open]!.id);
@@ -171,6 +174,42 @@ describe('a failing check of the Home (real SQLite)', () => {
             });
         } finally { vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true'); }
         expect(sent()).toEqual([]);
+    });
+
+    it.each([
+        { protection: 'nonProduction', expectedType: 'update' },
+        { protection: 'production', expectedType: 'blocked' },
+        { protection: 'production', expectedType: 'update', foreign: true },
+    ] as const)('places each new outage using readable Environment protection ($protection, $expectedType)', async scenario => {
+        const saved = await save({});
+        const owner = 'foreign' in scenario ? await save({}) : saved;
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.accountId, {
+            serverId: 'srv_check_home', requestKey: randomUUID(), name: 'Storefront', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.source.id, createdByAccountId: owner.accountId,
+            protection: scenario.protection, purpose: 'standard', deployerMode: 'managers',
+            contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        const ids: string[] = [];
+        await look(saved, [200, 503, 503, 503, 200, 503, 503, 503], {
+            subject: { kind: 'environment', environmentId: environment.id },
+        }, async reading => {
+            if (reading < 3 || reading === 5 || reading === 6) return;
+            const artifacts = await activeArtifacts(saved.accountId);
+            const open = artifacts.flatMap(row => {
+                const bytes = openArtifactStoredContentBytes({ accountId: saved.accountId, artifactId: row.id,
+                    field: 'header', mode: 'plain', content: row.header, dataEncryptionKey: row.dataEncryptionKey })!;
+                const header = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes));
+                return header.healthPhase === 'open' ? [{ id: row.id, type: header.type }] : [];
+            });
+            expect(open).toEqual([{ id: expect.any(String), type: scenario.expectedType }]);
+            if (reading === 3 || reading === 7) ids.push(open[0]!.id);
+            else expect(open[0]!.id).toBe(ids.at(-1));
+        });
+        expect(ids).toHaveLength(2);
+        expect(ids[0]).not.toBe(ids[1]);
     });
 
     it.each(['retire open notice', 'publish recovery'] as const)('retries recovery after failing to %s', async fault => {
