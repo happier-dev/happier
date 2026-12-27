@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import { access } from 'node:fs/promises';
@@ -20,6 +22,8 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { materializeZipformerVoiceModelPackPluginFixture, ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID, ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_LOCAL_ID } from '@/plugins/testkit/voiceModelPackPackage';
 
 import { configuration, reloadConfiguration } from '@/configuration';
+import { resolveFfmpegStaticBinaryPath } from '@/daemon/runtime/ffmpegStatic';
+import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferencePaths';
 import { startVoiceInferenceWorker, type VoiceInferenceWorkerHandle } from '@/daemon/voiceInference/voiceInferenceWorker';
@@ -63,7 +67,7 @@ function getHandler(manager: RpcHandlerManager, method: string): Handler | undef
   });
 }
 
-async function createLicensedPublicPack() {
+async function createLicensedPublicPack(requiresAcceptance = true) {
   const archiveSourceRoot = mkdtempSync(join(tmpdir(), 'voice-rpc-license-'));
   diagnosticTestDirs.push(archiveSourceRoot);
   const packageRoot = join(archiveSourceRoot, 'package');
@@ -88,7 +92,7 @@ async function createLicensedPublicPack() {
       manifest: {
         ...contribution.manifest,
         runtime: { ...contribution.manifest.runtime, platforms: ['linux', 'darwin', 'win32'], architectures: ['x64', 'arm64'] },
-        license: { ...contribution.manifest.license, requiresAcceptance: true, text: 'Exact RPC fixture model license terms.' },
+        license: { ...contribution.manifest.license, requiresAcceptance, text: 'Exact RPC fixture model license terms.' },
         files,
       },
     }] },
@@ -829,6 +833,80 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
       inputMimeType: 'audio/webm',
     }));
   });
+
+  it('removes the original and decoded Machine recording after cancelling forked recognition', async () => {
+    const ffmpeg = await resolveFfmpegStaticBinaryPath();
+    if (!ffmpeg) throw new Error('test requires the bundled decoder');
+    const wav = createWavPayload(Buffer.alloc(320));
+    const compressed = execFileSync(ffmpeg, ['-loglevel', 'error', '-f', 'wav', '-i', 'pipe:0', '-c:a', 'aac', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', 'pipe:1'], { input: wav });
+    const runtimeFile = join(configuration.happyHomeDir, 'speech-runtime.mjs');
+    const marker = join(configuration.happyHomeDir, 'recognizing');
+    const packagedModule = new URL('../../daemon/voiceInference/runtime/packagedVoiceInferenceRuntime.ts', import.meta.url);
+    writeFileSync(runtimeFile, `
+      import { writeFileSync, readFileSync } from 'node:fs';
+      import { voiceInferenceRuntimeEngine as packaged } from ${JSON.stringify(packagedModule.href)};
+      export const voiceInferenceRuntimeEngine = {
+        decodeAudioInput: packaged.decodeAudioInput,
+        async synthesizeTts() { throw new Error('unexpected synthesis'); },
+        async transcribeAudio({ filePath, inputMimeType }) {
+          if (inputMimeType !== 'audio/wav' || readFileSync(filePath).subarray(8, 12).toString() !== 'WAVE') {
+            throw new Error('expected decoded PCM input');
+          }
+          writeFileSync(${JSON.stringify(marker)}, filePath);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        },
+      };
+    `);
+    const scope = createEnvKeyScope(['HAPPIER_VOICE_INFERENCE_RUNTIME_MODULE']);
+    const subprocessEnv = createSpawnHappyCliEnvScope();
+    scope.patch({ HAPPIER_VOICE_INFERENCE_RUNTIME_MODULE: pathToFileURL(runtimeFile).href });
+    subprocessEnv.patch({
+      HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node',
+      HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: undefined,
+      HAPPIER_CLI_SUBPROCESS_PREFER_TSX: 'true',
+      HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: undefined,
+      HAPPIER_MANAGED_NODE_BIN: process.execPath,
+    });
+    try {
+      const { publicModelPacks: modelPacks, qualifiedPackId } = await createLicensedPublicPack(false);
+      const worker = await startVoiceInferenceWorker({ isolationMode: 'forked', publicModelPacks: modelPacks });
+      workers.push(worker);
+      const mgr = createRpcHandlerManager();
+      registrations.push(registerMachineVoiceInferenceRpcHandlers({ rpcHandlerManager: mgr, voiceInferenceWorker: worker }));
+      await worker.installModel({ packId: qualifiedPackId });
+      const requestId = 'cancel-after-decoding';
+      const upload = DaemonVoiceInferenceSttUploadInitResponseSchema.parse(await mgr.invokeLocal(
+        RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT,
+        { requestId, sizeBytes: compressed.byteLength, inputMimeType: 'audio/mp4' },
+      ));
+      if (!upload.success) throw new Error('Recording upload did not open');
+      await expect(mgr.invokeLocal(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK, {
+        uploadId: upload.uploadId, index: 0, contentBase64: compressed.toString('base64'),
+      })).resolves.toEqual({ success: true });
+      const finalized = DaemonVoiceInferenceSttUploadFinalizeResponseSchema.parse(await mgr.invokeLocal(
+        RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE, { uploadId: upload.uploadId },
+      ));
+      if (!finalized.success) throw new Error('Recording upload did not finalize');
+      const original = join(resolveVoiceInferencePaths().tempDir, finalized.path);
+      const result = mgr.invokeLocal(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE, {
+        requestId, uploadId: upload.uploadId, packId: qualifiedPackId, language: 'en',
+        normalization: { inputTransport: 'upload_transfer', strategy: 'daemon_decode', systemFfmpegAllowed: false },
+      });
+      const nativeInput = await Promise.race([
+        vi.waitFor(() => readFileSync(marker, 'utf8'), { timeout: 25_000 }),
+        result.then((response) => { throw new Error(`Recognition settled before native admission: ${JSON.stringify(response)}`); }),
+      ]);
+      expect(nativeInput).not.toBe(original);
+      await expect(access(nativeInput)).resolves.toBeUndefined();
+      await expect(mgr.invokeLocal(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_CANCEL, { requestId })).resolves.toEqual({ ok: true });
+      await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      await expect(access(original)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(nativeInput)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      subprocessEnv.restore();
+      scope.restore();
+    }
+  }, 40_000);
 
   it.each([
     { packId: null, cancelled: false, removalFails: false, errorCode: 'model_not_installed' },

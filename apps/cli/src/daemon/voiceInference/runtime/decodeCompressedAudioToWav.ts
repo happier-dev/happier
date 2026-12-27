@@ -61,48 +61,31 @@ async function runFfmpegDecode(params: Readonly<{
             stdio: ['ignore', 'ignore', 'ignore'],
             windowsHide: true,
         });
-        let settled = false;
-        const finalizeReject = async (error: Error) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            await rm(params.outputFilePath, { force: true }).catch(() => undefined);
-            reject(error);
-        };
-        const finalizeResolve = () => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            resolve();
-        };
         const abortListener = () => {
             try {
                 child.kill('SIGKILL');
             } catch {
                 child.kill();
             }
-            void finalizeReject(createVoiceInferenceError('cancelled', 'voice_inference_cancelled'));
         };
 
         params.signal?.addEventListener('abort', abortListener, { once: true });
         child.once('error', (error) => {
             params.signal?.removeEventListener('abort', abortListener);
-            void finalizeReject(createRuntimeUnavailableError(error));
+            reject(createRuntimeUnavailableError(error));
         });
         child.once('close', (code) => {
             params.signal?.removeEventListener('abort', abortListener);
             if (params.signal?.aborted) {
-                void finalizeReject(createVoiceInferenceError('cancelled', 'voice_inference_cancelled'));
+                reject(createVoiceInferenceError('cancelled', 'voice_inference_cancelled'));
                 return;
             }
             if (code === 0) {
-                finalizeResolve();
+                resolve();
                 return;
             }
             // Avoid leaking stderr (which can include local file paths) into surfaced error messages.
-            void finalizeReject(createVoiceInferenceError(
+            reject(createVoiceInferenceError(
                 'unsupported_codec',
                 'voice_inference_daemon_decode_failed',
             ));
@@ -114,6 +97,8 @@ async function runFfmpegDecode(params: Readonly<{
 
 export async function decodeCompressedAudioToWav(params: Readonly<{
     filePath: string;
+    /** A supplied path stays in the caller's custody, including on failure. */
+    outputFilePath?: string;
     signal?: AbortSignal | null;
 }>): Promise<Readonly<{ filePath: string; inputMimeType: 'audio/wav' }>> {
     const ffmpegBinaryPath = await resolveFfmpegStaticBinaryPath();
@@ -122,13 +107,19 @@ export async function decodeCompressedAudioToWav(params: Readonly<{
     }
 
     const fileBaseName = basename(params.filePath, extname(params.filePath));
-    const outputFilePath = join(dirname(params.filePath), `${fileBaseName}.${randomUUID()}.decoded.wav`);
-    await runFfmpegDecode({
-        ffmpegBinaryPath,
-        inputFilePath: params.filePath,
-        outputFilePath,
-        signal: params.signal,
-    });
+    const outputFilePath = params.outputFilePath
+        ?? join(dirname(params.filePath), `${fileBaseName}.${randomUUID()}.decoded.wav`);
+    try {
+        await runFfmpegDecode({
+            ffmpegBinaryPath,
+            inputFilePath: params.filePath,
+            outputFilePath,
+            signal: params.signal,
+        });
+    } catch (error) {
+        if (!params.outputFilePath) await rm(outputFilePath, { force: true }).catch(() => undefined);
+        throw error;
+    }
 
     return {
         filePath: outputFilePath,

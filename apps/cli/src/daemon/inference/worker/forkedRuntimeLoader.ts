@@ -16,7 +16,8 @@ import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHapp
 
 import { ensureOptionalRuntime } from '@/packagedRuntime/installables/optionalRuntimes';
 
-import type { RuntimeLoader } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
+import { isVoiceInferenceWavMimeType, type RuntimeLoader } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
+import { decodeCompressedAudioToWav } from '@/daemon/voiceInference/runtime/decodeCompressedAudioToWav';
 import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
 import { readVoiceInferenceRuntimeModuleOverride } from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
 import {
@@ -149,7 +150,26 @@ export function createForkedVoiceInferenceRuntimeHandle(
     primeModel: input => withClient(workerForKind(input.manifest.kind), client => client.primeModel!(input)),
     releaseModel: input => withClient(workerForKind(input.manifest.kind), client => client.releaseModel!(input)),
     synthesizeTts: input => withClient(synthesis, client => client.synthesizeTts(input)),
-    transcribeAudio: input => withClient(recognition, client => client.transcribeAudio(input)),
+    transcribeAudio: async (input) => {
+      if (input.reserveDecodedAudioPath && input.normalization.strategy === 'daemon_decode'
+        && !isVoiceInferenceWavMimeType(input.inputMimeType)) {
+        const decoded = await decodeCompressedAudioToWav({
+          filePath: input.filePath,
+          outputFilePath: input.reserveDecodedAudioPath(),
+          signal: input.signal,
+        });
+        return await withClient(recognition, client => client.transcribeAudio({
+          ...input,
+          ...decoded,
+          normalization: {
+            inputTransport: input.normalization.inputTransport,
+            strategy: 'ui_pretranscoded_pcm16_fallback',
+            systemFfmpegAllowed: false,
+          },
+        }));
+      }
+      return await withClient(recognition, client => client.transcribeAudio(input));
+    },
     createStreamingTranscriptionSession: input => withClient(recognition, client => client.createStreamingTranscriptionSession!(input)),
   };
 

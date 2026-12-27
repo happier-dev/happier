@@ -55,6 +55,7 @@ export type VoiceInferenceWorkerExecutionHandle = Readonly<{
     language: string | null;
     normalization: DaemonVoiceInferenceNormalizationDecision;
     signal?: AbortSignal | null;
+    reserveDecodedAudioPath?: () => string;
     /** Completed-input capture finishes before the caller can remove the file. */
     onTranscribed?: () => Promise<void>;
   }>) => Promise<Readonly<{
@@ -310,7 +311,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
     cancelTts: async (requestId) => {
       rememberCancelledRequest(ttsCancellationState, requestId);
     },
-    transcribeAudio: async ({ requestId, filePath, inputMimeType, packId, language, normalization: normalizationDecision, signal, onTranscribed }) => {
+    transcribeAudio: async ({ requestId, filePath, inputMimeType, packId, language, normalization: normalizationDecision, signal, reserveDecodedAudioPath, onTranscribed }) => {
       if (params.lifecycle.isStopped()) {
         throw createVoiceInferenceError('internal_error', 'voice_inference_worker_stopped');
       }
@@ -350,6 +351,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
             }
             const transcribed = await runtime.transcribeAudio({
               requestId,
+              reserveDecodedAudioPath,
               filePath: validatedInput.filePath,
               inputMimeType: validatedInput.inputMimeType,
               packId: resolvedPackId,

@@ -693,21 +693,17 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       .filter(([, pluginId]) => changed.has(pluginId))
       .map(([packId]) => packId);
     if (retiredPackIds.length === 0) return;
-    publicInvalidationTail = publicInvalidationTail.then(async () => {
-      for (const packId of retiredPackIds) {
-        await concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
-          // A reload/update/disable event ends the admitted runtime epoch. A
-          // later inference re-resolves and re-verifies the current plugin
-          // generation before warming again.
-          await clearWarmRuntimeForPack(packId);
-        });
-      }
+    const retirements = retiredPackIds.map(packId => concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
+      // A reload/update/disable ends the admitted runtime epoch. Future inference
+      // re-resolves and verifies the current plugin generation before warming.
+      await clearWarmRuntimeForPack(packId);
     }).catch((error) => {
       diagnostics = createInferenceDiagnostics({
         runtimeState: 'degraded',
         lastError: error instanceof Error ? error.message : 'voice_inference_public_runtime_release_failed',
       });
-    });
+    }));
+    publicInvalidationTail = Promise.all([publicInvalidationTail, ...retirements]).then(() => undefined);
   }) ?? null;
 
   async function withModelUse<T>(packId: string, work: () => Promise<T>): Promise<T> {

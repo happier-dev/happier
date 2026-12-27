@@ -218,6 +218,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     localId: string,
     pluginId = 'acme.voice',
     vision = false,
+    siblingId?: string,
   ) {
     // The real controller owns one file-lifetime publication; keep its source roots until shutdown.
     retainedRuntimeHomes.add(homeDir);
@@ -272,6 +273,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
         defaultVoiceId: 'bright',
       }),
     };
+    if (siblingId) plugin.contributes?.modelPacks?.push({ ...contribution, id: siblingId });
     await writeFile(pluginJsonPath, JSON.stringify(PluginManifestV2Schema.parse(plugin)), 'utf8');
     await installVoiceModelPackPluginArchiveFixture({
       happyHomeDir: homeDir,
@@ -301,7 +303,9 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     });
     const key = `${plugin.id}/${localId}`;
     if (!vision) await publicModelPacks.install({ key, signal: new AbortController().signal });
-    return { publicModelPacks, key, reload };
+    const siblingKey = siblingId ? `${plugin.id}/${siblingId}` : null;
+    if (siblingKey) await publicModelPacks.install({ key: siblingKey, signal: new AbortController().signal });
+    return { publicModelPacks, key, reload, siblingKey };
   }
 
   afterEach(async () => {
@@ -1486,6 +1490,50 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     } finally {
       await lifecycle.stop();
       reads.mockClear();
+    }
+  });
+
+  it('retires an idle sibling pack while another pack finishes its admitted use after plugin disable', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { publicModelPacks, key, siblingKey, reload } = await createInstalledPublicPack(
+      homeDir, 'active-pack', 'acme.voice', false, 'idle-pack',
+    );
+    if (!siblingKey) throw new Error('expected two plugin packs');
+    const released: string[] = [];
+    const lifecycle = createVoiceInferenceWorkerLifecycle({
+      publicModelPacks,
+      runtimeLoader: async () => ({
+        warmModel: async () => undefined,
+        releaseModel: async ({ packId }) => { released.push(packId); },
+        synthesizeTts: async () => { throw new Error('unused synthesis'); },
+        transcribeAudio: async () => { throw new Error('unused recognition'); },
+      }),
+    });
+    const admitted = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let activeUse: Promise<void> | undefined;
+    try {
+      await lifecycle.warmModelPack(key);
+      await lifecycle.warmModelPack(siblingKey);
+      activeUse = lifecycle.runWithModelLease(key, async () => {
+        admitted.resolve();
+        await finish.promise;
+      });
+      await admitted.promise;
+      const { createPluginRegistryStateStore } = await import('@/plugins/store/registry/currentState');
+      await createPluginRegistryStateStore({ happyHomeDir: homeDir, runtimeLifecycle: VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE })
+        .setEnabled('acme.voice', false);
+      await reload();
+
+      await vi.waitFor(() => expect(released).toEqual([siblingKey]));
+      finish.resolve();
+      await activeUse;
+      await vi.waitFor(() => expect(released).toEqual([siblingKey, key]));
+    } finally {
+      finish.resolve();
+      await activeUse;
+      await lifecycle.stop();
     }
   });
 

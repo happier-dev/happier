@@ -282,7 +282,7 @@ export function createVoiceDiagnosticStore(input: Readonly<{
   capture(capture: VoiceDiagnosticCapture): Promise<VoiceDiagnosticArtifact | null>;
   captureFile(capture: VoiceDiagnosticFileCapture): Promise<VoiceDiagnosticArtifact | null>;
   list(): Promise<readonly VoiceDiagnosticArtifact[]>;
-  inspect(): Promise<VoiceDiagnosticStoreInspection>;
+  inspect(): Promise<VoiceDiagnosticStoreInspection & Readonly<{ removedExpired: boolean }>>;
   prune(): Promise<void>;
   deleteAll(): Promise<void>;
   resolveArtifactForExport(artifactId: string): Promise<VoiceDiagnosticArtifact | null>;
@@ -358,8 +358,34 @@ export function createVoiceDiagnosticStore(input: Readonly<{
     };
   }
 
-  async function inspectUnlocked(): Promise<VoiceDiagnosticStoreInspection> {
-    return (await inspectWithEntriesUnlocked(false)).inspection;
+  function expiredAt(cutoff: number): (artifact: VoiceDiagnosticArtifact) => boolean {
+    return (artifact) => artifact.createdAtMs < cutoff;
+  }
+
+  function readExpiryCutoff(): number {
+    return now() - maxAgeMs;
+  }
+
+  async function inspectUnlocked(): Promise<VoiceDiagnosticStoreInspection & Readonly<{ removedExpired: boolean }>> {
+    const { inspection } = await inspectWithEntriesUnlocked();
+    const isExpired = expiredAt(readExpiryCutoff());
+    const expired = inspection.artifacts.filter(isExpired);
+    if (expired.length === 0) return { ...inspection, removedExpired: false };
+    const artifacts = inspection.artifacts.filter((artifact) => !isExpired(artifact));
+    try {
+      await settleCleanupOperations(expired.map(removeArtifact));
+      return {
+        ...inspection,
+        artifacts,
+        ownedEntryCount: inspection.ownedEntryCount - expired.length * 2,
+        removedExpired: true,
+      };
+    } catch (error) {
+      if (!(error instanceof VoiceDiagnosticCleanupError)) throw error;
+      // Either file in a pair may have been removed before its sibling failed.
+      const current = (await inspectWithEntriesUnlocked(true)).inspection;
+      return { ...current, artifacts, cleanupRequired: true, removedExpired: false };
+    }
   }
 
   async function listUnlocked(): Promise<VoiceDiagnosticArtifact[]> {
@@ -393,11 +419,11 @@ export function createVoiceDiagnosticStore(input: Readonly<{
   async function enforceRetentionUnlocked(
     artifacts: readonly VoiceDiagnosticArtifact[],
   ): Promise<VoiceDiagnosticArtifact[]> {
-    const cutoff = now() - maxAgeMs;
+    const isExpired = expiredAt(readExpiryCutoff());
     const expired: VoiceDiagnosticArtifact[] = [];
     const retained: VoiceDiagnosticArtifact[] = [];
     for (const artifact of artifacts) {
-      if (artifact.createdAtMs < cutoff) expired.push(artifact);
+      if (isExpired(artifact)) expired.push(artifact);
       else retained.push(artifact);
     }
     let totalBytes = retained.reduce((sum, artifact) => sum + artifact.byteLength, 0);
@@ -561,7 +587,12 @@ export function createVoiceDiagnosticStore(input: Readonly<{
     resolveArtifactForExport: (artifactId) => enqueue(async () => {
       if (!DIAGNOSTIC_ARTIFACT_ID_PATTERN.test(artifactId)) return null;
       await ensurePrivateDirectoryTree(input.happyHomeDir, root);
-      return await readCommittedArtifactByFilename(`${artifactId}.json`);
+      const artifact = await readCommittedArtifactByFilename(`${artifactId}.json`);
+      if (artifact && expiredAt(readExpiryCutoff())(artifact)) {
+        await removeArtifact(artifact);
+        return null;
+      }
+      return artifact;
     }),
   };
 }

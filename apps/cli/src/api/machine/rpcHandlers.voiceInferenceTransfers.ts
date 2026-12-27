@@ -233,6 +233,7 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
     if (!uploaded) {
       return toVoiceInferenceError(Object.assign(new Error('voice_inference_upload_missing'), { code: 'invalid_audio_input' }));
     }
+    let decodedAudioPath: string | undefined;
     try {
       const diagnostics = selectMachineVoiceDiagnosticCapture(parsed.data.diagnostics, context?.machineAdmission);
       const diagnosticFormat = diagnostics ? resolveDiagnosticFormat(uploaded.inputMimeType) : null;
@@ -244,6 +245,7 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
         normalization: parsed.data.normalization,
         filePath: uploaded.path,
         inputMimeType: uploaded.inputMimeType,
+        reserveDecodedAudioPath: () => (decodedAudioPath ??= `${uploaded.path}.decoded.wav`),
         onTranscribed: async () => {
           if (!diagnostics || !diagnosticFormat) return;
           await params.voiceDiagnostics?.captureFile({
@@ -265,9 +267,12 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
     } catch (error) {
       return toVoiceInferenceError(error);
     } finally {
-      await rm(uploaded.path, { force: true }).catch(() => {
-        logger.debug('[voice] Failed to remove consumed transcription upload');
-      });
+      await Promise.all([uploaded.path, decodedAudioPath].map(async (path) => {
+        if (!path) return;
+        await rm(path, { force: true }).catch(() => {
+          logger.debug('[voice] Failed to remove consumed transcription audio');
+        });
+      }));
     }
   });
 

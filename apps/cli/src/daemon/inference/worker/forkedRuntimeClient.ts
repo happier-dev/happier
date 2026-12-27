@@ -333,6 +333,7 @@ export function createForkedVoiceInferenceRuntimeClient(
        * must settle without waiting for the native call to return.
        */
       terminateChannelOnAbort?: boolean;
+      waitForTerminationOnRetirement?: boolean;
       /** Override only this operation's deadline without changing ordinary inference requests. */
       timeoutMs?: number;
     }>,
@@ -358,6 +359,17 @@ export function createForkedVoiceInferenceRuntimeClient(
         }
       };
 
+      function rejectRetiredRequest(error: Error): void {
+        finish(() => {
+          if (options?.waitForTerminationOnRetirement) {
+            // Batch transfers release their input files once the exact child has exited.
+            void channel.waitForTermination().then(() => reject(error), () => reject(error));
+          } else {
+            reject(error);
+          }
+        });
+      }
+
       const onDeadline = () => {
         if (settled) return;
         // A wedged-but-alive child blew the per-request deadline. Retire it before rejecting THIS
@@ -365,7 +377,7 @@ export function createForkedVoiceInferenceRuntimeClient(
         // (failAllPending + respawn); never build a parallel restart path.
         const shouldTerminateChannel = retireUnhealthyChannelBeforeTermination(channel);
         pendingById.delete(id);
-        finish(() => reject(createVoiceInferenceError('runtime_timeout', 'voice_inference_worker_request_timeout')));
+        rejectRetiredRequest(createVoiceInferenceError('runtime_timeout', 'voice_inference_worker_request_timeout'));
         if (shouldTerminateChannel) {
           try {
             channel.forceTerminate();
@@ -407,13 +419,12 @@ export function createForkedVoiceInferenceRuntimeClient(
         if (options?.terminateChannelOnAbort) {
           const shouldTerminateChannel = retireUnhealthyChannelBeforeTermination(channel);
           pendingById.delete(id);
-          finish(() => reject(createVoiceInferenceError('cancelled')));
+          rejectRetiredRequest(createVoiceInferenceError('cancelled'));
           if (shouldTerminateChannel) {
             try {
               channel.forceTerminate();
             } catch {
-              // The caller is already settled as cancelled; an already-dead channel will still
-              // converge through onTermination and the existing supervisor.
+              // An already-dead channel converges through the existing supervisor.
             }
           }
         }
@@ -600,11 +611,10 @@ export function createForkedVoiceInferenceRuntimeClient(
       },
       {
         signal: input.signal,
-        // Batch STT decodes synchronously in the child exactly like direct TTS: the native
-        // call owns the event loop, so the cooperative abort frame cannot be consumed until
-        // it returns. Retire this exact channel so cancellation settles now and the aborted
-        // worker cannot serve the successor (its stale result is discarded on retirement).
+        // Native recognition can hold the event loop. Retire the child and settle once it
+        // has closed the input before letting the transfer owner remove the file.
         terminateChannelOnAbort: true,
+        waitForTerminationOnRetirement: input.reserveDecodedAudioPath !== undefined,
         timeoutMs: warmPrimeRequestTimeoutMs,
       },
     );
