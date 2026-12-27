@@ -10,7 +10,15 @@ type PruneExpiredVoiceSessionLeasesParams = Readonly<{
     accountId?: string;
     limit?: number;
     dryRun?: boolean;
+    /** Leases an earlier page of the same preview already counted. */
+    dryRunOffset?: number;
 }>;
+
+/**
+ * PostgreSQL/Prisma permits 32,767 binds. Reserve one for the DELETE cutoff;
+ * the UPDATE uses one bind per lease. Retention resumes remaining rows next run.
+ */
+export const VOICE_SESSION_LEASE_PRUNE_BATCH_SIZE = 32_767 - 1;
 
 /**
  * Prunes expired Voice leases without changing settled usage.
@@ -21,9 +29,6 @@ type PruneExpiredVoiceSessionLeasesParams = Readonly<{
 export async function pruneExpiredVoiceSessionLeases(
     params: PruneExpiredVoiceSessionLeasesParams,
 ): Promise<number> {
-    // PostgreSQL/Prisma permits 32,767 binds. Reserve one for the DELETE cutoff;
-    // the UPDATE uses one bind per lease. Retention resumes remaining rows next run.
-    const batchSize = 32_767 - 1;
     const { periodKey, dayStart } = resolveVoiceQuotaWindow(params.now ?? new Date());
     return await inTx(async (tx) => {
         const where = {
@@ -41,7 +46,8 @@ export async function pruneExpiredVoiceSessionLeases(
         const leases = await tx.voiceSessionLease.findMany({
             where,
             orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
-            take: Math.min(params.limit ?? batchSize, batchSize),
+            take: Math.min(params.limit ?? VOICE_SESSION_LEASE_PRUNE_BATCH_SIZE, VOICE_SESSION_LEASE_PRUNE_BATCH_SIZE),
+            ...(params.dryRun && params.dryRunOffset ? { skip: params.dryRunOffset } : {}),
             select: { id: true },
         });
         if (params.dryRun || leases.length === 0) {

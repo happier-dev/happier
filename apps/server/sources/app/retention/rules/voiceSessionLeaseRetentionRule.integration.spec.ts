@@ -131,12 +131,12 @@ describe("voiceSessionLeaseRetentionRule", () => {
             maxDeletesPerRulePerRun: 100,
             now,
         });
-        expect(repeated).toEqual({ id: "voiceSessionLeases", deleted: 0 });
+        expect(repeated).toMatchObject({ id: "voiceSessionLeases", deleted: 0 });
         expect(await db.voiceSessionLease.findUnique({ where: { id: unsettled.id } })).not.toBeNull();
         const nextPeriod = { policy: createPolicy(), batchSize: 100, maxDeletesPerRulePerRun: 100, now: new Date("2026-08-01T00:00:00.000Z") };
-        await expect(rule.run({ ...nextPeriod, dryRun: true })).resolves.toEqual({ id: "voiceSessionLeases", deleted: 1 });
+        await expect(rule.run({ ...nextPeriod, dryRun: true })).resolves.toMatchObject({ id: "voiceSessionLeases", deleted: 1 });
         expect(await db.voiceSessionLease.findUnique({ where: { id: unsettled.id } })).not.toBeNull();
-        await expect(rule.run({ ...nextPeriod, dryRun: false })).resolves.toEqual({ id: "voiceSessionLeases", deleted: 1 });
+        await expect(rule.run({ ...nextPeriod, dryRun: false })).resolves.toMatchObject({ id: "voiceSessionLeases", deleted: 1 });
         expect(await db.voiceSessionLease.findUnique({ where: { id: unsettled.id } })).toBeNull();
         expect(
             await db.voiceConversation.findUnique({

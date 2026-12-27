@@ -147,6 +147,45 @@ describe("Home retention", () => {
         expect(await observe()).toEqual(first);
     });
 
+    it("previews as many side chat messages and Voice leases as it then deletes, page by page", async () => {
+        const now = new Date();
+        const old = new Date(now.getTime() - 40 * DAY_MS);
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_SERVER_RETENTION__ENABLED: "true",
+            HAPPIER_SERVER_RETENTION__DRY_RUN: "false",
+            HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(now.getTime() - 3 * DAY_MS).toISOString(),
+            HAPPIER_SERVER_RETENTION__NOTICE_DAYS: "1",
+            HAPPIER_SERVER_RETENTION__BATCH_SIZE: "2",
+            HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__MODE: "delete_older_than",
+            HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: "7",
+            HAPPIER_SERVER_RETENTION__VOICE_SESSION_LEASES__MODE: "delete_older_than",
+            HAPPIER_SERVER_RETENTION__VOICE_SESSION_LEASES__DAYS: "7",
+        };
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.session.create({ data: {
+            accountId: owner.id, tag: "side-chats", encryptionMode: "plain", metadata: "{}", seq: 5,
+            messages: { create: ["first", "first", "first", "second", "second"].map((sidechainId, index) => ({
+                seq: index + 1, sidechainId, createdAt: old, content: { t: "plain", v: { text: sidechainId } },
+            })) },
+        } });
+        await db.voiceSessionLease.createMany({ data: [0, 1, 2].map(() => ({
+            accountId: owner.id, periodKey: "2020-01", grantedBy: "free", reservedSeconds: 60, createdAt: old, expiresAt: old,
+        })) });
+        const rows = async () => [await db.sessionMessage.count(), await db.voiceSessionLease.count()];
+
+        const preview = await runRetentionDryRun({ env, now });
+
+        expect(preview).toMatchObject({ status: "ok", result: { byDomain: {
+            sessionSidechainMessages: { wouldDelete: 5, stopReason: "exhausted" },
+            voiceSessionLeases: { wouldDelete: 3, candidatesExamined: 3, stopReason: "exhausted" },
+        } } });
+        expect(await rows()).toEqual([5, 3]);
+
+        expect((await runRetentionSweep({ env, policy: readRetentionPolicyFromEnv(env), now })).byRule)
+            .toMatchObject({ sessionSidechainMessages: 5, voiceSessionLeases: 3 });
+        expect(await rows()).toEqual([0, 0]);
+    });
+
     it("retires the signed recipient grant and anonymous link when the cloud copy leaves", async () => {
         process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.example.test";
         process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = "preview.example.org";

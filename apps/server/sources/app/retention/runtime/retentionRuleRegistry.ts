@@ -18,7 +18,7 @@ import { createPublicShareAccessLogRetentionRule } from '@/app/retention/rules/p
 import { createRepeatKeyRetentionRule } from '@/app/retention/rules/repeatKeyRetentionRule';
 import {
     runSessionSidechainMessageRetentionRule,
-    type SidechainRetentionCursor,
+    type SidechainPreviewCursor,
 } from '@/app/retention/rules/sessionSidechainMessageRetentionRule';
 import { createSessionToolOutputRetentionRule } from '@/app/retention/rules/sessionToolOutputRetentionRule';
 import { runSessionRetentionRule } from '@/app/retention/rules/sessionRetentionRule';
@@ -83,7 +83,7 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         const domain = resolveEffectiveRetentionDomains(policy).sessionSidechainMessages;
         return domain.mode === 'delete_older_than' ? domain.days : null;
     }, ({ days, key, sessionRetentionDays, sessionWhere }) => {
-        let dryRunCursor: SidechainRetentionCursor | null | undefined;
+        let dryRunCursor: SidechainPreviewCursor | null | undefined;
         return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
             const preview = dryRun || (table !== undefined && !isSessionRetentionEnforcing(policy, now));
             const cloudEnforcing = !preview && table?.ok === true && table.cloudCatalog;

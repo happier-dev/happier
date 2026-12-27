@@ -16,6 +16,9 @@ export type SidechainRetentionCursor = Readonly<{
     sidechainId: string;
 }>;
 
+/** A preview deletes nothing, so it also keeps the last message it counted of an unfinished sidechain. */
+export type SidechainPreviewCursor = SidechainRetentionCursor & Readonly<{ countedSeq?: number }>;
+
 function positiveIntOrDefault(value: number | undefined, fallback: number): number {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
     return Math.max(1, Math.floor(value));
@@ -112,10 +115,11 @@ async function readLatestSidechainMessage(cursor: SidechainRetentionCursor, incl
 
 async function countDryRunRows(params: {
     cursor: SidechainRetentionCursor;
+    afterSeq: number | null;
     limit: number;
-}): Promise<number> {
+}): Promise<Readonly<{ counted: number; lastSeq: number | null }>> {
     let counted = 0;
-    let afterSeq: number | null = null;
+    let afterSeq = params.afterSeq;
 
     while (counted < params.limit) {
         const pageLimit = Math.min(100, params.limit - counted);
@@ -130,11 +134,11 @@ async function countDryRunRows(params: {
         });
         if (rows.length === 0) break;
         counted += rows.length;
-        afterSeq = rows[rows.length - 1]?.seq ?? null;
+        afterSeq = rows[rows.length - 1]?.seq ?? afterSeq;
         if (rows.length < pageLimit) break;
     }
 
-    return counted;
+    return { counted, lastSeq: afterSeq };
 }
 
 function createOperationOwnedSidechainWhere(params: {
@@ -274,7 +278,7 @@ export async function runSessionSidechainMessageRetentionRule(params: {
     maxDeletesPerRulePerRun: number;
     maxCandidatesPerRulePerRun?: number;
     shouldContinue?: () => boolean;
-    startCursor?: SidechainRetentionCursor | null;
+    startCursor?: SidechainPreviewCursor | null;
     persistCursor?: boolean;
     sessionWhere?: Prisma.SessionWhereInput;
     tierKey?: string;
@@ -283,16 +287,19 @@ export async function runSessionSidechainMessageRetentionRule(params: {
     deleted: number;
     candidatesExamined: number;
     hasMore: boolean;
-    nextCursor: SidechainRetentionCursor | null;
+    nextCursor: SidechainPreviewCursor | null;
 }> {
     const batchSize = positiveIntOrDefault(params.batchSize, 1);
     const maxDeletes = positiveIntOrDefault(params.maxDeletesPerRulePerRun, batchSize);
     const maxCandidates = positiveIntOrDefault(params.maxCandidatesPerRulePerRun, batchSize);
     const key = params.tierKey ? `${SIDECHAIN_RETENTION_CURSOR_KEY}.${params.tierKey}` : SIDECHAIN_RETENTION_CURSOR_KEY;
-    const persistedCursor = Object.prototype.hasOwnProperty.call(params, 'startCursor')
+    const persistedCursor: SidechainPreviewCursor | null = Object.prototype.hasOwnProperty.call(params, 'startCursor')
         ? params.startCursor ?? null
         : await readCursor(key);
-    let scanCursor = persistedCursor;
+    let scanCursor: SidechainRetentionCursor | null = persistedCursor;
+    let previewResume = params.dryRun && persistedCursor?.countedSeq !== undefined
+        ? { afterSeq: persistedCursor.countedSeq, candidate: { sessionId: persistedCursor.sessionId, sidechainId: persistedCursor.sidechainId } }
+        : undefined;
     let lastCompletedCursor = persistedCursor;
     let deleted = 0;
     let scanned = 0;
@@ -305,14 +312,16 @@ export async function runSessionSidechainMessageRetentionRule(params: {
             yielded = true;
             break;
         }
-        const candidate = await findFirstSidechainAfter(scanCursor, params.sessionWhere);
+        const resumed = previewResume;
+        previewResume = undefined;
+        const candidate = resumed?.candidate ?? await findFirstSidechainAfter(scanCursor, params.sessionWhere);
         if (!candidate) {
             lastCompletedCursor = null;
             reachedEnd = true;
             break;
         }
         scanCursor = candidate;
-        scanned += 1;
+        if (!resumed) scanned += 1;
 
         if (sessionNotice?.sessionId === candidate.sessionId && !sessionNotice.elapsed) {
             lastCompletedCursor = candidate;
@@ -340,11 +349,14 @@ export async function runSessionSidechainMessageRetentionRule(params: {
                 lastCompletedCursor = candidate;
                 continue;
             }
-            deleted += await countDryRunRows({
+            const { counted, lastSeq } = await countDryRunRows({
                 cursor: candidate,
+                afterSeq: resumed?.afterSeq ?? null,
                 limit: maxDeletes - deleted,
             });
-            lastCompletedCursor = candidate;
+            deleted += counted;
+            lastCompletedCursor = deleted >= maxDeletes && lastSeq !== null
+                ? { ...candidate, countedSeq: lastSeq } : candidate;
             continue;
         }
 
