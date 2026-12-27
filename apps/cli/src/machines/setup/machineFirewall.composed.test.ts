@@ -184,7 +184,9 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         // boundary, then deliver them before the authoritative terminal.
         const rootOutput = delayProgress ? new Writable({ write(chunk: Buffer, _encoding, done) {
             const record = MachineEffectInternalRecordSchema.parse(JSON.parse(chunk.toString('utf8')));
-            if (record.type === 'progress' && record.phase === 'verify') { heldProgress.push(Buffer.from(chunk)); done(); return; }
+            if (record.type === 'progress' && record.phase === 'apply' && record.status === 'started') {
+                heldProgress.push(Buffer.from(chunk)); done(); return;
+            }
             if (record.type === 'result' && record.result.status !== 'checked') {
                 lateProgressAfterCancel = signal.signal.aborted && heldProgress.length > 0;
                 for (const progress of heldProgress.splice(0)) stdout.write(progress);
@@ -595,22 +597,38 @@ describe('firewall through the same P10 installed root invocation', () => {
         const f = await fixture('preauthorized');
         await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
         const { recipePlans, deps } = await reviewFirewall(f);
+        const { basis } = recipePlans[0]!.plan;
+        const old = 'retained note';
+        const path = '/etc/happier/old-note';
+        await f.fs.writeFile(f.disk(path), old, { mode: 0o600 });
+        const ordinaryPlan = await checkMachineSetupEffectPlan({ basis, backend: f.backend, steps: [{ id: 'old-note', kind: 'file',
+            state: 'absent', path, owner: 'root', group: 'root', mode: 0o600,
+            expectedContentDigest: createHash('sha256').update(old).digest('hex') }] });
+        let states: readonly string[] | undefined;
+        const whileStaged: Array<typeof states> = [];
         const apply = (operationId: string, reachable: boolean) => applyMachineSetup({ homeId: 'home', machineId: 'machine',
             requesterAccountId: 'owner', userHomeDirectory: os.root, platform: 'linux', hostEnvironment: {}, isCurrent: async () => true,
             setup: { items: [{ kind: 'softwareRecipe', selection: (recipePlans[0]!.plan.basis as Extract<MachineSetupEffectPlanV1['basis'], { kind: 'setup' }>).selection! }] },
-            recipePlans, elevation: deps, readDaemonProof: async () => {
+            recipePlans, removalPlans: [{ itemKey: 'old-note', plan: ordinaryPlan }], elevation: deps, readDaemonProof: async () => {
                 // The Home is asked while the new rules are in force.
                 expect(f.readTable()).toContain('ct state new drop');
+                whileStaged.push(states);
                 return reachable ? { status: 'ready' } : { status: 'unavailable' };
             },
             environmentIo: { resolveTool: async () => null, run: async () => ({ exitCode: 1, stdout: '' }) },
             operation: { actionRequestId: operationId, signal: new AbortController().signal,
-                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } });
+                operationProgress: { update() {} }, operationOwnerUpdate: { update({ domainRef }) {
+                    if (domainRef?.kind === 'machineSetup') states = domainRef.steps?.map(step => step.state);
+                } } } });
         expect(await apply('cut-off', false)).toMatchObject({ ok: false, errorCode: 'required_fact_unavailable',
             details: { status: 'rolledBack', failure: { kind: 'daemon_reachability_unavailable' } } });
+        expect(states).toEqual(['succeeded', 'cancelled']);
         expect(f.readTable()).toBeUndefined();
         expect(f.serviceEnabled()).toBe(false);
+        await f.fs.writeFile(f.disk(path), old, { mode: 0o600 });
         expect(await apply('reached', true)).toMatchObject({ ok: true });
+        expect(states).toEqual(['succeeded', 'succeeded']);
+        expect(whileStaged).toEqual([['succeeded', 'running'], ['succeeded', 'running']]);
         expect(f.readTable()).toContain('tcp dport 8443 accept');
     });
 

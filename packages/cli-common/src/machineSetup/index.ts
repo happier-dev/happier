@@ -432,7 +432,6 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                     const stage = await input.backend.stage!(step);
                     stages.push(stage); completedStepIds.push(step.id);
                     if (!await stage.verify()) throw new MachineSetupEffectError('required_fact_unavailable');
-                    input.onProgress?.({ planIndex, stepId: step.id, phase: 'verify', status: 'satisfied' });
                     const decision = await input.onStaged({ planIndex, planDigest: plan.planDigest,
                         recovery: stage.recovery, verifyNative: stage.verify });
                     if (input.signal?.aborted || decision === 'undo') {
@@ -448,6 +447,10 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                         // cannot split release of A from release of FINAL.
                         for (const retained of stages) retained.commit();
                         stagesCommitted = true;
+                        for (const [committedIndex, { plan: committedPlan }] of programs.entries()) {
+                            input.onProgress?.({ planIndex: committedIndex, stepId: committedPlan.steps[0]!.id,
+                                phase: 'verify', status: 'satisfied' });
+                        }
                     }
                 } catch (error) {
                     const restored = await undoStages();
