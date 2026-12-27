@@ -1,3 +1,4 @@
+/** @vitest-environment jsdom */
 import * as React from 'react';
 import { AppState } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -20,7 +21,34 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     return createServerScopedMachineRpcBoundaryMock(network.execute);
 });
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@/components/ui/overlays/AnchoredTooltip', () => ({
+    default: (props: { testID?: string; label: string }) => React.createElement('View', { testID: props.testID }, props.label),
+}));
 const appState = createReactNativeAppStateEmitter('active');
+
+async function expectResourceHelp(
+    screen: Awaited<ReturnType<typeof renderScreenWithHappierUi>>,
+    metric: 'cpu' | 'memory',
+    reason: string,
+) {
+    const testID = `sessions-library:${metric}-help`;
+    const help = screen.findAllHostsByTestId(testID).find(({ props }) =>
+        props.accessibilityLabel === reason || props.accessibilityLabel === `—, ${reason}`);
+    const shown = () => screen.findHostByTestId(`${testID}-tooltip`);
+    expect(help?.props.focusable).toBe(true);
+    expect(shown()).toBeNull();
+    await act(async () => help?.props.onPointerEnter({ nativeEvent: { pointerType: 'mouse' } }));
+    await vi.waitFor(() => expect(shown()?.props.children).toBe(reason));
+    await act(async () => help?.props.onPointerLeave());
+    expect(shown()).toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    await act(async () => help?.props.onFocus({ target: { matches: (selector: string) => selector === ':focus-visible' } }));
+    await vi.waitFor(() => expect(shown()?.props.children).toBe(reason));
+    await act(async () => help?.props.onBlur());
+    expect(shown()).toBeNull();
+}
+
 appState.install(AppState);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -73,9 +101,10 @@ it.each([
     </>);
     try {
         await vi.waitFor(() => {
-            expect(screen.findByTestId('sessions-library:cpu')?.props.accessibilityLabel).toBe(`—, ${reason}`);
+            expect(screen.findHostByTestId('sessions-library:cpu-help')?.props.accessibilityLabel).toBe(`—, ${reason}`);
             expect(screen.getTextContent()).toContain(reason);
         });
+        await expectResourceHelp(screen, 'cpu', reason);
     } finally { await screen.unmount(); }
 });
 
@@ -253,14 +282,14 @@ it('reads one summary per Machine for the visible cells and About together, and 
         await vi.waitFor(() => expect(readings.get('b1')?.cpu?.value).toBe(12));
         expect(snapshots.map(read => [read.machineId, [...read.sessionIds].sort()]).sort())
             .toEqual([['m1', ['a1', 'a2']], ['m2', ['b1']]]);
-        const texts = screen.root.findAll(node => typeof node.props.testID === 'string' && /^sessions-library:(cpu|memory)$/u.test(node.props.testID)
+        const texts = screen.root.findAll(node => typeof node.props.testID === 'string' && /^sessions-library:(cpu|memory)(-help)?$/u.test(node.props.testID)
             && typeof node.type === 'string').map(node => [node.props.testID, node.props.accessibilityLabel]);
         expect(texts).toEqual(expect.arrayContaining([
             ['sessions-library:cpu', '0%'],
             ['sessions-library:memory', '54.7 MiB · Partial'],
-            ['sessions-library:cpu', '—, Measuring…'],
+            ['sessions-library:cpu-help', '—, Measuring…'],
             ['sessions-library:cpu', '12%'],
-            ['sessions-library:cpu', 'Not applicable'],
+            ['sessions-library:cpu-help', 'Not applicable'],
         ]));
         const cpuTexts = screen.root.findAll(node => node.props.testID === 'sessions-library:cpu' && typeof node.type === 'string')
             .map(node => node.props.children);
@@ -270,6 +299,9 @@ it('reads one summary per Machine for the visible cells and About together, and 
         expect(readings.get('a1')?.cpu?.value).toBe(0);
         expect(readings.get('a1')?.memory?.value).toBe(57_400_000);
         expect(readings.has('a2')).toBe(false);
+        await expectResourceHelp(screen, 'cpu', 'Measuring…');
+        await expectResourceHelp(screen, 'cpu', 'Not applicable');
+        expect(snapshots).toHaveLength(2);
         // First move the existing cells, then recycle them, keeping the interested Session set unchanged.
         const initialReads = snapshots.slice();
         await screen.update(tree([...visible].reverse(), true));
@@ -453,6 +485,8 @@ it.each(['the Machine goes offline', 'the Session moves to another Machine', 'le
         if (mode === 'the Machine goes offline') {
             await act(async () => { await publishMachineInventoryForTest(scope, [machine('m1', false), machine('m2')]); });
             await vi.waitFor(() => expect(cells()).toEqual(['—', '64 MiB']));
+            await expectResourceHelp(screen, 'memory', 'm1 is offline.');
+            expect(snapshots).toHaveLength(2);
             expect(rowOrder).toEqual(['a', 'b']);
         } else if (mode === 'leaving the app and coming back') {
             await act(async () => { changeSort?.('memory'); });

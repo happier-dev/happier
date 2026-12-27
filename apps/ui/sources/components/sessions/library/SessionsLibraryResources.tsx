@@ -3,6 +3,7 @@ import { CollectionCellText } from '@happier-dev/plugin-ui';
 
 import { readSessionResourceFigures } from '@/components/sessions/info/SessionAboutResources';
 import { useSessionMachineControlTargetState } from '@/components/sessions/model/useSessionMachineTarget';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { readSessionSummaryMetric, type SessionSummaryLiveTotal } from '@/sync/domains/machines/processes/machineProcessesStore';
 import { useMachineSessionSummary, useMachineSessionSummaryDemand } from '@/sync/domains/machines/processes/useMachineProcesses';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -163,8 +164,8 @@ type SessionsLibraryResourceProps = Readonly<{
 export const SessionsLibraryResource = React.memo(function SessionsLibraryResource(props: SessionsLibraryResourceProps) {
     const target = useSessionMachineControlTargetState(props.sessionId, props.serverId);
     if (target.status === 'ready') return <MachineSessionResource {...props} machineId={target.machineId} />;
-    return <CollectionCellText tabular testID={`sessions-library:${props.metric}`}
-        accessibilityLabel={target.status === 'unavailable' ? t('session.rightPanel.resources.notApplicable') : undefined}>—</CollectionCellText>;
+    const reason = target.status === 'unavailable' ? t('session.rightPanel.resources.notApplicable') : undefined;
+    return <ResourceCell metric={props.metric} text="—" reason={reason} accessibilityLabel={reason} />;
 });
 
 const MachineSessionResource = React.memo(function MachineSessionResource(
@@ -191,6 +192,17 @@ const MachineSessionResource = React.memo(function MachineSessionResource(
     }, [binding, metric, readings, rowKey, serverId, value]);
     const text = value === null ? '—' : [figure.text, figure.qualifier].filter(Boolean).join(' · ');
     const reason = value === null ? (metric === 'cpu' ? figures.cpu.unavailableReason : undefined) ?? figures.reason : undefined;
-    return <CollectionCellText tabular testID={`sessions-library:${metric}`}
-        accessibilityLabel={[text, reason].filter(Boolean).join(', ')}>{text}</CollectionCellText>;
+    return <ResourceCell metric={metric} text={text} reason={reason} accessibilityLabel={reason ? `${text}, ${reason}` : text} />;
 });
+
+function ResourceCell({ metric, text, reason, accessibilityLabel }: Readonly<{
+    metric: SessionsLibraryResourceMetric;
+    text: string;
+    reason?: string;
+    accessibilityLabel?: string;
+}>) {
+    const testID = `sessions-library:${metric}`;
+    const cell = <CollectionCellText tabular testID={testID} accessibilityLabel={reason ? undefined : accessibilityLabel}>{text}</CollectionCellText>;
+    if (!reason) return cell;
+    return <Tooltip label={reason} accessibilityLabel={accessibilityLabel} testID={`${testID}-help`}>{cell}</Tooltip>;
+}
