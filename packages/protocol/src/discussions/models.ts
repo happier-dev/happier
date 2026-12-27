@@ -44,7 +44,7 @@ export const DiscussionCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type DiscussionCapabilitiesV1 = z.infer<typeof DiscussionCapabilitiesV1Schema>;
 
-const SequenceSchema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(0)));
+import { DiscussionRoundOutcomeV1Schema, SequenceSchema } from './roundOutcomeV1.js';
 
 /**
  * How many latest distinct message authors a discussion summary carries.
@@ -71,16 +71,7 @@ export const DiscussionLatestMessageV1Schema = lazyZodSchema(() => z.strictObjec
 }).check(z.superRefine(refineDiscussionAccountActor)));
 export type DiscussionLatestMessageV1 = z.infer<typeof DiscussionLatestMessageV1Schema>;
 
-/** Content-free outcome of the most recently admitted built-in Discussion round. */
-export const DiscussionRoundOutcomeV1Schema = lazyZodSchema(() => z.strictObject({
-  runId: z.string().check(z.minLength(1)),
-  pattern: z.enum(['fresh_opinions', 'answer_and_review']),
-  answerCount: SequenceSchema,
-  synthesized: z.boolean(),
-  settled: z.boolean(),
-}));
-export type DiscussionRoundOutcomeV1 = z.infer<typeof DiscussionRoundOutcomeV1Schema>;
-export const DiscussionRoundOutcomeV1StoredSchema = createStoredReadSchema(DiscussionRoundOutcomeV1Schema);
+export { DiscussionRoundOutcomeV1Schema, DiscussionRoundOutcomeV1StoredSchema, type DiscussionRoundOutcomeV1 } from './roundOutcomeV1.js';
 
 /** A Discussion's key sealed with the key of the Task or Artifact it belongs to. */
 export const DiscussionWrappedKeyV1Schema = lazyZodSchema(() => z.string().check(z.refine(

@@ -28,10 +28,10 @@ import {
   hasValidPluginConnectedAccountPurposeBindingsV2,
   PluginActionConnectedAccountPurposeBindingV2Schema,
   type PluginActionConnectedAccountPurposeBindingV2,
-} from '../plugins/actions/v2.js';
+} from '../plugins/actions/connectedAccountPurposeBindingV2.js';
 import { PluginUiRendererChainBindingV1Schema, type PluginUiRendererChainBindingV1 } from '../plugins/contributions/ui/rendererChainBinding.js';
 import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
-import { PluginSubjectProjectionV1Schema, type PluginSubjectProjectionV1 } from '../plugins/actions/v2.js';
+import { PluginSubjectProjectionV1Schema, type PluginSubjectProjectionV1 } from '../plugins/actions/subjectProjectionV1.js';
 import { ScmHostingProviderKindSchema, type ScmHostingProviderKind } from '../scm/pullRequests.js';
 import { MachinePresenceTransitionKindV1Schema, type MachinePresenceTransitionKindV1 } from '../machines/machinePresenceTransitionsV1.js';
 

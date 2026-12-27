@@ -3,8 +3,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
-import { DiscussionIdSchema } from '../discussions/content.js';
-import { DiscussionRoundOutcomeV1Schema, type DiscussionRoundOutcomeV1 } from '../discussions/models.js';
+import { DiscussionIdSchema } from '../discussions/references.js';
+import { DiscussionRoundOutcomeV1Schema, type DiscussionRoundOutcomeV1 } from '../discussions/roundOutcomeV1.js';
 
 export type WorkflowDiscussionRoundBindingV1 = Readonly<{
   discussionId: string; pattern: DiscussionRoundOutcomeV1['pattern'];

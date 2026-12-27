@@ -24,21 +24,15 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { HomeComputeSizeV1Schema } from './homeComputeV1.js';
 import { AcquireResultV1Schema } from './providerFactsV1.js';
 
+import { armAuthorizationScope, audience, canonicalKey } from './privateProvisionBrokerArmReferenceV1.js';
+export { PrivateProvisionBrokerArmReferenceV1Schema, type PrivateProvisionBrokerArmReferenceV1 } from './privateProvisionBrokerArmReferenceV1.js';
+
 export const PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 = '/v1/private/managed-machines/arm';
 export const PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1 = '/v1/private/managed-machines/provision';
 export const PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1 = '/v1/private/managed-machines/key';
 export const PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-broker/key';
 export const PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-arm';
 export const PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-arm/withdraw';
-
-const canonicalKey = (length: number) => z.string().check(z.refine(value =>
-  decodeCanonicalBase64UrlFixedLength(value, length) !== null));
-
-const audience = () => ({
-  brokerId: DeploymentIdentifierV1Schema,
-  homeId: DeploymentIdentifierV1Schema,
-  accountId: DeploymentIdentifierV1Schema,
-});
 
 /** The Broker's own public key. Whoever chooses it decides who can read what is sealed to it. */
 export const PrivateProvisionBrokerPublicKeyV1Schema = lazyZodSchema(() => z.strictObject({
@@ -130,25 +124,6 @@ export async function verifyPrivateProvisionBrokerArmV1(arm: PrivateProvisionBro
     createPrivateProvisionBrokerArmSigningInputV1(unsigned), signature, key,
   );
 }
-
-const armAuthorizationScope = () => ({
-  v: z.literal(1),
-  ...audience(),
-  armId: DeploymentIdentifierV1Schema,
-  automationId: RestrictedArmingDelegationV1Schema.shape.automationId,
-  templateVersion: RestrictedArmingDelegationV1Schema.shape.templateVersion,
-  triggerId: AutomationTriggerIdSchema,
-});
-
-/** Encrypted Workflow definition metadata retained by the installed Account for withdrawal. */
-export const PrivateProvisionBrokerArmReferenceV1Schema = lazyZodSchema(() => z.strictObject({
-  ...armAuthorizationScope(),
-  delegatePublicKey: canonicalKey(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
-  withdrawalSigningSeed: canonicalKey(32),
-  /** The person turned it off and no receipt has come yet: it may still start until one does. */
-  withdrawalPending: z.optional(z.literal(true)),
-}));
-export type PrivateProvisionBrokerArmReferenceV1 = z.infer<typeof PrivateProvisionBrokerArmReferenceV1Schema>;
 
 export const PrivateProvisionBrokerArmWithdrawalV1Schema = lazyZodSchema(() => z.strictObject({
   ...armAuthorizationScope(),

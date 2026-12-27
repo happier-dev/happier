@@ -1,0 +1,31 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import * as zMini from '../zodRuntimePolicy.js';
+import { DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
+import { WorkflowRoleOverridesV1Schema } from '../workflows/workflowRoleOverridesV1.js';
+import { WorkflowResolvedInputsV1Schema } from '../workflows/workflowReferenceV1.js';
+import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema } from '../workflows/workflowExecutionTargetV1.js';
+import { WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { PrivateGscOAuthEnrollmentSchema, PrivateGscOAuthTriggerScopeSchema } from '../growth/privateGscOAuthEnrollment.js';
+import { PrivateProvisionBrokerArmReferenceV1Schema } from '../machines/managed/privateProvisionBrokerArmReferenceV1.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
+
+export const visibleTeamIdSchema = lazyZodSchema(() => z.optional(z.nullable(WorkflowVisibleTeamIdV1Schema)));
+
+/** Authored run context shared by Session triggers and stored Workflow recipes. */
+export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Present for every new definition; omitted only by retained 0.2 storage. */
+  display: z.optional(AutomationDefinitionDisplayV1Schema),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  privateProvisionArm: z.optional(PrivateProvisionBrokerArmReferenceV1Schema),
+  privateGscSchedule: z.optional(z.strictObject({ ...PrivateGscOAuthTriggerScopeSchema.shape,
+    enrollment: PrivateGscOAuthEnrollmentSchema })),
+  executionTarget: WorkflowRunExecutionTargetV1Schema,
+  inputs: zMini.optional(WorkflowResolvedInputsV1Schema),
+  visibleTeamId: visibleTeamIdSchema,
+  roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),
+  /** Preview lifecycle source; the claimant reads current saved template intent. */
+  deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
+  onComplete: z.optional(z.strictObject({ kind: z.literal('originating_session') })),
+}));

@@ -50,7 +50,9 @@ import { readCapabilitySelectionCarrierV1 } from '../reach/sessionCapabilitySele
 import { findInvalidWorkflowResultFieldName } from './workflowResultFieldsV1.js';
 import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { isWorkflowRunSummaryActionIdV1 } from '../actions/actionIds.js';
-import { WorkflowSkippedReasonV1Schema } from './workflowProgressV1.js';
+import { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
+export { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
+import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
 
 export {
   WorkflowStepComposerDocumentSchema,
@@ -290,11 +292,6 @@ function projectStoredCapabilitySelection(raw: unknown): unknown {
 defineStoredReadProjection(WorkflowSessionAuthoringSelectionSchema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredCapabilitySelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowSessionAuthoringSelectionSchema)))));
 defineStoredReadProjection(WorkflowStepExecutionSelectionSchema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredCapabilitySelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowStepExecutionSelectionSchema)))));
 
-export const WorkflowLeafExecutionTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('session') }),
-  z.strictObject({ kind: z.literal('detached_run') }),
-]));
-export type WorkflowLeafExecutionTargetV1 = z.infer<typeof WorkflowLeafExecutionTargetV1Schema>;
 /** Executable identities can bind only immutable inputs or the current admitted item. */
 export const WorkflowSelectionBindingV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema, path: z.optional(WorkflowResultPathSchema) }),

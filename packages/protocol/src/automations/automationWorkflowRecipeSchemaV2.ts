@@ -6,28 +6,21 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../json/stor
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { DeploymentEnvironmentRefV1Schema, DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
 import {
-  WorkflowRoleOverridesV1Schema,
-  WorkflowResolvedInputsV1Schema,
-  WorkflowRunExecutionTargetV1Schema,
   WorkflowMaterializedLeafV1Schema,
   WorkflowDefinitionSavedByV1Schema,
 } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowDefinitionV1Schema, WorkflowStepSchema } from '../workflows/workflowV1.js';
 import { ArmedWorkflowVersionsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
-import { WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { AutomationActionTriggerSchema } from './automationActionTriggerV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.js';
-import { PrivateGscOAuthEnrollmentSchema, PrivateGscOAuthTriggerScopeSchema } from '../growth/privateGscOAuth.js';
-import { PrivateProvisionBrokerArmReferenceV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
 import { WorkflowHostedSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,
   AutomationStoredContentEnvelopeV1Schema,
@@ -43,8 +36,11 @@ export {
   type AutomationDefinitionDisplayV1,
 } from './automationDefinitionDisplayV1.js';
 
+import { AutomationWorkflowTriggerContextV1Schema, visibleTeamIdSchema } from './automationWorkflowTriggerContextV1.js';
+export { AutomationWorkflowTriggerContextV1Schema } from './automationWorkflowTriggerContextV1.js';
+
 const UTF8_ENCODER = new TextEncoder();
-const visibleTeamIdSchema = lazyZodSchema(() => z.optional(z.nullable(WorkflowVisibleTeamIdV1Schema)));
+
 
 /** Server-visible structural relationship; never private Workflow content. */
 export const AutomationManagedTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -125,23 +121,6 @@ export const WorkflowTriggerActorConsentV1Schema = lazyZodSchema(() => z.strictO
   }))),
 }));
 defineStoredReadProjection(WorkflowTriggerActorConsentV1Schema, () => WorkflowTriggerActorConsentV1Schema);
-
-/** Authored run context shared by Session triggers and stored Workflow recipes. */
-export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.strictObject({
-  /** Present for every new definition; omitted only by retained 0.2 storage. */
-  display: z.optional(AutomationDefinitionDisplayV1Schema),
-  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
-  privateProvisionArm: z.optional(PrivateProvisionBrokerArmReferenceV1Schema),
-  privateGscSchedule: z.optional(z.strictObject({ ...PrivateGscOAuthTriggerScopeSchema.shape,
-    enrollment: PrivateGscOAuthEnrollmentSchema })),
-  executionTarget: WorkflowRunExecutionTargetV1Schema,
-  inputs: zMini.optional(WorkflowResolvedInputsV1Schema),
-  visibleTeamId: visibleTeamIdSchema,
-  roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),
-  /** Preview lifecycle source; the claimant reads current saved template intent. */
-  deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
-  onComplete: z.optional(z.strictObject({ kind: z.literal('originating_session') })),
-}));
 
 export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
   ...AutomationWorkflowTriggerContextV1Schema.shape,

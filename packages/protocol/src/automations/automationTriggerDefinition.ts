@@ -37,7 +37,7 @@ import {
 } from './automationStoredContentEnvelopeV1.js';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, AutomationSessionLifecycleConfigurationSchema, AutomationSessionLifecycleStructuralConfigurationSchema, projectAutomationSessionLifecycleStructuralConfiguration, AutomationSessionLifecycleEventSchema, type AutomationSessionLifecycleEvent } from './automationSessionLifecycle.js';
 import { FOLLOW_EVENT_KINDS_V1, type FollowEventKindV1 } from '../sessions/follow/sessionFollowPolicyV1.js';
-import { SessionPersonalEventKindV1Schema, resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '../sessions/personal/eventEligibility.js';
+import { SessionPersonalEventKindV1Schema, resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '../sessions/personal/eventKindV1.js';
 import { AutomationRunLifecycleTriggerSchema, AutomationRunLifecycleTriggerInputSchema } from './automationRunLifecycle.js';
 import { AutomationActionTriggerSchema, AutomationActionEncryptedTriggerSchema, AutomationActionConsentTriggerSchema, AutomationActionTriggerInputSchema } from './automationActionTriggerV1.js';
 export * from './automationActionTriggerV1.js';

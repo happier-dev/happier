@@ -1,7 +1,7 @@
 import { ROLE_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
+import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/sessionInitialTriggerV1.js';
 import { RoleInstructionsV1Schema } from './roleInstructionsV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { ExecutionRunIntentSchema } from '../../execution/runs/runPrimitives.js';

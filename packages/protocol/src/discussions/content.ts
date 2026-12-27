@@ -15,7 +15,7 @@ import { SessionInputReturnedAnswerV1Schema, SessionInputSourceSessionV1Schema }
 import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { WorkflowDecimalV1Schema } from '../workflows/workflowProgressV1.js';
+import { WorkflowDecimalV1Schema } from '../workflows/workflowDecimalV1.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
 import { MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
 import { PortableComposerAttachmentV1Schema, readComposerExpressionV1 } from '../runtime/input/composerAttachmentV1.js';

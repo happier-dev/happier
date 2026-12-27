@@ -10,6 +10,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
+import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
+export { WORKFLOW_SKIPPED_REASONS_V1, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from './workflowSkippedReasonV1.js';
 export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailableReasonV1,
   WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
@@ -130,17 +132,6 @@ export const WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 = [
   'needs_attention', 'cancel_requested', 'outcome_uncertain', 'waiting_for_review',
 ] as const satisfies readonly WorkflowInvocationLifecycleV1[];
 export const WorkflowInvocationBlockKindV1Schema = lazyZodSchema(() => z.enum(['root', 'step', 'action', 'wait', 'workflow', 'finish', 'code', 'parallel', 'loop', 'if', 'group']));
-
-export const WORKFLOW_SKIPPED_REASONS_V1 = [
-  'no_work',
-  'unchanged',
-  'overlap_coalesced',
-  'stale',
-  'source_unavailable',
-  'abstain',
-] as const;
-export const WorkflowSkippedReasonV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_SKIPPED_REASONS_V1));
-export type WorkflowSkippedReasonV1 = z.infer<typeof WorkflowSkippedReasonV1Schema>;
 
 /** Lifecycle eligibility only; the authorized host validates exact initial-input and frozen leaf evidence. */
 export function isWorkflowDraftPublicationLifecycleV1(lifecycle: WorkflowInvocationLifecycleV1): boolean {

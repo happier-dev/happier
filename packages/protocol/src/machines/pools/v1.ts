@@ -52,11 +52,8 @@ export const MachinePoolAccessV1Schema = lazyZodSchema(() => z.strictObject({
 export type MachinePoolAccessV1 = z.infer<typeof MachinePoolAccessV1Schema>;
 
 /** Informational provenance retained after a pool has resolved to an exact Machine. */
-export const MachinePoolSelectionOriginV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('machine_pool'),
-  poolId: MachinePoolIdV1Schema,
-}));
-export type MachinePoolSelectionOriginV1 = z.infer<typeof MachinePoolSelectionOriginV1Schema>;
+import { MachinePoolSelectionOriginV1Schema } from './selectionOriginV1.js';
+export { MachinePoolSelectionOriginV1Schema, type MachinePoolSelectionOriginV1 } from './selectionOriginV1.js';
 
 /** Client-side plaintext validation before a private Pool label is sealed. */
 export const MachinePoolNameV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));

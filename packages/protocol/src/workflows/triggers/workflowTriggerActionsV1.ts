@@ -14,7 +14,7 @@ import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowDestinationsV1Schema } from '../workflowDestinationsV1.js';
-import { AutomationAuthoredPullRequestTriggerSchema, AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema, AutomationSessionLifecycleAuthoredTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
+import { AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema } from '../../automations/automationTriggerDefinition.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../../automations/automationTriggerIdentity.js';
 import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
@@ -38,10 +38,10 @@ import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/int
 import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, WorkflowRunsOnTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
-import { TriggerTargetV1Schema } from './triggerTargetV1.js';
+import { TriggerTargetV1Schema } from './triggerTargetSchemaV1.js';
+import { SessionContextFields, SessionPullRequestTriggerSchema } from './sessionInitialTriggerV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { AutomationPullRequestTriggerSchema } from '../../automations/pullRequestTrigger.js';
-import { AutomationSessionLifecyclePolicySchema } from '../../automations/automationSessionLifecycle.js';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '../../automations/automationEventV1.js';
 import { ScmHostingProviderKindSchema } from '../../scm/pullRequests.js';
 import { HealthCheckSubjectV1Schema } from '../../deployments/healthCheckSubjectV1.js';
@@ -765,10 +765,6 @@ export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'h
 }
 
 const SessionId = asProtocolZod(SessionIdSchema);
-const SessionContextFields = lazyZodSchema(() => zMini.partial(AutomationWorkflowTriggerContextV1Schema));
-const SessionPullRequestTriggerSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(AutomationAuthoredPullRequestTriggerSchema, {
-  pullRequest: zMini.optional(AutomationPullRequestTriggerSchema.shape.pullRequest),
-})));
 export const SessionTriggerDefinitionV1Schema: z.ZodMiniUnion<readonly [typeof AutomationTriggerDefinitionSchema, typeof SessionPullRequestTriggerSchema]> = lazyZodSchema(() => z.union([AutomationTriggerDefinitionSchema, SessionPullRequestTriggerSchema]));
 export const SessionTriggerDefinitionInputV1Schema: z.ZodMiniUnion<readonly [
     typeof AutomationTriggerDefinitionInputSchema,
@@ -780,28 +776,12 @@ export const SessionTriggerDefinitionInputV1Schema: z.ZodMiniUnion<readonly [
 ]));
 export type SessionTriggerDefinitionV1 = z.infer<typeof SessionTriggerDefinitionV1Schema>;
 export type SessionTriggerDefinitionInputV1 = z.infer<typeof SessionTriggerDefinitionInputV1Schema>;
-/** Birth owns the source Session identity; a turn cannot exist before birth. */
-export const SessionInitialTriggerDefinitionV1Schema = lazyZodSchema(() => z.union([
-  AutomationTriggerDefinitionInputSchema._zod.def.options[0],
-  AutomationTriggerDefinitionInputSchema._zod.def.options[1],
-  z.strictObject({
-    ...zMini.omit(AutomationSessionLifecycleAuthoredTriggerInputSchema, { subject: true }).shape,
-    policy: z.union(AutomationSessionLifecyclePolicySchema._zod.def.options.filter(policy => policy.shape.kind._zod.def.values[0] !== 'currentTurn')),
-  }),
-  AutomationTriggerDefinitionInputSchema._zod.def.options[3],
-  (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(SessionPullRequestTriggerSchema, { enabled: z.boolean() })),
-]));
-export type SessionInitialTriggerDefinitionV1 = z.infer<typeof SessionInitialTriggerDefinitionV1Schema>;
-export const SessionInitialTriggerV1Schema = lazyZodSchema(() => z.strictObject({
-  target: TriggerTargetV1Schema,
-  ...SessionContextFields.shape,
-  trigger: SessionInitialTriggerDefinitionV1Schema,
-}).check(z.superRefine((value, ctx) => {
-  if (value.target.kind === 'inline' && value.visibleTeamId !== undefined) {
-    ctx.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Inline triggers are private' });
-  }
-})));
-export type SessionInitialTriggerV1 = z.infer<typeof SessionInitialTriggerV1Schema>;
+export {
+  SessionInitialTriggerDefinitionV1Schema,
+  SessionInitialTriggerV1Schema,
+  type SessionInitialTriggerDefinitionV1,
+  type SessionInitialTriggerV1,
+} from './sessionInitialTriggerV1.js';
 export const SessionTriggerListRequestV1Schema = lazyZodSchema(() => z.strictObject({ sessionId: SessionId }));
 export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowTriggerDispatchFields(),

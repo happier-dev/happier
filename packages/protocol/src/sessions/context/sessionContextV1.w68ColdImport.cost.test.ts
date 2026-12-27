@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-describe("sessionContextV1 W68 zero-AJV cold-import cost contract", () => {
+describe("W68 cold-import cost contracts", () => {
   afterEach(() => {
     vi.doUnmock("ajv");
+    vi.doUnmock("../../actions/externalActionApi.js");
     vi.doUnmock("../../prompts/library/skills/skillLibraryItemV1.js");
     vi.doUnmock("../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js");
     vi.resetModules();
@@ -37,5 +38,42 @@ describe("sessionContextV1 W68 zero-AJV cold-import cost contract", () => {
       async () => ({ header: { v: 1, kind: "prompt_doc.v2", title: "Spec" } }),
     );
     expect(admitted.kind).toBe("attach");
+  }, 30_000);
+
+  it("reads a Roles snapshot with lifecycle filters outside the Action API", async () => {
+    vi.resetModules();
+    vi.doMock("../../actions/externalActionApi.js", () => {
+      throw new Error("Roles snapshots must not load the external Action API");
+    });
+
+    const { ResolvedRolesSnapshotV1Schema } = await import("../../prompts/roles/rolesV1.js");
+    const role = {
+      roleId: "reviewer",
+      name: "Reviewer",
+      instructions: [],
+      runsAs: { kind: "session" },
+      workspaceWrites: "deny",
+      secondOpinion: "off",
+      enabled: true,
+    };
+    const snapshotWithFilter = (value: string) => ({
+      reviewer: {
+        ...role,
+        automations: [{
+          target: { kind: "workflow", ref: "builtin:review" },
+          trigger: {
+            kind: "sessionLifecycle",
+            enabled: true,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+            filter: { v: 1, all: [{ field: "/attentionKind", op: "eq", value }] },
+          },
+        }],
+      },
+    });
+
+    const valid = snapshotWithFilter("blocked");
+    expect(ResolvedRolesSnapshotV1Schema.parse(valid)).toEqual(valid);
+    expect(ResolvedRolesSnapshotV1Schema.safeParse(snapshotWithFilter("unknown")).success).toBe(false);
   }, 30_000);
 });

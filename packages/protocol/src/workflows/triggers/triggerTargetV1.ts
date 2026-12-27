@@ -1,16 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { parseWorkflowDefinitionRefV1, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
-import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '../workflowProgressV1.js';
-import { WorkflowDefinitionV1Schema } from '../workflowV1.js';
+import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '../workflowOperationErrorCodeV1.js';
+import type { TriggerTargetV1 } from './triggerTargetSchemaV1.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 
-export const TriggerTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('workflow'), ref: WorkflowAutomationDefinitionRefV1StringSchema }),
-  z.strictObject({ kind: z.literal('inline'), definition: WorkflowDefinitionV1Schema }),
-]));
-export type TriggerTargetV1 = z.infer<typeof TriggerTargetV1Schema>;
+export { TriggerTargetV1Schema, type TriggerTargetV1 } from './triggerTargetSchemaV1.js';
 
 export function isKeepGoingTriggerTargetV1(target: TriggerTargetV1 | undefined): boolean {
   return target?.kind === 'workflow' && target.ref === 'builtin:keep-going';

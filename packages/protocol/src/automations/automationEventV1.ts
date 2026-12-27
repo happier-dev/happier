@@ -5,7 +5,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
-import { PluginSubjectProjectionV1Schema } from '../plugins/actions/v2.js';
+import { PluginSubjectProjectionV1Schema } from '../plugins/actions/subjectProjectionV1.js';
 import { AutomationSubjectV1Schema, WorkflowRunTriageSubjectIndexV1Schema } from './automationSubjectV1.js';
 import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.js';
 import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';

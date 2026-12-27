@@ -47,14 +47,16 @@ import { WorkflowRunStartedByV1Schema } from './workflowRunStateV1.js';
 export { WorkflowRunStartedByV1Schema, type WorkflowRunStartedByV1 } from './workflowRunStateV1.js';
 import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
-import { RoleOverrideV1Schema, ResolvedRoleV1Schema, RoleEngineUnavailableDisplayV1Schema } from '../prompts/roles/rolesV1.js';
+import { WorkflowRoleOverridesV1Schema } from './workflowRoleOverridesV1.js';
+export { WorkflowRoleOverridesV1Schema, type WorkflowRoleOverridesV1 } from './workflowRoleOverridesV1.js';
+import { ResolvedRoleV1Schema, RoleEngineUnavailableDisplayV1Schema } from '../prompts/roles/rolesV1.js';
 import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
 import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
-import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
+import { SessionInitialTriggerV1Schema } from './triggers/sessionInitialTriggerV1.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -88,17 +90,6 @@ export const WorkflowReplayAgentOverrideV1Schema = lazyZodSchema(() => {
   }));
 });
 export type WorkflowReplayAgentOverrideV1 = z.infer<typeof WorkflowReplayAgentOverrideV1Schema>;
-
-export const WorkflowRoleOverridesV1Schema = lazyZodSchema(() => z.array(RoleOverrideV1Schema).check(z.superRefine((overrides, context) => {
-  const seen = new Set<string>();
-  overrides.forEach((override, index) => {
-    if (seen.has(override.roleId)) context.addIssue({
-      code: 'custom', path: [index, 'roleId'], message: 'Workflow role overrides must be unique by role id',
-    });
-    seen.add(override.roleId);
-  });
-})));
-export type WorkflowRoleOverridesV1 = z.infer<typeof WorkflowRoleOverridesV1Schema>;
 
 /** Descriptive source lineage, never execution identity, source access or trusted actor authority. */
 export const WorkflowDefinitionCaptureProvenanceV1Schema = lazyZodSchema(() => z.strictObject({

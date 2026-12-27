@@ -11,7 +11,7 @@ import { AgentPermissionIntentV1Schema, AgentSessionToolPolicyShapeV1 } from '..
 import { SessionAuthoringCheckoutCreationDraftV1Schema, SessionAuthoringTerminalV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
 import { SessionOrganizationPlacementV1Schema } from './sessionSpawnNewResultV1.js';
-import { MachinePoolSelectionOriginV1Schema } from '../../machines/pools/v1.js';
+import { MachinePoolSelectionOriginV1Schema } from '../../machines/pools/selectionOriginV1.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';

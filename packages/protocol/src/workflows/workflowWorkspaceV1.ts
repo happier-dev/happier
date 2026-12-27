@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAuthoredProducerRefSchema } from './workflowReferenceV1.js';
-import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/v1.js';
+import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/selectionOriginV1.js';
 import { SessionPlacementSelectionV1Schema, SessionPresetPlacementV1Schema, SessionProjectFilesSourceV1Schema, SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 
 /**
