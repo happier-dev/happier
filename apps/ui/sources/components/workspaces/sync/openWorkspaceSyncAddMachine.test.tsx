@@ -302,6 +302,13 @@ async function startAddMachineLink(options: Readonly<{
 }
 
 describe('Project Add machine modal', () => {
+    it('sends All files when adding a machine to a folder without Git', async () => {
+        await startAddMachineLink();
+        const request = callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0];
+        expect(WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(request?.payload).actionInput.contentPolicy.selection)
+            .toBe('all_files');
+    });
+
     it('opens with a populated machine inventory without another Home census', async () => {
         const serverUrl = 'https://workspace-sync.test';
         const census = () => workspace.home.requests.filter(request =>
@@ -619,6 +626,14 @@ describe('Project Add machine modal', () => {
             .find(node => node.props.itemTrigger?.title === 'workspaceSync.addMachine.folderSetup')!;
         const useExisting = (screen: Awaited<ReturnType<typeof renderScreen>>) => (destinationMenu(screen).props.items as ReadonlyArray<{ id: string; disabled?: boolean; subtitle?: string }>)
             .find(item => item.id === 'use_existing')!;
+        const contentMenu = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.title === 'settingsSession.handoff.contentSelection.title')!;
+        const selectGitFiles = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            const advanced = screen.findAll(node => node.props.title === 'settingsSession.handoff.advanced.title'
+                && typeof node.props.onPress === 'function')[0]!;
+            await pressTestInstanceAsync(advanced, 'show advanced workspace policy');
+            await act(async () => invokeTestInstanceHandler(contentMenu(screen), 'onSelect', 'git_worktree'));
+        };
 
         it.each(['missing', 'empty'] as const)('disables it for a %s folder with its reason and prepares the folder instead', async (state) => {
             targetFolder = state;
@@ -626,6 +641,7 @@ describe('Project Add machine modal', () => {
             owner.openWorkspaceSyncAddMachine(source(), vi.fn());
             const modal = await renderOpenedModal();
             await chooseTarget(modal.screen);
+            await selectGitFiles(modal.screen);
             await vi.waitFor(() => expect(useExisting(modal.screen)).toMatchObject({ disabled: true, subtitle: unavailable }));
             expect(destinationMenu(modal.screen).props.selectedId).toBe('materialize_from_source_workspace');
             await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
@@ -638,6 +654,7 @@ describe('Project Add machine modal', () => {
             owner.openWorkspaceSyncAddMachine(source(), vi.fn());
             const modal = await renderOpenedModal();
             await chooseTarget(modal.screen);
+            await selectGitFiles(modal.screen);
             await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
             expect(useExisting(modal.screen).disabled).toBeFalsy();
             expect(destinationMenu(modal.screen).props.selectedId).toBe('use_existing');
@@ -648,12 +665,9 @@ describe('Project Add machine modal', () => {
             owner.openWorkspaceSyncAddMachine(source(), vi.fn());
             const modal = await renderOpenedModal();
             await chooseTarget(modal.screen);
+            await selectGitFiles(modal.screen);
             await vi.waitFor(() => expect(useExisting(modal.screen).disabled).toBe(true));
-            const advanced = modal.screen.findAll(node => node.props.title === 'settingsSession.handoff.advanced.title'
-                && typeof node.props.onPress === 'function')[0]!;
-            await pressTestInstanceAsync(advanced, 'show advanced workspace policy');
-            const content = modal.screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.title === 'settingsSession.handoff.contentSelection.title')!;
-            await act(async () => invokeTestInstanceHandler(content, 'onSelect', 'all_files'));
+            await act(async () => invokeTestInstanceHandler(contentMenu(modal.screen), 'onSelect', 'all_files'));
             await vi.waitFor(() => expect(useExisting(modal.screen).disabled).toBeFalsy());
             expect(destinationMenu(modal.screen).props.selectedId).toBe('use_existing');
         });

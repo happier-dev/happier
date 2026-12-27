@@ -22,6 +22,7 @@ import type { WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketR
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
 import { isPreviousFilesSetAside } from '@/scm/workspace/settleReplacedWorkspaceTarget';
+import type { ScmBackendRegistry } from '@/scm/registry';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
@@ -134,6 +135,7 @@ type WorkspaceSyncHandoffExecutionBasis = Readonly<{
 
 export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
   sync: ManagedWorkspaceSync;
+  scmRegistry?: ScmBackendRegistry;
   executionRegistry?: WorkspaceSyncExecutionRegistry;
   preparePrivateExecution?: (input: PrepareWorkspaceSyncPrivateExecutionInput) => Promise<WorkspaceSyncPrivateExecution>;
   resolveRelationshipOwner?: (input: PrepareWorkspaceSyncHandoffInput, context?: RpcHandlerContext) => Promise<Pick<WorkspaceSyncRelationshipOwner, 'materializeEndpoints' | 'prepareCreate'>>;
@@ -178,7 +180,7 @@ export interface WorkspaceSyncHandoffAdapter {
     signal?: AbortSignal, context?: RpcHandlerContext,
     admittedRoute?: WorkspaceSyncWorkerAdmittedRouteSnapshot): Promise<WorkspaceSyncPrepareBetweenResultV1>;
   prepare(input: PrepareWorkspaceSyncHandoffInput, authority?: WorkspaceSyncSourceContextV1,
-    context?: RpcHandlerContext): Promise<WorkspaceSyncHandoffPrepared>;
+    context?: RpcHandlerContext, options?: Readonly<{ checkGitSource: boolean }>): Promise<WorkspaceSyncHandoffPrepared>;
   finalize(input: FinalizeWorkspaceSyncHandoffInput): Promise<WorkspaceSyncHandoffFinalized>;
   commit(input: CommitWorkspaceSyncHandoffInput): Promise<WorkspaceSyncHandoffCommitted>;
   abort(input: AbortWorkspaceSyncHandoffInput): Promise<void>;
@@ -204,7 +206,7 @@ export async function materializeWorkspaceSyncForOpen(adapter: WorkspaceSyncHand
   context?: RpcHandlerContext, authority?: WorkspaceSyncSourceContextV1): Promise<Pick<WorkspaceSyncHandoffPrepared, 'copyOnceBaseline' | 'copyOnceExcludedPaths'>> {
   const correlation = { operationId: request.operationId, managedId: request.targetManaged?.managedId };
   const prepared = await measureSessionLaunchPhase('workspace_sync_prepare', correlation, () =>
-    adapter.prepare(request, authority, context)).catch((error: unknown) => {
+    adapter.prepare(request, authority, context, { checkGitSource: true })).catch((error: unknown) => {
     throw copyPreparationRefusal(request, error) ?? error;
   });
   request.onEffectsIssued?.('finalize');
@@ -331,7 +333,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       signal?.throwIfAborted();
       return await deps.prepareBetween(request, signal, context, admittedRoute);
     },
-    async prepare(input, authority, context) {
+    async prepare(input, authority, context, options) {
       input.signal?.throwIfAborted();
       const existingOperation = preparedOperations.get(input.operationId);
       if (existingOperation) {
@@ -353,6 +355,18 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         const admittedInput = input;
         const execution = input.action.kind !== 'none' ? await deps.resolveExecutionInput?.(input, authority, context) : undefined;
         if (execution) input = execution.input;
+        if (options?.checkGitSource && !input.managedCopySource && !sameExecutionWorkspace(input)
+          && (input.action.kind === 'copy_once' || input.action.kind === 'create_relationship')
+          && input.action.contentPolicy.selection === 'git_worktree') {
+          const { inspectWorkspaceLocationWithScmWorkspace } = await import('@/scm/workspace/workspaceLocationInspection');
+          const location = await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: input.sourceRootPath,
+            registry: deps.scmRegistry, includeHostingProviders: false, signal: input.signal });
+          input.signal?.throwIfAborted();
+          if (location?.workspaceLocationScm?.provider !== 'git' || !location.checkoutProviderKinds.includes('git_worktree')) {
+            throw Object.assign(new Error('The source folder is not a Git checkout. Choose All files and try again.'),
+              { code: 'git_selection_unavailable', effectAttempted: false });
+          }
+        }
         const relationshipOwner = input.action.kind === 'create_relationship'
           || input.action.kind === 'copy_once' && (!input.sourceWorkspaceRefId || !input.targetWorkspaceRefId)
           ? await deps.resolveRelationshipOwner?.(input, context) ?? deps.relationshipOwner : undefined;

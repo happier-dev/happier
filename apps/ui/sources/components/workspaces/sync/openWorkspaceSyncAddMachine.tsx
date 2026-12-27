@@ -31,6 +31,7 @@ import { useWorkspaceSyncRelationshipSummaries } from '@/sync/domains/sessionHan
 import { presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode, resolveWorkspaceSyncErrorTranslationKey, resolveWorkspaceSyncModeTranslationKey, type WorkspaceSyncFailurePresentation } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import {
     buildWorkspaceContentPolicy,
+    defaultProjectWorkspaceContentSelection,
     parseSessionHandoffIgnoredIncludeGlobs,
 } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { useMachineListStatusByServerId, useMachineRecordValues, useMachineListByServerId } from '@/sync/domains/state/storage';
@@ -145,10 +146,11 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const machineListStatusByServerId = useMachineListStatusByServerId();
     const activeMachines = useMachineRecordValues() ?? [];
     const summaries = useWorkspaceSyncRelationshipSummaries(undefined, props.source.serverId);
-    const sourceRef = useProjectAccountWorkspaceRef(props.source.rootPath === undefined ? props.source.id ?? null : null, props.source.serverId);
-    const source = props.source.rootPath !== undefined
-        ? { ...props.source, rootPath: props.source.rootPath }
-        : sourceRef?.machineId === props.source.machineId ? sourceRef : null;
+    const sourceRef = useProjectAccountWorkspaceRef(props.source.id ?? null, props.source.serverId);
+    const source = sourceRef?.machineId === props.source.machineId
+        && (props.source.rootPath === undefined || sourceRef.rootPath === props.source.rootPath)
+        ? sourceRef
+        : props.source.rootPath !== undefined ? { ...props.source, rootPath: props.source.rootPath } : null;
     const linkedSource = summaries.some((summary) => props.source.id
         && (summary.alpha.workspaceRefId === props.source.id || summary.beta.workspaceRefId === props.source.id));
     const hubFolder = linkedSource
@@ -195,7 +197,9 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const [mode, setMode] = React.useState<WorkspaceSyncPersistentModeV1>(replacement?.relationship.mode ?? 'keep_synced');
     const [chosenDestinationIntent, setDestinationIntent] = React.useState<WorkspaceSyncDestinationIntentV1>(
         props.options.purpose === 'worker_clean_copy' ? 'materialize_from_source_workspace' : 'use_existing');
-    const [contentSelection, setContentSelection] = React.useState<'git_worktree' | 'all_files'>(replacement?.relationship.contentPolicy.selection ?? 'git_worktree');
+    const [chosenContentSelection, setContentSelection] = React.useState<'git_worktree' | 'all_files'>();
+    const contentSelection = chosenContentSelection ?? replacement?.relationship.contentPolicy.selection
+        ?? defaultProjectWorkspaceContentSelection(Boolean(hub && 'repositoryIdentity' in hub && hub.repositoryIdentity));
     const [includeIgnoredMode, setIncludeIgnoredMode] = React.useState<'exclude' | 'include_selected'>(replacement?.relationship.contentPolicy.extraIncludePatterns.length ? 'include_selected' : 'exclude');
     const [patternsDraft, setPatternsDraft] = React.useState(replacement?.relationship.contentPolicy.extraIncludePatterns.join('\n') ?? '');
     const [openMenu, setOpenMenu] = React.useState<'mode' | 'destination' | null>(null);

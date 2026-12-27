@@ -10,6 +10,15 @@ describe('OpenProject V1 wire admission', () => {
     const refusal = readProjectOpenUnsentRefusalV1(new RpcError(message, code));
     expect(projectOpenProjectRefusalV1(refusal)).toMatchObject({ errorCode: code, error: message, effectAttempted: false });
   });
+  it('explains how to retry a refused Git files selection', () => {
+    const refusal = OpenProjectResultV1Schema.parse({ kind: 'refused', code: 'git_selection_unavailable', effectAttempted: false });
+    if (refusal.kind !== 'refused') throw new Error('Expected an Open refusal');
+    expect(projectOpenProjectRefusalV1(refusal)).toMatchObject({
+      errorCode: 'git_selection_unavailable',
+      error: expect.stringMatching(/Git checkout.*Choose All files/),
+      effectAttempted: false,
+    });
+  });
   it('preserves the Machine owner availability reason through the Open surface result', () => {
     for (const reason of ['machine_stopped', 'machine_suspended', 'machine_offline'] as const) {
       const error = Object.assign(new RpcError('Unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE), {

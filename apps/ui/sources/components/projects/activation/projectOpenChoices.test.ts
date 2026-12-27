@@ -77,6 +77,17 @@ const base: ProjectOpenChoiceState = {
 };
 
 describe('Project Open choices', () => {
+  it('starts a copy from a folder without Git with All files', () => {
+    const folder: WorkspaceRefV1 = { id: 'notes', serverId: 'home', machineId: 'mac',
+      rootPath: '/home/me/notes', createdAtMs: 1 };
+    const state: ProjectOpenChoiceState = { ...base,
+      subject: { kind: 'workspace', workspace: workspaceAddressFromRefV2(folder) },
+      use: 'copy', checkouts: [folder], destination: '/home/me/notes-copy' };
+    expect(buildProjectOpenDraft(state).materialization).toMatchObject({
+      kind: 'sync', workspaceAction: { kind: 'copy_once', contentPolicy: { selection: 'all_files' } },
+    });
+  });
+
   it.each([
     ['/home/me', '~/src/app', '/home/me/src'],
     ['C:\\Users\\me', '~\\src/app', 'C:\\Users\\me\\src'],

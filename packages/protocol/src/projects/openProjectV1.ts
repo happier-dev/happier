@@ -173,6 +173,7 @@ export function readProjectOpenRefusalGuidanceV1(code: string): string | undefin
   if (isInstallationKeyRefusalV1(code)) return installationKeyRefusedMessage('that computer');
   switch (code) {
     case 'invalid_materialization': return 'Review the source and checkout options, then try opening the project again.';
+    case 'git_selection_unavailable': return 'The source folder is not a Git checkout. Choose All files and try again.';
     case 'source_selection_changed': return 'The project source changed. Review the current source, then try opening the project again.';
     default: return undefined;
   }

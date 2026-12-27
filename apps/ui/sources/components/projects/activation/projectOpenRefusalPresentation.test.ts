@@ -7,6 +7,11 @@ import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '@happier-dev/protocol/session
 import { projectOpenRefusalPresentation, readProjectOpenPrivateDestinationReview } from './projectOpenRefusalPresentation';
 
 describe('Project Open refusal presentation', () => {
+    it('explains why Git files were refused and how to choose All files', () => {
+        expect(projectOpenRefusalPresentation('git_selection_unavailable', null)).toEqual({
+            title: t('workspaceSync.error.gitPreparationFailed'), details: ['git_selection_unavailable'],
+        });
+    });
     it.each(INSTALLATION_KEY_REFUSAL_CODES_V1)('shows computer key recovery for %s', code => {
         expect(projectOpenRefusalPresentation(code, null)).toEqual({
             title: t('deploymentRecovery.remedy.installation_key_unbound'), details: [code],

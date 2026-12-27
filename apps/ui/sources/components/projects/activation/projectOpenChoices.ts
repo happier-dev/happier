@@ -5,7 +5,7 @@ import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 }
 import { findWorkspaceProjectCandidatesV1, resolveWorkspacePathBasenameV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { ScmRepositoryDiscoverMatch, ScmRepositoryDiscoverRequest } from '@happier-dev/protocol/scm/repositoryDiscovery';
-import { buildSessionHandoffWorkspaceAction } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
+import { buildSessionHandoffWorkspaceAction, defaultProjectWorkspaceContentSelection } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 
@@ -195,7 +195,9 @@ export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjec
     }
     case 'copy': {
       const workspaceAction = state.materialization?.kind === 'sync' ? state.materialization.workspaceAction
-        : buildSessionHandoffWorkspaceAction({ workspaceSyncMode: 'copy_once', contentSelection: 'git_worktree',
+        : buildSessionHandoffWorkspaceAction({ workspaceSyncMode: 'copy_once',
+          contentSelection: defaultProjectWorkspaceContentSelection(Boolean(option?.from?.repositoryIdentity
+            || subject?.kind === 'source' && subject.source.repository || subject?.kind === 'repository')),
           includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] });
       // Copy is an explicit Sync operation, never the handoff helper's no-copy arm.
       if (!workspaceAction || workspaceAction.kind === 'none') throw new Error('project_open_copy_action_unavailable');

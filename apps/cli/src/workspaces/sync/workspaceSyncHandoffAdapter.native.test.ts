@@ -1,6 +1,6 @@
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
@@ -13,8 +13,42 @@ import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnershi
 import { computeWorkspaceSyncPolicyDigest } from './workspaceSyncTypes';
 import { deriveWorkspaceSyncEndpointId, type MutagenControlCommandV1, type MutagenSessionSummaryV1 } from './transport/workspaceSyncBrokerProtocol';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 
 describe('native Workspace Sync handoff', () => {
+  it('refuses Git files from a non-repository before creating a copy destination', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'workspace-sync-non-git-'));
+    const sourceRootPath = join(directory, 'source');
+    const targetRootPath = join(directory, 'destination');
+    const resolveWorkspaceRef = () => null;
+    const controller = new WorkspaceSyncController({
+      adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef, send: async () => {
+        throw new Error('No transfer should run');
+      } }),
+      lifecycle: { start: async () => undefined, stop: async () => undefined },
+      localMachineId: 'source', localServerId: 'home', resolveWorkspaceRef,
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(directory, 'locks') }),
+    });
+    const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, scmRegistry: createTestGitScmBackendRegistry(), bootstrap: async () => {
+      await mkdir(targetRootPath);
+      throw new Error('Copy reached its destination');
+    } });
+    const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    try {
+      await mkdir(sourceRootPath);
+      await writeFile(join(sourceRootPath, 'answer.txt'), 'ordinary files');
+      await expect(materializeWorkspaceSyncForOpen(adapter, {
+        operationId: 'non-git-source', accountServerId: 'home', sourceMachineId: 'source', sourceWorkspaceRefId: 'source',
+        sourceRootPath, targetMachineId: 'target', targetWorkspaceRefId: 'target', targetRootPath,
+        action: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } },
+      })).rejects.toMatchObject({ code: 'git_selection_unavailable' });
+      await expect(stat(targetRootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await controller.shutdown();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('resolves SOURCE rows only in their retained operation and refuses missing rows in that Account', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'workspace-sync-source-scope-'));
     const controller = new WorkspaceSyncController({

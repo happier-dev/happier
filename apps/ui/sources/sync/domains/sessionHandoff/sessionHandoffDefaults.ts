@@ -140,6 +140,10 @@ export function parseSessionHandoffIgnoredIncludeGlobs(value: string): string[] 
         .filter((entry) => entry.length > 0);
 }
 
+export function defaultProjectWorkspaceContentSelection(repositoryBacked: boolean): 'git_worktree' | 'all_files' {
+    return repositoryBacked ? 'git_worktree' : 'all_files';
+}
+
 export function buildWorkspaceContentPolicy(args: Readonly<{
     contentSelection?: 'git_worktree' | 'all_files';
     includeIgnoredMode: SessionHandoffDefaultsV1['includeIgnoredMode'];

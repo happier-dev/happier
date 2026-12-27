@@ -72,7 +72,7 @@ describe('WorkspaceSyncHandoffAdapter', () => {
           status: 'paused', successfulCycles: 0, conflictCount: 0 };
       } }),
     });
-    const adapter = createWorkspaceSyncHandoffAdapter({ sync, bootstrap: async () => {
+    const adapter = createWorkspaceSyncHandoffAdapter({ sync, scmRegistry: registry, bootstrap: async () => {
       const boot = await workspaceSyncTargetBootstrap({ rootPath: target.rootPath, sourceRootPath: source.rootPath,
         relationshipId: request.operationId, endpointRole: 'beta', policyDigest, targetWorkspaceRefId: target.id,
         contentSelection: policy.selection, contentOnly: true, createIfMissing: true,

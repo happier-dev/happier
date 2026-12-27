@@ -5,6 +5,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveMachineAvailabilityReasonCopy, resolveMachineCustodyRefusalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveWorkspaceSyncErrorTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 type ProjectOpenRefusalPresentation = Readonly<{ title: string; description?: string; details: readonly string[] }>;
@@ -45,6 +46,10 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     if (code.startsWith('requester_') || code === 'session_requester_unavailable' || code === 'machine_admission_unavailable')
         return shown(t('projects.open.accessUnconfirmed'), t('projects.open.accessUnconfirmedHint'));
     if (code === 'invalid_input') return shown(t('projects.open.requestUnreadable'), t('projects.open.requestUnreadableHint'));
+    if (code === 'git_selection_unavailable') {
+        const syncCopy = resolveWorkspaceSyncErrorTranslationKey(code);
+        if (syncCopy) return shown(t(syncCopy));
+    }
     if (code === RPC_ERROR_CODES.UPDATE_REQUIRED) return shown(t('errors.machineActionUnsupported'));
     // The Machines owner's observed reason (offline, stopped, suspended): its one sentence already says when to retry.
     const availabilityCopy = resolveMachineAvailabilityReasonCopy(code);
