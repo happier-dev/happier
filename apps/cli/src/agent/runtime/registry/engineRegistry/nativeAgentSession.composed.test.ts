@@ -10123,7 +10123,10 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it('does not advertise feature-gated Action tools when the exact Session Home disables them', async () => {
+    it('does not advertise feature-gated Action tools when the exact Session Home disables them', async ({ onTestFinished }) => {
+        const actionsEnvironment = createEnvKeyScope(['HAPPIER_ACTIONS_SETTINGS_V1']);
+        actionsEnvironment.patch({ HAPPIER_ACTIONS_SETTINGS_V1: undefined });
+        onTestFinished(() => actionsEnvironment.restore());
         const baseOwners = createSessionHostServiceOwners();
         const services = createNativeAgentSessionHostServices({
             owners: Object.freeze({
@@ -15794,6 +15797,7 @@ describe('native Agent session host adapter', () => {
         }, {
             type: 'input-rejected',
             localId: 'queue-local-uncertain-rejected',
+            rejectedTurnId: 'turn-uncertain-rejected',
             userMessageSeq: null,
             diagnostic: { code: 'native_definitive_rejection', severity: 'error' },
             retryable: false,
@@ -15847,6 +15851,7 @@ describe('native Agent session host adapter', () => {
         expect(deliveryOutcomes).toEqual([{
             type: 'input-rejected',
             localId: 'queue-local-rejected',
+            rejectedTurnId: 'turn-rejected',
             userMessageSeq: null,
             diagnostic: { code: 'native_rejected', severity: 'error' },
             retryable: false,
@@ -15920,6 +15925,7 @@ describe('native Agent session host adapter', () => {
         expect(deliveryOutcomes).toEqual([{
             type: 'input-rejected',
             localId: 'queue-local-retryable',
+            rejectedTurnId: 'turn-retryable',
             userMessageSeq: null,
             diagnostic: { code: 'native_temporarily_unavailable', severity: 'warning' },
             retryable: true,
