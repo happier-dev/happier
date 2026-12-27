@@ -253,7 +253,7 @@ async function saveRepo(context: PluginAccountActionContext, basis: RepoMutation
     title?: string, media?: DesignParameterMedia) {
     const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoSave, basis.ref.machineId, {
         ref: basis.ref, repoSaveBasis: basis.expectedRepoSaveBasis, before: basis.work, work,
-        ...(basis.repoTokenModes ? { linkedTokens: true } : {}),
+        ...(basis.repoTokenModes || !pluginJsonValuesEqual(basis.work.themeModes, work.themeModes) ? { linkedTokens: true } : {}),
         ...(title === undefined ? {} : { title }),
         ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: basis.confirmUnsupportedMarkup } : {}),
         ...(media ? { media: encodeRepoMedia(media) } : {}),

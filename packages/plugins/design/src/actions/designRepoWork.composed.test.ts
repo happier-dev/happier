@@ -1256,7 +1256,7 @@ it('copies a large Artifact into the admitted checkout without carrying asset by
     }
 });
 
-it.each(['before a layer edit', 'at a layer edit publication', 'at a token save publication'] as const)(
+it.each(['before a layer edit', 'at a layer edit publication', 'at a token save publication', 'before saving a restored draft'] as const)(
     'refuses a linked system change %s while leaving the checkout Work unchanged',
     async timing => {
         const io = await checkout();
@@ -1295,11 +1295,15 @@ it.each(['before a layer edit', 'at a layer edit publication', 'at a token save 
             const outsideEdit = () => timing === 'at a token save publication'
                 ? writeFile(join(root, 'DESIGN.md'), '# Updated by the other person')
                 : writeFile(css, tokenCss('green'));
-            if (timing === 'before a layer edit') await outsideEdit();
+            if (timing === 'before a layer edit' || timing === 'before saving a restored draft') await outsideEdit();
             else io.beforeWrite(async path => { if (path === ref.path) await outsideEdit(); });
 
             const basis = { ref, repoSaveBasis: opened.repoSaveBasis };
-            const save = timing === 'at a token save publication'
+            const save = timing === 'before saving a restored draft'
+                ? invoke(DESIGN_ACTION_IDS.restore, { ...basis, draft: { ...opened.work,
+                    themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': 'red' } }],
+                } })
+                : timing === 'at a token save publication'
                 ? invoke(DESIGN_ACTION_IDS.setTokens, { ...basis, modeId: 'light', tokens: { '--sc-new': '48px' } })
                 : invoke(DESIGN_ACTION_IDS.edit, { ...basis, mutationId: 'new-token', frameId: 'Frame',
                     expectedFrameRevision: opened.work.frames.Frame!.frameRevision, operations: [
@@ -1311,6 +1315,12 @@ it.each(['before a layer edit', 'at a layer edit publication', 'at a token save 
             expect(await readFile(framePath)).toEqual(oldFrame);
             const reopened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref }));
             expect(reopened.work).toEqual(opened.work);
+            if (timing === 'before saving a restored draft') {
+                await expect(invoke(DESIGN_ACTION_IDS.restore, { ...basis, draft: edit(opened.work, 'Edited headline') }))
+                    .resolves.toMatchObject({ work: { frames: { Frame: { layerTree: { nodes: { title: { text: 'Edited headline' } } } } } } });
+                expect(await readFile(framePath, 'utf8')).toContain('Edited headline');
+                expect(await readFile(css, 'utf8')).toBe(tokenCss('green'));
+            }
         } finally {
             await account.dispose();
             await daemon.dispose();
