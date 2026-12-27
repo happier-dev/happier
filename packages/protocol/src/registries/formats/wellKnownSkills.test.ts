@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
 import { describe, expect, it } from 'vitest';
 import { createRegistryHostV1 } from '../registryHostV1.js';
+import { checkRegistryUpstreamV1 } from '../registryUpdatesV1.js';
 import type { RegistryHttpV1 } from './registryFormatAdapterV1.js';
 
 const markdown = '---\nname: review\ndescription: Review a change\n---\nRead the bundled reference.';
@@ -91,6 +92,20 @@ describe('well-known format and integrity boundary', () => {
     expect(items[0]!.payload.skill.ref).not.toHaveProperty('publishedDigest');
     expect(f.requests.slice(0, 2)).toEqual([`${root}/.well-known/agent-skills/index.json`, index]);
     expect(f.requests.every(url => new URL(url).pathname.startsWith('/team/'))).toBe(true);
+  });
+
+  it('keeps why a skill could not be checked, and still reports one the site removed', async () => {
+    const limited = { state: 'rate_limited' as const, retryAt: 5 };
+    const source = { id: 'skills-sh', format: 'skills-sh' as const, kinds: ['skill' as const], url: 'https://skills.sh', enabled: true, title: 'skills.sh' };
+    const item = (name: string) => ({ key: name, kind: 'skill' as const, provenance: { sourceId: source.id, format: source.format, sourceUrl: source.url,
+      itemId: name, installedAt: 1, ref: { kind: 'wellKnown' as const, indexUrl: index, name, digest: digest(encode(name)) } } });
+    const checked = await checkRegistryUpstreamV1({ http: {
+      getJson: async () => ({ ok: true, fetchedAt: 1, value: { skills: [{ name: 'review', type: 'skill-md', url: './review.md' }] } }),
+      getBytes: async () => ({ ok: false, status: limited }),
+      getText: async () => { throw new Error('Unexpected text fetch'); },
+    } }, { sources: [source], items: [item('review'), item('gone')] });
+    expect(checked.get('review')).toEqual({ state: 'unchecked', reason: limited });
+    expect(checked.get('gone')).toEqual({ state: 'removed_from_source' });
   });
 
   it('fails closed for an unknown discovery schema and artifacts that leave HTTPS', async () => {
