@@ -222,6 +222,7 @@ export const actionFieldLabelsPl = {
     "Allow ad hoc": "Zezwól na uruchomienia ad hoc",
     "Anchor id": "Identyfikator kotwicy",
     "Approve the seat’s charge": "Zatwierdź opłatę za miejsce",
+    "Renew a plan that is set to end": "Wznów odnawianie planu, który ma się zakończyć",
     "Auth expired": "Uwierzytelnienie wygasło",
     "Authentication mode": "Tryb uwierzytelniania",
     "Authored Workflow definition": "Utworzona definicja przepływu pracy",

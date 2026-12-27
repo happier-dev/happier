@@ -198,7 +198,25 @@ describe('Adding someone to a Team that pays per seat', () => {
         expect(screen.getTextContent()).toContain('teams.billing.requestAdding');
         expect(screen.getTextContent()).not.toContain('teams.billing.requestedFor');
         expect(harness.requestsFor(MEMBER_ADD_PATH).map(request => request.input)).toEqual(
-            Array.from({ length: 2 }, () => expect.objectContaining({ accountId: 'account-grace', role: 'member', approveSeat: true })));
+            Array.from({ length: 2 }, () => expect.objectContaining({ accountId: 'account-grace', role: 'member', approveSeat: true, renewalShown: false })));
+        await screen.unmount();
+    });
+
+    it('keeps saying that an ending plan renews beside a refusal, and sends that it was shown', async () => {
+        const { serverId, screen } = await chooseGrace(true, { ...seats, billingActions: {
+            portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true } });
+        await waitForTestId(screen, 'team-member-add-seat-receipt');
+        for (const [status, code, cause] of [[402, 'payment_failed', 'teams.billing.paymentFailed'], [409, 'team_seat_request_conflict', 'teams.errors.conflict']] as const) {
+            harness.answer(serverId, MEMBER_ADD_PATH, { status, body: { error: code } });
+            await screen.pressByTestIdAsync('team-member-add-submit');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(cause));
+            expect(screen.getTextContent()).toContain('planSurface.renewsAgain');
+        }
+        harness.answer(serverId, MEMBER_ADD_PATH, { body: { outcome: 'seat_pending', requestId: 'seat-1' } });
+        await screen.pressByTestIdAsync('team-member-add-submit');
+        await waitForTestId(screen, 'team-member-add-seat-pending');
+        expect(harness.requestsFor(MEMBER_ADD_PATH).map(request => request.input)).toEqual(
+            Array.from({ length: 3 }, () => expect.objectContaining({ approveSeat: true, renewalShown: true })));
         await screen.unmount();
     });
 

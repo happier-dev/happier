@@ -1853,7 +1853,7 @@ export const ja: TranslationStructure = {
         cancelPlan: "プランを解約",
         keepPlan: "プランを続ける",
         cancelPlanFailed: "プランを解約できませんでした。しばらくしてからもう一度お試しください。",
-        cancelPlanUnavailable: "このアカウントには解約できるプランがありません。",
+        cancelPlanUnavailable: "このプランはすでに終了しているため、何も解約されていません。現在のプランを確認してください。",
         cancelPlanNeedsSupport: "このプランはここでは解約できません。解約するには Happier サポートにお問い合わせください。",
         checkFailed: '現在確認できません。少し待ってからもう一度お試しください。',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

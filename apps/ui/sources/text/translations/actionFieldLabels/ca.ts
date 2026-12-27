@@ -222,6 +222,7 @@ export const actionFieldLabelsCa = {
     "Allow ad hoc": "Permet execucions puntuals",
     "Anchor id": "ID de l’àncora",
     "Approve the seat’s charge": "Aprova el càrrec de la plaça",
+    "Renew a plan that is set to end": "Torna a renovar un pla programat per acabar",
     "Auth expired": "Autenticació caducada",
     "Authentication mode": "Mode d’autenticació",
     "Authored Workflow definition": "Definició del flux de treball redactada",

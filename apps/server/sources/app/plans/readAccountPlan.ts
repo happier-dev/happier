@@ -165,11 +165,12 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         } else {
             return [];
         }
-        const { planId: id, renews } = candidate;
+        const { planId: id, renews, subscriptionId } = candidate;
         const endsAt = candidate.endsAt?.getTime() ?? null;
         return [{
             id, name: table.ok ? table.plans.get(id)?.name ?? id : id, source, endsAt, renews,
             overdue: candidate.voiceBillingBlocked || (renews && endsAt !== null && endsAt < now.getTime()),
+            ...(source === "polar" && subscriptionId && { subscriptionId }),
         }];
     });
     const polarPlan = planCandidates?.verified ? effectivePolarContract : undefined;
@@ -209,6 +210,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 // A failed renewal already carries the next period's end while the provider may try again.
                 overdue: renews && endsAt !== null
                     && (endsAt < now.getTime() || (team ?? account).planVoiceBillingBlocked === true),
+                ...(effectivePolarContract?.subscriptionId && { subscriptionId: effectivePolarContract.subscriptionId }),
             }
             : null,
         ...(personalSubscriptions && { personalSubscriptions }),

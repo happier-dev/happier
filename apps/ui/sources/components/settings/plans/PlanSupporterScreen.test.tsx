@@ -2365,6 +2365,10 @@ describe('PlanSupporterScreen', () => {
             plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
         };
         let cancelled = false;
+        let running = 'sub_shown';
+        const withSubscription = (subscriptionId: string): AccountPlanResponseV1 => hidden
+            ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, subscriptionId }] }
+            : { ...member, plan: { ...member.plan!, subscriptionId } };
         const accountId = 'second-payer-account';
         if (hidden) {
             member.plan = { ...member.plan!, via: 'team', source: 'team' };
@@ -2381,11 +2385,16 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { select: () => ({
-            body: !cancelled ? member : hidden
+            body: !cancelled ? withSubscription(running) : hidden
                 ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, renews: false }] }
                 : { ...member, plan: { ...member.plan!, renews: false } },
         }) });
         homes.answer(serverId, `POST ${BILLING_PLAN_CANCEL_PATH_V1}`, { select: () => {
+            // The subscription shown first is gone by the time its cancellation arrives.
+            if (running === 'sub_shown') {
+                running = 'sub_running';
+                return { status: 404, body: { error: 'plan_cancel_unavailable' } };
+            }
             cancelled = true;
             return { body: { status: 'scheduled' } };
         } });
@@ -2420,17 +2429,26 @@ describe('PlanSupporterScreen', () => {
             await screen.pressByTestIdAsync(manageRow);
             await vi.waitFor(() => {
                 const current = getAccountPlanEntry().data;
+                expect((hidden ? current?.personalSubscriptions?.[0] : current?.plan)?.subscriptionId).toBe('sub_running');
+            });
+            expect(texts(screen.root)).toContain(t('planSurface.cancelPlanUnavailable'));
+
+            modal.confirm!.mockResolvedValueOnce(true);
+            await screen.pressByTestIdAsync(manageRow);
+            await vi.waitFor(() => {
+                const current = getAccountPlanEntry().data;
                 expect(hidden ? current?.personalSubscriptions?.[0]?.renews : current?.plan?.renews).toBe(false);
                 if (hidden) expect(current?.plan).toMatchObject({ via: 'team', renews: true });
             });
-            expect(cancels()).toEqual([expect.objectContaining({ serverId, method: 'POST', input: {} })]);
+            expect(cancels()).toEqual(['sub_shown', 'sub_running'].map(subscriptionId =>
+                expect.objectContaining({ serverId, method: 'POST', input: { subscriptionId } })));
             expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
 
             // With nothing left to cancel, the same refusal says why instead of inviting another try.
             await screen.pressByTestIdAsync(manageRow);
             expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage'));
             expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
-            expect(modal.confirm).toHaveBeenCalledTimes(2);
+            expect(modal.confirm).toHaveBeenCalledTimes(3);
             expect(openBrowser).not.toHaveBeenCalled();
             await screen.unmount();
         } finally {

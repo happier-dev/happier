@@ -299,9 +299,10 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             : readCloudSocialScheduledPostIds(run)?.includes(id));
     };
     const samePostExceptOutcome = (a: CloudScheduledSocialPost, b: CloudScheduledSocialPost) => {
-        const { outcome: _aOutcome, ...aRest } = a;
-        const { outcome: _bOutcome, ...bRest } = b;
-        return isDeepStrictEqual(aRest, bRest);
+        // The result is saved on the post and on the draft it belongs to.
+        const content = ({ outcome: _outcome, approvedDrafts, ...rest }: CloudScheduledSocialPost) => ({ ...rest,
+            approvedDrafts: approvedDrafts?.map(({ outcome: _draftOutcome, ...draft }) => draft) });
+        return isDeepStrictEqual(content(a), content(b));
     };
 
     const putScheduledSocial = (value: CloudScheduledSocialPost, expectedRevision: number, authoring: boolean) =>

@@ -187,6 +187,9 @@ export async function resolveAppleReferralReward(input: Readonly<{
             const reward = rewards.find(candidate =>
                 !candidate.appleCode && amount <= customerReferralRewardValue(planAmountMinor, candidate.friendAmountMinor));
             if (!reward) return null;
+            // Apple lets one person redeem one code of an offer, so another code of it would be refused.
+            if (await tx.customerReferralReward.count({ where: { referrerId: input.accountId, appleRedemptionTransactionId: { not: null },
+                appleCode: { productId, offerId: pool.offerId } } })) return null;
             const available = await availableAppleCodes(tx, byDigest);
             const first = available[0];
             if (!first) {
@@ -245,7 +248,8 @@ export async function settleAppleReferralCreditInTx(
         where: { referrerId, state: 'qualified', appleCode: {
             productId: receipt.productId, offerId: receipt.offerId, issuedAt: { lte: purchasedAt },
         } },
-        orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+        // An older code of the same offer has left the pool: only then is a new one issued.
+        orderBy: { appleCode: { issuedAt: 'desc' } },
         select: { firstOrderId: true },
     });
     if (match) await tx.customerReferralReward.updateMany({

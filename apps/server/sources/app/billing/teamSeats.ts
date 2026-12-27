@@ -60,7 +60,7 @@ function schedulePendingTeamSeatConfirmationInTx(
         `team-seat:${input.requestId}`,
         async ({ env, polar }) => {
             const { confirmPendingTeamSeatRequest } = await import("./reconcileTeamBilling");
-            const result = await confirmPendingTeamSeatRequest({ ...input, env, polar, mayRenew: false });
+            const result = await confirmPendingTeamSeatRequest({ ...input, env, polar });
             if (!result.ok && result.reason !== "waiting_for_prior_request") {
                 throw new Error(`Team seat confirmation remains pending: ${result.reason}`);
             }

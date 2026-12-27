@@ -355,13 +355,15 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
         expect(deleted.statusCode).toBe(409);
         expect(deleted.json()).toEqual({ error: 'scheduled_post_active' });
         expect(await store.readScheduledSocialPost(postId)).toMatchObject({ value: linked, revision: 2 });
-        expect(await store.putScheduledSocialPost({ ...linked, outcome: { status: 'outcome_unknown',
-            code: 'publish_in_progress' } }, 2)).toMatchObject({ ok: true, revision: 3 });
+        const withResult = (outcome: { status: string; code: string; posts?: never[]; failedIndex?: number }) => ({ ...linked, outcome, activeDraftRevision: 1,
+            approvedDrafts: [{ triggerRevision: 1, parts: linked.parts, scheduledAt, cloudCredential: linked.cloudCredential, outcome }] });
+        expect(await store.putScheduledSocialPost(withResult({ status: 'outcome_unknown',
+            code: 'publish_in_progress' }), 2)).toMatchObject({ ok: true, revision: 3 });
         await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect((await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).state).toBe('outcome_uncertain');
-        const reconciled = await put({ value: { ...linked, outcome: { status: 'failed', code: 'verified_unsent',
-            posts: [], failedIndex: 0 } }, expectedRevision: 3 });
+        const reconciled = await put({ value: withResult({ status: 'failed', code: 'verified_unsent',
+            posts: [], failedIndex: 0 }), expectedRevision: 3 });
         expect(reconciled.statusCode).toBe(200);
         expect(reconciled.json()).toMatchObject({ revision: 4, value: { outcome: { code: 'verified_unsent' } } });
 

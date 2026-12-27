@@ -222,6 +222,7 @@ export const actionFieldLabelsDe = {
     "Allow ad hoc": "Ad-hoc-Ausführung erlauben",
     "Anchor id": "Anker-ID",
     "Approve the seat’s charge": "Kosten für den Platz genehmigen",
+    "Renew a plan that is set to end": "Einen auslaufenden Tarif wieder verlängern",
     "Auth expired": "Anmeldung abgelaufen",
     "Authentication mode": "Anmeldemethode",
     "Authored Workflow definition": "Erstellte Workflow-Definition",

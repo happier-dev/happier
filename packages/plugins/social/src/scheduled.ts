@@ -611,7 +611,7 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
         return publishImmediate(request, context);
     }
     const saved = await savedPost(scheduledPostId, context);
-    const row = saved.value;
+    const { row, draftRevision } = await currentPublication(saved.value, context);
     const outcome = asObject(row.outcome);
     if (row.outcome !== null && (outcome.status !== 'partial' && outcome.status !== 'failed' || isReconciledFailure(outcome))) {
         throw refusal('already_settled');
@@ -635,7 +635,7 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
         if (isPluginActionApprovalRequestCreated(receipt)) return receipt;
         return jsonValue.parse({ scheduledPostId, runId: receipt.run.id });
     }
-    return sendSaved(saved, localExecution(context, row), previous, contentHash, true);
+    return sendSaved({ ...saved, value: row }, localExecution(context, row), previous, contentHash, true, undefined, undefined, draftRevision);
 }
 
 export function canReconcileScheduledPostOutcome(outcome: JsonValue | null): boolean {
@@ -654,7 +654,7 @@ export function canEditFailedScheduledPost(outcome: JsonValue | null): boolean {
 export async function reconcile(request: ReturnType<typeof reconcileInput.parse>, context: PluginInvocationContext) {
     const { scheduledPostId, resolution } = request;
     const saved = await savedPost(scheduledPostId, context);
-    const row = saved.value;
+    const { row, draftRevision } = await currentPublication(saved.value, context);
     const current = asObject(row.outcome);
     if (activeSends.has(row.id)) throw refusal('publish_in_progress');
     if (!canReconcileScheduledPostOutcome(row.outcome) && !(row.outcome === null && row.automationId === null)) {
@@ -675,7 +675,7 @@ export async function reconcile(request: ReturnType<typeof reconcileInput.parse>
         const profileUrl = typeof current.profileUrl === 'string' ? current.profileUrl : (await provider(context, account)).info.profileUrl;
         outcome = { status: 'outcome_unknown' as const, posts: previous, failedIndex: previous.length, profileUrl };
     }
-    await postStore(context, row).put({ ...row, outcome }, saved.revision);
+    await postStore(context, row).put(withScheduledOutcome(row, outcome, draftRevision), saved.revision);
     return outcome;
 }
 
@@ -722,6 +722,16 @@ function activeScheduledPost(value: SavedPostValue, triggerRevision: number | un
     if (triggerRevision === undefined || !value.approvedDrafts || asObject(value.outcome).status === 'cancelled') return value;
     const draft = selectedScheduledDraft(value, triggerRevision);
     return draft ? { ...withScheduledDraft(value, draft), outcome: selectedScheduledOutcome(value, triggerRevision) } : value;
+}
+
+/** The copy and result the post's schedule would use, so sending or settling by hand and the schedule agree on one result. */
+async function currentPublication(value: SavedPostValue, context: PluginInvocationContext) {
+    if (!value.approvedDrafts || value.automationId === null) return { row: value, draftRevision: undefined };
+    const schedule = await readSchedule(value.automationId, context);
+    if (isPluginActionApprovalRequestCreated(schedule)) throw refusal('approval_required');
+    const revision = oneShotSchedule(schedule)?.revision;
+    const draftRevision = value.approvedDrafts.some(draft => draft.triggerRevision === revision) ? revision : undefined;
+    return { row: activeScheduledPost(value, draftRevision), draftRevision };
 }
 
 function scheduledCalendarFilter(range: ScheduledCalendarRange) {

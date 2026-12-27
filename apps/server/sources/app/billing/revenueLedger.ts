@@ -361,7 +361,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             const debit = await tx.billingRevenueEntry.findUnique({
                 where: { id, relatedEntryId: orderEntryId, currency, grossCents: { lt: 0 } },
                 select: { accountId: true, grossCents: true, feeCents: true, feeEstimated: true,
-                    netCents: true, featureKey: true },
+                    netCents: true, featureKey: true, disputeId: true },
             });
             // A failed refund alone proves no money moved. Keep its signed correction date
             // in the same slot so a late debit can settle both entries in one transaction.
@@ -372,6 +372,12 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
                 featureKey: debit ? debit.featureKey : polarRevenueProductKey(order),
                 ...(debit ? reversedRefundAmounts(debit) : { grossCents: 0, netCents: 0 }),
             }, update: {}, select: { id: true } });
+            // No refund stands for the lost dispute any more, so the loss itself is the movement, unless it was won back.
+            if (debit?.disputeId && !await hasStandingDisputeRefundInTx(tx, debit.disputeId)
+                && !await tx.billingRevenueEntry.count({ where: { id: `polar:dispute:${debit.disputeId}:won` } })) await tx.billingRevenueEntry.updateMany({
+                where: { id: `polar:dispute:${debit.disputeId}:lost`, grossCents: 0 },
+                data: { grossCents: debit.grossCents, netCents: debit.grossCents },
+            });
             return;
         }
         const grossCents = -refund.amount;
@@ -391,7 +397,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
                     featureKey: debit.featureKey, ...reversedRefundAmounts(debit) },
             });
         }
-        if (refund.dispute?.id) {
+        if (refund.dispute?.id && await hasStandingDisputeRefundInTx(tx, refund.dispute.id)) {
             // A linked provider refund is the movement; a dispute loss must not debit it again.
             await tx.billingRevenueEntry.updateMany({ where: { provider: 'polar', disputeId: refund.dispute.id,
                 kind: 'dispute' }, data: { grossCents: 0, netCents: 0 } });
@@ -403,7 +409,14 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
     }, { isolationLevel: 'Serializable' });
 }
 
-/** Record only financially settled dispute transitions, suppressing a linked refund's duplicate debit. */
+/** A refund linked to the dispute has moved the money and was not taken back. */
+async function hasStandingDisputeRefundInTx(tx: Tx, disputeId: string): Promise<boolean> {
+    const refunds = await tx.billingRevenueEntry.findMany({ where: { provider: 'polar', kind: 'refund', disputeId }, select: { id: true } });
+    const reversed = await tx.billingRevenueEntry.count({ where: { kind: 'refund_reversed', relatedEntryId: { in: refunds.map(({ id }) => id) } } });
+    return refunds.length > reversed;
+}
+
+/** Record only financially settled dispute transitions; a loss that a linked refund already debited moves nothing. */
 export async function recordVerifiedPolarDispute(
     order: PolarOrder, dispute: PolarDisputeWebhook, env: NodeJS.ProcessEnv,
 ): Promise<string | undefined> {
@@ -417,11 +430,11 @@ export async function recordVerifiedPolarDispute(
         if (!orderEntry) return;
         const revokedOrderId = dispute.status === 'lost' ? order.id : undefined;
         if (revokedOrderId) await revokeUnusedReferralRewardsForOrderInTx(tx, revokedOrderId);
-        if (await tx.billingRevenueEntry.count({ where: { provider: 'polar', kind: 'refund', disputeId: dispute.id } })) return revokedOrderId;
         const lost = await tx.billingRevenueEntry.findUnique({ where: { id: `polar:dispute:${dispute.id}:lost` }, select: { grossCents: true } });
-        if (dispute.status === 'won' && (!lost || lost.grossCents === 0)) return;
+        if (dispute.status === 'won' && !lost) return;
         const id = `polar:dispute:${dispute.id}:${dispute.status}`;
-        const grossCents = dispute.status === 'lost' ? -dispute.amount! : -lost!.grossCents;
+        const grossCents = dispute.status === 'won' ? 0 - lost!.grossCents
+            : await hasStandingDisputeRefundInTx(tx, dispute.id) ? 0 : -dispute.amount!;
         await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: orderEntry.accountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
             relatedEntryId: `polar:order:${order.id}`, disputeId: dispute.id,

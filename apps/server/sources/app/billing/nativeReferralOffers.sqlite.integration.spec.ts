@@ -7,7 +7,9 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
-import { getNativeReferralReceipt } from './nativeReferralOffers';
+import { inTx } from '@/storage/inTx';
+
+import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
 import { billingRoutes } from './registerBillingRoutes';
 
 const appleProductId = 'dev.happier.app.plus.monthly';
@@ -49,7 +51,7 @@ describe('native customer referral offers', () => {
 
     it.each([
         { reason: 'undersized reward', olderAmount: 699, withdrawn: false, code: 'FIXTUREPROUPGRADE' },
-        { reason: 'withdrawn offer', olderAmount: 1900, withdrawn: true, code: 'FIXTUREPROCURRENT' },
+        { reason: 'expired code of the same offer', olderAmount: 1900, withdrawn: true, code: 'FIXTUREPROCURRENT' },
     ])('issues and reopens the next Apple reward after an older $reason', async ({ olderAmount, withdrawn, code }) => {
         const { id: referrerId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const productId = 'dev.happier.app.pro.monthly';
@@ -59,26 +61,28 @@ describe('native customer referral offers', () => {
                 ...price, storeProductIds: { appStore: productId, playStore: 'pro:monthly' },
             })),
         } : plan);
+        const offers = (offerId: string, codes: string[]) => JSON.stringify({
+            v: 1, apple: { appId: '0000000000', lowStock: 0, products: {}, rewards: { [productId]: { offerId, codes } } },
+        });
         const env = {
             REVENUECAT_SECRET_KEY: 'revenuecat_native_referral_fixture',
             REVENUECAT_WEBHOOK_AUTH: 'Bearer fixture-revenuecat-webhook',
             HAPPIER_PLANS__CONFIG: JSON.stringify({ ...config, plans }),
-            HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS: JSON.stringify({
-                v: 1, apple: { appId: '0000000000', lowStock: 0, products: {}, rewards: {
-                    [productId]: { offerId: 'fixture-pro-current', codes: [code, `${code}SPARE`] },
-                } },
-            }),
         };
-        const app = createAuthenticatedTestApp();
-        billingRoutes(app, { env, fetchImpl: async (input) => {
-            if (new URL(String(input)).pathname !== `/v1/subscribers/${referrerId}`) return new Response(null, { status: 404 });
-            return Response.json({ subscriber: {
-                entitlements: {}, non_subscriptions: {},
-                subscriptions: { [productId]: {
-                    store: 'app_store', is_sandbox: false, purchase_date: '2025-01-01T00:00:00Z', expires_date: null,
-                } },
+        const openHome = (nativeOffers: string) => {
+            const home = createAuthenticatedTestApp();
+            billingRoutes(home, { env: { ...env, HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS: nativeOffers }, fetchImpl: async (input) => {
+                if (new URL(String(input)).pathname !== `/v1/subscribers/${referrerId}`) return new Response(null, { status: 404 });
+                return Response.json({ subscriber: {
+                    entitlements: {}, non_subscriptions: {},
+                    subscriptions: { [productId]: {
+                        store: 'app_store', is_sandbox: false, purchase_date: '2025-01-01T00:00:00Z', expires_date: null,
+                    } },
+                } });
             } });
-        } });
+            return home;
+        };
+        let app = openHome(offers('fixture-pro-current', [code, `${code}SPARE`]));
         const claim = async () => {
             const response = await app.inject({
                 method: 'POST', url: '/v1/billing/referral-offer',
@@ -94,7 +98,7 @@ describe('native customer referral offers', () => {
                 earnedAt: new Date('2025-01-01'),
                 ...(withdrawn ? { appleCode: { create: {
                     digest: createHash('sha256').update('FIXTUREWITHDRAWN').digest('hex'),
-                    productId, offerId: 'fixture-pro-withdrawn',
+                    productId, offerId: 'fixture-pro-current', issuedAt: new Date('2025-01-01'),
                 } } } : {}),
             } });
             expect(await claim()).toEqual({ kind: 'none' });
@@ -112,6 +116,23 @@ describe('native customer referral offers', () => {
                 { firstOrderId: older.firstOrderId, state: 'qualified', appleCodeDigest: older.appleCodeDigest },
                 { firstOrderId: newer.firstOrderId, state: 'qualified', appleCodeDigest: createHash('sha256').update(code).digest('hex') },
             ]);
+
+            // Apple reports the offer, not the code: the redeemed one is the code this person was given last.
+            for (let delivery = 0; delivery < 2; delivery++) {
+                await inTx(tx => settleAppleReferralCreditInTx(tx, referrerId,
+                    { productId, offerId: 'fixture-pro-current', transactionId: `redeemed-${code}` }, new Date()));
+            }
+            await expect(db.customerReferralReward.findMany({
+                where: { referrerId }, orderBy: { earnedAt: 'asc' }, select: { state: true },
+            })).resolves.toEqual([{ state: 'qualified' }, { state: 'applied' }]);
+            await db.customerReferralReward.create({ data: {
+                firstOrderId: randomUUID(), referrerId, state: 'qualified', friendAmountMinor: 1900, earnedAt: new Date('2025-01-03'),
+            } });
+            // Apple lets one person redeem an offer once: the next reward waits for another offer.
+            expect(await claim()).toEqual({ kind: 'none' });
+            await app.close();
+            app = openHome(offers('fixture-pro-next', [`${code}NEXT`]));
+            expect(await claim()).toEqual({ ...expected, code: `${code}NEXT` });
         } finally {
             await app.close();
         }

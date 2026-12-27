@@ -1887,7 +1887,7 @@ export const pl: TranslationStructure = {
         cancelPlan: "Anuluj plan",
         keepPlan: "Zachowaj plan",
         cancelPlanFailed: "Nie udało się anulować planu. Spróbuj ponownie za chwilę.",
-        cancelPlanUnavailable: "To konto nie ma planu do anulowania.",
+        cancelPlanUnavailable: "Ten plan już się zakończył, więc nic nie anulowano. Sprawdź, jaki plan masz teraz.",
         cancelPlanNeedsSupport: "Tego planu nie można tu anulować. Skontaktuj się z pomocą Happier, aby go anulować.",
         checkFailed: 'Nie udało się teraz sprawdzić. Spróbuj ponownie za chwilę.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

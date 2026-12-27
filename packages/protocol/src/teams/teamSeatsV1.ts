@@ -38,6 +38,8 @@ export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strict
   teamId: z.string().check(z.minLength(1)),
   requestId: z.string().check(z.minLength(1)),
   decision: z.enum(['approve', 'reject']),
+  /** Whether the price shown said the seat renews an ending plan. Without it the plan keeps ending and nobody is charged. */
+  renewalShown: z.optional(z.boolean()),
 }));
 
 export const TeamSeatRequestDecisionResultV1Schema = lazyZodSchema(() => z.strictObject({

@@ -222,6 +222,7 @@ export const actionFieldLabelsZhHant = {
     "Allow ad hoc": "允許臨時執行",
     "Anchor id": "錨點 ID",
     "Approve the seat’s charge": "核准席位費用",
+    "Renew a plan that is set to end": "恢復續訂即將結束的方案",
     "Auth expired": "驗證已過期",
     "Authentication mode": "驗證方式",
     "Authored Workflow definition": "已編寫的工作流程定義",

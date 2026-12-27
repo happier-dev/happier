@@ -6,6 +6,7 @@ import {
     AccountPlanSwitchEstimateV1Schema,
     BILLING_PLAN_CANCEL_PATH_V1,
     BILLING_PLAN_CHANGE_PATH_V1,
+    BillingPlanCancelInputV1Schema,
     BillingPlanCancelResultV1Schema,
     BillingPlanChangeInputV1Schema,
     BillingPlanChangeResultV1Schema,
@@ -346,12 +347,12 @@ export function registerPolarSessions(
         }
     });
 
-    // Ends only the signed-in Account's own plan, found by its own reference: the signed-in portal
+    // Ends only the subscription the person was shown, among the signed-in Account's own: the signed-in portal
     // cannot open for a second Account that paid with an email Polar already binds to another one.
     app.post(BILLING_PLAN_CANCEL_PATH_V1, {
         preHandler: app.authenticate,
         schema: {
-            body: z.strictObject({}),
+            body: BillingPlanCancelInputV1Schema,
             response: {
                 200: BillingPlanCancelResultV1Schema,
                 404: z.object({ error: z.literal("plan_cancel_unavailable") }),
@@ -367,10 +368,13 @@ export function registerPolarSessions(
         if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
         if (!config.config) return reply.code(404).send({ error: "plan_cancel_unavailable" });
         try {
-            const result = await cancelPolarAccountPlanSubscription(polar, request.userId, config.config, "period_end", requestEnv);
+            const result = await cancelPolarAccountPlanSubscription(polar, request.userId, config.config, "period_end", requestEnv, request.body);
             switch (result.status) {
                 case "none":
-                case "replaced": return reply.code(404).send({ error: "plan_cancel_unavailable" });
+                case "replaced":
+                    // The person was shown a subscription that is gone: their next read shows what runs now.
+                    await reconcilePlanChange(request.userId, request);
+                    return reply.code(404).send({ error: "plan_cancel_unavailable" });
                 case "ambiguous":
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "revoked":

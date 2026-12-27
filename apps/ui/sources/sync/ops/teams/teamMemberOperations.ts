@@ -132,6 +132,7 @@ export async function addTeamMember(params: Readonly<{
     historyAccess: SessionHistoryAccessV1;
     /** Only where the seat's price was shown to the billing owner beside the press. */
     approveSeat?: boolean;
+    renewalShown?: boolean;
     /**
      * Receives the created membership once a deferred approval executes. The
      * membership id exists only in this answer and is what the `all_existing`
@@ -162,7 +163,7 @@ export async function addTeamMember(params: Readonly<{
             accountId: params.accountId,
             role: params.role,
             historyAccess: params.historyAccess,
-            ...(params.approveSeat ? { approveSeat: true as const } : {}),
+            ...(params.approveSeat ? { approveSeat: true as const, renewalShown: params.renewalShown } : {}),
         },
         parse: (value) => TeamMemberMutationResultV1Schema.parse(value),
         ...(onApprovalSucceeded || onApprovalSeatPending
@@ -231,6 +232,7 @@ export function setTeamMemberRole(params: Readonly<{
     membershipId: string;
     role: TeamRoleV1;
     approveSeat?: boolean;
+    renewalShown?: boolean;
 }> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
     return seatableMembershipTransition({
         scope: params.scope,
@@ -243,7 +245,7 @@ export function setTeamMemberRole(params: Readonly<{
             teamId: params.address.teamId,
             membershipId: params.membershipId,
             role: params.role,
-            ...(params.approveSeat ? { approveSeat: true } : {}),
+            ...(params.approveSeat ? { approveSeat: true, renewalShown: params.renewalShown } : {}),
         },
     });
 }
@@ -294,6 +296,7 @@ export function reactivateTeamMember(params: Readonly<{
     address: TeamAddress;
     membershipId: string;
     approveSeat?: boolean;
+    renewalShown?: boolean;
 }> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
     return seatableMembershipTransition({
         scope: params.scope,
@@ -305,7 +308,7 @@ export function reactivateTeamMember(params: Readonly<{
             v: 1,
             teamId: params.address.teamId,
             membershipId: params.membershipId,
-            ...(params.approveSeat ? { approveSeat: true } : {}),
+            ...(params.approveSeat ? { approveSeat: true, renewalShown: params.renewalShown } : {}),
         },
     });
 }

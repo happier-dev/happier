@@ -1869,7 +1869,7 @@ export const zhHans: TranslationStructure = {
         cancelPlan: "取消方案",
         keepPlan: "保留方案",
         cancelPlanFailed: "无法取消你的方案，请稍后再试。",
-        cancelPlanUnavailable: "此账户没有可取消的方案。",
+        cancelPlanUnavailable: "该方案已结束，因此未取消任何内容。请查看你现在的方案。",
         cancelPlanNeedsSupport: "无法在此处取消此方案。请联系 Happier 支持团队取消。",
         checkFailed: '暂时无法检查。请稍后重试。',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

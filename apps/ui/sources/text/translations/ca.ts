@@ -1836,7 +1836,7 @@ export const ca: TranslationStructure = {
         cancelPlan: "Cancel·la el pla",
         keepPlan: "Mantén el pla",
         cancelPlanFailed: "No s’ha pogut cancel·lar el pla. Torna-ho a provar d’aquí a un moment.",
-        cancelPlanUnavailable: "Aquest compte no té cap pla per cancel·lar.",
+        cancelPlanUnavailable: "Aquest pla ja ha acabat i no s’ha cancel·lat res. Comprova quin pla tens ara.",
         cancelPlanNeedsSupport: "Aquest pla no es pot cancel·lar aquí. Contacta amb el suport de Happier per cancel·lar-lo.",
         checkFailed: 'Ara no s’ha pogut comprovar. Torna-ho a provar d’aquí a un moment.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

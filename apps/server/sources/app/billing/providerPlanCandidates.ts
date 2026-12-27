@@ -334,13 +334,11 @@ export async function* readDueAccountBillingIds(
     }
 }
 
-function billingPeriodsOf(candidates: ReadonlyArray<Pick<DerivedPlanFacts, "planId" | "interval" | "nextInterval"> & Readonly<{ source: string }>>): string {
-    return JSON.stringify(candidates.map(({ planId, source, interval, nextInterval }) => [planId, source, interval ?? null, nextInterval ?? null]));
-}
+const candidatesIn = (value: string | undefined) => JSON.stringify(parseProviderPlanSnapshot(value)?.candidates ?? []);
 
 /**
  * Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check.
- * Returns whether how a plan bills (by month or year, now or from the next bill) changed: no Account column holds it.
+ * Returns whether any subscription changed: the Account columns hold only the effective plan, not a lower one's renewal, end or overdue state.
  */
 export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true,
     queue?: QueueProviderFacts, subscriber?: Readonly<{ terms: readonly SubscriberTerm[]; paid: PaidSubscriptionFacts; now: Date }>): Promise<boolean> {
@@ -357,12 +355,10 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         subscriptionId: candidate.subscriptionId,
     })) });
     if (subscriber) await writeSubscriberTermsInTx(tx, "account", accountId, subscriber.terms, subscriber.paid, subscriber.now);
-    // A verified read carries fresh Queue timestamps, so without a plan there is nothing to compare. Local floor repairs can be unchanged.
-    const previous = candidates.length > 0 || (!queue?.polar && !queue?.revenueCat)
-        ? await tx.simpleCache.findUnique({ where: { key }, select: { value: true } }) : null;
+    const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
     if (previous?.value === value) return false;
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
-    return billingPeriodsOf(parseProviderPlanSnapshot(previous?.value)?.candidates ?? []) !== billingPeriodsOf(candidates);
+    return candidatesIn(previous?.value) !== candidatesIn(value);
 }
 
 type ProviderQueueFactsProjection = Readonly<{

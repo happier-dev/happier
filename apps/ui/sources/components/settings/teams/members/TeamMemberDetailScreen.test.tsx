@@ -1114,7 +1114,7 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
             await footer.pressByTestIdAsync('team-seat-review-confirm');
 
             await vi.waitFor(() => expect(harness.requestsFor(entry.path).map((request) => request.input)).toEqual([
-                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends, approveSeat: true },
+                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends, approveSeat: true, renewalShown: false },
             ]));
             expect(harness.requestsFor(DECIDE_PATH)).toEqual([]);
         });

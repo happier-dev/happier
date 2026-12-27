@@ -655,7 +655,7 @@ describe('Team seat review sheet', () => {
     const footerScreen = await renderScreen(footer);
     await footerScreen.pressByTestIdAsync(`team-seat-review-${button}`);
     expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
-      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision },
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision, ...(decision === 'approve' && { renewalShown: true }) },
     ]);
     await footerScreen.unmount();
     await screen.unmount();
@@ -697,7 +697,7 @@ describe('Team seat review sheet', () => {
     await act(async () => { footerScreen.findByTestId('team-seat-review-confirm')?.props.onPress(); });
 
     await vi.waitFor(() => expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
-      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve' },
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve', renewalShown: false },
     ]));
     await vi.waitFor(() => expect(onDecided).toHaveBeenCalled());
     await footerScreen.unmount();

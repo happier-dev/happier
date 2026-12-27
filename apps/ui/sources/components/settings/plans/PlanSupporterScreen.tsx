@@ -319,7 +319,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         const noCustomer = result.errorCode === 'billing_portal_customer_not_found';
         // A web subscription missing a signed-in portal can still be cancelled using the Account's reference.
         const cancellablePlan = subscription ?? (effectiveWebPlan?.graceEndsAt === null ? effectiveWebPlan : null);
-        if (!noCustomer || !cancellablePlan?.renews || !scope?.isCurrent()) {
+        const subscriptionId = cancellablePlan?.renews ? cancellablePlan.subscriptionId : undefined;
+        if (!noCustomer || !cancellablePlan || !subscriptionId || !scope?.isCurrent()) {
             setInlineError(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
         }
@@ -330,14 +331,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             confirmText: t('planSurface.cancelPlan'), cancelText: t('planSurface.keepPlan'), destructive: true,
         });
         if (!confirmed || !scope.isCurrent()) return;
-        const cancelled = await actions.executeConfirmed(BILLING_PLAN_CANCEL_ACTION_ID_V1, {}, {
+        const cancelled = await actions.executeConfirmed(BILLING_PLAN_CANCEL_ACTION_ID_V1, { subscriptionId }, {
             surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
         });
         if (!scope.isCurrent()) return;
-        if (!cancelled.ok) {
-            setInlineError(formatPlanCancelActionError(cancelled.errorCode));
-            return;
-        }
+        if (!cancelled.ok) setInlineError(formatPlanCancelActionError(cancelled.errorCode));
+        // Also after a refusal: the subscription shown may be gone and another one running.
         await refreshAccountPlan();
     }, [actions, effectiveWebPlan]);
 

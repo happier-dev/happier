@@ -222,6 +222,7 @@ export const actionFieldLabelsJa = {
     "Allow ad hoc": "臨時実行を許可",
     "Anchor id": "アンカーID",
     "Approve the seat’s charge": "席の料金を承認",
+    "Renew a plan that is set to end": "終了予定のプランを再び更新する",
     "Auth expired": "認証の有効期限切れ",
     "Authentication mode": "認証方式",
     "Authored Workflow definition": "作成済みワークフロー定義",

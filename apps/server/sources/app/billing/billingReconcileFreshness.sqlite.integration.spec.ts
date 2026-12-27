@@ -61,7 +61,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         });
     });
 
-    it("refreshes verified Queue facts without a candidate comparison read", async () => {
+    it("refreshes verified Queue facts with one read of the previous subscriptions", async () => {
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
@@ -84,7 +84,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
 
         const [row] = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
         expect(row.provider).toMatchObject({ state: "verified", polar: { lastVerifiedAt: current.toISOString() } });
-        expect(candidateReads).toBe(0);
+        expect(candidateReads).toBe(1);
     });
 
     it("projects a grant from persisted payer facts without provider HTTP and restores the paid floor on expiry", async () => {

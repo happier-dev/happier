@@ -59,7 +59,7 @@ function readLatestCancellation(reader: Pick<Tx, "teamBillingCancellation">, tea
 
 export type TeamSeatConfirmationResult =
     | Readonly<{ ok: true; outcome: "confirmed" | "already_confirmed" }>
-    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "renewal_not_agreed" | "billing_unavailable" | "provider_unavailable" | "admission_unavailable" | "member_limit_reached" }>;
+    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "billing_unavailable" | "provider_unavailable" | "admission_unavailable" | "member_limit_reached" }>;
 
 /** The refusal every route gives when an owner's yes did not add the seat; null while it is added or still being added. */
 export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResult) {
@@ -68,6 +68,7 @@ export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResu
         case "payment_failed": return { status: 402, error: "payment_failed" } as const;
         case "provider_unavailable": return { status: 502, error: "provider_unavailable" } as const;
         case "billing_unavailable":
+        case "approved_for_earlier_plan":
         case "renewal_not_agreed": return { status: 409, error: "team_seat_request_conflict" } as const;
         case "admission_unavailable": return { status: 409, error: "team_seat_admission_unavailable" } as const;
         case "member_limit_reached": return { status: 409, error: "team_member_limit_reached" } as const;
@@ -111,7 +112,7 @@ async function releaseSeatOfEndingTeam(
 }
 
 /** The person did not join, so the owner is asked again instead of the seat staying half added. */
-async function returnTeamSeatRequestToApproval<Reason extends "payment_failed" | "renewal_not_agreed" | "member_limit_reached" | "admission_unavailable">(
+async function returnTeamSeatRequestToApproval<Reason extends "payment_failed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "member_limit_reached" | "admission_unavailable">(
     request: Readonly<{ id: string; teamId: string }>, reason: Reason,
     /** The Team was set to end before this seat, and ends again. */
     ending?: Readonly<{ paidSeats: number; env: NodeJS.ProcessEnv }>,
@@ -123,8 +124,8 @@ async function returnTeamSeatRequestToApproval<Reason extends "payment_failed" |
         });
         if (returned.count === 0) return;
         await publishTeamChangedInTx(tx, { teamId: request.teamId, discussions: "unchanged" });
-        // After a refused payment Polar is unchanged. When the Home had no place, Polar may already hold the seat.
-        if (reason === "payment_failed" || reason === "renewal_not_agreed") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
+        // Nothing changed at Polar before these answers. When the Home had no place, Polar may already hold the seat.
+        if (reason === "payment_failed" || reason === "renewal_not_agreed" || reason === "approved_for_earlier_plan") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
         else if (!ending) await scheduleReleasedTeamSeatInTx(tx, request.teamId);
     });
     return { ok: false, reason } as const;
@@ -139,7 +140,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     requestId: string;
     env: NodeJS.ProcessEnv;
     polar: Pick<PolarTeamClient, "listSubscriptionsForTeam" | "changeTeamSubscriptionUnits" | "resumeSubscription" | "cancelSubscriptionAtPeriodEnd">;
-    /** False when no owner is looking: only their own yes turns the renewal of an ending plan on again. */
+    /** True only for an owner's own yes to a price that said so: nothing else turns the renewal of an ending plan on again. */
     mayRenew?: boolean;
 }>): Promise<TeamSeatConfirmationResult> {
     const request = await db.teamSeatRequest.findUnique({ where: { id: input.requestId } });
@@ -185,6 +186,10 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     if (!subscription || !["active", "trialing"].includes(subscription.status) || !subscription.units) {
         return { ok: false, reason: "billing_unavailable" };
     }
+    // A yes to a seat of a plan that has ended buys nothing on the one that followed it.
+    if (subscription.started_at && request.updatedAt < new Date(subscription.started_at)) {
+        return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
+    }
     const planEndsAt = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
     if (planEndsAt && Number.isNaN(planEndsAt.getTime())) return { ok: false, reason: "provider_unavailable" };
     // The same request can be confirmed twice at once; its person is one seat, whether or not they already joined.
@@ -192,7 +197,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const current = { ...subscription, units: subscription.units };
     // An ending plan needs no change at Polar for a seat it already paid for, and it still ends.
     const keepsPlan = subscription.cancel_at_period_end === true && current.units < desired;
-    if (keepsPlan && input.mayRenew === false) return await returnTeamSeatRequestToApproval(request, "renewal_not_agreed");
+    if (keepsPlan && !input.mayRenew) return await returnTeamSeatRequestToApproval(request, "renewal_not_agreed");
     let confirmedUnits = current.units;
     try {
         if (keepsPlan || !subscription.cancel_at_period_end) {
@@ -233,7 +238,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
             return finalized;
         });
     } catch (error) {
-        if (error instanceof TeamSeatTakenError) return await confirmPendingTeamSeatRequest({ ...input, mayRenew: keepsPlan });
+        if (error instanceof TeamSeatTakenError) return await confirmPendingTeamSeatRequest(input);
         if (error instanceof Error && error.message.startsWith("team_seat_request_")) {
             const endsWithoutSeat = keepsPlan && await releaseSeatOfEndingTeam(input.polar, current, input.teamId, confirmedUnits, offer);
             return await returnTeamSeatRequestToApproval(request, readAdmissionRefusalReason(error), endsWithoutSeat ? { paidSeats: current.units, env: input.env } : undefined);
@@ -408,7 +413,13 @@ async function reconcileTeamSubscription(
     const paid = { plan: paying ? { planId: TEAM_SUBSCRIBER_OFFER_ID,
         startedAt: subscription.started_at ? new Date(subscription.started_at) : null } : null, endedAt: null };
     const applied = await applyProjection(async tx => {
-        if (converting) await fitTeamMembershipsToPurchasedSeatsInTx(tx, { teamId, purchasedSeats: purchasedUnits });
+        if (converting) {
+            await fitTeamMembershipsToPurchasedSeatsInTx(tx, { teamId, purchasedSeats: purchasedUnits });
+            // An invitation from before this subscription carries a yes to the earlier plan's seat.
+            if (subscription.started_at) await tx.teamInvitation.updateMany({
+                where: { teamId, seatApproved: true, createdAt: { lt: new Date(subscription.started_at) } }, data: { seatApproved: false },
+            });
+        }
         await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms, paid, new Date());
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
             planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });

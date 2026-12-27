@@ -1870,7 +1870,7 @@ export const es: TranslationStructure = {
         cancelPlan: "Cancelar plan",
         keepPlan: "Mantener plan",
         cancelPlanFailed: "No se pudo cancelar tu plan. Inténtalo de nuevo en un momento.",
-        cancelPlanUnavailable: "Esta cuenta no tiene ningún plan que cancelar.",
+        cancelPlanUnavailable: "Ese plan ya ha terminado y no se ha cancelado nada. Comprueba qué plan tienes ahora.",
         cancelPlanNeedsSupport: "Este plan no se puede cancelar aquí. Contacta con el soporte de Happier para cancelarlo.",
         checkFailed: 'No se pudo comprobar ahora mismo. Inténtalo de nuevo en un momento.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

@@ -287,6 +287,11 @@ function hasUnresolvedStoreRenewal(
         && isStoreRenewalUnresolved(candidate, now));
 }
 
+/** A Store has neither renewed nor ended the plan the extras belong to, so they stay billed even when another plan runs meanwhile. */
+function isAlwaysOnRenewalUnresolved(planId: string | null, candidates: readonly DerivedPlanFacts[], now: Date): boolean {
+    return candidates.some(candidate => candidate.planId === planId && isStoreRenewalUnresolved(candidate, now));
+}
+
 /**
  * The next plan columns for an Account from derived facts. Never writes `plan = null`: with no live
  * source, an existing provider plan ends now (`planEndsAt = min(existing, now)`, not renewing) so
@@ -361,7 +366,8 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
     if (addOnConfig) {
         await lockAlwaysOnCapacityInTx(tx, [accountId]);
         const addOns = await readAccountPlanAddOnsInTx(tx, accountId, addOnConfig);
-        if ((addOns.managedServers || addOns.serverMonitors) && !await hasActiveAlwaysOnPlanInTx(tx, accountId, table, now)) {
+        if ((addOns.managedServers || addOns.serverMonitors) && !isAlwaysOnRenewalUnresolved(addOnConfig.planId, knownPaidFloor, now)
+            && !await hasActiveAlwaysOnPlanInTx(tx, accountId, table, now)) {
             addOnsChanged = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
                 managedServers: null, serverMonitors: null,
             });
@@ -507,7 +513,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
-                const billingPeriodChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberFacts);
+                const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberFacts);
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, customer);
                 if (table.config) {
                     await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now, customer);
@@ -558,6 +564,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 // Keep billed add-ons while Polar confirms renewal, even when a lower plan supplies current limits.
                 const keepsAlwaysOnPlan = addOns !== null && (selectedPlan?.planId === alwaysOnPlanId
                     || (facts.plan?.planId === alwaysOnPlanId && facts.plan.renews)
+                    || isAlwaysOnRenewalUnresolved(alwaysOnPlanId, providerPlans, now)
                     || await hasActiveAlwaysOnPlanInTx(tx, account.id, table, now));
                 let effectiveAddOns = addOns;
                 if (addOns && alwaysOnPlanId !== null && !keepsAlwaysOnPlan) {
@@ -582,10 +589,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await finishAddOnChangesSeenInBillingSnapshotInTx(tx, snapshot);
                     if (keepsAlwaysOnPlan && deps.recoverAlwaysOnAddOns) recovery.push(snapshot);
                 }
-                if (!plan.changed && (billingPeriodChanged || voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
+                if (!plan.changed && (subscriptionsChanged || voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
                     await markAccountChangedForPlanInTx(tx, account.id, ringHint);
                 }
-                changed ||= plan.changed || billingPeriodChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
+                changed ||= plan.changed || subscriptionsChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
             return { changed, recovery, checkoutReceipt, verifiedPolarSubscriptions };
         }, { isolationLevel: "Serializable" });

@@ -1888,7 +1888,7 @@ export const ru: TranslationStructure = {
         cancelPlan: "Отменить план",
         keepPlan: "Оставить план",
         cancelPlanFailed: "Не удалось отменить план. Попробуйте ещё раз через минуту.",
-        cancelPlanUnavailable: "У этого аккаунта нет плана для отмены.",
+        cancelPlanUnavailable: "Этот план уже закончился, поэтому ничего не отменено. Проверьте, какой план действует сейчас.",
         cancelPlanNeedsSupport: "Этот план нельзя отменить здесь. Чтобы отменить его, обратитесь в поддержку Happier.",
         checkFailed: 'Сейчас не удалось проверить. Попробуйте ещё раз через минуту.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

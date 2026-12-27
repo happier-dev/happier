@@ -160,12 +160,13 @@ export function TeamSeatReviewSheet(
   }, []);
 
   const decide = React.useCallback(
-    async (requestId: string, decision: 'approve' | 'reject') => {
+    async (requestId: string, decision: 'approve' | 'reject', renewalShown?: boolean) => {
       const outcome = await decideTeamSeatRequest({
         scope: context.scope,
         address: context.address,
         requestId,
         decision,
+        renewalShown,
       });
       if (outcome.kind === 'succeeded') return finish(outcome.value);
       if (outcome.kind === 'approvalPending') return onClose();
@@ -181,12 +182,13 @@ export function TeamSeatReviewSheet(
     setFailure(null);
     setAgreedCost(cost);
     setPhase({ kind: 'busy' });
-    if (subject.kind === 'request') return decide(subject.requestId, 'approve');
+    if (subject.kind === 'request') return decide(subject.requestId, 'approve', cost.renewsAgain);
     const target = {
       scope: context.scope,
       address: context.address,
       membershipId: subject.membershipId,
       approveSeat: true,
+      renewalShown: cost.renewsAgain,
       onApprovalSucceeded: onDecided,
     };
     let changed: Awaited<ReturnType<typeof setTeamMemberRole>>;

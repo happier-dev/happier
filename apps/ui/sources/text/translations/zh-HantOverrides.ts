@@ -1761,7 +1761,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         cancelPlan: "取消方案",
         keepPlan: "保留方案",
         cancelPlanFailed: "無法取消你的方案，請稍後再試。",
-        cancelPlanUnavailable: "此帳戶沒有可取消的方案。",
+        cancelPlanUnavailable: "該方案已結束，因此未取消任何內容。請查看你現在的方案。",
         cancelPlanNeedsSupport: "無法在此處取消此方案。請聯絡 Happier 支援團隊取消。",
         checkFailed: '暫時無法檢查。請稍後再試一次。',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

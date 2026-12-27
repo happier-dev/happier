@@ -163,7 +163,7 @@ export function registerTeamBillingRoutes(
         if (request.validationError) return reply.code(400).send({ error: "invalid_team_input" });
         const env = await readHomeEffectiveEnv({ env: input.env, request });
         if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
-        const { teamId, requestId, decision } = request.body;
+        const { teamId, requestId, decision, renewalShown } = request.body;
         const decided = await inTx(async tx => {
             const qualified = await qualifyTeamBillingOwnerInTx(tx, {
                 teamId, actorAccountId: request.userId,
@@ -213,7 +213,7 @@ export function registerTeamBillingRoutes(
         });
         if (!decided.ok) return reply.code(teamErrorHttpStatusV1(decided.error)).send({ error: decided.error });
         if (decided.status !== "pending_confirmation") return reply.send({ requestId, status: decided.status });
-        const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar });
+        const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar, mayRenew: renewalShown });
         const refusal = readTeamSeatConfirmationRefusal(confirmed);
         if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
         if (refusal?.status === 502) return reply.code(502).send({ error: refusal.error });

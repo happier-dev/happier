@@ -186,9 +186,9 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 throw error;
             }
         }),
-        [BILLING_PLAN_CANCEL_ACTION_ID_V1]: ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+        [BILLING_PLAN_CANCEL_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             try {
-                return await postBillingPlanCancel(account.request, signal);
+                return await postBillingPlanCancel(input, account.request, signal);
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;

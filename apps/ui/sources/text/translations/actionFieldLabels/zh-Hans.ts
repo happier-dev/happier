@@ -222,6 +222,7 @@ export const actionFieldLabelsZhHans = {
     "Allow ad hoc": "允许临时运行",
     "Anchor id": "锚点 ID",
     "Approve the seat’s charge": "批准席位费用",
+    "Renew a plan that is set to end": "恢复续订即将结束的方案",
     "Auth expired": "身份验证已过期",
     "Authentication mode": "身份验证方式",
     "Authored Workflow definition": "已编写的工作流定义",

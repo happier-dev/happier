@@ -117,7 +117,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
     async function settleMemberMutation(
         request: object,
         reply: TeamMemberMutationReply,
-        teamId: string,
+        { teamId, renewalShown }: Readonly<{ teamId: string; renewalShown?: boolean }>,
         run: () => ReturnType<typeof addTeamMemberForActorInTx>,
     ) {
         let result = await run();
@@ -125,7 +125,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             const env = await readHomeEffectiveEnv({ request });
             const config = readPolarConfig(env);
             const confirmed = config && await confirmPendingTeamSeatRequest({
-                teamId, requestId: result.requestId, env, polar: createPolarClient(config),
+                teamId, requestId: result.requestId, env, polar: createPolarClient(config), mayRenew: renewalShown,
             });
             const refusal = confirmed && readTeamSeatConfirmationRefusal(confirmed);
             if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
@@ -230,7 +230,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const { teamId, accountId } = request.body;
-        return settleMemberMutation(request, reply, teamId, () => inTx(async (tx) => addTeamMemberForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body, () => inTx(async (tx) => addTeamMemberForActorInTx(tx, {
             teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -254,7 +254,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
-        return settleMemberMutation(request, reply, request.body.teamId, () => inTx(async (tx) => setTeamMemberRoleForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body, () => inTx(async (tx) => setTeamMemberRoleForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -298,7 +298,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
-        return settleMemberMutation(request, reply, request.body.teamId, () => inTx(async (tx) => reactivateTeamMemberForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body, () => inTx(async (tx) => reactivateTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),

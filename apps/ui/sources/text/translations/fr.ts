@@ -1817,7 +1817,7 @@ export const fr: TranslationStructure = {
         cancelPlan: "Résilier le forfait",
         keepPlan: "Garder le forfait",
         cancelPlanFailed: "Impossible de résilier ton forfait. Réessaie dans un instant.",
-        cancelPlanUnavailable: "Ce compte n’a aucun forfait à résilier.",
+        cancelPlanUnavailable: "Ce forfait est déjà terminé, rien n’a été résilié. Vérifie quel forfait tu as maintenant.",
         cancelPlanNeedsSupport: "Ce forfait ne peut pas être résilié ici. Contacte le support Happier pour le résilier.",
         checkFailed: 'Vérification impossible pour le moment. Réessaie dans un instant.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

@@ -1639,7 +1639,7 @@ export const de: TranslationStructure = {
         cancelPlan: "Plan kündigen",
         keepPlan: "Plan behalten",
         cancelPlanFailed: "Dein Plan konnte nicht gekündigt werden. Versuche es gleich noch einmal.",
-        cancelPlanUnavailable: "Dieses Konto hat keinen Plan, der gekündigt werden kann.",
+        cancelPlanUnavailable: "Dieser Plan ist bereits beendet, es wurde nichts gekündigt. Sieh nach, welchen Plan du jetzt hast.",
         cancelPlanNeedsSupport: "Dieser Plan kann hier nicht gekündigt werden. Wende dich zur Kündigung an den Happier-Support.",
         checkFailed: 'Die Prüfung ist gerade nicht möglich. Versuche es gleich noch einmal.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

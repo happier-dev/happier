@@ -114,6 +114,8 @@ export const TeamMemberAddInputV1Schema = lazyZodSchema(() => z.strictObject({
   historyAccess: SessionHistoryAccessSchema,
   /** A Team owner's yes to the seat's charge, given where its price was shown. From anyone else the request waits for an owner. */
   approveSeat: z.optional(z.literal(true)),
+  /** Whether that price said the seat renews an ending plan. Without it the plan keeps ending and nobody is charged. */
+  renewalShown: z.optional(z.boolean()),
 }));
 export type TeamMemberAddInputV1 = z.infer<typeof TeamMemberAddInputV1Schema>;
 
@@ -264,6 +266,7 @@ export type TeamMemberRefInputV1 = z.infer<typeof TeamMemberRefInputV1Schema>;
 export const TeamMemberReactivateInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamMemberRefInputV1Schema.shape,
   approveSeat: TeamMemberAddInputV1Schema.shape.approveSeat,
+  renewalShown: TeamMemberAddInputV1Schema.shape.renewalShown,
 }));
 
 export const TeamMemberGetInputV1Schema = lazyZodSchema(() => z.strictObject({

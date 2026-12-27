@@ -62,6 +62,12 @@ export const BillingPlanChangeResultV1Schema = lazyZodSchema(() => z.strictObjec
 /** Ends the signed-in Account's own web plan at the end of its paid period. */
 export const BILLING_PLAN_CANCEL_PATH_V1 = '/v1/billing/plan-cancel';
 
+/** Names the subscription the person was shown, so a confirmation never ends a different one. */
+export const BillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
+  subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+}));
+export type BillingPlanCancelInputV1 = z.infer<typeof BillingPlanCancelInputV1Schema>;
+
 export const BillingPlanCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.literal('scheduled'),
 }));
@@ -588,6 +594,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     graceEndsAt: z.nullable(z.int()),
     /** The plan renews but its last payment failed (`endsAt` ahead) or is unconfirmed (`endsAt` passed, as after a lost webhook). */
     overdue: z.boolean(),
+    /** The Account's own web subscription behind this plan. */
+    subscriptionId: z.optional(z.string()),
   })),
   /** Personal Store subscriptions and web subscriptions outside the effective plan. */
   personalSubscriptions: z.optional(z.array(z.object({
@@ -597,6 +605,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),
     overdue: z.boolean(),
+    /** Set for web subscriptions. */
+    subscriptionId: z.optional(z.string()),
   }))),
   limits: AccountLimitsV1Schema,
   usage: z.object({

@@ -88,8 +88,8 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     const error = failure ? teamMemberRefusalLabel(failure) : null;
     const blocksAdmission = Boolean(error && failure && (
         !failure.retryable || failure.code === 'team_authentication_unavailable'
-        // Nobody was added; the same press tries again once the card works.
-    ) && failure.code !== 'payment_failed');
+        // Nobody was added; the same press tries again once the card works, or with the price as it is now.
+    ) && failure.code !== 'payment_failed' && failure.code !== 'team_seat_request_conflict');
     const recovery = failure ? teamMemberRefusalAction(failure, context.address, (href) => router.push(href)) : undefined;
 
     const clearAccountRefusal = () => setFailure((current) => (
@@ -181,6 +181,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 role,
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
                 approveSeat,
+                renewalShown: seatCost?.renewsAgain,
                 onApprovalSucceeded: (membership) => settleAdmission(membership, includeHistory),
                 onApprovalSeatPending: () => {
                     context.refresh();
@@ -344,7 +345,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             </ItemGroup>
 
             {seatCost && !seatRequestedFor ? (
-                <ItemGroup title={t('teams.billing.seat')}>
+                <ItemGroup title={t('teams.billing.seat')} description={seatCost.renewsAgain ? t('planSurface.renewsAgain') : undefined}>
                     <SectionContentRow testID="team-member-add-seat">
                         <TeamSeatReceipt cost={seatCost} testID="team-member-add-seat-receipt" />
                     </SectionContentRow>
@@ -368,9 +369,9 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                     </SectionButtonRow>
                 ) : (
                 <SectionButtonRow
-                    footnote={error ?? (seatCost?.renewsAgain ? t('planSurface.renewsAgain') : null)}
-                    footnoteTone={error ? 'danger' : undefined}
-                    footnoteTestID={error ? 'team-member-add-error' : 'team-member-add-renews'}
+                    footnote={error}
+                    footnoteTone="danger"
+                    footnoteTestID="team-member-add-error"
                 >
                     <RoundButton
                         testID="team-member-add-submit"

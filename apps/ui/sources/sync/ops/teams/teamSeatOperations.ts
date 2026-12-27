@@ -78,6 +78,8 @@ export async function decideTeamSeatRequest(
     address: TeamAddress;
     requestId: string;
     decision: 'approve' | 'reject';
+    /** Whether the price shown said the seat renews an ending plan. */
+    renewalShown?: boolean;
   }>,
 ): Promise<TeamSeatDecisionOutcome> {
   try {
@@ -90,6 +92,7 @@ export async function decideTeamSeatRequest(
         teamId: params.address.teamId,
         requestId: params.requestId,
         decision: params.decision,
+        renewalShown: params.renewalShown,
       },
       parse: (value) => TeamSeatRequestDecisionResultV1Schema.parse(value),
     });

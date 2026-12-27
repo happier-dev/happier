@@ -3,7 +3,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountPlanResponseV1Schema, BillingCheckoutOpenResultV1Schema, BillingRefreshActionResultV1Schema, BillingRefreshInputV1Schema, BillingRestoreResultV1Schema,
-  BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, BillingPlanCancelResultV1Schema, PLAN_INTERVALS_V1, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
+  BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, BillingPlanCancelInputV1Schema, BillingPlanCancelResultV1Schema, PLAN_INTERVALS_V1, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
   CUSTOMER_REFERRAL_CLAIM_PATH, CustomerReferralLinkV1Schema, CustomerReferralClaimInputV1Schema,
@@ -422,7 +422,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
     id: BILLING_PLAN_CANCEL_ACTION_ID_V1,
     title: 'Cancel billed plan',
-    description: 'Cancel this Account’s own web plan at the end of its paid period. The plan stays on until then and does not renew.',
+    description: 'Cancel one of this Account’s own web subscriptions at the end of its paid period. The plan stays on until then and does not renew. Read the Account plan first and pass the subscriptionId it shows.',
     safety: 'danger',
     sideEffectClass: 'external',
     approval: { result: 'required' },
@@ -433,9 +433,9 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false, api: false },
     bindings: { mcpToolName: 'billing_plan_cancel' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'plan', 'cancel'], visibility: 'canonical' }] },
-    inputSchema: EmptyObjectSchema,
+    inputSchema: BillingPlanCancelInputV1Schema,
     outputSchema: BillingPlanCancelResultV1Schema,
-    inputHints: { title: 'Cancel billed plan', fields: [] },
+    inputHints: { title: 'Cancel billed plan', fields: [{ path: 'subscriptionId', title: 'Subscription', widget: 'text', required: true }] },
   },
   {
     id: BILLING_MANAGE_OPEN_ACTION_ID_V1,

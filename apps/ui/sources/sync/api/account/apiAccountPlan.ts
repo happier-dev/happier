@@ -9,6 +9,7 @@ import {
     BILLING_PLAN_CHANGE_PATH_V1,
     BillingCheckoutSessionV1Schema,
     BillingPlanCancelResultV1Schema,
+    type BillingPlanCancelInputV1,
     BillingRefreshResultV1Schema,
     type BillingRefreshInputV1,
     BillingPlanChangeResultV1Schema,
@@ -163,11 +164,11 @@ export async function postBillingPortal(): Promise<Readonly<{ url: string }> | '
     return body.success ? { url: body.data.url } : null;
 }
 
-/** Ends the Account's own web plan at the end of its paid period; refusals keep the server's code. */
-export async function postBillingPlanCancel(request: ServerFetch, signal?: AbortSignal) {
+/** Ends the named web subscription of the Account at the end of its paid period; refusals keep the server's code. */
+export async function postBillingPlanCancel(input: BillingPlanCancelInputV1, request: ServerFetch, signal?: AbortSignal) {
     const path = BILLING_PLAN_CANCEL_PATH_V1;
     const response = await request(path, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal,
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return BillingPlanCancelResultV1Schema.parse(await response.json());

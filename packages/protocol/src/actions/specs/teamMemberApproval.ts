@@ -73,6 +73,13 @@ export async function prepareTeamMemberSeatApproval(params: Readonly<{
   }
 }
 
+/** The yes covers renewing an ending plan only when the question said so, whatever its caller claimed. */
+export function bindTeamSeatRenewalShown(actionArgs: unknown, seat: TeamMemberSeatApproval | null): unknown {
+  if (!approvesSeat(actionArgs)) return actionArgs;
+  const { renewalShown: _claimed, ...asked } = readRecord(actionArgs);
+  return seat && !seat.priceUnknown && seat.renewsPlan ? { ...asked, renewalShown: true } : asked;
+}
+
 export function describeTeamMemberSeatApproval(seat: TeamMemberSeatApproval): string {
   if (seat.priceUnknown) return "Adding this person can buy a paid seat. The price couldn't be read just now.";
   const amount = (minor: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: seat.currency.toUpperCase(),

@@ -27086,7 +27086,7 @@ const enPlanSurface = {
         cancelPlan: "Cancel plan",
         keepPlan: "Keep plan",
         cancelPlanFailed: "Couldn’t cancel your plan. Try again in a moment.",
-        cancelPlanUnavailable: "This Account has no plan to cancel.",
+        cancelPlanUnavailable: "That plan has already ended, so nothing was cancelled. Check which plan you have now.",
         cancelPlanNeedsSupport: "This plan can’t be cancelled here. Contact Happier support to cancel it.",
         checkFailed: 'Couldn’t check right now. Try again in a moment.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>

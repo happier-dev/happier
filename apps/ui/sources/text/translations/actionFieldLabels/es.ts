@@ -222,6 +222,7 @@ export const actionFieldLabelsEs = {
     "Allow ad hoc": "Permitir ejecuciones puntuales",
     "Anchor id": "ID del anclaje",
     "Approve the seat’s charge": "Aprobar el cargo de la plaza",
+    "Renew a plan that is set to end": "Volver a renovar un plan programado para terminar",
     "Auth expired": "Autenticación caducada",
     "Authentication mode": "Modo de autenticación",
     "Authored Workflow definition": "Definición de flujo de trabajo redactada",

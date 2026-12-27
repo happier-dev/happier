@@ -20,6 +20,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { logger } from "@/utils/logging/log";
 
 import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
+import { reconcileBillingForRef } from "./reconcileBilling";
 import { isPolarOrderOfCustomer, provePolarCustomer } from "./polarCheckoutReceipt";
 import { createPolarClient, teamCustomerId } from "./polarClient";
 import { billingRoutes } from "./registerBillingRoutes";
@@ -325,8 +326,8 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 ...HAPPIER_CLOUD_PLANS_CONFIG_V1, teams: { ...HAPPIER_CLOUD_PLANS_CONFIG_V1.teams, polarProductId: productId },
-                plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => plan.id !== "pro" ? plan
-                    : { ...plan, prices: plan.prices.map(price => price.interval === "month" ? { ...price, storeProductId: "dev.happier.app.pro.monthly" } : price) }),
+                plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => ({ ...plan, prices: plan.prices.map(price => price.interval === "month"
+                    ? { ...price, storeProductId: `dev.happier.app.${plan.id}.monthly` } : price) })),
                 alwaysOn: { planId: "pro", managedServers: { polarProductId: managedServersProductId, amountMinor: 400 },
                     serverMonitors: { polarProductId: serverMonitorsProductId, amountMinor: 900 } },
             }),
@@ -412,8 +413,8 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(response.json()).toMatchObject({ outcome: "seat_pending" });
         return response.json().requestId;
     };
-    const approve = (teamId: string, ownerId: string, requestId: string) =>
-        post("/v1/teams/seats/requests/decide", ownerId, { v: 1, teamId, requestId, decision: "approve" });
+    const approve = (teamId: string, ownerId: string, requestId: string, yes: object = { renewalShown: true }) =>
+        post("/v1/teams/seats/requests/decide", ownerId, { v: 1, teamId, requestId, decision: "approve", ...yes });
     const addMember = async (teamId: string, ownerId: string, accountId: string) => {
         const decided = await approve(teamId, ownerId, await requestSeat(teamId, ownerId, accountId));
         expect(decided.json(), decided.body).toMatchObject({ status: "confirmed" });
@@ -655,16 +656,40 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             const product = "dev.happier.app.pro.monthly";
             const purchase: Record<string, unknown> = { store: "app_store", is_sandbox: false, refunded_at: null,
                 purchase_date: new Date(Date.now() - 29 * DAY_MS).toISOString(), expires_date: fromNow(DAY_MS) };
-            answerWhen(url => url.hostname === "api.revenuecat.com", () => Response.json({ subscriber: {
+            const subscriber: { entitlements: Record<string, object>; subscriptions: Record<string, object>; non_subscriptions: object } = {
                 entitlements: { pro: { product_identifier: product } }, subscriptions: { [product]: purchase }, non_subscriptions: {},
-            } }));
+            };
+            answerWhen(url => url.hostname === "api.revenuecat.com", () => Response.json({ subscriber }));
             await runDailyComparison();
             await removeMember(teamId, owner, member, 1);
             await runDailyComparison();
             expect(polar.runningExtras(member)).toEqual(both);
             expect(await readPlan(member)).toMatchObject({ id: "pro", source: "app_store", overdue: false });
-            return { member, purchase };
+            return { member, purchase, subscriber };
         };
+
+        it.each([{ outcome: "renews" }, { outcome: "ends" }])("keeps them billed while a second store runs a smaller plan, until the first store $outcome Pro", async ({ outcome }) => {
+            const { member, purchase, subscriber } = await startWithStorePlan();
+            subscriber.entitlements.plus = { product_identifier: "dev.happier.app.plus.monthly" };
+            subscriber.subscriptions["dev.happier.app.plus.monthly"] = { store: "play_store", is_sandbox: false, refunded_at: null,
+                purchase_date: fromNow(-DAY_MS), expires_date: fromNow(20 * DAY_MS) };
+            purchase.expires_date = fromNow(-60_000);
+            for (const _pass of ["first", "second"]) {
+                await runDailyComparison();
+                expect(await readPlan(member)).toMatchObject({ id: "plus", source: "play" });
+                expect(polar.runningExtras(member)).toEqual(both);
+                expect(await readExtras(member)).toEqual({ status: "available", servers: 0, monitors: 0 });
+            }
+            await reconcileBillingForRef(member, { env, localOnly: true });
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+
+            Object.assign(purchase, outcome === "renews" ? { expires_date: fromNow(29 * DAY_MS) } : { unsubscribe_detected_at: fromNow(0) });
+            await runDailyComparison();
+            expect(await readPlan(member)).toMatchObject({ id: outcome === "renews" ? "pro" : "plus" });
+            expect(polar.runningExtras(member)).toEqual(outcome === "renews" ? both : []);
+            if (outcome === "renews") expect(await readExtras(member)).toEqual({ status: "active", servers: 1, monitors: 1 });
+        });
 
         it.each([
             { ending: "cancels it in the store", facts: { unsubscribe_detected_at: fromNow(0) } },
@@ -906,6 +931,35 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(polar.live(teamId)).toMatchObject({ units: 2, cancelAtPeriodEnd: true });
         expect(polar.charges(teamId)).toHaveLength(1);
         expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({ planCancellationScheduled: true });
+    });
+
+    it.each(["request", "direct add"])("keeps an ending plan ending when the yes was for its free seat and somebody took it first (%s)", async (route) => {
+        const [owner, first, taking, joining] = [await createAccount(), await createAccount(), await createAccount(), await createAccount()];
+        const teamId = await createTeam("Ending Team with one free seat", owner, [first]);
+        await buy(teamId, owner);
+        await removeMember(teamId, owner, first, 1);
+        await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+        const takingId = await requestSeat(teamId, owner, taking);
+        const joiningId = route === "request" ? await requestSeat(teamId, owner, joining) : null;
+        const say = (yes: object) => joiningId
+            ? approve(teamId, owner, joiningId, yes)
+            : post("/v1/teams/members/add", owner, { v: 1, teamId, accountId: joining, role: "member",
+                historyAccess: "from_membership", approveSeat: true, ...yes });
+
+        // Both pages showed the free seat: nothing due, and the plan still ends.
+        expect((await approve(teamId, owner, takingId, { renewalShown: false })).json()).toMatchObject({ status: "confirmed" });
+        // A caller that never names the renewal hasn't been told of it either.
+        for (const yes of [{ renewalShown: false }, {}]) {
+            const late = await say(yes);
+            expect({ status: late.statusCode, body: late.json() }).toEqual({ status: 409, body: { error: "team_seat_request_conflict" } });
+        }
+        expect(polar.live(teamId)).toMatchObject({ units: 2, cancelAtPeriodEnd: true });
+        expect(polar.charges(teamId)).toHaveLength(1);
+        expect((await readSeats(teamId, owner)).pendingRequests).toMatchObject([{ accountId: joining, status: "pending_approval" }]);
+
+        expect((await say({ renewalShown: true })).statusCode).toBe(200);
+        expect(polar.live(teamId)).toMatchObject({ units: 3, cancelAtPeriodEnd: false });
+        expect(polar.charges(teamId)).toHaveLength(2);
     });
 
     it.each([{ ending: false }, { ending: true }])("refuses a seat whose payment fails and lets the owner try again (ending: $ending)", async ({ ending }) => {
@@ -1208,6 +1262,38 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         ]);
     });
 
+    it("asks again for a seat that was approved on the Team's previous subscription", async () => {
+        const owner = await createAccount({}, "earlier-yes-owner@example.test");
+        const first = await createAccount({}, "earlier-yes-first@example.test");
+        const late = await createAccount({}, "earlier-yes-late@example.test");
+        const teamId = await createTeam("Approved on an earlier plan", owner, [first]);
+        await buy(teamId, owner);
+        const request = await requestSeat(teamId, owner, late);
+        polar.state.unitChangesDown = true;
+        await approve(teamId, owner, request);
+        const lapsed = polar.live(teamId);
+        lapsed.status = "canceled";
+        lapsed.endedAt = Date.now() - 1000;
+        await deliver(teamId, "subscription.revoked");
+        polar.state.unitChangesDown = false;
+        const attempts = polar.unitChangeAttempts();
+
+        const checkout = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+        expect(checkout.statusCode, checkout.body).toBe(200);
+        const subscription = polar.pay(checkout.json().checkoutId);
+        await deliver(teamId, "subscription.created");
+        await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+            .toMatchObject([{ id: request, accountId: late, status: "pending_approval" }]));
+        await deliver(teamId);
+        expect(polar.unitChangeAttempts()).toBe(attempts);
+        expect(subscription.units).toBe(2);
+        expect((await readSeats(teamId, owner)).paidSeats).toBe(2);
+
+        expect((await approve(teamId, owner, request)).json()).toMatchObject({ status: "confirmed" });
+        expect(subscription.units).toBe(3);
+        expect(await readPlan(late)).toMatchObject({ via: "team" });
+    });
+
     it("takes an owner's own add as the yes to the seat's charge, and nobody else's", async () => {
         const [owner, admin] = [await createAccount(), await createAccount()];
         const teamId = await createTeam("Owner adds Team", owner, []);
@@ -1353,6 +1439,15 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         const lateJoiner = await accept(late.joinUrl);
         await vi.waitFor(() => waits(lateJoiner), { timeout: 10_000 });
         expect(polar.charges(teamId)).toHaveLength(3);
+
+        // A yes given on the plan that ended doesn't buy a seat of the next one.
+        const earlier = await invite(owner);
+        polar.reachPeriodEnd(teamId);
+        await deliver(teamId, "subscription.revoked");
+        await buy(teamId, owner);
+        const { units } = polar.live(teamId);
+        await waits(await accept(earlier.joinUrl));
+        expect(polar.live(teamId).units).toBe(units);
     });
 
     it("lets a waiting request follow a corrected role", async () => {

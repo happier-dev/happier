@@ -22,7 +22,7 @@ describe('Team member seat charge in the question', () => {
     { say: 'what an invited person will cost, not a charge today', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats, expected: ['$24 a month', 'charged when they join unless a paid seat is free'], never: ['today', 'renews', 'set to end'] },
     { say: 'that an invitation to an ending plan is asked about again', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'set to end', 'asked again when they join'], never: ['charged when', 'today', 'renews'] },
     { say: 'no price for an invitation that waits for an owner', action: 'teams.invitations.create', input: invitation, seats, expected: [], never: ['$'] },
-    { say: 'the price today and each month', input: { ...input, approveSeat: true }, seats, expected: ['$24 a month', 'about $12 today'], never: ['renews'] },
+    { say: 'the price today and each month', input: { ...input, approveSeat: true, renewalShown: true }, seats, expected: ['$24 a month', 'about $12 today'], never: ['renews'] },
     { say: 'that an ending plan renews again', input: { ...input, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'renews again'], never: [] },
     { say: 'that a paid seat is free', input: { ...input, approveSeat: true }, seats: { ...seats, nextSeatDueNowMinor: 0 }, expected: ['$24 a month', 'nothing today'], never: ['renews'] },
     { say: 'the price and renewed plan when approving a waiting request', action: 'teams.seatRequests.decide',
@@ -57,6 +57,10 @@ describe('Team member seat charge in the question', () => {
     expect(stored).toHaveLength(1);
     for (const part of scenario.expected) expect(stored[0]?.summary).toContain(part);
     for (const part of scenario.never) expect(stored[0]?.summary).not.toContain(part);
+    // The approved yes renews an ending plan only when this question said so.
+    const args = stored[0] && 'actionArgs' in stored[0] ? stored[0].actionArgs : null;
+    expect(args).toMatchObject({ teamId: input.teamId });
+    expect((args as { renewalShown?: boolean }).renewalShown).toBe((scenario.expected as string[]).includes('renews again') || undefined);
   });
 });
 

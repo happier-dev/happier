@@ -220,6 +220,7 @@ export const actionFieldLabelsEn = {
     "Allow ad hoc": "Allow ad hoc",
     "Anchor id": "Anchor id",
     "Approve the seat’s charge": "Approve the seat’s charge",
+    "Renew a plan that is set to end": "Renew a plan that is set to end",
     "Auth expired": "Auth expired",
     "Authentication mode": "Authentication mode",
     "Authored Workflow definition": "Authored Workflow definition",
