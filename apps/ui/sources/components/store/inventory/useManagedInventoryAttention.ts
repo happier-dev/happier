@@ -8,10 +8,9 @@ import { useSetting } from '@/sync/store/hooks';
 import { useHeldMcpServerMachineTests } from '@/components/settings/mcpServers/status/useMcpServerMachineTests';
 import { isMcpSignInService, mcpSignInGrantView, mcpSignInFact } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { mcpServerAttentionStatus } from '@/components/settings/mcpServers/status/mcpServerStatus';
+import { mcpServerAttentionStatus, mcpServerKeyReferences } from '@/components/settings/mcpServers/status/mcpServerStatus';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
-import { getSavedSecretCatalogSnapshot, resolveSavedSecretReference,
-    subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
 import { buildSkillsNeedsALook } from '@/components/settings/skills/status/skillStatus';
 import { maskedLibraryNames } from '@/components/settings/skills/found/foundSkillsModel';
 import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
@@ -44,8 +43,10 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
     const grants = useStorage(state => state.profile.connectedAccountsV4, { profile: ['connectedAccountsV4'] });
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const tests = useHeldMcpServerMachineTests();
-    const readSecrets = React.useCallback(() => getSavedSecretCatalogSnapshot(scope), [scope]);
-    const secrets = React.useSyncExternalStore(subscribeSavedSecretCatalogSnapshots, readSecrets, readSecrets);
+    // Whether each referenced key is still there, from the catalog's names alone: a mark never opens a value.
+    const keyRefs = React.useMemo(() => families.mcpServer.rows.flatMap(row => mcpServerKeyReferences(row.native).map(([, ref]) => ref)),
+        [families.mcpServer.rows]);
+    const secrets = useSavedSecretReferenceResolver({ scope, refs: keyRefs });
     const machineIds = React.useMemo(() => [...new Set(families.skill.rows.flatMap(row => row.reach.map(place => place.machineId)))], [families.skill.rows]);
     // Names and presence only for the Machines the rows place: other Machines opening redraw nothing here.
     const placedMachineIds = React.useMemo(() => {
@@ -78,7 +79,7 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
         for (const row of families.mcpServer.rows) {
             const signIn = activeFacts ? mcpSignInFact(mcpSignInGrantView(row.native, mcpGrantByServerId.get(row.native.id) ?? null, null)) : null;
             const status = mcpServerAttentionStatus({ entry: row.native, signIn,
-                savedSecretCatalog: { resolveReference: ref => resolveSavedSecretReference(scope, [], ref) },
+                savedSecretCatalog: { resolveReference: secrets.resolve },
                 tests: activeFacts ? tests.get(row.native.id) ?? {} : {},
                 machines: row.reach.filter(place => place.agents.some(agent => agent.enabled)).map(place => ({
                     machineId: place.machineId, name: machines.get(place.machineId)?.name ?? place.machineId,

@@ -56,12 +56,18 @@ export function mcpServerNeedsKey(entry: McpServerCatalogEntryV1, catalog: McpSa
     return mcpServerMissingKeyNames(entry, catalog).size > 0;
 }
 
-/** The env and header names whose Saved Secret is missing: where the banner's "Add key" lands. */
+/** Each env and header name with the Saved Secrets it refers to. */
+export function mcpServerKeyReferences(entry: McpServerCatalogEntryV1): readonly (readonly [name: string, secretId: string])[] {
+    return [...Object.entries(entry.env), ...Object.entries(entry.remote?.headers ?? {})]
+        .flatMap(([name, ref]) => listValueRefSecretIdsV1(ref).map(secretId => [name, secretId] as const));
+}
+
+/** The env and header names whose Saved Secret is missing: where the banner's "Add key" lands. One still being read isn't missing. */
 export function mcpServerMissingKeyNames(entry: McpServerCatalogEntryV1, catalog: McpSavedSecretAvailability): ReadonlySet<string> {
     const names = new Set<string>();
-    const named = [...Object.entries(entry.env), ...Object.entries(entry.remote?.headers ?? {})];
-    for (const [name, ref] of named) for (const secretId of listValueRefSecretIdsV1(ref)) {
-        if (catalog.resolveReference(secretId).status !== 'ready') names.add(name);
+    for (const [name, secretId] of mcpServerKeyReferences(entry)) {
+        const reference = catalog.resolveReference(secretId);
+        if (reference.status !== 'ready' && !reference.resolving) names.add(name);
     }
     return names;
 }
