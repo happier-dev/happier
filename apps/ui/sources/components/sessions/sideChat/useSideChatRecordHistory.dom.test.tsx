@@ -85,6 +85,8 @@ it.each(['more-first', 'reconnect-first'] as const)('settles More and reconnect 
 it('reconciles the loaded history range on reconnect without dropping its tail or keeping deleted rows', async () => {
     const sockets = installDisconnectedServerSocketBoundary();
     const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const releaseRefresh = createDeferred<void>();
     const first = { sessionId: 'newest', createdAt: 30 };
     const second = { sessionId: 'older', createdAt: 20 };
     const tail = { sessionId: 'tail', createdAt: 10 };
@@ -92,10 +94,11 @@ it('reconciles the loaded history range on reconnect without dropping its tail o
     let refuseRefresh = false;
     const cursors: unknown[] = [];
     const homes = await serveAccountHomes({ homes: [{ key: 'history', serverUrl: 'https://history-reconnect.test', accountId: 'account' }],
-        route(request) {
+        async route(request) {
             if (request.path !== SESSION_RECORD_HISTORY_PATH_V1) return undefined;
             const input = SessionRecordHistoryRequestV1Schema.parse(request.body);
             cursors.push(input.cursor);
+            if (cursors.length === 3) await releaseRefresh.promise;
             if (refuseRefresh) return Response.json({}, { status: 503 });
             if (!input.cursor) return Response.json({ sessions: [first], nextCursor: first });
             if (input.cursor.sessionId === first.sessionId) return Response.json({ sessions: changed ? [tail] : [second], nextCursor: changed ? null : second });
@@ -116,11 +119,24 @@ it('reconciles the loaded history range on reconnect without dropping its tail o
         await vi.waitFor(() => expect(history?.loading).toBe(false));
         await act(async () => history!.loadNext());
         await vi.waitFor(() => expect(history?.rows.map(row => row.sessionId)).toEqual(['newest', 'older']));
+        const settled = history!;
         await act(async () => wake());
-        await vi.waitFor(() => expect(cursors.length).toBeGreaterThan(2));
+        await vi.waitFor(() => expect(cursors).toEqual([undefined, first, undefined]));
+        expect(history?.loading).toBe(true);
+        expect(history?.rows).toBe(settled.rows);
+        expect(history?.nextCursor).toBe(settled.nextCursor);
+
+        await act(async () => releaseRefresh.resolve(undefined));
         await vi.waitFor(() => expect(history?.loading).toBe(false));
-        expect(history?.rows.map(row => row.sessionId)).toEqual(['newest', 'older']);
-        expect(history?.nextCursor).toEqual(second);
+        expect(history?.rows).toBe(settled.rows);
+        expect(history?.nextCursor).toBe(settled.nextCursor);
+        expect(cursors).toEqual([undefined, first, undefined, first]);
+
+        const refreshed = history!;
+        await act(async () => publishHomeAccountChange(scope.serverId, [], { source: 'socket', changesCatchUp: true }));
+        expect(history).toBe(refreshed);
+        expect(cursors).toHaveLength(4);
+
         refuseRefresh = true;
         await act(async () => wake());
         await vi.waitFor(() => expect(history?.failed).toBe(true));
@@ -131,6 +147,7 @@ it('reconciles the loaded history range on reconnect without dropping its tail o
         await vi.waitFor(() => expect(history?.rows.map(row => row.sessionId)).toEqual(['newest', 'tail']));
         expect(history?.nextCursor).toBeNull();
     } finally {
+        releaseRefresh.resolve(undefined);
         await act(async () => root.unmount());
         await homes.dispose();
         sockets.dispose();

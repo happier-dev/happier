@@ -338,13 +338,15 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                             return errorPayload('unavailable', 'host_unavailable');
                         }
                         const query = parsed.data.sessionCandidateQuery;
-                        const readPage: SessionSelectionPageReader | undefined = query === undefined ? undefined
-                            : async (cursor, pageSignal) => {
+                        const readPage: SessionSelectionPageReader | undefined = query === undefined ? undefined : {
+                            serverId,
+                            async read(cursor, pageSignal) {
                                 const { createSessionSelectionPageReader } = await import(
                                     '@/components/sessions/selection/readSessionSelectionPage'
                                 );
-                                return createSessionSelectionPageReader({ ...lifetime.scope, serverId }, query)(cursor, pageSignal);
-                            };
+                                return createSessionSelectionPageReader({ ...lifetime.scope, serverId }, query).read(cursor, pageSignal);
+                            },
+                        };
                         const presentation = presentSessionAddressSelection(serverId, input.anchor, undefined, parsed.data.sessionCandidates, readPage);
                         const cancel = () => presentation.close();
                         signal?.addEventListener('abort', cancel, { once: true });
