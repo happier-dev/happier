@@ -63,7 +63,6 @@ import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/select
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -189,10 +188,9 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
 
     const latest = React.useRef(props.close);
     latest.current = props.close;
-    const open = React.useCallback((href: string, tag: string) => {
+    const open = React.useCallback((href: string) => {
         latest.current();
-        const result = runGuardedNavigation(() => openSection(href));
-        if (result !== true) fireAndForget(result, { tag });
+        openSection(href);
     }, [openSection]);
     const openRow = React.useCallback((row: MachineCollectionRow, identity?: readonly unknown[]) => {
         // The row's mark + name rectangle travels to the machine page's header's mark + name (MPG-32): measured in
@@ -200,12 +198,12 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
         const nodes = (identity ?? []).filter(Boolean);
         const machineId = row.kind === 'machine' ? row.machineId : row.enrolledMachineId;
         if (nodes.length === 0 || !machineId) {
-            open(machineCollectionHref(row, 'rail'), 'SidebarMachines.openMachine');
+            open(machineCollectionHref(row, 'rail'));
             return;
         }
         fireAndForget(Promise.all(nodes.map(node => measureInWindow(node))).then(rects => {
             setMachineHeaderOrigin(machineHeaderOriginKey({ serverId: row.serverId, machineId }), unionWindowFlightRects(rects));
-            open(machineCollectionHref(row, 'rail'), 'SidebarMachines.openMachine');
+            open(machineCollectionHref(row, 'rail'));
         }), { tag: 'SidebarMachines.openMachine' });
     }, [open]);
     const signIn = React.useCallback((serverId: string) => {
@@ -232,8 +230,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 {/* The popover shrink-wraps the state: no pane lift below it. */}
                 <HappierSurfaceStateFit.Provider value="content">
                 <MachinesPopoverEmpty
-                    addThisComputer={() => open(buildMachineAddHref({ path: 'thisComputer' }), 'SidebarMachines.addThisComputer')}
-                    addMachine={() => open(MACHINES_ADD_ROUTE, 'SidebarMachines.addMachine')}
+                    addThisComputer={() => open(buildMachineAddHref({ path: 'thisComputer' }))}
+                    addMachine={() => open(MACHINES_ADD_ROUTE)}
                 />
                 </HappierSurfaceStateFit.Provider>
             </View>
@@ -285,7 +283,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                             accessibilityRole="link"
                             accessibilityLabel={t('allMachines.rowTitle')}
                             tooltip={t('allMachines.rowTitle')}
-                            onPress={() => open(machinesIndexHref('rail'), 'SidebarMachines.allMachines')}
+                            onPress={() => open(machinesIndexHref('rail'))}
                         />
                     ) : null}
                     <PageHeaderMenu
@@ -294,7 +292,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                             { id: 'customize', testID: 'sidebar-machines-menu-customize', title: t('machineSummary.customize'),
                                 onSelect: () => setCustomizing(true) } satisfies PageHeaderMenuAction,
                             { id: 'appearance', testID: 'sidebar-machines-menu-appearance', title: t('machineSummary.appearanceSettings'),
-                                onSelect: () => open(SETTINGS_ROUTES.appearance, 'SidebarMachines.appearance') } satisfies PageHeaderMenuAction,
+                                onSelect: () => open(SETTINGS_ROUTES.appearance) } satisfies PageHeaderMenuAction,
                         ]}
                     />
                 </>
@@ -310,7 +308,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                         onChangeQuery={setFoldQuery}
                         nowMs={nowMs}
                         onOpenRow={openRow}
-                        onOpenAll={() => open(machinesIndexHref('rail'), 'SidebarMachines.allMachines')}
+                        onOpenAll={() => open(machinesIndexHref('rail'))}
                     />
                 </>
             ) : null}
@@ -320,14 +318,14 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                     testID: 'sidebar-machines-add-machine',
                     label: t('settings.addMachine'),
                     icon: <Icon name="plus" size={16} color={iconColor} />,
-                    onPress: () => open(MACHINES_ADD_ROUTE, 'SidebarMachines.addMachine'),
+                    onPress: () => open(MACHINES_ADD_ROUTE),
                 },
                 addPool ? {
                     id: 'add-pool',
                     testID: 'sidebar-machines-add-pool',
                     label: addPool.title,
                     icon: <Icon name="plus" size={16} color={iconColor} />,
-                    onPress: () => open(addPool.href, 'SidebarMachines.addPool'),
+                    onPress: () => open(addPool.href),
                 } : null,
             ]}
         >
@@ -359,7 +357,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 {searching ? null : (
                     <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail"
                         leading={showGuard || hasRosterRows || signedOutSections.length > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
-                        onOpen={href => open(href, 'SidebarMachines.openPool')} />
+                        onOpen={href => open(href)} />
                 )}
             </RailPopoverRosterList>
         </RailPopoverRoster>

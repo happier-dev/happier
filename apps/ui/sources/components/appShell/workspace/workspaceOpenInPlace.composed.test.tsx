@@ -237,7 +237,7 @@ describe('workspace open-in-place through real entries', () => {
         expect(hrefForDestinationRef(catalog, state.tabs[state.groups[state.focusedGroupId].activeTabId].target)).toBe('/workflows/settings');
     });
 
-    it('selects the Machines section through the rail popover before opening its details', async () => {
+    it('selects the open Machines tab through the rail popover without discarding a draft', async () => {
         const scope = storage.getState().profileScope!;
         const machines = ['builder', 'helper'].map(id => createMachineFixture({ id, active: true, activeAt: Date.now(),
             metadata: { ...createMachineFixture({ id }).metadata!, host: id, displayName: id } }));
@@ -252,13 +252,35 @@ describe('workspace open-in-place through real entries', () => {
                 machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
         });
         await vi.waitFor(() => expect(screen.findByTestId('sidebar-machines-all')).not.toBeNull());
+        const navigation = () => screen.root.findByType('NavigationJourney').props.navigation as import('./WorkspaceNavigationContext').WorkspaceNavigationContextValue;
+        const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+        const draftTab = group().activeTabId;
+        const draftTarget = navigation().state.tabs[draftTab].target;
+        await act(async () => { openInWorkspace(navigation(), '/machines', 'newTab'); });
+        const machinesTab = group().activeTabId;
+        expect(machinesTab).not.toBe(draftTab);
+        await act(async () => { navigation().activateTab(group().id, draftTab); });
+
+        const draft = { current: 'Edits in the first tab' };
+        const dirty = { current: true };
+        const requestDecision = vi.fn(async () => 'discard' as const);
+        setActiveUnsavedChangesGuard({ tabId: draftTab, isDirtyRef: dirty, requestDecision,
+            onDiscard: () => { draft.current = ''; }, tag: 'machines-rail-draft' });
+        onTestFinished(clearActiveUnsavedChangesGuard);
+
         await screen.pressByTestIdAsync('sidebar-machines-all');
-        const navigation = screen.root.findByType('NavigationJourney').props.navigation as import('./WorkspaceNavigationContext').WorkspaceNavigationContextValue;
+        expect(requestDecision).not.toHaveBeenCalled();
         const { resolveCurrentAppDestination } = await import('../destinations/compactAppDestinationCatalog');
-        expect(resolveCurrentAppDestination(catalog, navigation.sectionPathname ?? '/')?.column).toBe('machines');
-        const group = navigation.state.groups[navigation.state.focusedGroupId];
-        expect(navigation.state.tabs[group.activeTabId].target.kind).toBe('machines');
+        expect(resolveCurrentAppDestination(catalog, navigation().sectionPathname ?? '/')?.column).toBe('machines');
+        expect(group().activeTabId).toBe(machinesTab);
+        expect(navigation().state.tabs[machinesTab].target.kind).toBe('machines');
         expect(routerPush).not.toHaveBeenCalled();
+
+        await act(async () => { navigation().activateTab(group().id, draftTab); });
+        expect(group().activeTabId).toBe(draftTab);
+        expect(navigation().state.tabs[draftTab].target).toEqual(draftTarget);
+        expect(draft.current).toBe('Edits in the first tab');
+        expect(dirty.current).toBe(true);
     });
 
     it.each(['rail', 'row'] as const)('opens a real %s in place, focuses an existing destination, and reserves new tabs for explicit intent', async entry => {
