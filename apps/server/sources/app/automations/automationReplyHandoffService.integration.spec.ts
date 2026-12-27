@@ -6,6 +6,7 @@ import {
 import { sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -15,6 +16,7 @@ import {
     findNextAutomationReplyHandoffDueAt,
     retryBlockedAutomationReplyHandoff,
     settleAutomationReplyHandoff,
+    settleAutomationReplyHandoffsForRevokedMachineTx,
 } from "./automationReplyHandoffService";
 
 const ACCOUNT_ID = "account-reply-handoff";
@@ -996,10 +998,10 @@ describe("Automation reply handoff service", () => {
         });
     }
 
-    it("mints a distinct delivery identity for an explicitly authorized new delivery and preserves the previous attempt evidence", async () => {
+    it("mints a distinct delivery identity with a fresh attempt budget for an explicitly authorized new delivery", async () => {
         await seedReadyHandoff({
             state: "accepted",
-            attempt: 2,
+            attempt: 12,
             dueAt: null,
         });
         const accepted = await readHandoffRow();
@@ -1011,7 +1013,7 @@ describe("Automation reply handoff service", () => {
             now: NOW,
         });
 
-        expect(run).not.toBeNull();
+        expect(run).toMatchObject({ replyHandoffAttempt: 0 });
         const redelivering = await readHandoffRow();
         // A conscious new delivery is a different delivery: it must not reuse
         // the identity whose external outcome the user is unsure about, or the
@@ -1019,13 +1021,49 @@ describe("Automation reply handoff service", () => {
         expect(redelivering.replyHandoffId).toBe(`${HANDOFF_ID}#2`);
         expect(redelivering).toMatchObject({
             replyHandoffState: "ready",
-            // The previous attempt count is history, not a counter to reset.
-            replyHandoffAttempt: 2,
+            replyHandoffAttempt: 0,
             replyHandoffDueAt: NOW,
             resultEnvelope: RESULT_ENVELOPE,
             replyContextEnvelope: REPLY_CONTEXT_ENVELOPE,
             revision: accepted.revision + 1,
         });
+        const claim = await claimNextAutomationReplyHandoff({ now: NOW });
+        expect(claim).toMatchObject({ handoffId: redelivering.replyHandoffId, attempt: 1 });
+        await expect(settleAutomationReplyHandoff({
+            claim: claim!,
+            now: NOW,
+            outcome: { kind: "retry", retryAfterMs: 5_000 },
+        })).resolves.toEqual({ applied: true });
+        await expect(readHandoffRow()).resolves.toMatchObject({
+            replyHandoffState: "ready",
+            replyHandoffAttempt: 1,
+        });
+    });
+
+    it("suppresses the untried new delivery if its computer is withdrawn immediately", async () => {
+        await seedReadyHandoff({ state: "accepted", attempt: 12, dueAt: null });
+        const accepted = await readHandoffRow();
+        await expect(authorizeAutomationReplyHandoffRedelivery({
+            accountId: ACCOUNT_ID,
+            runId: RUN_ID,
+            expectedRevision: accepted.revision,
+            now: NOW,
+        })).resolves.not.toBeNull();
+
+        await inTx(async (tx) => await settleAutomationReplyHandoffsForRevokedMachineTx({
+            tx,
+            accountId: ACCOUNT_ID,
+            machineId: "machine-1",
+            now: NOW,
+        }));
+
+        await expect(readHandoffRow()).resolves.toMatchObject({
+            replyHandoffId: `${HANDOFF_ID}#2`,
+            replyHandoffState: "suppressed",
+            replyHandoffAttempt: 0,
+            replyHandoffDueAt: null,
+        });
+        await expect(claimNextAutomationReplyHandoff({ now: NOW })).resolves.toBeNull();
     });
 
     it("refuses a replayed authorization at a superseded revision so a lost response cannot mint a second delivery", async () => {

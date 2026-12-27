@@ -717,8 +717,7 @@ export async function retryBlockedAutomationReplyHandoff(params: Readonly<{
  * and exactly what they do not want when they have decided the message never
  * arrived. So this mints the Run's next distinct delivery identity instead, and
  * changes nothing about the previous one: the ambiguous custody row stays with
- * its own evidence in Channels, and the attempt count that produced it is kept
- * rather than reset.
+ * its own evidence in Channels. The new delivery starts its own attempt count.
  *
  * Only `accepted` custody can reach here, because that is the one state in
  * which an external effect may have occurred without a truthful outcome. The
@@ -765,6 +764,7 @@ export async function authorizeAutomationReplyHandoffRedelivery(params: Readonly
             data: {
                 replyHandoffId: nextHandoffId,
                 replyHandoffState: "ready",
+                replyHandoffAttempt: 0,
                 replyHandoffDueAt: now,
                 revision: { increment: 1 },
                 updatedAt: now,
@@ -775,6 +775,7 @@ export async function authorizeAutomationReplyHandoffRedelivery(params: Readonly
         const run = projectAutomationRunItemFromCandidate(candidate, {
             replyHandoffId: nextHandoffId,
             replyHandoffState: "ready",
+            replyHandoffAttempt: 0,
             replyHandoffDueAt: now,
             revision: candidate.revision + 1,
             updatedAt: now,
