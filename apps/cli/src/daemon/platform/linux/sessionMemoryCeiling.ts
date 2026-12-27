@@ -34,7 +34,7 @@ export type SessionMemoryCeilingInput = Readonly<{
   activeServerDir: string;
   capability: MachineGuardStateV1['capabilities']['ceiling'];
   readPolicy(): MachineGuardPolicyV1;
-  readSessions(signal?: AbortSignal): Promise<readonly SessionMemoryCeilingReadTarget[]>;
+  readSessions(signal?: AbortSignal, sessionId?: string): Promise<readonly SessionMemoryCeilingReadTarget[]>;
   /** Cheap activation hint from the incumbent tracked runner/metadata owner, not metadata authority. */
   hasSessionOverrides?: () => boolean;
   readEligibility(tracked: TrackedSession, signal: AbortSignal): Promise<SessionEligibility>;
@@ -165,7 +165,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
   };
   const current = async (target: SessionMemoryCeilingTarget, signal: AbortSignal) => {
     signal.throwIfAborted();
-    const found = (await input.readSessions(signal)).find(item => same(item, target));
+    const found = (await input.readSessions(signal, target.tracked.happySessionId)).find(item => same(item, target));
     signal.throwIfAborted();
     if (found && 'failure' in found) throw found.failure;
     return !stopped && found && scopeFor(found) ? found : undefined;
@@ -409,7 +409,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
     async apply(request: Readonly<{ sessionId: string; bytes: number | null }>, signal?: AbortSignal) {
       if (input.capability.status === 'unavailable') return { status: 'unavailable' as const,
         appliesAt: 'next_start' as const, reason: input.capability.reason };
-      const target = (await input.readSessions(signal)).find(item => item.tracked.happySessionId === request.sessionId);
+      const target = (await input.readSessions(signal, request.sessionId)).find(item => item.tracked.happySessionId === request.sessionId);
       signal?.throwIfAborted();
       if (target && 'failure' in target) throw target.failure;
       if (!target) return { status: 'applied' as const, appliesAt: 'next_start' as const };

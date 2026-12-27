@@ -11,12 +11,13 @@ export function createReadSessionMemoryCeilingTargets(input: Readonly<{
   isTrackedCurrent(tracked: TrackedSession): boolean;
   readMetadata(tracked: TrackedSession, signal: AbortSignal): Promise<Readonly<Record<string, unknown>> | null>;
 }>) {
-  return async (callerSignal?: AbortSignal): Promise<readonly SessionMemoryCeilingReadTarget[]> => {
+  return async (callerSignal?: AbortSignal, sessionId?: string): Promise<readonly SessionMemoryCeilingReadTarget[]> => {
     const signal = callerSignal ?? input.signal;
     const targets: SessionMemoryCeilingReadTarget[] = [];
     await waitForChangeOrDeadline({ signal, waitForChange: async () => {
       signal.throwIfAborted();
-      const trackedPids = [...new Set([...input.trackedSessions()].flatMap(item =>
+      const sessions = [...input.trackedSessions()].filter(item => sessionId === undefined || item.happySessionId === sessionId);
+      const trackedPids = [...new Set(sessions.flatMap(item =>
         [item.pid, item.sessionRunnerPid].filter((pid): pid is number => typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0),
       ))];
       if (trackedPids.length === 0) return;
@@ -29,9 +30,10 @@ export function createReadSessionMemoryCeilingTargets(input: Readonly<{
       if (ownership.status !== 'ok') throw new Error('guard_ceiling_ownership_unavailable');
       for (const root of ownership.roots) {
         const attribution = root.requesterWorkAttributionV1;
-        if (!root.live || root.owner.kind !== 'session' || !attribution) continue;
-        const sessionId = root.owner.sessionId;
-        const tracked = [...input.trackedSessions()].find(item => item.happySessionId === sessionId
+        if (!root.live || root.owner.kind !== 'session' || !attribution
+          || sessionId !== undefined && root.owner.sessionId !== sessionId) continue;
+        const ownerSessionId = root.owner.sessionId;
+        const tracked = [...input.trackedSessions()].find(item => item.happySessionId === ownerSessionId
           && (item.sessionRunnerPid ?? item.pid) === root.pid);
         if (!tracked) continue;
         if (tracked.scopedSessionRequester) {

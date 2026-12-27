@@ -102,13 +102,13 @@ async function fixture() {
   };
   const owner = createSessionMemoryCeiling({ capability: { status: 'available' }, native, nowMs: () => now, activeServerDir: dir,
     readPolicy: () => policy,
-    readSessions: async (signal?: AbortSignal) => {
+    readSessions: async (signal?: AbortSignal, sessionId?: string) => {
       reads++;
       if (heldPlanningRead?.boundary === 'targets') { const held = heldPlanningRead; heldPlanningRead = undefined; held.entered(); await held.wait; }
       if (cancelAfterNotice && notices.at(-1)?.kind === 'stopped') {
         controller.abort(new Error('Policy changed')); controller.signal.throwIfAborted();
       }
-      return readComposedTargets ? readComposedTargets(signal) : targets ?? [target];
+      return readComposedTargets ? readComposedTargets(signal, sessionId) : targets ?? [target];
     },
     hasSessionOverrides: () => readSessionMemoryCeilingOverride(target.metadata) != null,
     readEligibility: async runner => {
@@ -223,6 +223,15 @@ describe('per-Session soft memory ceiling owner', () => {
     await f.run();
     expect(f.properties).toEqual([{ unit: f.unit, bytes: 2000 }]);
     expect(metadataReads).toEqual([]);
+  });
+
+  it('reads one Session for an override in a fleet of twenty', async () => {
+    const f = await fixture();
+    const metadataReads = composeCeilingTargets(f, { guest: false, count: 20 });
+    await expect(f.owner.apply({ sessionId: 'session', bytes: 2000 })).resolves.toEqual({ status: 'applied', appliesAt: 'now' });
+    expect(metadataReads).toHaveLength(1);
+    expect(metadataReads).toEqual(['session']);
+    expect(f.properties).toEqual([{ unit: f.unit, bytes: 2000 }]);
   });
 
   it('retains only the unavailable runner scope and its applied limit while a healthy sibling applies current policy', async () => {
