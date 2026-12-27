@@ -2527,6 +2527,8 @@ locally empty failure set never erases either. An `incomplete` pass is remaining
 with a retry, not an error; `recipient_changed` refreshes the canonical membership before
 anything is retried. Choosing to include existing history at member or Group-member
 addition continues at that member's detail, where the same operation starts once.
+Pressing Prepare history starts the pass directly. An explicit Ask setting still
+requests confirmation, and Agent and MCP requests still require approval.
 
 Authorized Sessions whose content is still locked stay visible. `isUserFacingSession`
 keeps a row whose access projection names the viewer as a recipient even when its

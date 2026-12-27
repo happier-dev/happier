@@ -1754,6 +1754,24 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
+  it('starts preparing Team history from the app press and preserves other approval requests', () => {
+    const actionId = 'teams.members.history.prepare';
+    const spec = getActionSpec(actionId);
+    const ui = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const direct = resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS, context: ui });
+    expect(direct).toMatchObject({ required: false });
+    expect(direct.uiConfirmationRequired).toBeUndefined();
+
+    const ask = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    expect(resolveActionApprovalRouting({ actionId, spec, settings: ask, context: ui }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS,
+        context: { surface, authority: 'account_automation' },
+      }).required, surface).toBe(true);
+    }
+  });
+
   it('requires interactive review to retry a managed-machine install while retaining the agent floor', () => {
     const actionId = 'machines.managed.bootstrap.retry';
     const spec = getActionSpec(actionId);

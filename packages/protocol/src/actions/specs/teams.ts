@@ -757,6 +757,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false }, placements: [],
     inputSchema: TeamMembershipHistoryInputV1Schema, outputSchema: TeamMembershipHistoryPreparationResultV1Schema,
     approvalPresentation: membershipHistoryApprovalPresentation,
+    approvalPolicy: { uiConfirmation: 'direct' },
     approval: { flow: 'blocking', result: 'required' },
     inputHints: { fields: [TEAM_ID_FIELD, approvalField('target', 'Membership', { widget: 'json', required: true }),
       approvalField('recipientAccountId', 'Recipient Account', { required: true })] },

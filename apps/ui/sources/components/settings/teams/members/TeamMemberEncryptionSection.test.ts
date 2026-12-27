@@ -18,6 +18,7 @@ import {
 } from '@/dev/testkit';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { Modal } from '@/modal';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
@@ -535,8 +536,9 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         expect(request.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
     });
 
-    it('rechecks later Account setup in the same mounted detail and announces only material preparation changes', async () => {
+    it.each([false, true])('rechecks later Account setup and prepares history with explicit Ask set to %s', async (ask) => {
         announcements.mockClear();
+        vi.mocked(Modal.confirm).mockClear();
         const recipientContent = tweetnacl.box.keyPair();
         const recipientSigning = tweetnacl.sign.keyPair();
         const commit = createDeferred<Response>();
@@ -571,8 +573,13 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         });
         const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
         managerKeys = setup.managerKeys;
+        if (ask) {
+            storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'teams.members.history.prepare': { approvalRequiredSurfaces: ['ui'] } },
+            }) } });
+        }
         const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
-            context: createMountedContext(setup.profile.id, vi.fn()),
+            context: createMountedContext(setup.profile.id, vi.fn(), `membership-prepare-${ask}`),
         }));
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-setup-required')).not.toBeNull());
         announcements.mockClear();
@@ -589,6 +596,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).toBeNull());
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-status')).not.toBeNull());
         expect(announcements).toHaveBeenCalledTimes(2);
+        expect(Modal.confirm).toHaveBeenCalledTimes(ask ? 1 : 0);
     });
     it.each([
         [
