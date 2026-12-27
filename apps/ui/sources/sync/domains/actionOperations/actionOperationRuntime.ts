@@ -24,6 +24,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
+import { isMachineRequestReachabilityFailure, subscribeMachineRequestRecovery } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ActionOperationObservation } from './actionOperationStore';
 import { actionOperationStore, isActionOperationTerminal, type ActionOperationStore, type MachineRebootReadFacts } from './actionOperationStore';
@@ -46,7 +47,7 @@ type SharedMachineOperationRead = (params: Readonly<{ serverId: string; accountI
  * A request on another Account's Machine gets no Account push (the host never publishes into the requester's
  * Account). The requester holds its own read of the next revision instead: one held read per open operation it
  * requested there, asked again after each answer until the operation is terminal. A refused or failed read ends
- * that loop (a withdrawn grant stops at its next read); owner-Account operations keep the push untouched.
+ * that loop. An authenticated Machine reconnect resumes transport failures; a withdrawn grant stops at its next read.
  */
 export function followSharedMachineActionOperations(params: Readonly<{
     scope: Readonly<{ serverId: string; accountId: string }>;
@@ -58,7 +59,7 @@ export function followSharedMachineActionOperations(params: Readonly<{
     const read = params.read ?? getActionOperation;
     const controller = new AbortController();
     const following = new Set<string>();
-    const ended = new Set<string>();
+    const ended = new Map<string, string | null>();
     const follow = async (key: string) => {
         following.add(key);
         try {
@@ -67,14 +68,24 @@ export function followSharedMachineActionOperations(params: Readonly<{
                 if (!current || controller.signal.aborted || isActionOperationTerminal(current.snapshot.state)) return;
                 const { machineId } = current.snapshot.scope;
                 const seen = current.snapshot.revision;
+                let disconnected = false;
                 await refreshActionOperationSnapshot({ operation: current, store,
                     shouldContinue: () => !controller.signal.aborted,
-                    readSnapshot: operationId => read({ serverId: current.serverId, accountId: params.scope.accountId, machineId,
-                        operationId, waitForTerminal: true, sinceRevision: seen, signal: controller.signal }),
+                    readSnapshot: async operationId => {
+                        try {
+                            return await read({ serverId: current.serverId, accountId: params.scope.accountId, machineId,
+                                operationId, waitForTerminal: true, sinceRevision: seen, signal: controller.signal });
+                        } catch (error) {
+                            disconnected = isMachineRequestReachabilityFailure(error);
+                            throw error;
+                        }
+                    },
                     onSnapshot: value => actionOperationPresentationCoordinator.observe(value) });
                 const next = store.getSnapshot().operationsByKey.get(key);
-                // No newer revision means the read was refused, unavailable or not found: stop until a new request.
-                if (!next || next.snapshot.revision <= seen) { ended.add(key); return; }
+                if (!next || next.snapshot.revision <= seen) {
+                    ended.set(key, disconnected ? machineId : null);
+                    return;
+                }
             }
         } finally { following.delete(key); }
     };
@@ -89,8 +100,16 @@ export function followSharedMachineActionOperations(params: Readonly<{
         }
     };
     const unsubscribe = store.subscribe(inspect);
+    const unsubscribeRecovery = subscribeMachineRequestRecovery((scope, machineId) => {
+        if (scope.accountId !== params.scope.accountId
+            || !areServerProfileIdentifiersEquivalent(scope.serverId, params.scope.serverId)) return;
+        for (const [key, waitingMachineId] of ended) {
+            if (waitingMachineId === machineId) ended.delete(key);
+        }
+        inspect();
+    });
     inspect();
-    return { dispose() { controller.abort(); unsubscribe(); } };
+    return { dispose() { controller.abort(); unsubscribe(); unsubscribeRecovery(); } };
 }
 
 export function refreshTerminalActionOperation(query: TerminalActionOperationQuery, lifetime: ActiveServerAccountScopeLifetime): Promise<void> {

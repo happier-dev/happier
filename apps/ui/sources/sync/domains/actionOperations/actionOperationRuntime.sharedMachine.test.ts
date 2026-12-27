@@ -3,6 +3,8 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import type { ActionOperationGetV1Response } from '@happier-dev/protocol/actions/operations/v1';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
+import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
+
 import { createActionOperationStore } from './actionOperationStore';
 import { followSharedMachineActionOperations } from './actionOperationRuntime';
 
@@ -120,6 +122,40 @@ describe('shared-Machine operation updates', () => {
       await reads.settle();
       // Terminal: no further read.
       expect(reads.open).toHaveLength(0);
+    } finally {
+      follower.dispose();
+    }
+  });
+
+  it.each(['finished', 'withdrawn'])('follows a recovered shared Machine when the operation is %s', async (outcome) => {
+    const store = createActionOperationStore();
+    store.mergeSnapshots({ serverId, snapshots: [operation('foreign', 'shared', 2)] });
+    const reads = heldReads();
+    const scope = { serverId, accountId };
+    const follower = followSharedMachineActionOperations({ scope, sharedMachineIds: new Set(['shared']), store, read: reads.read });
+    try {
+      expect(reads.open).toHaveLength(1);
+      reads.open.shift()?.refuse(new RpcError('target unavailable', 'target_unavailable'));
+      await reads.settle();
+      clearMachineRequestReachabilityForMachine(scope, 'different-machine');
+      await reads.settle();
+      expect(reads.open).toHaveLength(0);
+
+      clearMachineRequestReachabilityForMachine(scope, 'shared');
+      await reads.settle();
+      expect(reads.open.map(({ params }) => [params.operationId, params.sinceRevision])).toEqual([['foreign', 2]]);
+      const recovered = reads.open.shift();
+      if (outcome === 'finished') {
+        recovered?.answer({ kind: 'found', operation: operation('foreign', 'shared', 3, 'succeeded') });
+      } else {
+        recovered?.refuse(new RpcError('forbidden', RPC_ERROR_CODES.FORBIDDEN));
+      }
+      await reads.settle();
+      clearMachineRequestReachabilityForMachine(scope, 'shared');
+      await reads.settle();
+      expect(reads.open).toHaveLength(0);
+      expect([...store.getSnapshot().operationsByKey.values()].map(({ snapshot }) => snapshot.state))
+        .toEqual([outcome === 'finished' ? 'succeeded' : 'running']);
     } finally {
       follower.dispose();
     }
