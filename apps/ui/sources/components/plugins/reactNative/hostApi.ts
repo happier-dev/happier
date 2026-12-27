@@ -111,6 +111,7 @@ import {
     type PluginCancellationOptions,
     type PluginReference,
 } from '@happier-dev/plugin-sdk';
+import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { loadPluginUiHostSupport } from '../hostApi/loadPluginUiHostSupport';
 
 import { resolveNegotiatedPluginSurfaceHostApiMethods } from '../hostApi/negotiatedMethods';
@@ -192,9 +193,11 @@ function createHostApiError(
     code: string,
     diagnostics: readonly string[] = [],
     message?: string,
-    metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId'>,
+    metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId' | 'actionHandlerInvocation'>,
 ): PluginError {
-    return new PluginError(createPluginSurfaceHostApiPluginErrorData(code, diagnostics, message, metadata));
+    const data = createPluginSurfaceHostApiPluginErrorData(code, diagnostics, message, metadata);
+    return data.actionHandlerInvocation === 'notStarted'
+        ? createPluginActionHandlerNotStartedError(data) : new PluginError(data);
 }
 
 function throwHostApiError(

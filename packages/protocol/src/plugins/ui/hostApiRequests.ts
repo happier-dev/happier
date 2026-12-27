@@ -15,6 +15,7 @@ import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '..
 import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
 import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
@@ -219,6 +220,7 @@ export const PluginUiHostApiErrorPayloadV1Schema = lazyZodSchema(() => z.strictO
   remediation: z.optional(PluginDiagnosticRemediationV1Schema),
   requestId: ActionExecuteFailureSchema.shape.requestId,
   effectAttempted: ActionExecuteFailureSchema.shape.effectAttempted,
+  actionHandlerInvocation: PluginActionHandlerInvocationV1Schema,
 }));
 export type PluginUiHostApiErrorPayloadV1 =
   z.infer<typeof PluginUiHostApiErrorPayloadV1Schema>;

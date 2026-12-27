@@ -16,7 +16,7 @@ import {
     type PluginUiTargetedContributionOperationV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { isPluginError, readPluginErrorRequestIdV1, type PluginErrorData } from '@happier-dev/plugin-sdk';
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { readPluginActionFailureAuthorPayload, readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { createPluginConnectionSettlement } from './connectionSettlement';
@@ -166,7 +166,7 @@ export function createPluginSurfaceHostApiError(
     code: string,
     diagnostics: readonly string[] = [],
     message?: string,
-    options?: Readonly<{ connectionPendingEligible?: boolean }> & Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'failureCause' | 'remediation' | 'requestId' | 'effectAttempted'>,
+    options?: Readonly<{ connectionPendingEligible?: boolean }> & Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'failureCause' | 'remediation' | 'requestId' | 'effectAttempted' | 'actionHandlerInvocation'>,
 ): PluginUiJsonValueV1 {
     const writtenMessage = message ?? (options?.layer ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).body : undefined);
     const payload = PluginUiHostApiErrorPayloadV1Schema.parse({
@@ -176,6 +176,7 @@ export function createPluginSurfaceHostApiError(
         ...(options?.remediation === undefined ? {} : { remediation: options.remediation }),
         ...(options?.requestId === undefined ? {} : { requestId: options.requestId }),
         ...(options?.effectAttempted === undefined ? {} : { effectAttempted: options.effectAttempted }),
+        ...(options?.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: options.actionHandlerInvocation }),
         ...(options?.layer === undefined ? {} : { layer: options.layer }),
         ...(options?.phase === undefined ? {} : { phase: options.phase }),
         ...(options?.retryable === undefined ? {} : { retryable: options.retryable }),
@@ -201,12 +202,13 @@ export function createPluginSurfaceHostApiPluginErrorData(
     code: string,
     diagnostics: readonly string[] = [],
     message?: string,
-    metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'failureCause' | 'remediation' | 'requestId' | 'effectAttempted'> & Readonly<{ requestId?: string }>,
+    metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'failureCause' | 'remediation' | 'requestId' | 'effectAttempted' | 'actionHandlerInvocation'> & Readonly<{ requestId?: string }>,
 ): PluginErrorData {
     return {
         name: 'PluginError',
         ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
         ...(metadata?.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
+        ...(metadata?.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: metadata.actionHandlerInvocation }),
         ...(metadata?.remediation === undefined ? {} : { remediation: metadata.remediation }),
         code,
         ...(message === undefined ? {} : { message }),
@@ -284,8 +286,12 @@ export async function settlePluginSurfaceHostApiRequest(
     } catch (error) {
         if (isPluginError(error)) {
             const author = readPluginActionFailureAuthorPayload(error.data);
+            const actionHandlerInvocation = request.method === 'executeAction' || request.method === 'admitAction'
+                ? readPluginActionFailureHandlerInvocation(error)
+                : undefined;
             return settleError({
                 ...author,
+                ...(actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation }),
                 code: error.code, message: error.message, retryable: error.retryable,
                 requestId: readPluginErrorRequestIdV1(error) ?? request.requestId,
                 ...(author.effectAttempted === undefined && request.method !== 'executeAction' && request.method !== 'admitAction'

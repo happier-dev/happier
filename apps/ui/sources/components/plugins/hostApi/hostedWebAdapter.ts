@@ -663,7 +663,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         code: string,
         diagnostics: readonly string[] = [],
         messageText?: string,
-        metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId'>,
+        metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId' | 'actionHandlerInvocation'>,
     ): PluginHostedWebBridgeResponseEnvelopeV1 {
         const { diagnostics: errorDiagnostics, ...error } = createPluginSurfaceHostApiPluginErrorData(
             code, diagnostics, messageText, { requestId: message.requestId, ...metadata });

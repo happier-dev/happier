@@ -10,6 +10,7 @@ import {
   PluginUiHostMethodV1Schema,
   PluginUiHostSubscriptionMethodV1Schema,
 } from './hostApiDefinition.js';
+import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
 import {
   PluginUiHostApiDiagnosticRemediationV1Schema,
   PluginUiHostApiDiagnosticV1Schema,
@@ -172,7 +173,7 @@ export const PluginUiHostApiWireEnvelopeV1Schema = z.discriminatedUnion('kind', 
       effectAttempted: ActionExecuteFailureSchema.shape.effectAttempted,
       remediation: z.optional(PluginUiHostApiDiagnosticRemediationV1Schema),
       diagnostics: z.optional(z.array(PluginUiHostApiDiagnosticV1Schema)),
-      actionHandlerInvocation: z.optional(z.literal('notStarted')),
+      actionHandlerInvocation: PluginActionHandlerInvocationV1Schema,
     }),
   })),
   PluginUiHostApiWireSubscriptionEnvelopeV1Schema,
