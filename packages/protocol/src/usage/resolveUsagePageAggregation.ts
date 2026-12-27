@@ -1172,10 +1172,10 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const planInsights = projectAdmittedUsageInputs(admitted?.planInsights, {
       accounting: snapshot?.value, asOfMs: snapshot?.asOfMs, startMs: period.startMs, endMs: period.endMs,
       howYouWork: detailProjection, nowMs: input.nowMs,
-      quota: query.includeQuota !== false && quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? quota.value : undefined,
+      quota: query.includeQuota !== false && quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? quota.value : undefined, pools,
     }, () => projectUsagePlanInsights({ query: { ...query, period }, nowMs: input.nowMs, accounting: snapshot?.value, accountingAsOfMs: snapshot?.asOfMs,
       howYouWork: detailProjection,
-      quota: query.includeQuota !== false && quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? quota.value : undefined }));
+      quota: query.includeQuota !== false ? quotaFields.quota : undefined }));
     const costFactTotals = projectAdmittedUsageInputs(admitted?.costFactTotals, { facts: snapshot?.value?.costFacts, available: snapshot?.value !== undefined },
       () => snapshot?.value === undefined ? undefined : projectUsageCostFactTotals(snapshot.value.costFacts ?? []));
     const projectSlice = (coachFacts: UsagePageProjections['coach']): ProjectedUsageSlice => {

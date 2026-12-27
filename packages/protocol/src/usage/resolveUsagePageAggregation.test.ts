@@ -1394,6 +1394,21 @@ describe('resolveUsagePageAggregation', () => {
       weather: [{ meterId: 'model', status: 'available', outlook: 'within_even_pace', projectedUsedFraction: 0.5, sampleCount: 1, method: 'witnessed_linear_pace' }],
       modelHeadroom: [{ meterId: 'model', modelId: 'witnessed-model', status: 'available', remainingFraction: 0.75, method: 'model_specific_quota_meter' }],
     }] } });
+    // A pool saw this account refused after the reading: what is left and the forecast of that reading no longer count.
+    const sibling = ConnectedServiceQuotaGetResultV1Schema.parse({ ...quota, source: { ...quota.source, ref: { ...quota.source.ref, accountId: 'two' } } });
+    const quotaRead = { status: 'available' as const, value: [quota, sibling] };
+    const pools = (untilMs?: number) => [{ query, value: [{ group: { service: quota.source.ref.service, groupId: 'pool' }, activeAccountId: null,
+      selection: { status: 'pending' as const }, memberAccountIds: ['one', 'two'],
+      ...(untilMs === undefined ? {} : { quotaRefusals: [{ accountId: 'one', untilMs }] }) }] }];
+    const plans = (input: Omit<Parameters<typeof resolveUsagePageAggregation>[0], 'queries' | 'quota'>) =>
+      resolveUsagePageAggregation({ queries: [query], quota: quotaRead, ...input }, bundledUsageModelPriceCatalog);
+    const measured = { weather: [{ status: 'available' }], modelHeadroom: [{ status: 'available', remainingFraction: 0.75 }] };
+    const before = plans({ nowMs: 150000, pools: pools() });
+    expect(before.results[0]).toMatchObject({ planInsights: { accounts: [measured, measured] } });
+    const refused = plans({ nowMs: 150000, pools: pools(200000), previous: before });
+    expect(refused.results[0]).toMatchObject({ planInsights: { accounts: [
+      { weather: [{ status: 'insufficient_basis' }], modelHeadroom: [{ status: 'available', remainingFraction: 0 }] }, measured] } });
+    expect(plans({ nowMs: 150000, pools: pools(), previous: refused }).results[0]).toMatchObject({ planInsights: { accounts: [measured, measured] } });
     const stale = resolveUsagePageAggregation({ queries: [query], nowMs: 250000, quota: { status: 'available', value: [quota] } }, bundledUsageModelPriceCatalog).results[0]!;
     expect(stale).toMatchObject({ planInsights: { accounts: [{ weather: [{ status: 'insufficient_basis', reason: 'stale' }],
       modelHeadroom: [{ status: 'insufficient_basis', reason: 'stale' }] }] } });
