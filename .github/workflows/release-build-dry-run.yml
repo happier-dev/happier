@@ -75,12 +75,19 @@ jobs:
           cache-dependency-path: packages/plugins/cliproxyapi/managed-runtime/go.sum
       - name: Install dependencies
         env:
+          # The programs are compiled from source, so the packages a source Server loads are not needed.
+          HAPPIER_INSTALL_SCOPE: cli
           npm_config_production: "false"
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
           cross-target-optionals: 'true'
+      - name: Generate the Protocol sources the programs embed
+        shell: bash
+        run: |
+          node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+          node packages/protocol/scripts/generate-exports.mjs --check
       - name: Build the native files the programs ship
         run: pnpm --filter @happier-dev/iroh-native run build:native
       - name: Compile the Windows service launcher

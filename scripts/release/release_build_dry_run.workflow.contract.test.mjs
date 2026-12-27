@@ -58,6 +58,15 @@ test('the weekly build does not stop because v0.3 has a source before its genera
   assert.equal(workflow('release-build-dry-run').jobs.cli.env.HAPPIER_PROTOCOL_EXPORTS_REFRESH, '1');
 });
 
+test('the weekly build does not compile the packages of the source Server during install', () => {
+  const { steps } = workflow('release-build-dry-run').jobs.cli;
+  const install = steps.findIndex(({ name }) => name === 'Install dependencies');
+  assert.equal(steps[install].env.HAPPIER_INSTALL_SCOPE, 'cli');
+  // That install does not write the channel's feature policies, which every program embeds.
+  const policies = steps.findIndex(({ run }) => run?.includes('generate-embedded-feature-policies.mjs'));
+  assert.ok(policies > install && policies < steps.findIndex(({ run }) => run?.includes('build-server-binaries.mjs')));
+});
+
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
   const { jobs } = workflow('release-build-dry-run');
   const { docker } = jobs;
