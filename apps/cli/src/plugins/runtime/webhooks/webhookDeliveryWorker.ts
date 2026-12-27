@@ -27,21 +27,6 @@ const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
  */
 type ClaimTargetV1 = DeliveryClaimV1['target'];
 
-function resolveHandlerDeadlineMsV1(params: Readonly<{
-  configuredMs: number | undefined;
-  leaseExpiresAtMs: number;
-  nowMs: number;
-}>): number | null {
-  const configuredMs = params.configuredMs;
-  if (configuredMs !== undefined && (!Number.isSafeInteger(configuredMs) || configuredMs < 1)) {
-    throw new TypeError('Plugin webhook handler deadline must be a positive safe integer');
-  }
-  const remainingLeaseMs = params.leaseExpiresAtMs - params.nowMs;
-  if (!Number.isSafeInteger(remainingLeaseMs) || remainingLeaseMs <= 1) return null;
-  const lastLeaseMillisecond = remainingLeaseMs - 1;
-  return configuredMs === undefined ? lastLeaseMillisecond : Math.min(configuredMs, lastLeaseMillisecond);
-}
-
 export type PluginWebhookDeliveryWorkerTransportV1 = Readonly<{
   renew(input: Readonly<{
     deliveryId: string;
@@ -163,7 +148,7 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
     input: PluginWebhookActionInputV1,
     options?: Readonly<{ signal?: AbortSignal; beforeHandlerInvocation: () => Promise<void> }>,
   ): Promise<PluginWebhookActionResultV1>;
-  /** Test override; production uses the bounded V1 policy above. */
+  /** Test override; production uses the acknowledged lease deadline. */
   handlerDeadlineMs?: number;
   /** Daemon lifecycle cancellation; the server lease remains the settlement authority. */
   signal?: AbortSignal;
@@ -195,7 +180,7 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
   let custodyFailure: Readonly<{ kind: 'leaseLost' | 'unavailable'; code?: string }> | null = null;
   const executionController = new AbortController();
   let renewalLoop: Promise<void> | null = null;
-  const renewWhileExecuting = async () => {
+  const renewWhileExecuting = async (rearmHandlerDeadline: () => void) => {
     while (!stopRenewing) {
       const delayMs = Math.max(1, Math.floor((lease.expiresAtMs - Date.now()) / 2));
       await new Promise<void>((resolve) => {
@@ -234,7 +219,9 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
         executionController.abort(new Error('plugin_webhook_lease_lost'));
         return;
       }
+      const extended = next.expiresAtMs > lease.expiresAtMs;
       lease = { ...lease, revision: next.revision, expiresAtMs: next.expiresAtMs };
+      if (extended && !stopRenewing) rearmHandlerDeadline();
     }
   };
   const handlerDeadlineController = new AbortController();
@@ -269,20 +256,28 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
     lease = { ...lease, revision: renewed.revision, expiresAtMs: renewed.expiresAtMs };
     executionStarted = true;
     handlerSignal.throwIfAborted();
-    const handlerDeadlineMs = resolveHandlerDeadlineMsV1({
-      configuredMs: params.handlerDeadlineMs,
-      leaseExpiresAtMs: lease.expiresAtMs,
-      nowMs: Date.now(),
-    });
-    if (handlerDeadlineMs === null) {
+    const startedAtMs = Date.now();
+    const configuredMs = params.handlerDeadlineMs;
+    if (configuredMs !== undefined && (!Number.isSafeInteger(configuredMs) || configuredMs < 1)) {
+      throw new TypeError('Plugin webhook handler deadline must be a positive safe integer');
+    }
+    const remainingLeaseMs = lease.expiresAtMs - startedAtMs;
+    if (!Number.isSafeInteger(remainingLeaseMs) || remainingLeaseMs <= 1) {
       custodyFailure = { kind: 'leaseLost' };
       throw new Error('plugin_webhook_execution_lease_expired');
     }
-    handlerDeadlineTimer = setTimeout(() => {
-      handlerTimedOut = true;
-      handlerDeadlineController.abort(new Error('plugin_webhook_handler_timeout'));
-    }, handlerDeadlineMs);
-    renewalLoop = renewWhileExecuting();
+    const fixedDeadlineAtMs = configuredMs === undefined ? Infinity : startedAtMs + configuredMs;
+    const armHandlerDeadline = () => {
+      if (handlerSignal.aborted) return;
+      clearTimeout(handlerDeadlineTimer);
+      const deadlineAtMs = Math.min(fixedDeadlineAtMs, lease.expiresAtMs - 1);
+      handlerDeadlineTimer = setTimeout(() => {
+        handlerTimedOut = true;
+        handlerDeadlineController.abort(new Error('plugin_webhook_handler_timeout'));
+      }, deadlineAtMs - Date.now());
+    };
+    armHandlerDeadline();
+    renewalLoop = renewWhileExecuting(armHandlerDeadline);
   };
   let result: PluginWebhookActionResultV1;
   let automationAdmissionUnresolved: PluginWebhookAutomationAdmissionUnresolvedV1 | null = null;
