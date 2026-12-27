@@ -7,6 +7,7 @@ import { flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 
 (
     globalThis as typeof globalThis & {
@@ -30,6 +31,7 @@ afterEach(() => {
     setClipboardStringSafeMock.mockReset();
     modalAlertMock.mockReset();
     retireIrohHomeTransportDiagnostics('home_1');
+    commitPreferredLanguage(null);
     storage.setState(initialStorageState, true);
 });
 
@@ -57,7 +59,6 @@ vi.mock('@/text', async () => {
             params ? `${key}:${JSON.stringify(params)}` : key
         ),
         translateLoose: (key: string) => key,
-        getPreferredLanguage: () => 'de',
     });
 });
 
@@ -158,6 +159,7 @@ describe('SystemStatusView app runtime info', () => {
     });
 
     it('says the last sync in the app language, not the browser locale', async () => {
+        commitPreferredLanguage('de');
         const syncedAt = Date.UTC(2020, 0, 2, 12);
         act(() => { storage.getState().setLastSyncAt(syncedAt); });
         const screen = await renderScreen(<SystemStatusView />);
