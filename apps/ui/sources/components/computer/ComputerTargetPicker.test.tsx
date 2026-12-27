@@ -87,6 +87,22 @@ describe('resolveSuggestedTargetKey', () => {
 });
 
 describe('ComputerTargetPicker', () => {
+    it.each([
+        { maxAccess: 'see', permitsUse: false },
+        { maxAccess: 'use', permitsUse: true },
+        { maxAccess: undefined, permitsUse: true },
+    ] as const)('offers the available sharing choices with maximum access $maxAccess', async ({ maxAccess, permitsUse }) => {
+        const { props, screen: pending } = renderPicker({ access: 'see', maxAccess });
+        const screen = await pending;
+        expect(screen.findByTestId('p-access:see')).not.toBeNull();
+        if (permitsUse) {
+            await screen.pressByTestIdAsync('p-access:use');
+            expect(props.onAccessChange).toHaveBeenCalledWith('use');
+        } else {
+            expect(screen.findByTestId('p-access:use')).toBeNull();
+        }
+    });
+
     it('shows owner app and display facts, previews the window, and lets the person choose see-only access', async () => {
         const appWindow = { ...lumen, appName: 'Lumen', thumbnail: { mimeType: 'image/png' as const, base64: 'cG5n', width: 200, height: 120 } };
         const display = { ...screenTarget, label: 'Built-in display', width: 1920, height: 1080 };

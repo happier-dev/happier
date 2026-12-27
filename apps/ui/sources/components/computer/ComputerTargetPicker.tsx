@@ -278,6 +278,7 @@ export function ComputerTargetPicker(props: Readonly<{
     selectedKey: string | null;
     onSelect: (key: string) => void;
     access: ComputerAccessV1;
+    maxAccess?: ComputerAccessV1;
     onAccessChange: (access: ComputerAccessV1) => void;
     /** The share is being applied by the machine. */
     sharing: boolean;
@@ -406,7 +407,7 @@ export function ComputerTargetPicker(props: Readonly<{
             </View>
         );
     }
-    const accessChoice = <ComputerTargetAccessChoice access={props.access} onAccessChange={props.onAccessChange}
+    const accessChoice = <ComputerTargetAccessChoice access={props.access} maxAccess={props.maxAccess} onAccessChange={props.onAccessChange}
         agentName={props.agentName} agentless={props.agentless} sharing={props.sharing} inputDenied={state.grants.input === 'denied'} testID={testID} />;
     const displayNotice = state.displays?.status === 'unavailable' ? (
         <ItemGroup title={t('computerUse.picker.screens')}>
@@ -599,6 +600,7 @@ function ComputerPolicyLink(props: Readonly<{ onPress: () => void; testID: strin
 
 function ComputerTargetAccessChoice(props: Readonly<{
     access: ComputerAccessV1;
+    maxAccess?: ComputerAccessV1;
     onAccessChange: (access: ComputerAccessV1) => void;
     agentName: string;
     agentless?: boolean;
@@ -610,7 +612,7 @@ function ComputerTargetAccessChoice(props: Readonly<{
         { id: 'see' as const, label: t('computerUse.picker.accessSee'), description: props.agentless ? t('computerUse.picker.accessSeeHintMachine') : t('computerUse.picker.accessSeeHint', { agent: props.agentName }) },
         { id: 'use' as const, label: t('computerUse.picker.accessValue'), description: props.agentless ? t('computerUse.picker.accessUseHintMachine') : t('computerUse.picker.accessUseHint', { agent: props.agentName }),
             unavailableReason: props.inputDenied ? `${t('computerUse.permission.input')}: ${t('computerUse.permission.denied')}` : undefined },
-    ];
+    ].filter(option => props.maxAccess !== 'see' || option.id === 'see');
     useCurrentUiContextLocalCommands(props.sharing ? [] : options.map(option => ({
         key: option.id,
         title: option.label,

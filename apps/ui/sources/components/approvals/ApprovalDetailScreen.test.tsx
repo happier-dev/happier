@@ -4182,10 +4182,10 @@ describe('ApprovalDetailScreen', () => {
     });
   });
 
-  it('approves an agent’s window request with the one Share in the picker, and leaves it open without it', async () => {
+  it.each(['see', 'use'] as const)('lets an agent’s window request for %s be approved with see access from the picker', async access => {
     currentArtifact = await createBuiltInApprovalArtifact({
       actionId: 'computer.target.select', sourceSessionId: 'session-1',
-      actionArgs: { machineId: 'machine-2', requestedTarget: 'Lumen' }, summary: 'Share a window',
+      actionArgs: { machineId: 'machine-2', requestedTarget: 'Lumen', access }, summary: 'Share a window',
       preview: { computerApprovalDisplay: { machineDisplayName: 'Workstation one', requiresTargetSelection: true } },
     });
     const { Modal } = await import('@/modal');
@@ -4201,6 +4201,7 @@ describe('ApprovalDetailScreen', () => {
     expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
     const picker = vi.mocked(Modal.show<typeof ComputerTargetPickerModal>).mock.calls[0]![0].props;
     if (!picker || !('onChosen' in picker) || !picker.onChosen) throw new Error('Expected the window picker of a request');
+    expect(picker.maxAccess).toBe(access);
     const { onChosen } = picker;
     const target = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
     await act(async () => { onChosen({ target, title: 'Sign in to Lumen' }, 'see'); });

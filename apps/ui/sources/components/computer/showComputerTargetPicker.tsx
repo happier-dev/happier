@@ -87,6 +87,7 @@ export type PickerModalProps = CustomModalInjectedProps & Pick<ComputerTargetPic
     machineName: string;
     currentTargetKey: string | null;
     access?: ComputerAccessV1;
+    maxAccess?: ComputerAccessV1;
     /** The agent's suggestion while approving its `computer.target.select` (W15 `requestedTarget`). */
     requestedTarget?: string | null;
     /**
@@ -145,6 +146,7 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
             selectedKey={picker.selectedKey}
             onSelect={picker.setSelectedKey}
             access={picker.access}
+            maxAccess={props.maxAccess}
             onAccessChange={picker.setAccess}
             sharing={picker.sharing}
             noticeCode={picker.noticeCode}
@@ -185,6 +187,7 @@ export type ComputerTargetPickerRequest = Pick<ComputerTargetPickerInput, 'prefe
     purpose?: string | null;
     currentTargetKey?: string | null;
     access?: ComputerAccessV1;
+    maxAccess?: ComputerAccessV1;
     refusalCode?: string;
     requestedTarget?: string | null;
     onChosen?: (entry: ComputerTargetEntry, access: ComputerAccessV1) => void;
@@ -203,6 +206,7 @@ export function computerTargetPickerProps(params: ComputerTargetPickerRequest): 
         machineName: params.machineName,
         currentTargetKey: params.currentTargetKey ?? null,
         access: params.access,
+        maxAccess: params.maxAccess,
         preferredTargetKind: params.preferredTargetKind,
         ...(params.refusalCode ? { refusalCode: params.refusalCode } : {}),
         ...(params.requestedTarget ? { requestedTarget: params.requestedTarget } : {}),

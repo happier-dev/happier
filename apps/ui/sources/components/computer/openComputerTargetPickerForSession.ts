@@ -31,6 +31,7 @@ type ComputerTargetPickerForSessionParams = Readonly<{
     machineName: string | null;
     currentTargetKey?: string | null;
     access?: ComputerAccessV1;
+    maxAccess?: ComputerAccessV1;
     onSelected: (selection: ComputerSelectedTargetResponseV1) => void;
     /** Approval of an agent's `computer.target.select`: its suggestion, and where the pick goes. */
     requestedTarget?: string | null;
@@ -85,6 +86,7 @@ export function resolveComputerTargetPickerForSession(params: ComputerTargetPick
         machineName: params.machineName ?? t('computerUse.presentation.tabFallback'),
         currentTargetKey: params.currentTargetKey ?? null,
         access: params.access,
+        maxAccess: params.maxAccess,
         ...(refusalCode ? { refusalCode } : {}),
         ...(params.requestedTarget ? { requestedTarget: params.requestedTarget } : {}),
         ...(params.onChosen ? { onChosen: params.onChosen } : {}),

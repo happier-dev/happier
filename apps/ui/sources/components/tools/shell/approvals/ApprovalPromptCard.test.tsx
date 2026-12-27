@@ -1351,6 +1351,7 @@ describe('ApprovalPromptCard', () => {
             const picker = pickerOf();
             if (!picker) throw new Error('Expected the window picker of a request');
             if (actionId === 'computer.target.select') {
+                expect(picker.maxAccess).toBe('see');
                 const { onChosen } = picker;
                 if (!onChosen) throw new Error('Expected a choice to narrow the sharing request');
                 await act(async () => { onChosen({ target, title: 'Sign in to Lumen' }, 'see'); });

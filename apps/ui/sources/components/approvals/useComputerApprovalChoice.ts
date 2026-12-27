@@ -110,6 +110,7 @@ export function useComputerApprovalChoice(input: Readonly<{
             machineId: described.machineId,
             machineName: described.machineName,
             access: presentation?.access ?? described.access,
+            maxAccess: described.access,
             ...(share
                 ? {
                     requestedTarget: described.suggestion ?? null,
