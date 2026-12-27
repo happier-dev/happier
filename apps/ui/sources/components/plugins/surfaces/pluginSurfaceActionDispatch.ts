@@ -1,4 +1,5 @@
 import { projectDeploymentReadAdmissionV1, isEnvironmentIssuesReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -3145,6 +3146,28 @@ async function executeContributedAction(
         return failure('invalid_payload', 'plugin_surface_action_invocation_ambiguous');
     }
 
+    const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
+    const memberCarrier = caller && !foreignPage && lifetime && !input.admissionOnly && !input.actionFile
+        && input.expectedContributorOccurrenceId === undefined && readActionOriginSurface(input) === 'ui'
+        && input.hostAction?.context?.externalActionTarget === undefined
+        ? readEnvironmentTelemetryActionCarrier(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
+            { action: identity, input: input.input }), input.input)
+        : undefined;
+    const memberRead = memberCarrier?.kind === 'environmentMemberRead';
+    if (memberRead) {
+        if (!lifetime || !areServerProfileIdentifiersEquivalent(memberCarrier.serverId, lifetime.scope.serverId)) {
+            return failure('unavailable', 'plugin_surface_action_projection_unavailable');
+        }
+        const binding = { machineId: memberCarrier.machineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime };
+        const acquired = await acquirePluginSurfaceMachineAction({ ...input, contributedAction: binding,
+            originSurface: readActionOriginSurface(input) ?? undefined }, identity, binding);
+        const stopped = preflightFailure(input);
+        if (stopped) return stopped;
+        if (acquired && 'ok' in acquired) return acquired;
+        if (!acquired) return failure('unavailable', 'plugin_surface_action_projection_unavailable');
+        input = acquired;
+    }
+
     // Targeted mounts may omit callees, including their own plugin's
     // Actions. Resolve that demand through the same loader as nested Actions,
     // before admission; a pending failure still uses the facade's readiness waiter.
@@ -3262,7 +3285,7 @@ async function executeContributedAction(
             return { ok: true, result: projectNativeJsonValueForTransport(result) };
         } catch (error) { return clientActionPreparationFailure(error); }
     }
-    if (!input.admissionOnly && declaredAction && input.settleContributedAction) {
+    if (!memberRead && !input.admissionOnly && declaredAction && input.settleContributedAction) {
         const readiness = await input.settleContributedAction(identity, { signal: input.signal,
             machineAvailability: input.machineAvailability,
             requestId: input.actionRequestId, placement: declaredAction.execution.target, expectedAction: declaredAction });
@@ -3511,7 +3534,7 @@ async function executeContributedAction(
                 input.onPreInvocationUnavailable?.();
                 return contributedActionUnavailableFailure('binding_missing');
             }
-            if (caller?.materialization && caller.materialization.machineId !== binding.machineId) {
+            if (!memberRead && caller?.materialization && caller.materialization.machineId !== binding.machineId) {
                 return failure('unavailable', 'plugin_mounted_caller_unavailable');
             }
 

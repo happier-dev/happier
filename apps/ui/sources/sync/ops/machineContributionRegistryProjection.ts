@@ -1130,7 +1130,7 @@ export async function machinePluginStructuredMessageActionExecute(
             issued = true;
         };
         const action = parseQualifiedPluginContributionKey(payload.qualifiedActionId);
-        const actionInput = action ? { action,
+        let actionInput = action ? { action,
             ...(payload.expectedContributorOccurrenceId === undefined ? {} : { expectedContributorOccurrenceId: payload.expectedContributorOccurrenceId }),
             ...(payload.input === undefined ? {} : { input: payload.input }),
             ...(payload.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
@@ -1157,14 +1157,21 @@ export async function machinePluginStructuredMessageActionExecute(
             && readsRequestPluginData(opts.accountLifetime.scope, { kind: 'actions', contribution: action, input: null })
             && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal);
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
-        const environmentIssues = telemetryCarrier?.kind === 'environmentIssues';
-        const environmentTelemetry = environmentIssues || telemetryCarrier?.kind === 'nativeRead' && !payload.invocation
-            || telemetryCarrier?.kind === 'issueOccurrences' && opts.presentedByPerson === true;
+        const memberRead = telemetryCarrier?.kind === 'environmentMemberRead';
+        if (memberRead && actionInput) {
+            if (opts.foreignPage || payload.executionSurface !== 'ui' || telemetryCarrier.machineId !== machineId) {
+                return { supported: false, reason: 'error' };
+            }
+        }
+        const automaticEnvironmentRead = memberRead || telemetryCarrier?.kind === 'environmentIssues';
+        const issueStatus = telemetryCarrier?.kind === 'issueStatus';
+        const environmentTelemetry = automaticEnvironmentRead || telemetryCarrier?.kind === 'nativeRead' && !payload.invocation
+            || issueStatus && opts.presentedByPerson === true;
         if (!machineRequest && (!(environmentDatabase || environmentTelemetry) || payload.executionSurface !== 'ui'
             || payload.selectedActionInputCarrier !== undefined || payload.resolveClientMessageContext
             || payload.messageActionReference !== undefined || (payload.invocation
                 && payload.invocation.kind !== 'mountedPluginSurface'
-                && !(environmentIssues && payload.invocation.kind === 'clientPluginAction')))) {
+                && !(automaticEnvironmentRead && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
         if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseAction || carriesPluginData
@@ -1172,7 +1179,7 @@ export async function machinePluginStructuredMessageActionExecute(
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !machineUseAction && !carriesPluginData && !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
+                : !machineUseAction && !carriesPluginData && !environmentDatabase && !automaticEnvironmentRead && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);
@@ -1182,6 +1189,10 @@ export async function machinePluginStructuredMessageActionExecute(
             try {
                 if (opts.accountLifetime && account.accountId !== opts.accountLifetime.scope.accountId) {
                     return { supported: false, reason: 'error' };
+                }
+                if (memberRead) {
+                    const portableInput = projectPortableActionHomeInput(telemetryCarrier.actionInput, account);
+                    actionInput = { ...actionInput, input: projectNativeJsonValueForTransport(portableInput) as typeof actionInput.input };
                 }
                 const requestId = payload.requestId ?? randomUUID();
                 // The containing Session belongs to requester context. The
@@ -1194,9 +1205,9 @@ export async function machinePluginStructuredMessageActionExecute(
                 // caller, the plugin would apply its rules for Agents to the person.
                 const personsPage = !opts.foreignPage && (machineUseAction || carriesPluginData) && payload.executionSurface === 'ui'
                     && mounted?.kind === 'mountedPluginSurface' && mounted.mountedBinding.pluginId === action?.pluginId;
-                const pluginInvocation = environmentIssues || personsPage || (environmentDatabase || environmentTelemetry)
+                const pluginInvocation = automaticEnvironmentRead || personsPage || (environmentDatabase || environmentTelemetry)
                     && opts.presentedByPerson ? undefined : mounted;
-                const authority = environmentIssues || pluginInvocation ? 'account_automation' as const : 'present_user' as const;
+                const authority = automaticEnvironmentRead || pluginInvocation ? 'account_automation' as const : 'present_user' as const;
                 const callerBinding = pluginInvocation?.kind === 'mountedPluginSurface' ? pluginInvocation.mountedBinding : pluginInvocation?.clientActionBinding;
                 const context: ActionExecutorContext = { surface: payload.executionSurface, authority,
                     actionCaller: callerBinding ? { kind: 'plugin' as const, pluginId: callerBinding.pluginId,

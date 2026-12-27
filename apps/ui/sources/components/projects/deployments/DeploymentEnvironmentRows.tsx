@@ -378,7 +378,9 @@ function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowP
       const presentation = presentations[index];
       const author = deploymentActorIsViewer(part.actor, accountId) ? t('projects.deployments.byYou')
         : presentation ? deploymentActorLabel(presentation, part.actor, accountId) : null;
-      const collectorMachineId = items[index]!.environment.telemetryMachineId ?? null;
+      const { environment } = items[index]!;
+      // A shared app's issues are readable; the redacted Environment's traffic is not.
+      const collectorMachineId = environment.contentRedacted === true ? null : environment.telemetryMachineId ?? null;
       const known = authored.current.get(part);
       if (known && known.author === author && known.collectorMachineId === collectorMachineId) return known;
       const row = { ...part, author, collectorMachineId };

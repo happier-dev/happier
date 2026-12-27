@@ -5130,6 +5130,135 @@ describe('Account Action placement through the executable dispatcher', () => {
         } })));
     });
 
+    it('sends a mounted issue member’s occurrence, trace and full log reads to the addressed collector as the viewer', async () => {
+        const { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+            TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } =
+            await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } =
+            await import('@happier-dev/protocol/actions/externalActionApi');
+        const home = await network.addHome('https://mounted-issue.test', 'environment-viewer', { serverIdentityId: 'srv_mounted_issue' });
+        const lifetime = clientAccountLifetime(home.id, home.accountId);
+        const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1)!;
+        const surface = { ...surfaceContext(action.pluginId), contributionId: 'exception-detail' };
+        const callerBinding = mountedCallerBinding({ pluginId: action.pluginId, contributionLocalId: surface.contributionId,
+            machineId: 'issue-page-machine' });
+        const host = createPluginSurfaceActionHostApiImpl({
+            surfaceContext: surface, callerBinding, callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime,
+            contributedAction: { machineId: 'issue-page-machine', serverId: home.id, accountLifetime: lifetime },
+        });
+        onTestFinished(() => host.dispose?.());
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke');
+        const admissions: unknown[] = [];
+        network.setHttpResponder(async (url, init) => {
+            const endpoint = new URL(String(url));
+            if (endpoint.pathname !== mintPath) return createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
+            const { machineId, envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            admissions.push({ machineId, admission: envelope.v === 2 ? envelope.deploymentReadAdmission : null });
+            return Response.json({ error: 'credential_scope_denied', requestId: envelope.requestId }, { status: 403 });
+        });
+
+        const source = { kind: 'environment', serverId: home.id, environmentId: 'environment' };
+        const reads = [
+            { action, input: { serverId: home.id, environmentId: source.environmentId, issueId: 'exact-issue' } },
+            { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)!,
+                input: { source, traceId: 'request-trace', page: { limit: 1 } } },
+            { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)!,
+                input: { source, id: 'request-log', kind: 'log' } },
+        ];
+        const results = [];
+        for (const read of reads) {
+            results.push(await host.handleRequest({
+                ...executeActionRequest({ action: read.action, input: { ...read.input, memberCollectorId: 'environment-collector' } }), surface,
+            }, { activeHostedWebUi: true }));
+        }
+
+        expect(admissions, JSON.stringify(results)).toEqual(reads.map(read => ({ machineId: 'environment-collector', admission: {
+            actionId: 'action.invoke', action: read.action,
+            telemetryCollector: { serverId: home.serverIdentityId, environmentIds: [source.environmentId] },
+        } })));
+        expect(network.httpRequests.filter(entry => new URL(entry.url).pathname === mintPath))
+            .toEqual(reads.map(() => ({ url: new URL(mintPath, home.serverUrl).href, token: `Bearer ${home.token}`, method: 'POST' })));
+        expect(results).toMatchObject(reads.map(() => ({ code: 'credential_scope_denied' })));
+        expect(daemonRpc).not.toHaveBeenCalled();
+    });
+
+    it('sends a mounted issue member’s pressed status control to its Environment collector as the viewer', async () => {
+        const { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } =
+            await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { databaseActionMetadata } = await import('@happier-dev/protocol/actions/databaseActionMetadata');
+        const { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } =
+            await import('@happier-dev/protocol/actions/externalActionApi');
+        const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const home = await network.addHome('https://mounted-issue-status.test', 'environment-viewer',
+            { serverIdentityId: 'srv_mounted_issue_status' });
+        const lifetime = clientAccountLifetime(home.id, home.accountId);
+        const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
+        const metadata = databaseActionMetadata[TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1];
+        const { changesAccount: _changesAccount, ...projectedMetadata } = metadata;
+        const projected = PluginProjectedActionV2Schema.parse({
+            ...resolveDaemonTargetAction(action), ...projectedMetadata,
+            scopes: ['global', 'machine'], surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
+            occurrenceId: 'issue-page-occurrence',
+        });
+        const collectorId = 'environment-status-collector';
+        const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: home.serverIdentityId,
+            projectSourceId: 'project', contentArtifactId: 'environment-artifact',
+            owner: { kind: 'account', accountId: home.accountId }, telemetryMachineId: collectorId });
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke');
+        const admissions: unknown[] = [];
+        network.setHttpResponder(async (url, init) => {
+            const endpoint = new URL(String(url));
+            if (endpoint.pathname === '/v1/deployments/environments') return Response.json({
+                ok: true, items: [environment], nextCursor: null, coverage: 'complete',
+            });
+            if (endpoint.pathname !== mintPath) return createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
+            const { machineId, envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            admissions.push({ machineId, target: envelope.target,
+                contributedAction: envelope.v === 2 ? envelope.contributedAction : undefined,
+                telemetryCollectorCodec: envelope.v === 2 ? envelope.telemetryCollectorCodec : undefined,
+                payloadType: envelope.v === 2 ? envelope.payload.t : undefined,
+                admission: envelope.v === 2 ? envelope.deploymentReadAdmission : undefined });
+            return Response.json({ error: 'credential_scope_denied', requestId: envelope.requestId }, { status: 403 });
+        });
+        const surface = { ...surfaceContext(action.pluginId), contributionId: 'exception-detail' };
+        const controls = createPluginSurfaceActionControls({ pluginId: action.pluginId, surfaceId: surface.surfaceId,
+            hostAction: { execute: scopedHomeActionExecutor(lifetime.scope), context: {
+                serverId: home.id, runtimeAccountId: home.accountId,
+            } },
+            resolveContributedAction: resolveExactClientAction(projected),
+            readMountedActionMachineId: () => 'issue-page-machine', projectionScope: lifetime.scope,
+            accountLifetime: lifetime, signal: new AbortController().signal,
+            isPageFromOwnComputer: () => true, isCurrent: lifetime.isCurrent,
+            captureCurrentBinding: () => lifetime.isCurrent,
+        });
+        const host = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: { actionControl: controls.handleRequest } });
+        const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', surface);
+        const onSettled = vi.fn();
+        try {
+            const input = { serverId: home.id, environmentId: environment.id,
+                issueId: 'exact-issue', action: 'resolve' };
+            await carrier.api.actionControl({ action, presentation: { title: 'Resolve' } },
+                { prepare: () => ({ input }), onSettled }, { signal: new AbortController().signal });
+            await controls.press(controls.getSnapshot()[0]!.id);
+
+            expect(admissions, JSON.stringify({ settled: onSettled.mock.calls, http: network.httpRequests,
+                rpc: daemonRpc.mock.calls })).toEqual([{ machineId: collectorId,
+                target: { kind: 'machine', machineId: collectorId }, contributedAction: action,
+                telemetryCollectorCodec: true, payloadType: 'encrypted', admission: {
+                    actionId: 'action.invoke', action,
+                    telemetryCollector: { serverId: home.serverIdentityId, environmentIds: [environment.id] },
+                } }]);
+            expect(network.httpRequests.filter(entry => new URL(entry.url).pathname === mintPath))
+                .toEqual([{ url: new URL(mintPath, home.serverUrl).href, token: `Bearer ${home.token}`, method: 'POST' }]);
+            expect(onSettled).toHaveBeenCalledOnce();
+            expect(onSettled.mock.calls[0]?.[0]).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+            expect(daemonRpc).not.toHaveBeenCalled();
+        } finally {
+            controls.dispose(); host.dispose?.(); await carrier.dispose();
+        }
+    });
+
     it('lets the daemon Environment admission request UI confirmation without a second UI policy read', async () => {
         let approvalRequired = false;
         let environmentReads = 0;

@@ -1,5 +1,5 @@
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { describe, expect, it } from 'vitest';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
@@ -1079,6 +1079,26 @@ describe('whole external Action encryption', () => {
       const { deploymentReadAdmission: _admission, ...missing } = request;
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: missing, binding: readBinding, material })).toBeNull();
     });
+  it('binds Environment issue status to the collector without authorizing assignment or tracker edits', () => {
+    const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1);
+    const address = { serverId: binding.serverIdentityId, environmentId: 'environment', issueId: 'observed-issue' };
+    const actionBinding = { ...binding, actionId: 'action.invoke' };
+    const seal = (input: unknown) => sealExternalActionRequestV2({ writePolicy: predecessorPolicy,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: actionBinding, input, material, randomBytes });
+    const input = { action, input: { ...address, action: 'resolve' } };
+    const request = seal(input);
+    expect(request.deploymentReadAdmission).toEqual({ actionId: actionBinding.actionId, action,
+      telemetryCollector: { serverId: address.serverId, environmentIds: [address.environmentId] } });
+    const open = (envelope: typeof request) => openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: actionBinding, material,
+    });
+    expect(open(request)).toEqual({ input });
+    for (const edit of [{ action: 'assign', assigneeIds: [] }, { action: 'link_tracker', trackerLink: null }]) {
+      const metadata = seal({ action, input: { ...address, ...edit } });
+      expect(metadata.deploymentReadAdmission).toBeUndefined();
+      expect(open({ ...metadata, deploymentReadAdmission: request.deploymentReadAdmission })).toBeNull();
+    }
+  });
   it('binds Project readiness scope to encrypted input without widening Project or Environment reads', () => {
     const input = { serverId: binding.serverIdentityId, machineId: binding.target.machineId,
       projectId: 'selected-project', environments: [{ environmentId: 'environment', expectedRevision: 3 }] };

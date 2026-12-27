@@ -31,7 +31,7 @@ import { createDeploymentEnvironmentInTx, loadDeploymentEnvironmentInTx, project
 import { requestCancelDeploymentInTx } from './deploymentService';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentUpdateInputV1Schema } from '@happier-dev/protocol';
 import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentPreparationAuthorizedInTx, isDeploymentPreparationHttpPurposeInTx } from './deploymentPreparationAuthorization';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, projectDeploymentPreparationAdmissionV1,
     createDeploymentEnvironmentContentArtifactIdV1, isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx } from './deploymentReadService';
@@ -51,7 +51,8 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { linkDeploymentTargetInTx, projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { projectDeploymentHealthAggregateV1 } from '@happier-dev/deployments';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -67,7 +68,9 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
-    DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+    DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
+    TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+    TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -83,6 +86,13 @@ import { Server } from 'socket.io';
 import { setDeploymentEnvironmentControllerInTx } from './deploymentControllerService';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
+import { getTelemetryException, scanTelemetryExceptions, TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1, TELEMETRY_EXCEPTION_SOURCE_V1 }
+    from '../../../../../packages/plugins/telemetry/src/exceptions/source';
+import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, type ExceptionIssueRecord }
+    from '../../../../../packages/plugins/telemetry/src/exceptions/issueRecord';
 
 function observeRequesterMachineGrantReads(actorAccountId: string) {
     let count = 0;
@@ -102,6 +112,177 @@ describe('current Source deployment authority', () => {
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('opens the owner’s grouped issues for a shared Environment guest with or without a computer', async () => {
+        const [owner, guest, outsider] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const project = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Private project', audience: [],
+        }));
+        if (!project.ok) throw new Error(project.error);
+        const createMachine = (accountId: string) => {
+            const keys = nacl.sign.keyPair();
+            return db.machine.create({ data: {
+                accountId, id: crypto.randomUUID(), active: true, installationId: crypto.randomUUID(),
+                installationPublicKey: Uint8Array.from(keys.publicKey),
+                installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+                metadata: encodePlainMachineStoredContent({}),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            } });
+        };
+        const collector = await createMachine(owner.id);
+        const content = async (kind: string) => {
+            const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Private project' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: project.source.id, createdByAccountId: owner.id, protection: 'nonProduction',
+            purpose: 'standard', deployerMode: 'managers', controllerMachineId: collector.id, telemetryMachineId: collector.id,
+            ...await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
+        } });
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+            hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
+            ...await content(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1),
+            machines: { create: { machineId: collector.id, installationId: collector.installationId!, position: 0, state: 'active' } },
+        } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        const share = await db.artifactGrant.create({ data: {
+            artifactId: link.contentArtifactId!, principalKind: 'account', accountId: guest.id,
+            accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const issue: ExceptionIssueRecord = {
+            id: 'grouped-exception', environmentId: environment.id, fingerprint: 'private-fingerprint',
+            title: 'Checkout failed', status: 'open', count: 3, firstSeenAtMs: 1,
+            lastSeenAtMs: 2, asOfMs: 2, createdAtMs: 1, updatedAtMs: 2,
+        };
+        const { fingerprint: _fingerprint, ...collectorIssue } = issue;
+        const instance = {
+            v: 1 as const, instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1, sourceInstanceId: crypto.randomUUID() },
+            binding: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.binding,
+            localInstanceKey: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.localInstanceKey,
+            configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration,
+        };
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerExternalActionRoutes(app);
+        }, async app => {
+            const caller = async (accountId: string) => {
+                const bearer = await auth.createToken(accountId, undefined, {
+                    signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                });
+                const headers = { authorization: `Bearer ${bearer}` };
+                const account = createInMemoryAccountCollection({
+                    definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
+                });
+                if (accountId === owner.id) account.control.seed(issue);
+                const admitCollector = async (action: { pluginId: string; localId: string }, input: unknown, machineId: string) => {
+                    const target = { kind: 'machine' as const, machineId };
+                    const envelope = sealExternalActionRequestV2({
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                        material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+                        input: { action, input }, randomBytes: nacl.randomBytes,
+                        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                        binding: { accountId, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                            target, requestId: crypto.randomUUID(), authentication: { kind: 'account', tokenEpoch: 0 } },
+                    });
+                    return app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`, headers,
+                        payload: { v: 1, machineId, envelope: { ...envelope, telemetryCollectorCodec: true } } });
+                };
+                const invocation = {
+                    invokedAtMs: 3, signal: new AbortController().signal, accountScope: { serverId, accountId },
+                    services: { storage: { account: { collection: () => account.collection } }, actions: {
+                        async execute(action: string | { pluginId: string; localId: string },
+                            input: { selection?: string; issueId?: string; cursor?: string; environmentId?: string }, options?: { machineId: string }) {
+                            if (typeof action === 'string') {
+                                const path = action === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
+                                    ? '/v1/deployments/environments' : action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+                                        ? `/v1/deployments/environments/${input.environmentId}` : null;
+                                if (!path) throw new Error(`Unexpected Home Action: ${action}`);
+                                return (await app.inject({ method: 'GET', url: path, headers,
+                                    query: { serverId, ...(input.cursor ? { cursor: input.cursor } : {}) } })).json();
+                            }
+                            if (!options) throw new Error('The finite collector action has no destination');
+                            expect(action).toEqual(parseQualifiedPluginActionId(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1));
+                            const admission = await admitCollector(action, input, options.machineId);
+                            if (admission.statusCode !== 200) return { kind: 'unavailable' };
+                            expect(ExternalActionExecutionAuthorizationV1Schema.parse(admission.json()).binding).toMatchObject({
+                                accountId, custodianAccountId: owner.id, machineId: collector.id,
+                                deploymentTelemetryRead: [{ environmentId: environment.id }],
+                            });
+                            // The installed collector is the only substituted network boundary.
+                            return input.selection === 'exact'
+                                ? input.issueId === issue.id ? { kind: 'present', item: collectorIssue } : { kind: 'absent' }
+                                : { kind: 'page', items: [collectorIssue], changeCursor: 1 };
+                        },
+                    } },
+                } as unknown as PluginInvocationContext;
+                return {
+                    scan: () => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 10 } }, invocation),
+                    get: (localRef: Parameters<typeof getTelemetryException>[0]['localRef']) =>
+                        getTelemetryException({ v: 1, instance, localRef }, invocation),
+                    transition: (action: 'resolve' | 'reopen') => admitCollector(
+                        parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),
+                        { serverId, environmentId: environment.id, issueId: issue.id, action }, collector.id),
+                    readEvents: () => admitCollector(parseQualifiedPluginActionId(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1),
+                        { serverId, environmentId: environment.id, since: 0, until: 1000 }, collector.id),
+                    readTrace: () => admitCollector(parseQualifiedPluginActionId(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1),
+                        { source: { kind: 'environment', serverId, environmentId: environment.id }, traceId: 'trace-1' }, collector.id),
+                    inventory: async () => (await app.inject({ method: 'GET', url: '/v1/deployments/environments',
+                        headers, query: { serverId } })).json(),
+                    routing: async () => (await app.inject({ method: 'POST', url: '/v1/deployments/environments/access',
+                        headers, payload: { serverId, environmentIds: [environment.id], includeTelemetryRoute: true } })).json(),
+                };
+            };
+            const ownerList = await (await caller(owner.id)).scan();
+            if (ownerList.kind !== 'complete' || !ownerList.observations[0]) throw new Error('Owner issue missing');
+            const localRef = readTriageEntryRouteSegmentV1(buildTriageEntryRouteSegmentV1({
+                source: TELEMETRY_EXCEPTION_SOURCE_V1, ...ownerList.observations[0].localRef,
+            }));
+            if (!localRef) throw new Error('Owner issue link is invalid');
+            for (const withComputer of [false, true]) {
+                if (withComputer) await createMachine(guest.id);
+                const invited = await caller(guest.id);
+                expect(await invited.inventory()).toMatchObject({ ok: true, items: [{ id: environment.id, contentRedacted: true }],
+                    runtimeTargetLinks: [{ id: link.id }] });
+                const listed = await invited.scan();
+                expect.soft(listed).toMatchObject({ kind: 'complete',
+                    observations: [{ localRef: { entryId: issue.id }, snapshot: { title: issue.title } }] });
+                if (listed.kind === 'complete' && listed.observations[0]) {
+                    expect.soft(listed.observations[0].localRef).toMatchObject({
+                        collisionScope: localRef.collisionScope, entryId: localRef.entryId,
+                    });
+                }
+                expect.soft(await invited.get(localRef)).toMatchObject({ kind: 'present',
+                    detailData: { memberCollectorId: collector.id, environmentId: environment.id } });
+                expect.soft(await invited.routing()).toMatchObject({ ok: true, items: [{ environmentId: environment.id,
+                    read: true, deploy: false, telemetryRoute: { collectorMachineId: collector.id } }] });
+                for (const action of ['resolve', 'reopen'] as const) {
+                    const admitted = await invited.transition(action);
+                    expect(admitted.statusCode, admitted.body).toBe(200);
+                }
+                expect((await invited.readTrace()).statusCode).toBe(200);
+                // Sharing the running app opens its issues, not the audience and usage data of the redacted Environment.
+                expect((await invited.readEvents()).statusCode).toBe(403);
+            }
+            expect((await (await caller(owner.id)).readEvents()).statusCode).toBe(200);
+            const uninvited = await caller(outsider.id);
+            expect(await uninvited.scan()).toMatchObject({ kind: 'complete', observations: [] });
+            expect((await uninvited.get(localRef)).kind).not.toBe('present');
+            expect(await uninvited.routing()).toMatchObject({ ok: true, items: [] });
+            expect((await uninvited.transition('resolve')).statusCode).toBe(403);
+            await db.artifactGrant.delete({ where: { id: share.id } });
+            const withdrawn = await caller(guest.id);
+            expect(await withdrawn.scan()).toMatchObject({ kind: 'complete', observations: [] });
+            expect((await withdrawn.get(localRef)).kind).not.toBe('present');
+            expect(await withdrawn.routing()).toMatchObject({ ok: true, items: [] });
+            expect((await withdrawn.transition('reopen')).statusCode).toBe(403);
+        }, { authentication: 'real' });
+    });
 
     it.each(['plain', 'e2ee'] as const)('admits the current installed collector for a Team reader without a Machine grant (%s)', async mode => {
         const [owner, teammate, outsider, guest] = await Promise.all(Array.from({ length: 4 }, () =>
@@ -209,11 +390,19 @@ describe('current Source deployment authority', () => {
             });
         }, async app => {
             const route = `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`;
-            const makeRead = (accountId: string, machineId: string, operation: 'list' | 'status' | 'regression' | 'clear' | 'finding' = 'list',
+            const makeRead = (accountId: string, machineId: string, operation: 'list' | 'status' | 'regression' | 'clear' | 'finding' | 'occurrences' | 'resolve' | 'reopen' | 'funnel' = 'list',
                 environmentId = environment.id) => {
                 const target = { kind: 'machine' as const, machineId };
                 const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
-                const input = operation === 'regression'
+                const input = operation === 'occurrences'
+                    ? { action: parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
+                        input: { serverId, environmentId, issueId: 'issue-1' } }
+                    : operation === 'resolve' || operation === 'reopen'
+                    ? { action: parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),
+                        input: { serverId, environmentId, issueId: 'issue-1', action: operation } }
+                    : operation === 'funnel'
+                    ? { action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_SET_ACTION_ID_V1), input: { serverId, environmentId } }
+                    : operation === 'regression'
                     ? { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1),
                         input: { serverId, environmentId, serviceName: 'app',
                             measure: { kind: 'route', routes: [{ method: 'GET', route: '/checkout' }], statistic: 'errorRate' }, windowMs: 1000 } }
@@ -250,6 +439,26 @@ describe('current Source deployment authority', () => {
             });
             expect((await admit(readerToken, makeRead(teammate.id, unrelated.id, 'finding').body)).statusCode).toBe(403);
             expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, 'finding').body)).statusCode).toBe(403);
+            const occurrences = await admit(readerToken, makeRead(teammate.id, collector.id, 'occurrences').body);
+            expect(occurrences.statusCode, occurrences.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(occurrences.json()).binding).toMatchObject({
+                accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id,
+                deploymentTelemetryRead: [{ environmentId: environment.id }],
+            });
+            expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, 'occurrences').body)).statusCode).toBe(403);
+            // The viewer may change and reverse issue status, with the same collector admission as its read.
+            for (const transition of ['resolve', 'reopen'] as const) {
+                const acceptedTransition = await admit(readerToken, makeRead(teammate.id, collector.id, transition).body);
+                expect(acceptedTransition.statusCode, acceptedTransition.body).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(acceptedTransition.json()).binding).toMatchObject({
+                    accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id,
+                    deploymentTelemetryRead: [{ environmentId: environment.id }],
+                });
+                expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, transition).body)).statusCode).toBe(403);
+            }
+            for (const manages of ['clear', 'funnel'] as const) {
+                expect((await admit(readerToken, makeRead(teammate.id, collector.id, manages).body)).statusCode).toBe(403);
+            }
             const { body, material } = makeRead(teammate.id, collector.id);
             const accepted = await admit(readerToken, body);
             expect(accepted.statusCode).toBe(200);

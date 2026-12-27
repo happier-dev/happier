@@ -14,7 +14,7 @@ import type { ProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/p
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1,
+import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1, isTelemetryIssueActionV1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -25,7 +25,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
+import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
@@ -281,7 +281,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
                 & { projectSourceId: string; revision: number; telemetryMachineId: string | null; telemetryTokenHash?: string | null;
                     telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null;
-                    runtimeTargetLink?: { activeDeploymentId: string | null } | null }
+                    runtimeTargetLinkId?: string | null; runtimeTargetLink?: { activeDeploymentId: string | null } | null }
                 & Partial<RetainedDeploymentArtifactContentReferenceV1>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
@@ -291,6 +291,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
                         contentBodyVersion: includeEnvironmentContent,
+                        runtimeTargetLinkId: !includeEnvironmentContent,
                         runtimeTargetLink: isRegressionCompare && { select: { activeDeploymentId: true } } },
                 })) rows.set(row.id, row);
             }
@@ -299,12 +300,16 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             // Source once for these Environment rows and keeps a retained Source's authority.
             const sources = await resolveProjectSourcesAccessInTx(tx, binding.accountId,
                 [...new Set([...rows.values()].map(row => row.projectSourceId))], authentication, { includeDeleted: true });
+            // A share of the running app opens its issues. Its Environment stays redacted, so other telemetry needs the Source.
+            const sharedRuntimeLinks = await readSharedDeploymentRuntimeLinksInTx(tx, binding.accountId,
+                [...rows.values()].flatMap(row => isTelemetryIssueActionV1(actionId) && row.runtimeTargetLinkId && !sources.get(row.projectSourceId)?.ok
+                    ? [row.runtimeTargetLinkId] : []), authentication);
             const facts = environmentIds.map(environmentId => {
                 const row = rows.get(environmentId);
                 const source = row && sources.get(row.projectSourceId);
-                if (!source?.ok || !row) return null;
+                if (!row || (!source?.ok && !(row.runtimeTargetLinkId && sharedRuntimeLinks.has(row.runtimeTargetLinkId)))) return null;
                 // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
-                if (isRegressionCompare && !source.canDeployMember) return null;
+                if (isRegressionCompare && !(source?.ok && source.canDeployMember)) return null;
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
                 return { environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     ...(contentArtifactId && contentHeaderVersion !== undefined && contentBodyVersion !== undefined

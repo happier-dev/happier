@@ -21,6 +21,7 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
   isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
+  TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1,
   TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
@@ -271,6 +272,11 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
       } } : undefined;
     }
     const sourceKind = telemetryCollectorActionSourceV1(qualifiedId);
+    // Environment View covers reversible issue status. Assignment and tracker edits use their existing authorization.
+    if (qualifiedId === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1) {
+      const transition = readRecord(invoked.data.input).action;
+      if (!TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1.some(status => status === transition)) return undefined;
+    }
     if (sourceKind && !(sourceKind === 'sourceOrDatabaseTarget' && 'target' in readRecord(invoked.data.input))) {
       const operands = invoked.data.input;
       if (sourceKind === 'metrics' && operands && typeof operands === 'object' && 'environmentIds' in operands) {

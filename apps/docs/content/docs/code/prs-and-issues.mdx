@@ -73,10 +73,12 @@ request in Happier for preview details.
 
 Enable **Exceptions** on an instrumented Environment and verify that the
 collector receives a sample. Choose the **Happier** source in **PRs & Issues**,
-open an issue and select an occurrence in **Stack trace**. For a Team-shared
-issue in 0.3 development, choose **Load occurrences** when prompted. Opening
-an occurrence requires access to the issue's Environment and a reachable
-collector. The Account retains the issue summary separately.
+open an issue and select an occurrence in **Stack trace**. In 0.3 development,
+if you have access to the issue’s Environment, the trend and first stack load
+as you open their sections. The request attached to an occurrence opens with
+its stack. Select a truncated log line to read its full text. Collector reads
+require Environment access. A personal share outside the Environment gives
+read-only access to the Account issue summary.
 
 In 0.3 development, use **Assignees** in the issue overview to assign people.
 Paste an existing ticket URL in **Tracker link** so you can reopen the ticket
@@ -85,9 +87,10 @@ from the issue later.
 Use **Investigate** to open the configured Session with the selected issue
 evidence. After deploying a fix, exercise the same failing route or browser
 interaction on the new version and check the evidence before choosing
-**Resolve**. A later occurrence from a release unseen before resolution can
-reopen the same issue as **Regressed**. An occurrence with unknown release
-can also qualify.
+**Resolve**. In 0.3 development, anyone with access to the Environment can
+change the issue’s status and reopen it later. A later occurrence from a release
+unseen before resolution can reopen the same issue as **Regressed**. An occurrence
+with unknown release can also qualify.
 
 For a resolved issue with a known release, **Fix verification inconclusive**
 can show incomplete coverage and the requests the collector observed.

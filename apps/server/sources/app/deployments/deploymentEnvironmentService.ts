@@ -279,6 +279,14 @@ export type DeploymentLinkGrantReadScope =
     | Readonly<{ kind: 'link'; targetLinkId: string }>
     | Readonly<{ kind: 'environment' }>;
 
+/** The Environment share uses the current runtime Link's existing View grant. */
+export async function readSharedDeploymentRuntimeLinksInTx(tx: Tx, actorAccountId: string,
+    runtimeLinkIds: readonly string[], authentication: DeploymentAuthentication): Promise<ReadonlySet<string>> {
+    if (runtimeLinkIds.length === 0) return new Set();
+    const grants = await readReceiptLinkGranteesInTx(tx, { linkIds: runtimeLinkIds }, actorAccountId, authentication);
+    return new Set([...grants].flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []));
+}
+
 /**
  * Canonical read-only Environment loader with standalone Link View grant fallback.
  * When Project Source access is absent, admits read-only access iff the actor holds a

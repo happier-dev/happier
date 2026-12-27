@@ -23,7 +23,7 @@ import { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, evaluateApiTokenGrantV1, type
 import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
     canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentDefinitionMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
-    readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
+    readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
 import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 } from '@happier-dev/deployments';
 import { loadDeploymentTargetRowsInTx, projectDeploymentRuntimeReinstallMembers, projectDeploymentTargetHeader,
@@ -101,24 +101,28 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
     if (!environmentIds.length) return { ok: true, items: [] };
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.server', causeKind: 'server_mismatch' });
     const environments = new Map<string, Readonly<{ id: string; projectSourceId: string; deletedAt: Date | null; deployerMode: string;
-        telemetryMachineId?: string | null; principals: readonly DeploymentEnvironmentPrincipalRow[] }>>();
+        telemetryMachineId?: string | null; runtimeTargetLinkId?: string | null; principals: readonly DeploymentEnvironmentPrincipalRow[] }>>();
     for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...ids] } },
             select: { id: true, projectSourceId: true, deletedAt: true, deployerMode: true,
-                telemetryMachineId: input.includeTelemetryRoute === true, principals: deploymentEnvironmentPrincipalSelect } });
+                telemetryMachineId: input.includeTelemetryRoute === true, runtimeTargetLinkId: input.includeTelemetryRoute === true,
+                principals: deploymentEnvironmentPrincipalSelect } });
         for (const row of rows) environments.set(row.id, row);
     }
     const sources = await resolveProjectSourcesAccessInTx(tx, actorAccountId,
         [...new Set([...environments.values()].map(row => row.projectSourceId))], authentication, { includeDeleted: true });
+    const sharedRuntimeLinks = await readSharedDeploymentRuntimeLinksInTx(tx, actorAccountId,
+        [...environments.values()].flatMap(row => row.deletedAt === null && row.runtimeTargetLinkId
+            && !sources.get(row.projectSourceId)?.ok ? [row.runtimeTargetLinkId] : []), authentication);
     const items: Extract<DeploymentEnvironmentAccessResultV1, { ok: true }>['items'] = [];
     for (const environmentId of environmentIds) {
         const environment = environments.get(environmentId);
         const source = environment ? sources.get(environment.projectSourceId) : undefined;
         // Missing, malformed and unreadable records disclose the same absence.
-        if (!environment || !source?.ok) continue;
+        if (!environment || (!source?.ok && !(environment.runtimeTargetLinkId && sharedRuntimeLinks.has(environment.runtimeTargetLinkId)))) continue;
         const collectorMachineId = environment.deletedAt === null ? environment.telemetryMachineId : null;
         items.push({ environmentId, read: true,
-            deploy: canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment),
+            deploy: source?.ok === true && canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment),
             ...(collectorMachineId ? { telemetryRoute: { projectSourceId: environment.projectSourceId, collectorMachineId } } : {}) });
     }
     return { ok: true, items };
@@ -498,16 +502,16 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     const hidePreviewRelation = loaded.linkGrantOnly
         && Boolean(loaded.row.previewTargetLinkId)
         && !loaded.grantedLinkIds.has(loaded.row.previewTargetLinkId!);
+    const sharedRuntime = loaded.linkGrantOnly && loaded.row.runtimeTargetLinkId
+        && loaded.grantedLinkIds.has(loaded.row.runtimeTargetLinkId);
     const visibleRow = loaded.linkGrantOnly
         ? {
             ...loaded.row,
             principals: [],
-            telemetryMachineId: null,
+            telemetryMachineId: sharedRuntime ? loaded.row.telemetryMachineId : null,
             buildMachineId: null,
             edgeMachineId: null,
-            runtimeTargetLinkId: loaded.row.runtimeTargetLinkId && loaded.grantedLinkIds.has(loaded.row.runtimeTargetLinkId)
-                ? loaded.row.runtimeTargetLinkId
-                : null,
+            runtimeTargetLinkId: sharedRuntime ? loaded.row.runtimeTargetLinkId : null,
             ...(hidePreviewRelation ? {
                 purpose: 'standard' as const,
                 previewTemplateEnvironmentId: null,
@@ -1108,16 +1112,15 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             || (grantedLinkIds?.has(targetLinkId) ?? receiptLinkGrantees.get(targetLinkId)?.has(actorAccountId));
         if (row.runtimeTargetLink && row.runtimeTargetLink.environmentId !== row.id) { coverage = 'partial'; continue; }
         const hidePreviewRelation = Boolean(grantedLinkIds && row.previewTargetLinkId && !grantedLinkIds.has(row.previewTargetLinkId));
+        const sharedRuntime = row.runtimeTargetLinkId && grantedLinkIds?.has(row.runtimeTargetLinkId);
         const visibleRow = grantedLinkIds
             ? {
                 ...row,
                 principals: [],
-                telemetryMachineId: null,
+                telemetryMachineId: sharedRuntime ? row.telemetryMachineId : null,
                 buildMachineId: null,
                 edgeMachineId: null,
-                runtimeTargetLinkId: row.runtimeTargetLinkId && grantedLinkIds.has(row.runtimeTargetLinkId)
-                    ? row.runtimeTargetLinkId
-                    : null,
+                runtimeTargetLinkId: sharedRuntime ? row.runtimeTargetLinkId : null,
                 ...(hidePreviewRelation ? {
                     purpose: 'standard' as const,
                     previewTemplateEnvironmentId: null,

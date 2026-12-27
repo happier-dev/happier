@@ -65,6 +65,7 @@ export const TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1 =
 export const TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/read' as const;
 export const TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/occurrences/read' as const;
 export const TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/transition' as const;
+export const TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1 = ['resolve', 'reopen', 'ignore', 'unignore'] as const;
 export const TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/refresh' as const;
 
 export const TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/events/names/list' as const;
@@ -86,6 +87,13 @@ export function isTelemetryCollectorDestructiveActionV1(id: string):
     return id === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1 || id === TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1;
 }
 
+/** What an issue's own page reads and changes: the grouped issues, their occurrences, the request behind one, and the status. */
+export function isTelemetryIssueActionV1(id: string): boolean {
+    return id === TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 || id === TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1
+        || id === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
+        || id === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || id === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1;
+}
+
 /** Collector-hosted Actions whose inputs name their Environment directly. */
 export function telemetryCollectorActionSourceV1(id: string): 'source' | 'sourceOrDatabaseTarget' | 'environment' | 'metrics' | undefined {
     switch (id) {
@@ -105,6 +113,7 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
             return 'source';
         case TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1:
         case TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1:
+        case TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1:
         case TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1:
         case TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1:
         case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1:

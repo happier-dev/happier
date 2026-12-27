@@ -462,7 +462,7 @@ describe('built-in Happier exceptions Triage source', () => {
     const all = [...scan.observations, ...rest.observations];
     expect(
       all.map((row) => row.kind === 'present' && row.localRef.collisionScope),
-    ).toEqual(['personal', 'personal', 'personal', 'account:owner-1']);
+    ).toEqual(['environment:production', 'environment:production', 'environment:production', 'account:owner-1']);
     expect(JSON.stringify(all)).not.toContain('fp-s');
 
     const exact = TriageGetResultV1Schema.parse(
@@ -476,8 +476,9 @@ describe('built-in Happier exceptions Triage source', () => {
     expect(JSON.stringify(exact)).not.toContain('fp-s');
     const legacy = await getTelemetryException({ v: 1, instance, localRef: exceptionLocalRefV1(environmentIssue.id, 'owner-1') },
       context(sharing));
-    expect(legacy).toMatchObject({ kind: 'unresolved' });
-    expect(JSON.stringify(legacy)).not.toContain(environmentIssue.title);
+    expect(legacy).toMatchObject({ kind: 'present', snapshot: { title: environmentIssue.title } });
+    expect(legacy.kind === 'present' && legacy.detailData).not.toHaveProperty('fingerprint');
+    expect(legacy.kind === 'present' && legacy.detailData).not.toHaveProperty('memberCollectorId');
     const revoked = TriageGetResultV1Schema.parse(
       await getTelemetryException(
         { v: 1, instance, localRef: exceptionLocalRefV1('x', 'owner-1') },

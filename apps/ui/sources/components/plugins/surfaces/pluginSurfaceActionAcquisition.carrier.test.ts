@@ -80,17 +80,32 @@ describe('acquirePluginSurfaceContributedAction Link-only Guest database carrier
         expect(pinned).toBeNull();
     });
 
-    it.each([
-        [TELEMETRY_METRICS_READ_ACTION_ID_V1, { serverId: 'home-1', environmentId: 'env-1' }],
-        [TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, { serverId: 'home-1', environmentId: 'env-1', issueId: 'issue-1' }],
-    ])('acquires %s through its exact Environment without a Machine projection', async (qualified, input) => {
+    it('acquires an Environment member issue read without a press or Machine projection', async () => {
         loadCacheEntry.mockClear();
-        const action = parseQualifiedPluginActionId(qualified)!;
-        const requestId = 'collector-read';
-        const acquired = await acquirePluginSurfaceContributedAction({ action, input, invocationSurface: 'ui',
-            actionRequestId: requestId,
+        const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1)!;
+        const machine = { machineId: 'collector-1', serverId: 'home-1', accountLifetime };
+        const input = { serverId: 'home-1', environmentId: 'env-1', issueId: 'issue-1' };
+        const acquire = (read: typeof input & { memberCollectorId?: string }) => acquirePluginSurfaceContributedAction(
+            { action, input: read, invocationSurface: 'ui' } as never, action, machine);
+        const acquired = await acquire({ ...input, memberCollectorId: machine.machineId });
+        expect(acquired && 'resolveContributedAction' in acquired && acquired.resolveContributedAction?.(action)).toMatchObject({
+            unpinnedCarrier: true, execution: { target: 'daemon' },
+        });
+        expect(loadCacheEntry).not.toHaveBeenCalled();
+        await expect(acquire(input)).resolves.toBeNull();
+        await expect(acquirePluginSurfaceContributedAction({
+            action, input, invocationSurface: 'ui', actionRequestId: 'issue-read',
             hostAction: { context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                ...(qualified === TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 ? { presentedActionControlRequestId: requestId } : {}) } },
+                presentedActionControlRequestId: 'issue-read' } },
+        } as never, action, machine)).resolves.toBeNull();
+    });
+
+    it('acquires the native metrics read through its exact Environment without a Machine projection', async () => {
+        loadCacheEntry.mockClear();
+        const action = parseQualifiedPluginActionId(TELEMETRY_METRICS_READ_ACTION_ID_V1)!;
+        const acquired = await acquirePluginSurfaceContributedAction({
+            action, input: { serverId: 'home-1', environmentId: 'env-1' }, invocationSurface: 'ui',
+            hostAction: { context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } },
         } as never, action, { machineId: 'collector-1', serverId: 'home-1', accountLifetime });
         expect(acquired && 'resolveContributedAction' in acquired && acquired.resolveContributedAction?.(action)).toMatchObject({
             unpinnedCarrier: true, execution: { target: 'daemon' },

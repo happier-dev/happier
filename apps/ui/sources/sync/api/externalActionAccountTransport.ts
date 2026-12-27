@@ -2215,8 +2215,10 @@ export function projectPortableActionHomeInput(
         ? record.source as Readonly<Record<string, unknown>> : undefined;
     const checkout = sourceRecord?.checkout && typeof sourceRecord.checkout === 'object' && !Array.isArray(sourceRecord.checkout)
         ? sourceRecord.checkout as Readonly<Record<string, unknown>> : undefined;
-    const source = sourceRecord && checkout && needsPortableHome(checkout.serverId)
-        ? { ...sourceRecord, checkout: { ...checkout, serverId: serverIdentityId } } : undefined;
+    const source = sourceRecord?.kind === 'environment' && needsPortableHome(sourceRecord.serverId)
+        ? { ...sourceRecord, serverId: serverIdentityId }
+        : sourceRecord && checkout && needsPortableHome(checkout.serverId)
+            ? { ...sourceRecord, checkout: { ...checkout, serverId: serverIdentityId } } : undefined;
     return rootHome || machine || source
         ? { ...record, ...(rootHome ? { serverId: serverIdentityId } : {}), ...(machine ? { machine } : {}), ...(source ? { source } : {}) }
         : input;

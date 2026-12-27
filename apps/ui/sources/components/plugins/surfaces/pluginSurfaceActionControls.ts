@@ -17,13 +17,14 @@ import { getActionSpec, PluginInvocableActionIdSchema } from '@happier-dev/proto
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDatabaseActionIdV1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
-import { projectDeploymentReadAdmissionV1, readDeploymentTelemetryEnvironmentAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { readDeploymentTelemetryEnvironmentAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizePluginUiMountedContributedActionReferenceV1, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from './createPluginSurfaceHostApi';
 import type { PluginSurfaceContributedActionDescriptorResolver, PluginSurfaceHostActionBinding } from './pluginSurfaceActionDispatch';
 import { randomUUID } from '@/platform/randomUUID';
@@ -33,7 +34,6 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
-import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
 
 export type MountedPluginActionControl = Readonly<{
     id: string;
@@ -252,20 +252,16 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             // Account declaration and Administration selection can find its Machine.
             // The Action front door still admits the exact contributor and occurrence.
             let machineId: string | undefined;
+            let actionOperands = preparation.input;
             const carrierTarget = contributed && !foreignContribution
                 ? resolveEnvironmentDatabaseSurfaceActionTarget(input.environmentDatabaseTarget, contributed, preparation.input, 'pressedControl')
-                : undefined;
-            const telemetryCarrier = contributed && !foreignContribution && input.accountLifetime
-                ? readEnvironmentTelemetryActionCarrier(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
-                    { action: contributed, input: preparation.input }), preparation.input)
                 : undefined;
             // The Action's explicit Environment also owns placement when another
             // plugin presents its control, such as a source write in Triage.
             const issueTransition = contributed
                 && formatQualifiedPluginActionId(contributed) === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
                 ? readDeploymentTelemetryEnvironmentAddressV1(preparation.input) : undefined;
-            const issueEnvironment = issueTransition?.success ? issueTransition.data
-                : telemetryCarrier?.kind === 'issueOccurrences' ? telemetryCarrier : undefined;
+            const issueEnvironment = issueTransition?.success ? issueTransition.data : undefined;
             if (carrierTarget) {
                 machineId = carrierTarget.machineId;
                 occurrenceId = undefined;
@@ -279,10 +275,12 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                     return { ok: false, errorCode: code, error: code, effectAttempted: false,
                         ...(requestId ? { requestId } : {}), ...(failureCause ? { failureCause } : {}) };
                 }
-                machineId = read.value.items[0]?.telemetryMachineId ?? undefined;
-                if (!machineId) return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable', effectAttempted: false };
-                // The selected Collector supplies the exact current write declaration.
-                if (issueTransition?.success) occurrenceId = undefined;
+                const environment = read.value.items[0];
+                if (!environment?.telemetryMachineId) return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable', effectAttempted: false };
+                machineId = environment.telemetryMachineId;
+                occurrenceId = undefined;
+                // The admitted Environment supplies the portable Home address used by the Collector.
+                actionOperands = projectNativeJsonValueForTransport({ ...readRecord(preparation.input), serverId: environment.serverId });
             } else if (foreignContribution) {
                 const origin = occurrenceId ? readPluginUiContributionOrigin(declaration) : null;
                 if (origin && areServerProfileIdentifiersEquivalent(origin.serverId, hostContext?.serverId)) machineId = origin.machineId;
@@ -323,7 +321,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             const actionId = hostId?.success ? hostId.data : ACTION_INVOKE_ACTION_ID_V1;
             const actionInput = hostId?.success ? preparation.input : { action: contributed!,
                 ...(machineId && occurrenceId ? { expectedContributorOccurrenceId: occurrenceId } : {}),
-                ...(preparation.input === undefined ? {} : { input: preparation.input }) };
+                ...(actionOperands === undefined ? {} : { input: actionOperands }) };
             const foreignPage = input.readForeignPage?.();
             const foreignPageRefusal = foreignPage && readForeignPageRefusalV1(actionId, actionInput, { foreignPage,
                 expectedContributedActionOccurrenceId: machineId === foreignPage.machineId ? occurrenceId : undefined });

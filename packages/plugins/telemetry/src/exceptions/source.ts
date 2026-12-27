@@ -98,15 +98,17 @@ export function isTelemetryExceptionInstanceV1(
   );
 }
 
-/** Own records are `personal`; a Team-shared record keeps its owner, like shared Happier tasks. */
+/** Environment refs travel between Accounts. Personal grants retain their issuing Account. */
 export function exceptionLocalRefV1(
   rowId: string,
   ownerAccountId?: string,
+  environmentId?: string,
 ): TriageSourceEntryLocalRefV1 {
+  const collisionScope = ownerAccountId ? `account:${ownerAccountId}`
+    : environmentId ? `environment:${environmentId}` : 'personal';
   return {
     kindId: TELEMETRY_EXCEPTION_KIND_ID_V1,
-    collisionScope:
-      ownerAccountId === undefined ? 'personal' : `account:${ownerAccountId}`,
+    collisionScope,
     entryId: rowId,
   };
 }
@@ -132,7 +134,6 @@ type Item = Readonly<{
   rowId: string;
   value: EnvironmentIssueRecord;
   ownerAccountId?: string;
-  environmentMember?: true;
 }>;
 
 function state(record: EnvironmentIssueRecord) {
@@ -165,9 +166,7 @@ function observation(
   const displayTitle = title.value || 'Exception';
   return {
     kind: 'present',
-    localRef: item.environmentMember
-      ? { kindId: TELEMETRY_EXCEPTION_KIND_ID_V1, collisionScope: `environment:${record.environmentId}`, entryId: item.rowId }
-      : exceptionLocalRefV1(item.rowId, item.ownerAccountId),
+    localRef: exceptionLocalRefV1(item.rowId, item.ownerAccountId, record.environmentId),
     locator: {
       v: 1,
       displayPath: displayTitle,
@@ -296,7 +295,8 @@ async function exactReadProjection(record: Parameters<typeof detailData>[0], iss
   context: IssueDetailContext, collectorAddress?: EnvironmentCollectorAddress) {
   const verification = await readFixVerification(record, shared, issueId, context, collectorAddress);
   return {
-    detailData: { ...detailData(record, shared, revision), ...verification },
+    detailData: { ...detailData(record, shared, revision), ...verification,
+      ...(collectorAddress ? { memberCollectorId: collectorAddress.collector } : {}) },
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),
@@ -486,7 +486,7 @@ export async function scanTelemetryExceptions(
             }
             const ownIds = new Set(own?.rows.map(row => row.rowId));
             items.push(...page.items.filter(item => !ownIds.has(item.id)).map(value =>
-              ({ rowId: value.id, value, environmentMember: true as const })));
+              ({ rowId: value.id, value })));
             if (page.nextCursor) {
               next = { ...next, issueCursor: page.nextCursor, issueChangeCursor: page.changeCursor };
               continue;
@@ -531,7 +531,7 @@ async function readMemberIssue(input: TriageGetInputV1, environmentId: string, c
   const result = await readEnvironmentIssues(context, collectorAddress, { selection: 'exact', issueId: localRef.entryId });
   if (result.kind === 'absent') return { kind: 'absent', localRef };
   if (result.kind !== 'present' || result.item.id !== localRef.entryId || result.item.environmentId !== environmentId) return unresolved(UNAVAILABLE.code);
-  return { ...observation({ rowId: result.item.id, value: result.item, environmentMember: true }, context.accountScope.accountId),
+  return { ...observation({ rowId: result.item.id, value: result.item }, context.accountScope.accountId),
     localRef, ...await exactReadProjection(result.item, result.item.id, true, 0, context, collectorAddress) };
 }
 
@@ -545,9 +545,22 @@ export async function getTelemetryException(
   if (!isTelemetryExceptionInstanceV1(input.instance) || (owner === null && !environmentId))
     return { kind: 'unresolved', localRef: input.localRef, failure: INVALID };
   try {
-    if (environmentId) return await readMemberIssue(input, environmentId, context);
-    if (owner === null) return { kind: 'unresolved', localRef: input.localRef, failure: INVALID };
     const issues = exceptionIssueCollection(context);
+    if (environmentId) {
+      // The collector's owning Account can keep using its locally retained issue.
+      let own;
+      try {
+        own = await issues?.get(input.localRef.entryId, { signal: context.signal });
+      } catch (error) {
+        if (context.signal.aborted || !isPluginError(error) || error.code !== 'collection_unavailable') throw error;
+      }
+      if (own?.value.environmentId === environmentId) {
+        return { ...observation({ rowId: own.rowId, value: own.value }, context.accountScope?.accountId), localRef: input.localRef,
+          ...await exactReadProjection(own.value, own.rowId, false, own.revision, context) };
+      }
+      return await readMemberIssue(input, environmentId, context);
+    }
+    if (owner === null) return { kind: 'unresolved', localRef: input.localRef, failure: INVALID };
     if (!issues) return { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE };
     if (owner === undefined) {
       const row = await issues.get(input.localRef.entryId, {
@@ -555,13 +568,18 @@ export async function getTelemetryException(
       });
       return row === null
         ? { kind: 'absent', localRef: input.localRef }
-        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...await exactReadProjection(row.value, row.rowId, false, row.revision, context) };
+        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), localRef: input.localRef,
+          ...await exactReadProjection(row.value, row.rowId, false, row.revision, context) };
     }
     const row = await issues.sharing.get(
       { ownerAccountId: owner, rowId: input.localRef.entryId },
       { signal: context.signal },
     );
-    if (row.value.environmentId) return await readMemberIssue(input, row.value.environmentId, context);
+    if (row.value.environmentId) {
+      const memberIssue = await readMemberIssue(input, row.value.environmentId, context);
+      if (memberIssue.kind === 'present') return memberIssue;
+    }
+    // A verified personal grant still opens the Account summary when the collector cannot be read.
     return {
       ...observation({ rowId: row.rowId, value: row.value, ownerAccountId: row.ownerAccountId }, context.accountScope?.accountId),
       ...await exactReadProjection(row.value, row.rowId, true, row.revision, context),

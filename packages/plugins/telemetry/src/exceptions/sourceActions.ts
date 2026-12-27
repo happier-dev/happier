@@ -10,7 +10,6 @@ import {
   getTelemetryException,
   queryPersonalIssuePage,
   readEnvironmentIssues,
-  TELEMETRY_EXCEPTION_KIND_ID_V1,
   TELEMETRY_EXCEPTION_SOURCE_V1,
   scanTelemetryExceptions,
   TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1,
@@ -83,7 +82,7 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
     }
     for (const { rowId, value } of page.rows) {
       const summary = facts.get(value.environmentId);
-      if (summary) include(summary, value, exceptionLocalRefV1(rowId));
+      if (summary) include(summary, value, exceptionLocalRefV1(rowId, undefined, value.environmentId));
     }
     cursor = page.nextCursor;
   } while (cursor);
@@ -126,9 +125,7 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
             selection: 'page', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(issueCursor ? { cursor: issueCursor } : {}),
           });
           if (page.kind !== 'page' || page.items.some(item => item.environmentId !== environmentId)) break;
-          for (const row of page.items) include(remote, row, {
-            kindId: TELEMETRY_EXCEPTION_KIND_ID_V1, collisionScope: `environment:${environmentId}`, entryId: row.id,
-          });
+          for (const row of page.items) include(remote, row, exceptionLocalRefV1(row.id, undefined, environmentId));
           issueCursor = page.nextCursor;
           if (!issueCursor) {
             summary.collector = 'read';

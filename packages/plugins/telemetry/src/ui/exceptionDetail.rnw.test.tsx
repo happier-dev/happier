@@ -72,22 +72,24 @@ const record = {
 };
 
 /** The launch input from the source's own exact read, so the surface admits what the source produces. */
-async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind: 'issue'; url: string }) {
+async function detailInput(shared: boolean | 'environment' | 'legacy-personal', panel?: string, trackerLink?: { kind: 'issue'; url: string }) {
   const row = {
     rowId: 'issue-1',
-    value: { ...record, ...(trackerLink === undefined ? {} : { trackerLink }) },
+    value: { ...record, ...(shared === 'legacy-personal' ? { environmentId: '' } : {}), ...(trackerLink === undefined ? {} : { trackerLink }) },
     ...(shared ? { ownerAccountId: 'owner-1' } : {}),
   };
   const collection = {
-    get: async () => row,
+    get: async () => shared ? null : row,
     sharing: { get: async () => row },
   };
   // A Team-shared issue is read again from its Environment's collector as the viewer, without the owner's fingerprint.
   const { fingerprint: _fingerprint, ...memberIssue } = row.value;
   const actions = {
     execute: async (action: string | Readonly<{ localId: string }>) => {
-      if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
+      if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+        if (shared === true) return { ok: false, error: 'source_access_denied' };
         return { ok: true, environment: { id: record.environmentId, serverId: ACCOUNT_SCOPE.serverId, telemetryMachineId: 'collector-1' } };
+      }
       if (typeof action === 'object' && action.localId === ENVIRONMENT_ISSUES_READ) return { kind: 'present', item: memberIssue };
       throw new Error('Unexpected Action while reading the issue');
     },
@@ -96,7 +98,9 @@ async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind
     {
       v: 1,
       instance,
-      localRef: exceptionLocalRefV1('issue-1', shared ? 'owner-1' : undefined),
+      localRef: shared === 'environment'
+        ? { ...exceptionLocalRefV1('issue-1'), collisionScope: `environment:${record.environmentId}` }
+        : exceptionLocalRefV1('issue-1', shared ? 'owner-1' : undefined),
     },
     {
       signal: new AbortController().signal,
@@ -104,7 +108,7 @@ async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind
       services: { storage: { account: { collection: () => collection } }, actions },
     } as never,
   );
-  if (got.kind !== 'present') throw new Error('fixture issue absent');
+  if (got.kind !== 'present') throw new Error(`The issue source did not return a summary: ${JSON.stringify(got)}`);
   const { kind: _kind, localRef, detailData, ...present } = got;
   return TriageDetailSurfaceInputV1Schema.parse({
     v: 1,
@@ -292,7 +296,7 @@ describe('the Happier exception detail', () => {
     await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
   });
 
-  it('offers Resolve to the entry header from every panel but the actions panel, which keeps all writes (lab p7Issues/issue)', async () => {
+  it.each([false, 'environment'] as const)('offers Resolve to the issue header for %s access', async audience => {
     const offered: (TriageDetailPrimaryWriteV1 | null)[] = [];
     const disclosure = { available: false, disclose: async () => ({ kind: 'inert' as const }),
       primaryWrite: { offer: (write: TriageDetailPrimaryWriteV1 | null) => { offered.push(write); } } };
@@ -307,7 +311,7 @@ describe('the Happier exception detail', () => {
         surface: framed,
         surfaceContext: createSurfaceContextFixture({ locale: 'en-GB', accountScope: { serverId: 'home-1', accountId: 'account-1' } }),
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-        launchInput: await detailInput(false) as unknown as JsonValue,
+        launchInput: await detailInput(audience) as unknown as JsonValue,
         handlers: { executeAction: async ({ input }) => await okRead(input as Record<string, unknown>) },
       });
     });
@@ -315,6 +319,23 @@ describe('the Happier exception detail', () => {
     const last = offered.at(-1);
     expect(last?.title).toBe('Resolve');
     expect(last?.actionRef).toBeDefined();
+  });
+
+  it('lets an Environment member resolve the issue while a personal share stays read-only', async () => {
+    const transition = databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1);
+    const read = async (input: Record<string, unknown>, localId: string): Promise<JsonValue> => localId === transition ? {
+      status: 'applied', issue: { issueId: record.id, revision: 2, status: 'resolved', count: record.count,
+        lastSeenAtMs: record.lastSeenAtMs, asOfMs: record.asOfMs },
+    } : okRead(input);
+    const member = await mount(await detailInput('environment', 'actions') as unknown as JsonValue, read, undefined, { presentedActions: true });
+    await vi.waitFor(() => expect(member.presented.presentation('Resolve')).toBeDefined());
+    await act(async () => { await member.presented.press('Resolve'); });
+    expect(member.calls.filter(({ localId }) => localId === transition)).toEqual([{
+      localId: transition, input: { serverId: 'home-1', environmentId: 'env-production', issueId: record.id, action: 'resolve' },
+    }]);
+    const personal = await mount(await detailInput(true, 'actions') as unknown as JsonValue, read, undefined, { presentedActions: true });
+    expect(personal.presented.presentation('Resolve')).toBeUndefined();
+    expect(personal.calls).toEqual([]);
   });
 
   it('states the spread from the exact read and reads the trend and Requests affected once from the collector', async () => {
@@ -442,9 +463,36 @@ describe('the Happier exception detail', () => {
     await vi.waitFor(async () => { await expect(page.getByText('billing-api · Production')).resolves.toBeDefined(); });
   });
 
-  it('reads nothing for a Team-shared issue’s overview', async () => {
+  it('loads the trend automatically for an admitted Environment member', async () => {
+    const { page, calls } = await mount((await detailInput('environment', 'overview')) as JsonValue, okRead);
+    await vi.waitFor(async () => {
+      await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
+    });
+    expect(calls).toEqual([{
+      localId: 'capture/exceptions/occurrences/read',
+      input: expect.objectContaining({ issueId: 'issue-1', memberCollectorId: 'collector-1' }),
+    }]);
+  });
+
+  it('loads the latest stack and request automatically for an admitted Environment member and opens the full log line', async () => {
+    const { page, calls } = await mount((await detailInput('environment', 'stack-trace')) as JsonValue, collectorRead);
+    await vi.waitFor(async () => {
+      await expect(page.getByText('lib/billing/totals.ts:42:18')).resolves.toBeDefined();
+      await expect(page.getByText('Logs from this request')).resolves.toBeDefined();
+    });
+    const errorLine = (await page.getAllByRole('button')).find(target => target.name?.includes('error'));
+    expect(errorLine).toBeDefined();
+    await act(async () => { await page.press(errorLine!); });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('body of log-2'));
+    expect(calls.filter(({ localId }) => localId === 'capture/trace/get' || localId === 'capture/query/get')).toEqual([
+      { localId: 'capture/trace/get', input: expect.objectContaining({ traceId: 'trace-7f2c', memberCollectorId: 'collector-1' }) },
+      { localId: 'capture/query/get', input: expect.objectContaining({ id: 'log-2', kind: 'log', memberCollectorId: 'collector-1' }) },
+    ]);
+  });
+
+  it.each([true, 'legacy-personal'] as const)('shows a read-only summary for a personal grant (%s)', async (share) => {
     const { page, calls } = await mount(
-      (await detailInput(true, 'overview')) as unknown as JsonValue,
+      (await detailInput(share, 'overview')) as unknown as JsonValue,
       okRead,
     );
     await vi.waitFor(async () => {
@@ -490,7 +538,7 @@ describe('the Happier exception detail', () => {
     expect(document.body.textContent).toContain('1,284');
   });
 
-  it('opens the retained tracker issue from the Team-shared overview without calling the collector', async () => {
+  it('opens the retained tracker issue from the personally shared overview without calling the collector', async () => {
     const trackerLink = { kind: 'issue', url: 'https://github.com/acme/cart/issues/42' } as const;
     const openResource = vi.fn();
     const { page, calls } = await mount(
@@ -729,46 +777,10 @@ describe('the Happier exception detail', () => {
     await expect(page.getByText('telemetry_collector_read_failed')).resolves.toBeDefined();
   });
 
-  it('loads the Team-shared issue’s occurrences by its Issue ID through the presented control', async () => {
-    const { page, calls, presented } = await mount(
-      (await detailInput(true, 'occurrences')) as unknown as JsonValue,
-      okRead,
-      undefined,
-      { presentedActions: true },
-    );
-    await vi.waitFor(() => expect(presented.presentation('Load occurrences')).toBeDefined());
+  it.each(['occurrences', 'stack-trace'])('shows the share note without asking the collector on %s', async (panel) => {
+    const { page, calls } = await mount(await detailInput(true, panel) as unknown as JsonValue, collectorRead);
+    await expect(page.getByText('Occurrences and stacks stay on the collector.')).resolves.toBeDefined();
     expect(calls).toEqual([]);
-    await act(async () => { await presented.press('Load occurrences'); });
-    await vi.waitFor(async () => {
-      await expect(page.getByText('v1.43 · api-2')).resolves.toBeDefined();
-    });
-    expect(calls).toEqual([{
-      localId: 'capture/exceptions/occurrences/read',
-      input: {
-        serverId: 'home-1',
-        environmentId: 'env-production',
-        issueId: 'issue-1',
-        page: { limit: 25 },
-        window: expect.objectContaining({ bucketMs: expect.any(Number) }),
-      },
-    }]);
-  });
-
-  it('keeps the typed Environment refusal visible beside a Team-shared issue', async () => {
-    const { page, presented } = await mount(
-      (await detailInput(true, 'occurrences')) as unknown as JsonValue,
-      async () => { throw new PluginError({ code: 'deployment_access_denied', message: 'This Environment refused occurrence access.' }); },
-      undefined,
-      { presentedActions: true },
-    );
-    await vi.waitFor(() => expect(presented.presentation('Load occurrences')).toBeDefined());
-    await act(async () => { await presented.press('Load occurrences'); });
-    await vi.waitFor(async () => {
-      await expect(page.getByText('This Environment refused occurrence access.')).resolves.toBeDefined();
-    });
-    await page.press(await page.getByRole('button', { name: 'Details' }));
-    await expect(page.getByText('deployment_access_denied')).resolves.toBeDefined();
-    await vi.waitFor(() => expect(presented.presentation('Retry')).toBeDefined());
   });
 
   it('keeps the issue usable when the collector is away and reads again on Retry', async () => {

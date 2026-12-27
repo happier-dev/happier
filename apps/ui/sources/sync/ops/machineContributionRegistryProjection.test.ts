@@ -1523,6 +1523,36 @@ describe('machine contribution registry projection ops', () => {
         })).resolves.toEqual({ supported: true, result: { ok: false, code: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false, failureCause } });
     });
 
+    it('relays an automatic Environment member occurrence read through Home as the viewer', async () => {
+        const { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } = await import('@happier-dev/database-protocol');
+        const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
+        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { parseQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contributionIdentity');
+        const serverIdentityId = 'srv_issue_home';
+        const home = await network.addHome('https://issue-home', 'viewer', { serverIdentityId });
+        const { bindExternalActionExecutionAuthorizationHttpPathV1, projectExternalActionHttpError } =
+            await import('@happier-dev/protocol/actions/externalActionApi');
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1);
+        const refusal = projectExternalActionHttpError('credential_scope_denied');
+        network.setHttpResponder(async request => new URL(String(request)).pathname === mintPath
+            ? Response.json(refusal.payload, { status: refusal.statusCode }) : null);
+        const request = {
+            serverId: home.id, executionSurface: 'ui' as const, invocation: mountedActionInvocation,
+            qualifiedActionId: buildQualifiedPluginContributionKey(parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1)!),
+        };
+        const input = { serverId: home.id, environmentId: 'environment', issueId: 'issue-1' };
+        await expect(machinePluginStructuredMessageActionExecute('collector-1', { ...request, input }))
+            .resolves.toEqual({ supported: false, reason: 'error' });
+        const result = await machinePluginStructuredMessageActionExecute('collector-1', {
+            ...request, input: { ...input, memberCollectorId: 'collector-1' },
+        });
+        expect(network.httpRequests.filter(entry => new URL(entry.url).pathname === mintPath))
+            .toEqual([{ url: new URL(mintPath, home.serverUrl).href, token: `Bearer ${home.token}`, method: 'POST' }]);
+        expect(result).toMatchObject({ supported: true, result: { ok: false, code: 'credential_scope_denied' } });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
     it('sends a mounted Environment database Action through Home\'s admitted relay, never the raw Machine RPC', async () => {
         const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
         await machinePluginStructuredMessageActionExecute('machine-1', {
