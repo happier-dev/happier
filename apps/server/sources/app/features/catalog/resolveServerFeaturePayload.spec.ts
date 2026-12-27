@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
+import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
+
 import { resolveMachineTransferFeature } from "../machineTransferFeature";
 import { resolvePeerMediationFeature } from "../peerMediationFeature";
 import { resolveLocalServicesFeature } from "../localServicesFeature";
@@ -436,6 +438,36 @@ describe("resolveServerFeaturePayload", () => {
         expect(payload.features.voice.enabled).toBe(true);
         expect(payload.features.voice.happierVoice.enabled).toBe(false);
         expect(payload.capabilities.voice.disabledByBuildPolicy).toBe(true);
+    });
+
+    it.each([
+        {
+            child: 'terminal.transport.byteStream',
+            parent: 'terminal.embeddedPty',
+            ready: { HAPPIER_FEATURE_TERMINAL_TRANSPORT_BYTE_STREAM__ENABLED: '1' },
+            disabled: { HAPPIER_FEATURE_TERMINAL_EMBEDDED_PTY__ENABLED: '0' },
+        },
+        {
+            child: 'workflows.hostedEscrow',
+            parent: 'workflows',
+            ready: { HAPPIER_SERVER_STORAGE_KEYRING: JSON.stringify({ active: { id: 'fixture', secret: 'test-storage-secret' } }) },
+            disabled: { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' },
+        },
+        {
+            child: 'voice.happierVoice',
+            parent: 'voice',
+            ready: hostedVoiceBridgeTestEnv,
+            disabled: { HAPPIER_FEATURE_VOICE__ENABLED: '0' },
+        },
+    ] as const)('reports the disabled parent for $child while keeping both gates closed', ({ child, parent, ready, disabled }) => {
+        expect(readServerEnabledBit(resolveServerFeaturePayload(ready, serverFeatureRegistry), child)).toBe(true);
+        expect(resolveServerFeatureGate(ready, serverFeatureRegistry, child)).toBe(true);
+
+        const env = { ...ready, ...disabled };
+        expect(readServerEnabledBit(resolveServerFeaturePayload(env, serverFeatureRegistry), child)).toBe(false);
+        expect(resolveServerFeatureGate(env, serverFeatureRegistry, child)).toBe(false);
+        expect(resolveServerFeatureDecisions(env, serverFeatureRegistry).find(decision => decision.featureId === child))
+            .toMatchObject({ state: 'disabled', blockedBy: 'dependency', blockingDependencyId: parent });
     });
 
     it("enables terminal embedded PTY by default so the UI toggle can appear", () => {

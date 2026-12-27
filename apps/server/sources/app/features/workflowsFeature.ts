@@ -9,7 +9,7 @@ export function resolveWorkflowsFeature(env: NodeJS.ProcessEnv): FeaturesPayload
             workflows: {
                 enabled,
                 // Holding a Workflow for an Account seals it with this Home's storage keyring.
-                hostedEscrow: { enabled: enabled && hasServerStorageKeyring(env) },
+                hostedEscrow: { enabled: hasServerStorageKeyring(env) },
             },
         },
     };

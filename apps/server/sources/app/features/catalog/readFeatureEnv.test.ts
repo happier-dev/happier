@@ -225,16 +225,6 @@ describe('readTerminalFeatureEnv', () => {
     expect(res.transportByteStreamEnabled).toBe(true);
   });
 
-  it('keeps terminal byte-stream disabled when embedded PTY is disabled', () => {
-    const res = readTerminalFeatureEnv({
-      HAPPIER_FEATURE_TERMINAL_EMBEDDED_PTY__ENABLED: 'false',
-      HAPPIER_FEATURE_TERMINAL_TRANSPORT_BYTE_STREAM__ENABLED: 'true',
-    });
-
-    expect(res.embeddedPtyEnabled).toBe(false);
-    expect(res.transportByteStreamEnabled).toBe(false);
-  });
-
   it('can disable terminal byte-stream while leaving embedded PTY available for legacy fallback', () => {
     const res = readTerminalFeatureEnv({
       HAPPIER_FEATURE_TERMINAL_EMBEDDED_PTY__ENABLED: 'true',

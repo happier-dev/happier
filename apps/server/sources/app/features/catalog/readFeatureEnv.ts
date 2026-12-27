@@ -928,11 +928,9 @@ export function readMachineLiveStreamFeatureEnv(env: NodeJS.ProcessEnv): Machine
 }
 
 export function readTerminalFeatureEnv(env: NodeJS.ProcessEnv): TerminalFeatureEnv {
-  const embeddedPtyEnabled = readFeatureConfig(env, 'terminalEmbeddedPtyEnabled');
   return {
-    embeddedPtyEnabled,
-    transportByteStreamEnabled: embeddedPtyEnabled
-      && readFeatureConfig(env, 'terminalTransportByteStreamEnabled'),
+    embeddedPtyEnabled: readFeatureConfig(env, 'terminalEmbeddedPtyEnabled'),
+    transportByteStreamEnabled: readFeatureConfig(env, 'terminalTransportByteStreamEnabled'),
   };
 }
 

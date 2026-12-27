@@ -26,8 +26,5 @@ describe('resolveWorkflowsFeature', () => {
         expect(resolveWorkflowsFeature({ HAPPIER_SERVER_STORAGE_KEYRING: keyring }).features?.workflows?.hostedEscrow)
             .toEqual({ enabled: true });
         expect(resolveWorkflowsFeature({}).features?.workflows?.hostedEscrow).toEqual({ enabled: false });
-        // Workflows switched off holds nothing either.
-        expect(resolveWorkflowsFeature({ HAPPIER_SERVER_STORAGE_KEYRING: keyring, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' })
-            .features?.workflows?.hostedEscrow).toEqual({ enabled: false });
     });
 });
