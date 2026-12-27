@@ -8,6 +8,7 @@ import { createSessionActionTarget } from '@/components/sessions/actions/session
 import { SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_UNARCHIVE_ID } from '@/components/sessions/actions/sessionActionIds';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 
+import { SESSION_PROJECT_GO_MENU_ID } from './buildSessionRowActionMenuItems';
 import { useSessionRowActionMenu } from './useSessionRowActionMenu';
 
 // Server RPC adapter boundary: the row menu and the session action executor run for real above it.
@@ -138,6 +139,47 @@ describe('useSessionRowActionMenu', () => {
 
         expect(sessionOps.sessionUnarchiveWithServerScope).toHaveBeenCalledTimes(1);
         expect(sessionOps.sessionUnarchiveWithServerScope.mock.calls[0]?.[0]).toBe('session_archived');
+    });
+
+    it('goes to the project from the row menu and from the narrow context menu, which it closes first', async () => {
+        const target = createRowTarget();
+        const onGoToProject = vi.fn();
+        const setContextMenuOpen = vi.fn();
+        const hook = await renderHook(() => useSessionRowActionMenu({
+            target,
+            sessionName: 'Session 1',
+            hideInactiveSessions: false,
+            iconColor: '#999',
+            activeTags: [],
+            knownTags: [],
+            tagsEnabled: false,
+            onGoToProject,
+            isNativeMobile: true,
+            setContextMenuOpen,
+            openTagsMenuFromContext: vi.fn(),
+        }));
+
+        expect(hook.getCurrent().moreMenuItems.some((item) => item.id === SESSION_PROJECT_GO_MENU_ID)).toBe(true);
+        expect(hook.getCurrent().contextMenuItems.some((item) => item.id === SESSION_PROJECT_GO_MENU_ID)).toBe(true);
+
+        await act(async () => {
+            await hook.getCurrent().handleMoreMenuSelect(SESSION_PROJECT_GO_MENU_ID);
+        });
+        expect(onGoToProject).toHaveBeenCalledTimes(1);
+        expect(setContextMenuOpen).not.toHaveBeenCalled();
+
+        await act(async () => {
+            hook.getCurrent().handleContextMenuSelect(SESSION_PROJECT_GO_MENU_ID);
+        });
+        expect(setContextMenuOpen).toHaveBeenCalledWith(false);
+        expect(onGoToProject).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not offer going to a project when the row has no way to reach it', async () => {
+        const hook = await renderRowMenu(null);
+
+        expect(hook.getCurrent().moreMenuItems.some((item) => item.id === SESSION_PROJECT_GO_MENU_ID)).toBe(false);
+        expect(hook.getCurrent().contextMenuItems.some((item) => item.id === SESSION_PROJECT_GO_MENU_ID)).toBe(false);
     });
 
     it('offers a session colour beside the frequent session actions and writes the chosen colour', async () => {

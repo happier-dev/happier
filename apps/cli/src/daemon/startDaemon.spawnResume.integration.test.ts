@@ -15,11 +15,13 @@ import {
   materializeNextPendingQueueV2MessageViaHttp,
   readPendingQueueV2ActivationEligibilityFromServer,
 } from '@/api/session/pendingQueueV2Transport';
+import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { resolveConnectedServiceSwitchContinuity } from '@/backends/catalog';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { fetchSessionByIdCompat, fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import {
   HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
@@ -29,7 +31,12 @@ import { waitForSessionWebhook } from './spawn/waitForSessionWebhook';
 import { readPendingFirstInputFromEnv } from './spawn/pendingFirstInput';
 import type { ConnectedServicesMaterializationDiagnostic } from './connectedServices/materialize/providerMaterializerTypes';
 import { ConnectedServiceSpawnAuthGroupAuthorityError } from './connectedServices/resolveConnectedServiceAuthForSpawn';
-import { accountSettingsParse, isConnectedServiceUxDiagnosticSpawnErrorDetail } from '@happier-dev/protocol';
+import {
+  accountSettingsParse,
+  buildSessionAgentTransitionDividerLocalId,
+  isConnectedServiceUxDiagnosticSpawnErrorDetail,
+  SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
+} from '@happier-dev/protocol';
 import { UsageLimitRecoveryScheduler } from './connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import { RuntimeAuthRecoveryScheduler } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { TemporaryThrottleRecoveryScheduler } from './connectedServices/temporaryThrottle/TemporaryThrottleRecoveryScheduler';
@@ -943,6 +950,16 @@ vi.mock('./sessionRunnerLock', async (importOriginal) => {
   };
 });
 
+vi.mock('@/session/replay/fetchEncryptedTranscriptMessages', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/replay/fetchEncryptedTranscriptMessages')>(),
+  fetchEncryptedTranscriptMessagesPage: vi.fn(),
+}));
+
+vi.mock('@/api/session/transcriptMessageLookup', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/session/transcriptMessageLookup')>(),
+  findTranscriptEncryptedMessageByLocalIdV2: vi.fn(),
+}));
+
 vi.mock('@/api/session/pendingQueueV2Transport', () => ({
   readPendingQueueV2ActivationEligibilityFromServer: vi.fn(async () => 'missing'),
   materializeNextPendingQueueV2MessageViaHttp: vi.fn(async () => ({
@@ -1192,6 +1209,15 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       version: (params.rawSession.metadataVersion ?? 0) + 1,
       metadata: params.updater({}),
     }));
+    vi.mocked(fetchEncryptedTranscriptMessagesPage).mockReset();
+    vi.mocked(fetchEncryptedTranscriptMessagesPage).mockResolvedValue({
+      messages: [],
+      hasMore: false,
+      nextAfterSeq: null,
+      nextBeforeSeq: null,
+    });
+    vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockReset();
+    vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockResolvedValue({ type: 'not_found' });
     vi.mocked(materializeNextPendingQueueV2MessageViaHttp).mockClear();
     vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockReset();
     vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('missing');
@@ -7836,6 +7862,161 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       } else {
         process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
       }
+      await restoreDaemonExitBoundary(exitSpy);
+    }
+  });
+
+  it.each([
+    { name: 'starts without history even when load is unsupported', supportsLoadSession: false, started: true },
+    { name: 'starts with a brief when load is declared', hasSeed: true, started: true },
+    { name: 'starts on a pending wake after an interrupted launch', pendingWake: true, started: true },
+    { name: 'refuses a replay seed on its own', hasSeed: true, hasDivider: false, started: false },
+    { name: 'recovers after an unrelated Pending row reaches the transcript', transcriptHead: 7, started: true },
+    { name: 'refuses a newer divider committed after the attach snapshot', newerDividerAfterAttach: true, started: false },
+    { name: 'refuses after a newer divider beyond the first page', transcriptHead: 7 + MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE, superseded: true, started: false },
+    { name: 'refuses a divider for another backend', dividerBackendId: 'other', started: false },
+    { name: 'refuses when current metadata names another backend', currentBackendId: 'other', started: false },
+    { name: 'refuses when the input may already have reached the provider', eligibility: 'ineligible' as const, started: false },
+    { name: 'refuses when the first input is no longer pending', eligibility: 'missing' as const, started: false },
+    { name: 'reports a Pending read failure', pendingReadFails: true, started: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED },
+  ])('admits a configured ACP first launch only for the current cutover: $name', async ({
+    supportsLoadSession = true,
+    hasSeed = false,
+    hasDivider = true,
+    transcriptHead = 6,
+    pendingWake = false,
+    newerDividerAfterAttach = false,
+    superseded = false,
+    dividerBackendId = 'custom-kiro',
+    currentBackendId = 'custom-kiro',
+    eligibility = 'eligible' as const,
+    pendingReadFails = false,
+    errorCode = SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+    started,
+  }) => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+    process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
+    const localId = 'first-transition-input';
+    const dividerLocalId = buildSessionAgentTransitionDividerLocalId(localId);
+    if (newerDividerAfterAttach) {
+      vi.mocked(fetchEncryptedTranscriptMessagesPage).mockResolvedValueOnce({
+        messages: [{ localId: buildSessionAgentTransitionDividerLocalId('later-transition'), seq: transcriptHead + 1 }],
+        hasMore: false,
+        nextAfterSeq: null,
+        nextBeforeSeq: null,
+      });
+    }
+    if (superseded) {
+      vi.mocked(fetchEncryptedTranscriptMessagesPage).mockResolvedValueOnce({
+        messages: Array.from({ length: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE }, (_, index) => ({
+          localId: `informational-event-${index}`,
+          seq: 7 + index,
+        })),
+        hasMore: true,
+        nextAfterSeq: transcriptHead - 1,
+        nextBeforeSeq: null,
+      }).mockResolvedValueOnce({
+        messages: [{ localId: buildSessionAgentTransitionDividerLocalId('later-transition'), seq: transcriptHead }],
+        hasMore: false,
+        nextAfterSeq: null,
+        nextBeforeSeq: null,
+      });
+    }
+    if (hasDivider) {
+      vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockResolvedValueOnce({
+        type: 'found',
+        message: {
+          id: 'transition-divider',
+          localId: dividerLocalId,
+          seq: 6,
+          sidechainId: null,
+          createdAt: 1,
+          updatedAt: 1,
+          content: {
+            t: 'plain',
+            v: {
+              role: 'agent',
+              content: {
+                type: 'event',
+                id: dividerLocalId,
+                data: {
+                  type: 'message',
+                  message: 'Session continued with another agent',
+                  [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: {
+                    v: 1,
+                    fromAgentId: 'claude',
+                    toAgentId: 'customAcp',
+                    toBackendTarget: { kind: 'configuredAcpBackend', backendId: dividerBackendId },
+                    sourceCutoffSeqInclusive: 5,
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+    if (pendingReadFails) {
+      vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockRejectedValueOnce(new Error('Pending unavailable'));
+    } else {
+      vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue(eligibility);
+    }
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+      id: 'sess_plain',
+      seq: transcriptHead,
+      encryptionMode: 'plain',
+      metadata: JSON.stringify({
+        flavor: `acp:${currentBackendId}`,
+        acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: currentBackendId, title: 'Custom Kiro' },
+        ...(hasSeed ? { replaySeedV1: {
+          v: 1,
+          seedText: 'Earlier conversation',
+          sourceSessionId: 'sess_plain',
+          sourceCutoffSeqInclusive: 5,
+          createdAtMs: 1,
+        } } : {}),
+        path: '/tmp',
+      }),
+      dataEncryptionKey: null,
+    }));
+
+    const { startDaemon } = await import('./startDaemon');
+    const run = startDaemon();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const spawnSession = await waitForSpawnSessionRegistration();
+      setConfiguredAcpCatalogForTest(supportsLoadSession);
+
+      const result = await spawnSession({
+        directory: '/tmp',
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'custom-kiro' },
+        existingSessionId: 'sess_plain',
+        token: 't',
+        executionAuthorization: {
+          provenance: 'user_request',
+          requestId: localId,
+          ...(pendingWake ? { requestedAt: 2 } : {}),
+        },
+      });
+
+      if (started) {
+        expect(result).toMatchObject({ type: 'success', sessionId: 'sess_plain' });
+        const argv = spawnHappyCLI.mock.calls[0]?.[0];
+        expect(argv).toEqual(expect.arrayContaining([
+          'acp-catalog', '--backend', 'custom-kiro', '--existing-session', 'sess_plain',
+        ]));
+        expect(argv).not.toContain('--resume');
+      } else {
+        expect(result).toMatchObject({ type: 'error', errorCode });
+        expect(spawnHappyCLI).not.toHaveBeenCalled();
+      }
+    } finally {
+      harness.requestShutdown('happier-cli');
+      await run;
+      spawnHappyCLI.mockClear();
+      if (refreshEnvOriginal === undefined) delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+      else process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
       await restoreDaemonExitBoundary(exitSpy);
     }
   });

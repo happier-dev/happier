@@ -261,9 +261,9 @@ export function mapPiRpcEventToAgentMessages(event: unknown): AgentMessage[] {
     const callId = asNonEmptyString(record.toolCallId);
     const toolName = asNonEmptyString(record.toolName);
     if (!callId || !toolName) return [];
-    const chunk = extractTextFromToolResult(record.partialResult);
-    if (chunk === null || chunk.length === 0) return [];
-    return [{ type: 'tool-result', callId, toolName, result: { _stream: true, stdoutChunk: chunk } }];
+    const snapshot = extractTextFromToolResult(record.partialResult);
+    if (!snapshot) return [];
+    return [{ type: 'tool-result', callId, toolName, result: { _stream: true, _streamSnapshot: true, stdoutChunk: snapshot } }];
   }
 
   return [];

@@ -93,25 +93,25 @@ describe('createAcpToolCallRevisionPublisher', () => {
     expect(publisher.finalizedSize).toBe(1);
   });
 
-  it('revises streaming results in place until the first terminal result', () => {
+  it('revises one cumulative progress row and commits the terminal result separately', () => {
     const sendAcp = vi.fn();
     const publisher = createAcpToolCallRevisionPublisher({
-      provider: 'cursor',
+      provider: 'pi',
       namespace: { type: 'main' },
       sendAcp,
     });
     publisher.publishCall({ callId: 'opaque-1', toolName: 'execute', input: {} });
-    publisher.publishResult({ callId: 'opaque-1', toolName: 'execute', output: { stdoutChunk: 'a', _stream: true } });
-    publisher.publishResult({ callId: 'opaque-1', toolName: 'execute', output: { stdoutChunk: 'ab', _stream: true } });
+    publisher.publishResult({ callId: 'opaque-1', toolName: 'execute', output: { stdoutChunk: 'a', _stream: true, _streamSnapshot: true } });
+    publisher.publishResult({ callId: 'opaque-1', toolName: 'execute', output: { stdoutChunk: 'ab', _stream: true, _streamSnapshot: true } });
     publisher.publishResult({ callId: 'opaque-1', toolName: 'execute', output: { stdout: 'ab' } });
     publisher.publishResult({ callId: 'opaque-1', toolName: 'execute', output: { stdout: 'late' } });
 
     expect(sendAcp).toHaveBeenCalledTimes(4);
-    const resultCalls = sendAcp.mock.calls.slice(1);
-    const ids = resultCalls.map((call) => call[1].id);
-    const localIds = resultCalls.map((call) => call[2].localId);
-    expect(new Set(ids)).toHaveLength(1);
-    expect(new Set(localIds)).toHaveLength(1);
+    const [, first, second, final] = sendAcp.mock.calls;
+    expect(first?.[2].localId).toBe(second?.[2].localId);
+    expect(first?.[2].localId).not.toBe(final?.[2].localId);
+    expect(first?.[1].output).toMatchObject({ _acp: { snapshotRevision: 1 }, stdoutChunk: 'a' });
+    expect(second?.[1].output).toMatchObject({ _acp: { snapshotRevision: 2 }, stdoutChunk: 'ab' });
   });
 
   it('bounds finalized tombstones and clears active state on disposal', () => {

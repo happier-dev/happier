@@ -11139,6 +11139,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       profileId: 'work',
       force: true,
       reason: 'auth_failure',
+      expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
     });
     expect(api.updateConnectedServiceCredentialHealth).toHaveBeenCalledTimes(14);
     expect(api.updateConnectedServiceCredentialHealth).toHaveBeenNthCalledWith(14, {

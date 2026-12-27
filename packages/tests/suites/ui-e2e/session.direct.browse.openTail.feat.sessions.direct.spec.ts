@@ -27,7 +27,6 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
   const suiteDir = run.testDir('session-direct-browse-open-tail-suite');
   const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
   const directFixturesDir = resolve(join(suiteDir, 'direct-fixtures'));
-  const piAgentDir = join(directFixturesDir, 'pi');
   const claudeConfigDir = resolve(join(directFixturesDir, '.claude'));
   const claudeSessionFile = resolve(join(claudeConfigDir, 'projects', 'proj-direct-ui', 'sess-ui-direct.jsonl'));
 
@@ -90,7 +89,8 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
 
   async function openBrowse(page: Page, testDir: string, provider: 'claude' | 'pi') {
     if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
-    await mkdir(testDir, { recursive: true });
+    const cliHomeDir = join(testDir, 'cli-home');
+    await mkdir(cliHomeDir, { recursive: true });
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(uiBaseUrl, { waitUntil: 'domcontentloaded' });
@@ -127,7 +127,7 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
         HAPPIER_CLAUDE_CONFIG_DIR: claudeConfigDir,
-        PI_CODING_AGENT_DIR: piAgentDir,
+        PI_CODING_AGENT_DIR: join(testDir, 'pi'),
         HAPPIER_DIRECT_SESSIONS_PAGE_MAX_ITEMS: '2',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
         HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
@@ -159,9 +159,10 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
     test.setTimeout(180_000);
     const diagnostics = collectBrowserDiagnostics({ page });
     const tap = await attachRelayMachineRpcTap(page);
+    const testDir = join(suiteDir, 'pi-search-change-during-page');
     // Only s0 matches by directory in fast search. All 52 titles match full search.
     await Promise.all(Array.from({ length: 52 }, async (_, index) => {
-      const dir = join(piAgentDir, 'sessions', index === 0 ? 'needle' : 'project');
+      const dir = join(testDir, 'pi', 'sessions', index === 0 ? 'needle' : 'project');
       await mkdir(dir, { recursive: true });
       const id = `s${index}`;
       const file = join(dir, `${id}.jsonl`);
@@ -174,7 +175,7 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
     }));
 
     try {
-      await openBrowse(page, join(suiteDir, 'pi-search'), 'pi');
+      await openBrowse(page, testDir, 'pi');
       const loadMore = page.getByTestId('direct-session-candidates-load-more');
       await expect(page.getByTestId('direct-session-candidate:s2')).toBeVisible();
       const listMethod = RPC_METHODS.DAEMON_DIRECT_SESSIONS_CANDIDATES_LIST;
@@ -200,6 +201,42 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
     } catch (error) {
       throw appendBrowserDiagnostics(error, diagnostics());
     }
+  });
+
+  test('keeps one Pi directory match across full search pages and opens its transcript', async ({ page }) => {
+    test.setTimeout(180_000);
+    const testDir = join(suiteDir, 'pi-search-page-overlap');
+    for (let i = 0; i <= 50; i++) {
+      const dir = join(testDir, 'pi', 'sessions', i === 0 ? '--needle--' : '--project--');
+      await mkdir(dir, { recursive: true });
+      const id = `s${i}`;
+      const file = join(dir, `${id}.jsonl`);
+      const timestamp = new Date(1_700_000_000_000 + i * 1000);
+      await writeFile(file,
+        jsonlLine({ type: 'session', version: 3, id, timestamp, cwd: '/project' })
+        + jsonlLine({ type: 'message', id: 'm1', parentId: null, timestamp,
+          message: { role: 'user', content: i === 0 ? 'Original Pi message' : `needle ${i}` } }),
+      );
+      await utimes(file, timestamp, timestamp);
+    }
+
+    const diagnostics = collectBrowserDiagnostics({ page });
+    await openBrowse(page, testDir, 'pi');
+    const rows = page.getByTestId(/^direct-session-candidate:/);
+    await expect(rows).toHaveCount(50);
+    await page.getByTestId('direct-session-candidates-search-input').fill('needle');
+    await expect(rows).toHaveCount(51);
+    const oldest = page.getByTestId('direct-session-candidate:s0');
+    await expect(oldest).toHaveCount(1);
+    const more = page.getByTestId('direct-session-candidates-load-more');
+    await more.click();
+    await expect(more).toHaveCount(0);
+    await expect(rows).toHaveCount(51);
+    await expect(oldest).toHaveCount(1);
+    expect(diagnostics()).not.toMatch(/two children with the same key/i);
+    await test.info().attach('Pi search last page', { body: await page.screenshot(), contentType: 'image/png' });
+    await oldest.click();
+    await expect(page.getByTestId('transcript-chat-list').getByText('Original Pi message')).toBeVisible();
   });
 
   test('links a provider-backed direct session and follows appended provider log lines', async ({ page }) => {

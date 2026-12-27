@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { runFirstTransitionLaunch } from './failedFirstLaunch';
+import { readCommittedTransitionDivider } from './readCommittedTransitionDivider';
 import {
   projectSessionMetadataForWire,
   buildBackendTargetKey,
@@ -13,7 +14,6 @@ import {
   isSessionStopConfirmed,
   matchesSessionAgentTransitionDividerAgentsV1,
   readPendingLocalId,
-  readSessionAgentTransitionDividerFromStoredRecordV1,
   rejectUndispatchedSessionAgentTransition,
   sanitizeSessionUserMessageSendMeta,
   type ConnectedServiceBindingsV1,
@@ -38,7 +38,6 @@ import {
 import { isConnectedServiceUxDiagnosticSpawnErrorDetail } from '@happier-dev/protocol';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import {
   createConnectedServiceMaterializationIdentity,
 } from '@/daemon/connectedServices/materialize/createConnectedServiceMaterializationIdentity';
@@ -56,7 +55,6 @@ import {
 } from '@/session/services/spawn/normalizeSessionAgentSpawnActionRequest';
 import { waitForSessionIdle } from '@/session/services/waitForSessionIdle';
 import {
-  decryptStoredSessionPayload,
   encryptSessionPayload,
   encryptStoredSessionPayload,
   tryDecryptSessionMetadata,
@@ -406,64 +404,6 @@ async function admitInputAndActivateTarget(params: Readonly<{
   return committed.accepted();
 }
 
-type DividerEvidence =
-  | Readonly<{ status: 'present'; matches: boolean }>
-  | Readonly<{ status: 'absent' }>
-  | Readonly<{ status: 'unknown' }>;
-
-async function readDividerEvidence(params: Readonly<{
-  token: string;
-  sessionId: string;
-  dividerLocalId: string;
-  mode: SessionStoredContentEncryptionMode;
-  ctx: Parameters<typeof encryptSessionPayload>[0]['ctx'];
-  expected: Readonly<{
-    fromAgentId: string;
-    toAgentId: string;
-    fromBackendTarget?: BackendTargetRefV1;
-    toBackendTarget?: BackendTargetRefV1;
-  }>;
-}>): Promise<DividerEvidence> {
-  const outcome = await findTranscriptEncryptedMessageByLocalIdV2({
-    token: params.token,
-    serverUrl: resolveServerHttpBaseUrl(),
-    sessionId: params.sessionId,
-    localId: params.dividerLocalId,
-  }).catch(() => ({ type: 'protocol_error' as const, error: null }));
-
-  if (outcome.type === 'not_found') return { status: 'absent' };
-  if (outcome.type !== 'found') return { status: 'unknown' };
-
-  const content = outcome.message.content as Readonly<{ t?: unknown; c?: unknown; v?: unknown }>;
-  let record: unknown;
-  try {
-    record = content.t === 'encrypted'
-      ? decryptStoredSessionPayload({ mode: params.mode, ctx: params.ctx, value: String(content.c ?? '') })
-      : content.v;
-  } catch {
-    return { status: 'unknown' };
-  }
-  const divider = readSessionAgentTransitionDividerFromStoredRecordV1({
-    localId: params.dividerLocalId,
-    record,
-  });
-  if (!divider) return { status: 'unknown' };
-  return {
-    status: 'present',
-    matches: matchesSessionAgentTransitionDividerAgentsV1(divider, params.expected),
-  };
-}
-
-function projectDividerEvidenceArm(
-  evidence: DividerEvidence,
-  committed: SessionAgentTransitionCurrentViewCommitted,
-): SessionAgentTransitionResultV1 | null {
-  if (evidence.status !== 'present' || !evidence.matches) {
-    return committed.committed('divider_unavailable');
-  }
-  return null;
-}
-
 /**
  * Section 7.5. The Session already names the TARGET Agent, so this invocation is
  * a reconciliation of an operation whose cutover already committed — not a
@@ -492,24 +432,23 @@ async function reconcileAlreadyTargetedSession(params: Readonly<{
   // built here. A rejection from this branch would promise an untouched source
   // in front of an already-committed Session.
   const committed = params.effects.cutoverObservedCommitted();
-  const divider = await readDividerEvidence({
+  const evidence = await readCommittedTransitionDivider({
     token: params.credentials.token,
     sessionId: request.sessionId,
-    dividerLocalId: buildSessionAgentTransitionDividerLocalId(localId),
-    mode: params.mode,
+    localId,
     ctx: params.ctx,
-    expected: {
-      fromAgentId: request.expectedCurrentAgentId,
-      toAgentId: params.targetAgentId,
-      ...(request.expectedCurrentBackendTarget?.kind === 'configuredAcpBackend'
-        ? { fromBackendTarget: request.expectedCurrentBackendTarget } : {}),
-      ...(request.selection.backendTarget?.kind === 'configuredAcpBackend'
-        ? { toBackendTarget: request.selection.backendTarget } : {}),
-    },
   });
-
-  const dividerArm = projectDividerEvidenceArm(divider, committed);
-  if (dividerArm) return dividerArm;
+  const expected = {
+    fromAgentId: request.expectedCurrentAgentId,
+    toAgentId: params.targetAgentId,
+    ...(request.expectedCurrentBackendTarget?.kind === 'configuredAcpBackend'
+      ? { fromBackendTarget: request.expectedCurrentBackendTarget } : {}),
+    ...(request.selection.backendTarget?.kind === 'configuredAcpBackend'
+      ? { toBackendTarget: request.selection.backendTarget } : {}),
+  };
+  if (evidence.status !== 'present' || !matchesSessionAgentTransitionDividerAgentsV1(evidence.divider, expected)) {
+    return committed.committed('divider_unavailable');
+  }
 
   const trustedLocalImagePaths = await resolveTrustedSessionAttachmentLocalImagePaths({
     cwd: params.workspacePath,

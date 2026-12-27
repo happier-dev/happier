@@ -35,6 +35,7 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 import { createDaemonConnectedServiceAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonConnectedServiceAuthGroupSwitchCoordinator';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { fanoutRuntimeAuthUsageLimitRecovery } from '../connectedServices/runtimeAuth/fanoutRuntimeAuthUsageLimitRecovery';
+import { buildConnectedServiceAuthGroupCommittedGenerationFact } from '../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import type { ConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/types';
 import type { RuntimeAuthRecoveryDiagnostic, RuntimeAuthRecoveryScheduler } from '../connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
@@ -93,6 +94,7 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
   const profileResetAt = (profileId: string) => input.failedResetsFirst
     ? resetAt + (profileId === failedProfile ? 0 : 2 * 86_400_000)
     : resetAt + (input.allExhausted && profileId !== 'B' ? 60_000 : 0);
+  const reopenedProfiles = new Set<string>();
   let unavailableUntil = POOL_RECOVERY_START_MS;
   const serverClient = axios.create({ adapter: async config => {
     const response = { data: {}, headers: {}, config, status: now() < unavailableUntil ? 503 : 200, statusText: '' };
@@ -126,7 +128,7 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
     const profileId = new Headers(init?.headers).get('authorization')?.replace('Bearer synthetic-', '');
     if (!profileId || !profiles.includes(profileId)) throw new Error('Non-synthetic quota credential');
     providerRequests.push(profileId);
-    const exhausted = now() < profileResetAt(profileId) && (input.allExhausted || profileId === failedProfile || (input.drift && profileId === 'A'));
+    const exhausted = !reopenedProfiles.has(profileId) && now() < profileResetAt(profileId) && (input.allExhausted || profileId === failedProfile || (input.drift && profileId === 'A'));
     return new Response(JSON.stringify({
       five_hour: { utilization: input.window !== 'seven_day' && exhausted ? 100 : 10, resets_at: new Date(profileResetAt(profileId)).toISOString() },
       seven_day: { utilization: input.window === 'seven_day' && exhausted ? 100 : 10, resets_at: new Date(resetAt + 86_400_000).toISOString() },
@@ -159,6 +161,7 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
   };
   const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials });
   let scheduler: RuntimeAuthRecoveryScheduler;
+  let recoveriesInFlight = 0;
   let activeRecovery: Readonly<{ attemptId: string; armedAtMs: number; runtimeIssueFingerprint?: string | null }> | null = null;
   const continueSession = async (sessionId: string) => {
     const recovery = activeRecovery;
@@ -220,7 +223,11 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
           credentialRevision: target.credentialRevision } } };
     },
     notifyCurrentGroupTruth: async () => ({ ok: true }),
-    continueAfterExactRecipientApplication: async ({ sessionId }) => continueSession(sessionId),
+    continueAfterExactRecipientApplication: async ({ sessionId, providerAdoptedTarget }) => {
+      // Daemon contract: a recovery in flight owns this continuation; otherwise the parked attempt wakes.
+      if (recoveriesInFlight > 0) return await continueSession(sessionId);
+      void scheduler.wakeAfterPoolSwitch({ sessionId, target: providerAdoptedTarget });
+    },
   });
   const api = {
     getAccountEncryptionMode: async () => { await assertServer(); return 'plain'; },
@@ -277,7 +284,12 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
   });
   const diagnostics: RuntimeAuthRecoveryDiagnostic[] = [];
   const results: unknown[] = [];
-  const recover = async (value: Readonly<{ sessionId: string; classification: ConnectedServiceRuntimeFailureClassification; switchesThisTurn: number; source?: 'scheduler_retry'; interruptedOriginId?: string }>) => {
+  type RecoverInput = Readonly<{ sessionId: string; classification: ConnectedServiceRuntimeFailureClassification; switchesThisTurn: number; source?: 'scheduler_retry'; interruptedOriginId?: string }>;
+  const recover = async (value: RecoverInput) => {
+    recoveriesInFlight += 1;
+    try { return await runRecovery(value); } finally { recoveriesInFlight -= 1; }
+  };
+  const runRecovery = async (value: RecoverInput) => {
     const intent = scheduler.readForSession(value.sessionId)[0];
     if (!intent?.attemptId) throw new Error('Daemon intake did not create an attempt');
     activeRecovery = { attemptId: intent.attemptId, armedAtMs: intent.armedAtMs, runtimeIssueFingerprint: value.classification.runtimeIssueFingerprint };
@@ -393,6 +405,21 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
     sessions, applied, prompts, providerRequests, providerCompletions, diagnostics, results, registry,
     reports, turnMutations, rawSessions, continuationIdentities,
     failedProfile, resetAt, group: () => group, scheduler: () => scheduler,
+    reopenMember(profileId: string) { reopenedProfiles.add(profileId); },
+    /** The user picks another account in the pool: the server commits it, then every live session applies it. */
+    async switchManually(profileId: string) {
+      const fromProfileId = group.activeProfileId;
+      group = { ...group, activeProfileId: profileId, generation: group.generation + 1,
+        state: { ...group.state, lastSwitchReason: 'manual', lastSwitchAt: now() } };
+      return await consumer.consume({
+        committedGeneration: buildConnectedServiceAuthGroupCommittedGenerationFact({
+          decisionId: `manual:${group.generation}`, provenance: 'manual',
+          decisionCommittedTarget: { serviceId, groupId, profileId, generation: group.generation, credentialRevision: revision },
+        }),
+        switchReason: 'manual', executionAuthority: 'fresh_user_action',
+        sessions: sessions.map(session => ({ sessionId: session.happySessionId!, activity: 'live' as const, fromProfileId })),
+      });
+    },
     async replaceFailedMemberState(state: ConnectedServiceAuthGroupV1['members'][number]['state']) {
       await api.updateConnectedServiceAuthGroupRuntimeState!({
         serviceId, groupId, expectedGeneration: group.generation, expectedRuntimeStateRevision: group.runtimeStateRevision,

@@ -1003,6 +1003,44 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     }
   });
 
+  it('wakes parked attempts when another member of their pool regains quota', async () => {
+    const nowMs = 1_000;
+    const recover = vi.fn(async (_input: { sessionId: string }) => ({
+      status: 'switch_attempted',
+      result: { status: 'no_eligible_member', groupExhausted: true, generation: 2, retryAtMs: 60_000, excluded: [] },
+    }));
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => nowMs, recover });
+    const failure = classificationFor({ groupId: 'main', groupGeneration: 2, resetsAtMs: 60_000,
+      providerLimitId: 'five_hour', sourceProviderAccountId: 'acct-1' });
+    try {
+      for (const [sessionId, classification] of Object.entries<ConnectedServiceRuntimeFailureClassification>({
+        parked: failure,
+        'other-pool': { ...failure, groupId: 'spare' },
+        off: failure,
+        'first-attempt-running': failure,
+      })) {
+        await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0, classification,
+          ...(sessionId === 'off' ? { resumePromptMode: 'off' as const } : {}) });
+        if (sessionId !== 'first-attempt-running') await scheduler.wake({ sessionId, reason: 'manual' });
+      }
+      expect(scheduler.read('parked')).toMatchObject({ status: 'waiting', nextRetryAtMs: 60_000 });
+      expect(scheduler.listParkedUsageLimitPools()).toEqual([
+        { serviceId: failure.serviceId, groupId: 'main' }, { serviceId: failure.serviceId, groupId: 'spare' },
+      ]);
+      recover.mockClear();
+      // The recovered account is not the one that failed, and its allowance has another name.
+      await scheduler.wakeMatchingQuotaRecoveries({
+        providerAccountId: 'acct-2', providerOrganizationId: null, fetchedAtMs: nowMs + 1,
+        matchesSource: () => false, matchesAllowance: () => false,
+        matchesRecoveredPoolMember: ({ groupId }) => groupId === 'main',
+      });
+      expect(recover.mock.calls.map(([input]) => input.sessionId)).toEqual(['parked']);
+      expect(scheduler.read('parked')).toMatchObject({ status: 'waiting', nextRetryAtMs: 60_000 });
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it('checks the connected profile before reset and continues only after its provider reports readiness', async () => {
     const nowMs = 1_000;
     const probes: string[] = [];

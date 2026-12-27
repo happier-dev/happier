@@ -63,6 +63,25 @@ describe('clearOwnLeftoverComposerDraft (C11: idle pre-injection own-leftover gu
     expect(cleared).toBe(true);
   });
 
+  it.each([
+    { draft: 'Café résumé', expected: 'cleared' },
+    { draft: 'Café résumé with a note', expected: 'foreign_draft' },
+  ])('only clears canonically equivalent leftover text ($expected)', async ({ draft, expected }) => {
+    let visibleDraft = draft;
+    const result = await clearOwnLeftoverComposerDraft({
+      captureInputState: async () => ({
+        currentInput: idleScreen(visibleDraft),
+        cursor: { x: 4 + visibleDraft.length, y: 1 },
+      }),
+      sendClearKey: async () => { visibleDraft = ''; },
+      ownComposerTexts: ownLog('Cafe\u0301 re\u0301sume\u0301'),
+      wait: async () => undefined,
+    });
+
+    expect(result.status).toBe(expected);
+    expect(visibleDraft).toBe(expected === 'cleared' ? '' : draft);
+  });
+
   it('reports no_draft for an empty composer', async () => {
     const result = await clearOwnLeftoverComposerDraft({
       captureInputState: async () => ({ currentInput: idleScreen('') }),

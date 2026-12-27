@@ -7,13 +7,16 @@ vi.mock('@/text', () => ({
 }));
 
 describe('buildConnectedServiceAccountRowActions', () => {
-    it('keeps retryable refresh-failure credentials removable because they remain connected records', () => {
+    it('offers Remove next to Reconnect, so an account that can no longer sign in can still be removed', () => {
         const actions = buildConnectedServiceAccountRowActions({
             kind: 'oauth',
-            status: 'refresh_failed_retryable',
+            onReconnect: vi.fn(),
             onDisconnect: vi.fn(),
         });
 
-        expect(actions.some((action) => action.id === 'disconnect')).toBe(true);
+        expect(actions.map(({ id, title }) => [id, title])).toEqual([
+            ['reconnect', expect.any(String)],
+            ['disconnect', 'common.remove'],
+        ]);
     });
 });

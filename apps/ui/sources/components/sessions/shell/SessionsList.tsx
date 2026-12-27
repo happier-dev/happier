@@ -120,6 +120,8 @@ import { isSessionListPrimaryHeaderKind } from './sessionListPrimaryHeader';
 import { useSessionListRowLayout } from './sessionListRowDensity';
 import { useSessionListScrollRetention } from './scroll/useSessionListScrollRetention';
 import { buildSessionListRetentionKey } from './scroll/sessionListRetentionKey';
+import { useSessionListGoToProject } from './scroll/useSessionListGoToProject';
+import { resolveSessionListRowProjectGroupKey } from './scroll/sessionListProjectNavigation';
 import {
     normalizeSessionListSurfaceOwnership,
     type SessionListSurfaceOwnership,
@@ -675,6 +677,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
     }, [allKnownTags, selectedHeaderTags]);
 
     const virtualizedListRef = React.useRef<{
+        scrollToIndex?: (params: { index: number; animated?: boolean; viewPosition?: number; viewOffset?: number }) => unknown;
         scrollToOffset?: (params: { offset: number; animated?: boolean }) => void;
     } | null>(null);
     const listViewportRef = React.useRef<View>(null);
@@ -838,6 +841,11 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         resultsSignature: searchResultsSignature,
         readOffsetY: scrollRetention.readOffsetY,
         scrollToOffset: scrollToRetainedOffset,
+    });
+    const { projectHeaderGroupKeys, getRowGoToProjectHandler, headerHighlight } = useSessionListGoToProject({
+        items: renderedListItems,
+        listRef: virtualizedListRef,
+        topInsetPx: searchInset.insetPx,
     });
     const rowStoreScopesRaw = React.useMemo(() => renderedListItems
         .filter((item): item is SessionListSessionItem => item.type === 'session')
@@ -1949,6 +1957,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                     {(dragHandleGesture) => (
                     <ProjectGroupHeader
                         item={item}
+                        highlight={headerHighlight}
                         hasMultipleMachines={hasMultipleMachines}
                         dragHandleGesture={dragHandleGesture}
                         workspaceFaviconsEnabled={workspaceFaviconsEnabled}
@@ -1990,6 +1999,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                 <CollapsibleSectionHeader
                     title={title}
                     headerKind={item.headerKind}
+                    dividerAbove={item.headerKind === 'inactive' && index > 0}
                     collapsed={isCollapsed}
                     onPress={() => handleToggleCollapse(collapseKey)}
                     headerTestId={headerTestId}
@@ -2151,11 +2161,13 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
             sessionId: item.session.id,
             serverId: item.serverId ?? null,
         });
+        const projectGroupKey = resolveSessionListRowProjectGroupKey(item);
 
         return (
             <SessionListRowModelBoundary
                 activeServerId={selection.activeServerId}
                 adjacency={resolveSessionListRowModelAdjacency(renderedListItems, index)}
+                canGoToProject={projectGroupKey !== null && projectHeaderGroupKeys.has(projectGroupKey)}
                 dataActive={surfaceOwnership.dataActive}
                 dataIndex={index}
                 dragEnabled={dragEnabled}
@@ -2163,6 +2175,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                 folderActionsEnabled={folderActionsEnabled}
                 folderViewEnabled={folderViewEnabled}
                 forkActionContext={forkActionContext}
+                getRowGoToProjectHandler={getRowGoToProjectHandler}
                 getRowMoveActionHandlers={getRowMoveActionHandlers}
                 getRowNativeContextMenuOpenChangeHandler={getRowNativeContextMenuOpenChangeHandler}
                 getRowSetTagsHandler={getRowSetTagsHandler}
@@ -2192,6 +2205,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         surfaceOwnership.dataActive,
         nativeContextMenuSessionKey,
         prioritySessionRowKeys,
+        projectHeaderGroupKeys,
         renderedListItems,
         rowPresentationSettings,
         rowStoreSubscriptionKeys,
@@ -2200,6 +2214,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         dropOverlayShared,
         folderActionsEnabled,
         folderViewEnabled,
+        getRowGoToProjectHandler,
         getRowMoveActionHandlers,
         handleA11yDragStart,
         handleA11yTreeDropResult,

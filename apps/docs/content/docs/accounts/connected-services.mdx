@@ -47,7 +47,7 @@ From there you can:
 - give profiles custom labels
 - set a default profile per service
 - inspect profile details such as provider email, account id, and quota meters
-- disconnect individual profiles
+- remove individual profiles, including ones that need you to sign in again
 
 ### Read account usage
 
@@ -79,6 +79,10 @@ In the CLI:
 - `happier connect codex ...`
 - `happier connect claude ...`
 - `happier connect gemini`
+- `happier connect disconnect <target> --profile <id>` removes a stored profile.
+  Add `--remove-from-pools` when an account pool still uses it, and `--api-key`
+  (Claude or Codex) when the profile holds an API key rather than a subscription
+  login. Removing a profile that is already gone succeeds without changes.
 
 ## Google Antigravity in development builds
 
@@ -626,6 +630,10 @@ When a session does hit a wall, what happens next is configurable:
 
 When it resumes, it can send Happier's standard continuation prompt, a prompt
 you write, or nothing at all.
+
+In development source, a waiting session does not always wait for the reset. It
+checks again as soon as another account in the pool has quota, or when you switch
+the pool to another account yourself.
 
 ### Freshness
 

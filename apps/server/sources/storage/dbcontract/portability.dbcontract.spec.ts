@@ -1,5 +1,7 @@
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
+import { userRoutes } from "@/app/api/routes/user/userRoutes";
+import { createRouteTestBuilder } from "@/app/api/testkit/routeTestBuilder";
 import { db, initDbMysql, initDbPostgres, isPrismaErrorCode } from "@/storage/db";
 import { reconcileSessionPendingQueueState } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { inTx } from "@/storage/inTx";
@@ -124,6 +126,27 @@ describe("db portability contract", () => {
         });
 
         expect(reread.hint).toEqual(hint);
+    });
+
+    it("searches usernames by prefix regardless of case", async () => {
+        const username = uniq("contract-search");
+        const account = await db.account.create({
+            data: {
+                publicKey: uniq("contract-search-pubkey"),
+                username,
+                AccountIdentity: { create: { provider: "github", providerUserId: uniq("contract-search-github") } },
+            },
+            select: { id: true },
+        });
+        const search = createRouteTestBuilder({
+            method: "GET",
+            path: "/v1/user/search",
+            registerRoutes: (app) => void userRoutes(app as any),
+        });
+
+        const { response } = await search.invoke({ userId: account.id, query: { query: username.toUpperCase() } });
+
+        expect(response).toMatchObject({ users: [{ id: account.id }] });
     });
 
     it("enforces unique constraints via Prisma P2002", async () => {

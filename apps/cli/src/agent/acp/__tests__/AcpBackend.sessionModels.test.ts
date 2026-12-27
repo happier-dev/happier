@@ -13,6 +13,8 @@ import { createSessionClientWithMetadata } from '@/testkit/backends/sessionFixtu
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
+import { reportSessionControlTerminalFailure } from '@/agent/runtime/runStandardAcpProvider';
 import { withExecutionRunBackendModelOptions } from '@/agent/executionRuns/runtime/applyExecutionRunBackendModelOptions';
 
 function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; emptyModelChoices?: boolean; confirmSecondModelRequest?: boolean; modelViaConfig?: boolean; modernModelsOnly?: boolean; rejectModelSelection?: boolean; modelConfigId?: string }): string {
@@ -124,6 +126,10 @@ function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; e
         }
 
         if (method === 'session/set_model') {
+          if (${params.rejectModelSelection === true}) {
+            send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Model unavailable' } });
+            continue;
+          }
           if (${params.modernModelsOnly === true}) {
             send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
             continue;
@@ -202,6 +208,72 @@ describe('AcpBackend session models', () => {
         await expect(runtime.startOrLoad({})).rejects.toThrow('Model unavailable');
         expect(drained).toBe(false);
         expect(getMetadata().sessionModelsV1?.currentModelId).toBe('model-a');
+      } finally { await runtime.reset(); }
+    });
+  });
+
+  const startWithSavedModel = async (dir: string, params: { modelId: string; emptyModels?: boolean; modelViaConfig?: boolean; deferPendingDrain?: boolean }) => {
+    const scriptPath = writeFakeAcpAgentScript({ dir, rejectModelSelection: true, emptyModels: params.emptyModels, modelViaConfig: params.modelViaConfig });
+    const backend = new AcpBackend({ agentName: 'custom', cwd: dir, command: process.execPath, args: [scriptPath] });
+    const fixture = createSessionClientWithMetadata({ initialMetadata: createTestMetadata({
+      modelOverrideV1: { v: 1, updatedAt: 1, modelId: params.modelId },
+    }) });
+    const events: string[] = [];
+    const session = {
+      ...fixture.session,
+      getMetadataSnapshot: fixture.getMetadata,
+      updateMetadata: async (updater: Parameters<typeof fixture.session.updateMetadata>[0]) => { fixture.session.updateMetadata(updater); },
+      sendSessionEvent: (event: { type: string; message?: string }) => { events.push(event.message ?? event.type); },
+    };
+    const messageBuffer = new MessageBuffer();
+    const runtime = createTestAcpRuntime({
+      provider: 'acp:custom', directory: dir, session, messageBuffer,
+      mcpServers: {}, permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {}, ensureBackend: async () => backend,
+      pendingQueue: { drainAfterStartOrLoad: true, inputConsumer: { drainPending: async () => {
+        events.push('drain');
+        return { materialized: 0, stoppedReason: 'no_pending' };
+      } } },
+    });
+    let started = false;
+    const overrides = createRuntimeOverrideSynchronizers({
+      session, runtime, isStarted: () => started,
+      reportTerminalFailure: (failure) => reportSessionControlTerminalFailure({ failure, session, messageBuffer, formatError: String }),
+    });
+    overrides.syncFromMetadata();
+    const start = async () => {
+      await runtime.startOrLoad(params.deferPendingDrain === false ? {} : { deferPendingDrain: true });
+      started = true;
+    };
+    return { runtime, overrides, events, start, getMetadata: fixture.getMetadata };
+  };
+
+  it.each([true, false])('opens a session whose saved model is no longer offered, with one notice before input (config selector: %s)', async (modelViaConfig) => {
+    await withTempDir('happier-acp-retired-model-', async (dir) => {
+      const { runtime, overrides, events, start, getMetadata } = await startWithSavedModel(dir, { modelId: 'model-retired', modelViaConfig });
+      try {
+        await start();
+        await overrides.flushPendingAfterStart();
+        overrides.syncFromMetadata();
+        expect(await overrides.flushPendingAfterStart()).toBe(true);
+        await runtime.drainPendingAfterStartOrLoad();
+        expect(events).toEqual([expect.stringMatching(/"model-retired".*"model-a"/), 'drain']);
+        expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: null });
+        expect(getMetadata().sessionModelsV1?.currentModelId).toBe('model-a');
+      } finally { await runtime.reset(); }
+    });
+  });
+
+  it.each([
+    ['the model is still offered', { modelId: 'model-b' }],
+    ['the provider offers no models', { modelId: 'model-retired', emptyModels: true }],
+    ['nothing would handle the rejected choice before input', { modelId: 'model-retired', deferPendingDrain: false }],
+  ])('keeps startup closed when %s', async (_reason, params) => {
+    await withTempDir('happier-acp-rejected-model-', async (dir) => {
+      const { runtime, events, start } = await startWithSavedModel(dir, params);
+      try {
+        await expect(start()).rejects.toThrow('Model unavailable');
+        expect(events).toEqual([]);
       } finally { await runtime.reset(); }
     });
   });

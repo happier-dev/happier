@@ -784,8 +784,12 @@ writers remain readable without migration; missing evidence cannot reconstruct
 an identity that was already recorded incorrectly.
 
 Member runtime state adds optional `lastFailureProviderLimitId` so fresh positive
-quota evidence can be matched to the failed allowance. Absence retains the
-conservative account-level rule. Existing freshness and policy cooldown govern
+quota evidence can be matched to the failed allowance. A second report of the
+same rejection (same failure kind and same declared reset) without an allowance
+id keeps the recorded id. Absence retains the conservative account-level rule: at
+least one usage allowance must have a reading, and every reading must have quota
+left. An allowance without a reading, such as an idle five-hour window, is not
+evidence in either direction. Existing freshness and policy cooldown govern
 clearing failure-derived blockers; the soft-switch freshness gate is unchanged.
 These are additive daemon/member-state facts, with no new server operation or
 recovery event version.

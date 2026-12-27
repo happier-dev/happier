@@ -29,6 +29,7 @@ type PendingProviderAcceptance<Mode> = Readonly<{
   acceptance: ClaudeUnifiedPromptAcceptance;
 }>;
 
+const PENDING_DELIVERY_NOTICE_MS = 120_000;
 const DEFAULT_INJECTION_RETRY_LIMIT = 3;
 const DEFAULT_INJECTION_RETRY_BASE_DELAY_MS = 250;
 // A pending-queue prompt deferred while the turn is running is normally redrained
@@ -80,6 +81,7 @@ export function createClaudeUnifiedInputArbiter<Mode = unknown>(opts: Readonly<{
   onProviderAcceptancePending?: ClaudeUnifiedPromptProviderAcceptancePendingHandler<Mode> | undefined;
   onPromptInjected?: ClaudeUnifiedPromptInjectedHandler<Mode> | undefined;
   onPromptAccepted?: ClaudeUnifiedPromptAcceptedHandler<Mode> | undefined;
+  onPendingDeliveryDelayed?: ((batch: ClaudeUnifiedPromptBatch<Mode>) => void) | undefined;
   nowMs?: (() => number) | undefined;
   quietPeriodMs?: number | undefined;
   maxWaitMs?: number | undefined;
@@ -161,6 +163,7 @@ export function createClaudeUnifiedInputArbiter<Mode = unknown>(opts: Readonly<{
   let headInputState: HeadInputState = null;
   let draining: Promise<void> | null = null;
   let retryDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingDeliveryNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let retryAttempt = 0;
   let pendingProviderAcceptance: PendingProviderAcceptance<Mode> | null = null;
   // Claude's TUI accepts more than one in-flight steer before consuming any of them. Keep each
@@ -987,6 +990,17 @@ export function createClaudeUnifiedInputArbiter<Mode = unknown>(opts: Readonly<{
       providerAcceptanceByBatch.set(next, acceptance);
       headInputState = 'injecting';
       injectingProviderAcceptance = injectionAcceptance;
+      clearTimeout(pendingDeliveryNoticeTimer);
+      if (opts.onPendingDeliveryDelayed && isPendingQueueBatch(next) && acceptance.acceptedAs === 'new_turn') {
+        // The terminal write itself may be waiting for a redraw. A notice must never
+        // convert that wait into permission to submit or replay uncertain input.
+        pendingDeliveryNoticeTimer = setTimeout(() => {
+          if (queue[0] !== next || providerAcceptanceObservedDuringInjection === injectionAcceptance) return;
+          if (injectingProviderAcceptance !== injectionAcceptance && pendingProviderAcceptance !== injectionAcceptance) return;
+          if (readPromptDeliveryState(next) === 'pending') opts.onPendingDeliveryDelayed?.(next);
+        }, PENDING_DELIVERY_NOTICE_MS);
+        pendingDeliveryNoticeTimer.unref?.();
+      }
       let result: TerminalInputInjectionResult;
       try {
         result = await opts.injectPrompt(
@@ -1258,6 +1272,7 @@ export function createClaudeUnifiedInputArbiter<Mode = unknown>(opts: Readonly<{
     snapshot,
     dispose() {
       disposed = true;
+      clearTimeout(pendingDeliveryNoticeTimer);
       publishPendingInputInterruptAndRunLocalId();
       notifyPendingQueuePumpStateChanged();
       clearRetryDrainTimer();

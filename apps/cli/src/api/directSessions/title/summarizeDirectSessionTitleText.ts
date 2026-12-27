@@ -10,6 +10,8 @@ export function summarizeDirectSessionTitleText(
   const maxChars = Math.max(16, Math.trunc(opts?.maxChars ?? DEFAULT_MAX_CHARS));
   if (normalized.length <= maxChars) return normalized;
 
-  const truncated = normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd();
+  let cut = maxChars - 1;
+  if ((normalized.codePointAt(cut - 1) ?? 0) > 0xffff) cut -= 1;
+  const truncated = normalized.slice(0, cut).trimEnd();
   return truncated ? `${truncated}…` : normalized.slice(0, maxChars);
 }

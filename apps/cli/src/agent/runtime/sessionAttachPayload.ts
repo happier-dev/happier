@@ -1,6 +1,9 @@
 import * as z from 'zod';
 import { lazySchema } from '@happier-dev/protocol';
 
+import { decodeBase64 } from '@/api/encryption';
+import type { SessionEncryptionContext } from '@/session/transport/encryption/sessionEncryptionContext';
+
 const LegacyAttachPayloadSchema = lazySchema(() => z.object({
   encryptionKeyBase64: z.string().min(1),
   encryptionVariant: z.union([z.literal('legacy'), z.literal('dataKey')]),
@@ -37,3 +40,13 @@ export const SessionAttachPayloadSchema = lazySchema(() => z.union([
 ]));
 
 export type SessionAttachPayload = z.infer<typeof SessionAttachPayloadSchema>;
+
+export function decodeSessionAttachEncryptionContext(payload: SessionAttachPayload): SessionEncryptionContext {
+  if (payload.encryptionMode === 'plain') {
+    return { encryptionKey: null, encryptionVariant: 'plain' };
+  }
+
+  const encryptionKey = decodeBase64(payload.encryptionKeyBase64, 'base64');
+  if (encryptionKey.length !== 32) throw new Error('Invalid session encryption key length');
+  return { encryptionKey, encryptionVariant: payload.encryptionVariant };
+}
