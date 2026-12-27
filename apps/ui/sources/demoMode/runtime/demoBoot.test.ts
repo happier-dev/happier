@@ -120,6 +120,7 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
     expect(storage.getState().endpointStatus).toBe('online');
     expect(sync.getCredentials()).toBeNull();
     await expect(sync.resumeSync('app-foreground')).resolves.toBeUndefined();
+    expect(await sync.isInitialAccountReadPending(scope)).toBe(false);
     expect(sync.readOrdinarySessionListCoverage().coverage).toBe('complete');
     expect(sync.getSessionTargetWindowState(story.featuredSessionId).isWindowMode).toBe(false);
     const unusedCredentials = { token: 'unused' };

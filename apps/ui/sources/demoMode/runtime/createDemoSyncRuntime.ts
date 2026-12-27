@@ -118,6 +118,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         setMessageTransport: noop,
         resetMessageTransport: noop,
         readAppliedAccountChangesCursor: () => undefined,
+        isInitialAccountReadPending: () => false,
         disposeEmbedSession: noop,
         getSessionAttachmentTransferContext: () => undefined,
         canExecuteEmbedSessionAction: () => false,
