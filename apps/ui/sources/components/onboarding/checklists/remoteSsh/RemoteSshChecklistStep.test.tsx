@@ -537,9 +537,9 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findByTestId('remote-ssh-step-new-host')).toBeTruthy();
         await screen.pressByTestIdAsync('remote-ssh-step-configured-host-picker-ssh-config:devbox');
 
-        expect(screen.findByTestId('remote-ssh-step-ssh-sshUsernameInput')?.props.value).toBe('ubuntu');
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshUsernameInput')?.props.value).toBe('');
         expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')?.props.value).toBe('devbox');
-        expect(screen.findByTestId('remote-ssh-step-ssh-sshPortInput')?.props.value).toBe('2222');
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshPortInput')?.props.value).toBe('');
         expect(screen.findAllByTestId('remote-ssh-step-remote-host-picker')).toHaveLength(0);
     });
 

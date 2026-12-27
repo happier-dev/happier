@@ -191,7 +191,8 @@ export const RemoteHostEditorSections = React.memo(function RemoteHostEditorSect
         setState((current) => ({
             ...current,
             sshDraft: applyConfiguredSshHostSuggestionToDraft(current.sshDraft, suggestion),
-            ...(suggestion.source === 'ssh-config' && suggestion.sourcePath ? { sshConfigFilePath: suggestion.sourcePath } : {}),
+            // Earlier versions saved the file an alias stands in. That skips the rest of the person's SSH config.
+            ...(suggestion.source === 'ssh-config' && suggestion.sourcePath === current.sshConfigFilePath ? { sshConfigFilePath: '' } : {}),
         }));
     }, [setState]);
 

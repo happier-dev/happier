@@ -97,11 +97,11 @@ function createDiscoveryRunner(): SystemTaskRunner {
     };
 }
 
-async function renderEditor(runner: SystemTaskRunner) {
+async function renderEditor(runner: SystemTaskRunner, localOverrides: Readonly<{ sshConfigFilePath: string }> | null = null) {
     const { RemoteHostEditorSections, useRemoteHostEditor } = await import('./RemoteHostForm');
     const editorSpy: { current: ReturnType<typeof useRemoteHostEditor> | null } = { current: null };
     function Harness() {
-        const editor = useRemoteHostEditor({ remoteHost: null, localOverrides: null, secretMaterialAllowed: false });
+        const editor = useRemoteHostEditor({ remoteHost: null, localOverrides, secretMaterialAllowed: false });
         editorSpy.current = editor;
         return React.createElement(RemoteHostEditorSections, {
             editor,
@@ -177,10 +177,29 @@ describe('RemoteHostEditorSections', () => {
             menu!.props.onSelect('ssh-config:devbox');
         });
 
-        expect(screen.findByTestId('remote-host-form-ssh-sshUsernameInput')?.props.value).toBe('ubuntu');
+        // Only the alias: OpenSSH reads user, port and everything else for it from the person's own config.
+        expect(screen.findByTestId('remote-host-form-ssh-sshUsernameInput')?.props.value).toBe('');
         expect(screen.findByTestId('remote-host-form-ssh-sshHostInput')?.props.value).toBe('devbox');
-        expect(screen.findByTestId('remote-host-form-ssh-sshPortInput')?.props.value).toBe('2222');
+        expect(screen.findByTestId('remote-host-form-ssh-sshPortInput')?.props.value).toBe('');
+        await act(async () => editorSpy.current?.setState(current => ({ ...current, name: 'Devbox' })));
+        expect(editorSpy.current?.buildSavePayload()).toMatchObject({
+            remoteHost: { ssh: { target: 'devbox', port: null } }, localOverrides: null,
+        });
         // Picking a suggestion fills the draft; nothing is saved until the page's Save.
         expect(editorSpy.current?.dirty).toBe(true);
+    });
+
+    it.each([
+        { saved: '/Users/test/.ssh/config', kept: null },
+        { saved: '/Users/test/own-config', kept: { sshConfigFilePath: '/Users/test/own-config' } },
+    ])('drops only the config file that an earlier pick had saved: $saved', async ({ saved, kept }) => {
+        const { screen, editorSpy } = await renderEditor(createDiscoveryRunner(), { sshConfigFilePath: saved });
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const menu = screen.findAllByType(DropdownMenu).find(node =>
+            node.props.items?.some((item: { id: string }) => item.id === 'ssh-config:devbox'));
+        await act(async () => { menu!.props.onSelect('ssh-config:devbox'); });
+        await act(async () => editorSpy.current?.setState(current => ({ ...current, name: 'Devbox' })));
+        expect(editorSpy.current?.buildSavePayload()?.localOverrides).toEqual(kept);
     });
 });

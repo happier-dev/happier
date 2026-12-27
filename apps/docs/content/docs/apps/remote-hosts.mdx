@@ -32,6 +32,8 @@ Device-local overrides are kept separately and can include:
 - identity file path
 - SSH config file path
 
+When you pick a host that was found in your SSH config, Happier fills in only its name. OpenSSH then reads the user, port, jump host and everything else from your config, as in your terminal. A user or port you enter yourself takes precedence.
+
 If secret material is enabled, Happier can reuse encrypted passwords or private keys across devices. If secret material is disabled, the host can still be saved without those secrets.
 
 ## Where to manage remote hosts

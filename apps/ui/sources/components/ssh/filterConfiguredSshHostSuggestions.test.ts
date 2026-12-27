@@ -84,6 +84,13 @@ describe('filterConfiguredSshHostSuggestions', () => {
         ]);
     });
 
+    it('removes a config alias that was saved without a port of its own', () => {
+        const suggestion = { id: 'ssh-config:devbox', alias: 'devbox', hostname: '10.0.0.5', port: 2222, username: 'ubuntu' };
+        const remoteHosts = [remoteHost({ ssh: { target: 'devbox', port: null, authMode: 'agent' } })];
+        expect(filterConfiguredSshHostSuggestions({ suggestions: [{ ...suggestion, source: 'ssh-config' }], remoteHosts })).toEqual([]);
+        expect(filterConfiguredSshHostSuggestions({ suggestions: [{ ...suggestion, source: 'known-hosts' }], remoteHosts })).toHaveLength(1);
+    });
+
     it('treats a saved host without username as matching a discovered host with username', () => {
         const filtered = filterConfiguredSshHostSuggestions({
             suggestions: [
