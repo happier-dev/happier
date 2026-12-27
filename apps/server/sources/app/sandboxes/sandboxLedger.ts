@@ -100,21 +100,29 @@ function usedOfHold(lease: Pick<ActiveSandboxLeaseHoldRow, 'startedAt' | 'resour
     return Math.min(sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier), lease.reservedCredits);
 }
 
-const purchasedHoldsSchema = z.array(z.object({ at: z.iso.datetime(), credits: z.number().int().positive() }));
+const purchasedHoldsSchema = z.array(z.object({ at: z.iso.datetime(), credits: z.number().int().positive(),
+    /** What the stay had already held when these were added. */
+    after: z.number().int().nonnegative().optional() }));
 
-/** The first `credits` of a lease's purchased holds, the oldest first, each at the time it was held. */
+/** The purchased part of what a stay uses of its hold between `from` and `until`, each at the time it was held. The rest is included. */
 function datePurchasedCredits(
-    lease: Pick<ActiveSandboxLeaseHoldRow, 'reservedCredits' | 'includedReservedCredits' | 'purchasedHolds' | 'createdAt'>, credits: number,
+    lease: Pick<ActiveSandboxLeaseHoldRow, 'reservedCredits' | 'includedReservedCredits' | 'purchasedHolds' | 'createdAt'>, from: number, until: number,
 ): Array<{ credits: number; createdAt: Date }> {
     const listed = purchasedHoldsSchema.parse(lease.purchasedHolds ?? []);
-    // An older Server lists no holds: what it held counts from the start.
+    // An older Server lists no holds: what it held counts from the start. One without its place comes after what is included.
     const unlisted = lease.reservedCredits - lease.includedReservedCredits - listed.reduce((sum, hold) => sum + hold.credits, 0);
-    let left = credits;
-    return [{ at: lease.createdAt, credits: Math.max(0, unlisted) }, ...listed].flatMap(hold => {
-        const part = Math.min(left, hold.credits);
-        left -= part;
+    let end = lease.includedReservedCredits;
+    return [{ at: lease.createdAt, credits: Math.max(0, unlisted), after: undefined }, ...listed].flatMap(hold => {
+        const start = hold.after ?? end;
+        end = start + hold.credits;
+        const part = Math.min(until, end) - Math.max(from, start);
         return part > 0 ? [{ credits: part, createdAt: new Date(hold.at) }] : [];
     });
+}
+
+/** What a stay uses of the included hours it holds between `from` and `until`. */
+function includedOfHold(lease: Parameters<typeof datePurchasedCredits>[0], from: number, until: number): number {
+    return until - from - datePurchasedCredits(lease, from, until).reduce((sum, hold) => sum + hold.credits, 0);
 }
 
 function computeSandboxWallet(
@@ -131,13 +139,13 @@ function computeSandboxWallet(
     const purchased = prepaidLotBalance([
         ...entries.filter(entry => entry.bucket === 'purchased')
             .map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })),
-        ...active.flatMap(lease => datePurchasedCredits(lease, lease.reservedCredits - lease.includedReservedCredits)
+        ...active.flatMap(lease => datePurchasedCredits(lease, 0, lease.reservedCredits)
             .map(hold => ({ amount: -hold.credits, createdAt: hold.createdAt }))),
     ], now);
     const availableIncluded = allowance.kind === 'unlimited' ? Infinity
         : included - active.reduce((sum, lease) =>
             // What a stay used before this month counts there.
-            sum + Math.min(lease.includedReservedCredits, lease.reservedCredits - usedOfHold(lease, monthStart)), 0);
+            sum + includedOfHold(lease, usedOfHold(lease, monthStart), lease.reservedCredits), 0);
     const availablePurchased = purchased.balance;
     return { availableIncluded, availablePurchased, hasOwnHours: entries.some(entry => entry.credits > 0) };
 }
@@ -231,7 +239,7 @@ async function planHoldInTx(tx: Tx, input: Readonly<{
     const includedReservedCredits = Math.min(Math.max(wallet.availableIncluded, 0), reservedCredits);
     const purchased = reservedCredits - includedReservedCredits;
     return { reservedCredits, includedReservedCredits, seconds,
-        purchasedHolds: purchased > 0 ? [{ at: input.now.toISOString(), credits: purchased }] : [] };
+        purchasedHolds: purchased > 0 ? [{ at: input.now.toISOString(), credits: purchased, after: includedReservedCredits }] : [] };
 }
 
 /** Where an Account's hours come from each month: its plan and its Teams, or on a Home without plans what the operator set. The person's own is always first. */
@@ -350,7 +358,8 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ man
     const expiresAt = new Date(Math.max(lease.expiresAt.getTime(), input.now.getTime()) + seconds * 1000);
     const changed = await tx.hostedSandboxLease.updateMany({ where: { id: lease.id, fenceToken: lease.fenceToken, status: 'running' }, data: {
         reservedCredits: { increment: hold.reservedCredits }, includedReservedCredits: { increment: hold.includedReservedCredits },
-        purchasedHolds: [...purchasedHoldsSchema.parse(lease.purchasedHolds ?? []), ...hold.purchasedHolds], expiresAt,
+        purchasedHolds: [...purchasedHoldsSchema.parse(lease.purchasedHolds ?? []),
+            ...hold.purchasedHolds.map(added => ({ ...added, after: lease.reservedCredits + added.after }))], expiresAt,
     } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');
     return { expiresAt };
@@ -626,8 +635,6 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     // The operator owns time beyond the authorized hold. Keep it in measured usage
     // without borrowing credits reserved for another lease or purchased later.
     const debit = Math.min(sessionCredits, lease.reservedCredits);
-    const includedDebit = Math.min(debit, lease.includedReservedCredits);
-    const purchasedDebit = debit - includedDebit;
     const changed = await tx.hostedSandboxLease.updateMany({ where: {
         id: lease.id, fenceToken: input.fenceToken, status: lease.status,
     }, data: { status: input.status, endedAt: input.endedAt, settledCredits: lease.settledCredits + sessionCredits,
@@ -646,20 +653,17 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     }
     // Breaker accounting for these intervals comes from measured spend. The customer debit is capped independently.
     const keyBase = `sandbox:customer-debit:${lease.id}:${lease.fenceToken}`;
-    // Each UTC month counts what was used in it, the latest first: its hours were still there when it began.
-    let includedLeft = includedDebit;
-    for (let until = debit, month = utcMonthStart(input.endedAt); includedLeft > 0; month = utcMonthStart(new Date(month.getTime() - 1))) {
+    // Each UTC month counts what was used in it, and each part comes from the hours held for it.
+    for (let until = debit, month = utcMonthStart(input.endedAt); until > 0; month = utcMonthStart(new Date(month.getTime() - 1))) {
         const isFirst = month <= (lease.startedAt ?? lease.createdAt);
         const usedBefore = isFirst ? 0 : Math.min(until, usedOfHold(lease, month));
-        const credits = Math.min(includedLeft, until - usedBefore);
+        const credits = includedOfHold(lease, usedBefore, until);
         if (credits > 0) entries.push({ key: isFirst ? `${keyBase}:included` : `${keyBase}:included:${month.toISOString().slice(0, 7)}`,
             accountId: lease.accountId, teamId: lease.teamId, kind: 'adjustment', bucket: 'included', credits: -credits,
             createdAt: isFirst ? lease.startedAt ?? lease.createdAt : month });
-        includedLeft -= credits;
         until = usedBefore;
-        if (isFirst) break;
     }
-    for (const [index, { credits, createdAt }] of datePurchasedCredits(lease, purchasedDebit).entries()) {
+    for (const [index, { credits, createdAt }] of datePurchasedCredits(lease, 0, debit).entries()) {
         entries.push({ key: index === 0 ? `${keyBase}:purchased` : `${keyBase}:purchased:${index}`, accountId: lease.accountId,
             teamId: lease.teamId, kind: 'adjustment', bucket: 'purchased', credits: -credits, createdAt });
     }

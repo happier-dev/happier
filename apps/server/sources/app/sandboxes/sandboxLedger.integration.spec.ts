@@ -319,6 +319,35 @@ it('counts a stay over the end of a month in each month for what was used in it'
     expect(debits.map(({ credits, createdAt }) => [createdAt.toISOString().slice(0, 7), credits])).toEqual([['2029-05', -500], ['2029-06', -1_000]]);
 });
 
+it('takes a stay over the end of a month from the hours in the order they were held', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const env = { ...process.env, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 1 }) };
+    const allowance = { kind: 'limited', value: 1 } as const;
+    const left = async (at: string) => {
+        const wallet = await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, allowance, new Date(at)));
+        return [wallet.availableIncluded, wallet.availablePurchased];
+    };
+    const startedAt = new Date('2029-06-30T23:00:00Z');
+    // June's hour is used up, so the stay begins on a bought one.
+    for (const [kind, credits, createdAt] of [['adjustment', -1_000, '2029-06-02T00:00:00Z'], ['purchased', 1_000, '2029-06-03T00:00:00Z']] as const) {
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: account.id, kind, credits,
+            bucket: kind === 'purchased' ? 'purchased' : 'included', createdAt: new Date(createdAt) }));
+    }
+    const lease = await inTx(tx => reserveHostedSandboxLeaseInTx(tx, { accountId: account.id, managedMachineId: randomUUID(),
+        provider: 'first', resourceTier: 'large_4vcpu_8gb', now: startedAt, env }));
+    expect(lease).toMatchObject({ reservedCredits: 1_000, includedReservedCredits: 0 });
+    await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        providerResourceId: 'one', resource: { machineId: 'one' }, startedAt }));
+    await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: lease.managedMachineId, now: new Date('2029-07-01T00:00:00Z'), env }));
+    expect(await left('2029-07-01T00:00:00Z')).toEqual([0, 0]);
+    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        endedAt: new Date('2029-07-01T00:15:00Z'), status: 'settled' }));
+    const debits = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id, key: { startsWith: 'sandbox:customer-debit:' } } });
+    expect(debits.map(({ bucket, credits, createdAt }) => [createdAt.toISOString().slice(0, 7), bucket, credits]).sort())
+        .toEqual([['2029-06', 'purchased', -1_000], ['2029-07', 'included', -250]]);
+    expect(await left('2029-07-01T00:15:00Z')).toEqual([750, 0]);
+});
+
 it.each([
     { scenario: 'below the spend limit', state: 'active', monthlySpendUsd: 1.01, startedAt: '2029-05-30T12:00:00Z' },
     { scenario: 'at the concurrent machine limit', state: 'active', machinesAtOnce: 1, monthlySpendUsd: 1.01, startedAt: '2029-05-30T12:00:00Z' },
