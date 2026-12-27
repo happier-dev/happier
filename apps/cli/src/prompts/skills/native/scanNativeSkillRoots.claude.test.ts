@@ -10,6 +10,11 @@ import { scanNativeSkillRoots } from './scanNativeSkillRoots';
 import { readFoundSkillBundle } from './resolveFoundSkillDownloadSource';
 import { resolveAgentFoundSkillSources } from '@/agent/skills/resolveAgentSkillsCapability';
 
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
+
 const homes: string[] = [];
 afterEach(async () => { vi.unstubAllEnvs(); for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true }); });
 
@@ -40,6 +45,33 @@ async function fixture() {
     download: (path: string) => readFoundSkillBundle({ request: { path }, home, agents }),
     scan: (directory?: string) => scanNativeSkillRoots({ purpose: 'found', home, directory, agents }) };
 }
+
+it('lists and downloads an enabled plugin skill before the daemon Agent is warmed', async () => {
+  const f = await fixture();
+  try {
+    const installed = join(f.config, 'plugins', 'cache', 'fixture');
+    const path = await f.skill(join(installed, 'skills'), 'enabled');
+    await f.json(join(f.config, 'settings.json'), { enabledPlugins: { 'fixture@market': true } });
+    await f.json(join(f.config, 'plugins', 'installed_plugins.json'), { version: 2, plugins: {
+      'fixture@market': [{ scope: 'user', installPath: installed }],
+    } });
+    const runtime = await createAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController, happyHomeDir: f.home,
+      runtimeOptions: { contributes: await resolveMergedContributionRegistry({ happyHomeDir: f.home, pluginIds: ['happier.agent.claude'] }) },
+    });
+    try {
+      expect(readAgentCatalogSnapshot({ agentId: 'claude' }).catalogEntriesById.claude?.resolveNativePluginSkillRoots)
+        .toBeUndefined();
+      const agents = resolveAgentFoundSkillSources();
+      const found = await scanNativeSkillRoots({ purpose: 'found', home: f.home, agents });
+      expect.soft(found.items).toContainEqual(expect.objectContaining({ name: 'enabled', path, agents: ['claude'] }));
+      await expect(readFoundSkillBundle({ request: { path }, home: f.home }))
+        .resolves.toMatchObject({ name: 'enabled', pluginOwned: { pluginName: 'fixture' } });
+    } finally {
+      await runtime.dispose();
+    }
+  } finally { await f.dispose(); }
+});
 
 it('uses enabled installed records rather than newer cache directories and reads confined manifest roots', async () => {
   const f = await fixture();

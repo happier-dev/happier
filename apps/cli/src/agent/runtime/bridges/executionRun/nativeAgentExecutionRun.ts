@@ -576,6 +576,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 // never a fabricated Session metadata record.
                 sessionMetadata: null,
                 run: operationContext ? { kind: 'requester', operationContext } : { kind: 'sealed' },
+                skillRuntimeRegistry: params.runtimeRegistry ?? undefined,
                 ...(params.agent?.catalogEntry ? { contributes: { catalogEntriesById: {
                     [params.lease.agentId]: params.agent.catalogEntry,
                 } } } : {}),

@@ -770,6 +770,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
                 agentId,
                 agentCatalogEntry: catalogEntriesById[agentId] ?? null,
                 ...(workspaceAgent === 'controller' ? { controllerWorkspaceRegistry: lease.registry } : {}),
+                nativeSkillContext: { registry: lease.registry, operationContext },
                 ...(parsed.data.projectKey !== undefined ? { projectKey: parsed.data.projectKey } : {}),
                 sessionProject: { ...sessionProjectInput, readAssociation },
                 capabilitySelection,

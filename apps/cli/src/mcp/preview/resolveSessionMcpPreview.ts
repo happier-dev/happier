@@ -58,6 +58,7 @@ export async function resolveSessionMcpPreview(params: Readonly<{
   agentId: string;
   agentCatalogEntry?: ResolvedCatalogEntry | null;
   controllerWorkspaceRegistry?: ResolvedExecutablePluginRuntimeRegistry;
+  nativeSkillContext?: Pick<NonNullable<Parameters<typeof resolveAgentNativeSkillDirectories>[1]>, 'registry' | 'operationContext'>;
   projectKey?: string | null;
   sessionProject?: DirectoryCapabilitySessionProject;
   capabilitySelection?: SessionCapabilitySelectionV1 | null;
@@ -105,7 +106,9 @@ export async function resolveSessionMcpPreview(params: Readonly<{
       ? resolveSessionCapabilitiesForDirectory({ ...context, sessionProject: params.sessionProject })
       : resolveSessionCapabilitiesForDirectory(context),
     params.skillLibrary
-      ? resolveAgentNativeSkillDirectories(params.agentId, { sessionMetadata: params.sessionMetadata, signal: params.signal })
+      ? resolveAgentNativeSkillDirectories(params.agentId, {
+        ...params.nativeSkillContext, sessionMetadata: params.sessionMetadata, signal: params.signal,
+      })
       : Promise.resolve<readonly string[]>([]),
     resolveCapabilityApplyAgentFacts({
       agentId: params.agentId,

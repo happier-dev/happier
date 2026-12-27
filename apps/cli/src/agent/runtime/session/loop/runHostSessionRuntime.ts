@@ -3275,6 +3275,7 @@ async function runHostedSessionRuntime(
       accountSnapshot: accountSnapshot?.scopeKey === mcpAccountScopeKey ? accountSnapshot : null,
       operationContext: readSessionOpenAccountOperation(),
       contributes: sessionAgentCatalog,
+      skillRuntimeRegistry: config.pluginRuntimeRegistryLease?.registry,
       agentHasActionChannel: agentToolsDelivery !== 'unsupported',
       isCurrent: () => getActiveAccountSettingsSnapshot()?.scopeKey === mcpAccountScopeKey
         && getActiveAccountSettingsSnapshotLifetimeToken() === mcpAccountLifetimeToken,
@@ -4915,7 +4916,8 @@ async function runHostedSessionRuntime(
             credentials: runtimeAuthority.accountCredentials,
             accountSnapshot: readSessionOpenAccountOperation()?.readSnapshot() ?? null,
             operationContext: readSessionOpenAccountOperation(),
-            contributes: sessionAgentCatalog, agentHasActionChannel: agentToolsDelivery !== 'unsupported',
+            contributes: sessionAgentCatalog, skillRuntimeRegistry: config.pluginRuntimeRegistryLease?.registry,
+            agentHasActionChannel: agentToolsDelivery !== 'unsupported',
             isCurrent: () => getActiveAccountSettingsSnapshot()?.scopeKey === mcpAccountScopeKey
               && getActiveAccountSettingsSnapshotLifetimeToken() === mcpAccountLifetimeToken,
           }),

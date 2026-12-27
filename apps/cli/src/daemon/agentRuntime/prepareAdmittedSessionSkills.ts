@@ -48,6 +48,7 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
   lifecycle?: 'start' | 'reapply' | 'observe';
   accountChangesCursor?: number;
   contributes?: Parameters<typeof resolveRunnerSkills>[0]['contributes'];
+  skillRuntimeRegistry?: Parameters<typeof resolveRunnerSkills>[0]['skillRuntimeRegistry'];
   /** The attached Run has already captured the Session source and admitted Settings. */
   admittedSource?: AdmittedSessionCapabilitySource;
   isCurrent(): Promise<boolean>;
@@ -90,6 +91,7 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
     ownerKey: input.runId === undefined ? input.sessionId : `${input.sessionId}/runs/${input.runId}`,
     lifecycle: input.lifecycle,
     contributes: input.contributes,
+    skillRuntimeRegistry: input.skillRuntimeRegistry,
     agentId: input.agentId,
     machineId: input.machineId,
     directory: input.directory,

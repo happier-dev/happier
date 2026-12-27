@@ -14757,7 +14757,7 @@ export async function startDaemonSessionControlRuntime(
               return facts ? { ok: true as const, result: { kind: 'admitted_facts' as const, facts } } : unavailable;
             }
             const prepareSkills = async (input: Omit<Parameters<typeof import('../agentRuntime/prepareAdmittedSessionSkills').prepareAdmittedSessionSkills>[0],
-              'sessionId' | 'machineId' | 'contributes' | 'agentHasActionChannel' | 'skillStore' | 'startSkills' | 'startValues'>) => {
+              'sessionId' | 'machineId' | 'contributes' | 'skillRuntimeRegistry' | 'agentHasActionChannel' | 'skillStore' | 'startSkills' | 'startValues'>) => {
               const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
               const registry = input.runId === undefined ? await acquireDaemonPluginRuntimeRegistryLease() : undefined;
               try {
@@ -14767,6 +14767,7 @@ export async function startDaemonSessionControlRuntime(
                   sessionId,
                   machineId: params.machineId,
                   contributes,
+                  skillRuntimeRegistry: registry?.registry,
                   agentHasActionChannel: input.runId !== undefined || (contributes?.catalogEntriesById[input.agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
                   ...(params.skillStore ? { skillStore: params.skillStore } : {}),
                   startSkills: trackedSession?.startSkills,

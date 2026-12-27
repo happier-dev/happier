@@ -35,6 +35,12 @@ import { prepareGeminiNativeMcpShaping } from '../../../../../../packages/plugin
 import { resolveHappierSkillIdentity } from './resolveHappierSkillIdentity';
 import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
 import { publishRunnerSkillNotice } from './publishRunnerSkillNotice';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
 import { createSkillActionExecuteV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -433,6 +439,79 @@ describe('runner skill resolution', () => {
     expect(retired.unavailable).toBe(true);
     expect(retired.delivery).toBeUndefined();
   });
+  it('masks a library skill using the requester launch directories on a cold Machine', async () => {
+    const f = await fixture();
+    const extra = join(f.home, 'extra');
+    const native = join(extra, '.claude', 'skills', 'sample');
+    await mkdir(native, { recursive: true });
+    const nativeSkill = join(native, 'SKILL.md');
+    await writeFile(nativeSkill, '---\nname: sample\n---\nNative');
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'skill-directory-requester' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const settings = { claudeRemoteAdvancedOptionsJson: JSON.stringify({ additionalDirectories: [extra] }) };
+    let admitRequesterSettings = true;
+    const home = createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.headers.authorization !== `Bearer ${token}`
+        || (!admitRequesterSettings && request.url === '/v1/account/plugin-settings/happier.agent.claude')) {
+        response.statusCode = 403;
+        response.end(JSON.stringify({ error: 'forbidden' }));
+      } else if (request.url === '/v1/account/encryption') {
+        response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      } else if (request.url === '/v1/account/plugin-settings/happier.agent.claude') {
+        response.end(JSON.stringify({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: settings } } }));
+      } else {
+        response.statusCode = 404;
+        response.end(JSON.stringify({ error: 'not_found' }));
+      }
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    try {
+      const address = home.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
+      const serverHttpBaseUrl = `http://127.0.0.1:${address.port}`;
+      // Keep the existing Project rows stub and send these Account GETs to the fixture Home.
+      const { default: axios } = await import('axios');
+      const homeHttp = axios.create();
+      vi.mocked(axios.get).mockImplementation((url, config) => homeHttp.get(url, config));
+      const runtime = await createAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController, happyHomeDir: f.home,
+        runtimeOptions: {
+          contributes: await resolveMergedContributionRegistry({ happyHomeDir: f.home, pluginIds: ['happier.agent.claude'] }),
+          accountSettingsRecordAdapter: { bindOperation: async () => ({
+            readRecord: async () => ({ status: 'present', revision: 1, values: {
+              claudeRemoteAdvancedOptionsJson: JSON.stringify({ additionalDirectories: [join(f.home, 'installed-account')] }),
+            } }),
+            writeRecord: async () => ({ status: 'unavailable' }),
+          }) },
+        },
+      });
+      try {
+        const contributes = readAgentCatalogSnapshot({ agentId: 'claude' });
+        expect(contributes.catalogEntriesById.claude?.resolveNativeSkillDirectories).toBeUndefined();
+        const prepare = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
+          const operationContext = createInvocationSavedSecretOperationContextV1({
+            credentials, serverHttpBaseUrl,
+            snapshot: { ...f.input.accountSnapshot!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+            isCurrent: async () => true,
+          });
+          return resolveRunnerSkills({ ...f.input, credentials, operationContext, agentId: 'claude', contributes }, {
+            artifacts: f.artifacts, ensureSessionDir: request => f.store.ensureSkillSessionDir(request),
+          });
+        });
+        const result = await prepare();
+        expect.soft(result.plan.items).toContainEqual(expect.objectContaining({
+          skillId: 'library', state: 'masked_by_native', maskedBy: { path: nativeSkill },
+        }));
+        admitRequesterSettings = false;
+        expect(await prepare()).toMatchObject({ unavailable: true, plan: { items: [] } });
+      } finally { await runtime.dispose(); }
+    } finally {
+      await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('uses Agent-owned effective launch directories for native masking and disables', async () => {
     const f = await fixture();
     const extra = join(f.home, 'extra');

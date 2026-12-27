@@ -48,6 +48,7 @@ export type ResolveRunnerSkillsInput = Readonly<{
   sessionRunnerMetadata?: Metadata;
   accountSnapshot: ActiveAccountSettingsSnapshot | null;
   contributes?: Parameters<typeof resolveAgentSkillsCapability>[1];
+  skillRuntimeRegistry?: import('@/plugins/runtime/composition/executableTypes').ResolvedExecutablePluginRuntimeRegistry;
   pluginSkills?: readonly ReadOnlySkillV1[];
   agentHasActionChannel: boolean;
   reachContext?: ReachContextV1;
@@ -387,6 +388,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
           isCurrent: async () => { await current(); return true; } })),
       resolveAgentNativeSkillDirectories(input.agentId, {
         catalog: input.contributes, sessionMetadata: input.sessionMetadata,
+        registry: input.skillRuntimeRegistry, operationContext: input.operationContext,
       }),
     ]);
     await current();
