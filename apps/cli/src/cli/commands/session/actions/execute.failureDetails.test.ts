@@ -1,16 +1,21 @@
 import { createServer } from 'node:http';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { captureStdout, captureStderr } from '@/testkit/logger/captureOutput';
-import { cmdSessionActionsExecute } from './execute';
+import { captureStdout } from '@/testkit/logger/captureOutput';
+import * as persistence from '@/persistence';
+import { handleSessionCliCommand } from '../index';
+import { formatSessionCommandError } from '../sessionCommandErrorPresentation';
 
 it.each([true, false])('preserves refused Action diagnostics when supplied: %s', async (withCause) => {
   const failureCause = { phase: 'execution_authorization', errorClass: 'Error',
     errorCode: 'custodian_only', httpStatus: 409, nativeErrorReason: 'machine_admission_refused' } as const;
   const requestId = '5a562b47-3f68-497b-bd73-3a8799f71125';
-  const failure = projectActionExecuteFailure({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
-    ...(withCause ? { failureCause, requestId, effectAttempted: false } : {}) });
+  const ownerMessage = 'Wait for the selected machine to reconnect before resuming the request.';
+  const details = { accepted: true, spawnNonce: 'recorded-spawn' };
+  const failure = projectActionExecuteFailure({ ok: false, errorCode: 'target_unavailable',
+    error: withCause ? ownerMessage : 'target_unavailable',
+    ...(withCause ? { failureCause, requestId, effectAttempted: false, details } : {}) });
   // Only Home HTTP is replaced; parsing, credential transport and CLI presentation stay real.
   const server = createServer(async (request, response) => {
     let body = '';
@@ -34,30 +39,45 @@ it.each([true, false])('preserves refused Action diagnostics when supplied: %s',
       }) };
       const argv = ['actions', 'execute', 'cmwt2olu5025agbmcwgbp5g3a', 'session.status.get', '--action-request-id', requestId];
       const stdout = captureStdout();
-      const stderr = captureStderr();
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const stderrText = () => stderr.mock.calls.flat().join('\n');
+      const signIn = vi.spyOn(persistence, 'readStoredCredentials').mockImplementation(deps.readCredentialsFn);
+      const exit = vi.spyOn(process, 'exit').mockImplementation(code => {
+        expect(code).toBe(1);
+        throw new Error('CLI exited');
+      });
+      const dispatch = (...flags: string[]) => {
+        const args = ['session', ...argv, ...flags];
+        return handleSessionCliCommand({ args, rawArgv: args, terminalRuntime: null });
+      };
       try {
-        await cmdSessionActionsExecute([...argv, '--json'], deps);
+        await dispatch('--json');
         const envelope = JSON.parse(stdout.text());
         expect(envelope).toMatchObject({ ok: false, kind: 'session_actions_execute', error: {
-          code: 'target_unavailable', message: 'target_unavailable', requestId,
-          ...(withCause ? { failureCause, requestId, effectAttempted: false } : {}),
+          code: 'target_unavailable', message: withCause ? ownerMessage : 'target_unavailable', requestId,
+          ...(withCause ? { failureCause, effectAttempted: false, details, actionRequestId: requestId } : {}),
         } });
-        expect(stderr.text()).toBe('');
+        expect(stderrText()).toBe('');
         if (!withCause) expect(envelope.error).not.toHaveProperty('failureCause');
-        const command = cmdSessionActionsExecute(argv, deps);
-        await expect(command).rejects.toHaveProperty('message', expect.stringContaining(requestId));
+        await expect(dispatch()).rejects.toThrow('CLI exited');
         if (withCause) {
-          for (const diagnostic of [failureCause.phase, failureCause.errorCode, 'HTTP 409',
-            failureCause.nativeErrorReason, 'No effect attempted']) {
-            await expect(command).rejects.toHaveProperty('message', expect.stringContaining(diagnostic));
+          for (const diagnostic of [ownerMessage, failureCause.phase, failureCause.errorCode, 'HTTP 409',
+            failureCause.nativeErrorReason, 'No effect attempted',
+            `Retry with --action-request-id ${requestId} --resume-action-request.`]) {
+            expect(stderrText()).toContain(diagnostic);
           }
         } else {
-          await expect(command).rejects.toHaveProperty('message', `target_unavailable\nrequestId: ${requestId}`);
+          expect(stderrText()).toContain(`requestId: ${requestId}`);
         }
-      } finally { stderr.restore(); stdout.restore(); }
+      } finally { exit.mockRestore(); signIn.mockRestore(); stderr.mockRestore(); stdout.restore(); }
     });
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     process.exitCode = previousExitCode;
   }
+});
+
+it('gives a connection hint for a bare unavailable target', () => {
+  expect(formatSessionCommandError(new Error('target_unavailable')))
+    .toContain('Check its connection and try again.');
 });
