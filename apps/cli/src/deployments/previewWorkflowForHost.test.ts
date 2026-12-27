@@ -13,6 +13,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { EnvironmentVariableBindingInputV1Schema, EnvironmentVariableBindingV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -358,6 +359,31 @@ describe('saved deployment preview Workflow composition', () => {
         if (deploy?.kind !== 'action') throw new Error('Expected the ordinary Deploy Action');
         expect(deploy.actionId).toBe('deployments.deploy');
         expect(await bindings(deploy.input)).toMatchObject({ environmentId: 'existing-child', targetLinkId: 'existing-runtime', sha: event.headSha, whenBusy: 'supersede' });
+    });
+
+    it('gives an existing preview the changed secrets and references of its template, but keeps its own database connection', async () => {
+        const current = fixture(neon);
+        const child = createDeploymentEnvironmentHeaderV1({ id: 'existing-child', runtimeTargetLinkId: 'existing-runtime', purpose: 'preview',
+            previewTemplateEnvironmentId: current.detail.environment.id, previewRepositoryId: 'repository-1',
+            previewPullRequestId: event.id, previewTargetLinkId: current.detail.content.previewTemplate!.runtimeTargetLinkId });
+        const secret = (name: string, id: string, resourceRevision = 1) => ({ purpose: 'variable' as const, phase: 'runtime' as const, name,
+            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(id), resourceRevision } });
+        const reference = (name: string, environmentId: string) => ({ purpose: 'variable' as const, phase: 'runtime' as const, name,
+            source: { kind: 'reference' as const, environmentId, export: 'url', via: 'auto' as const } });
+        const grantRef = '55555555-5555-4555-8555-555555555555';
+        const blueprints = [secret('API_KEY', 'new'), secret('SAME_KEY', 'same'), reference('API_URL', 'new-api'),
+            secret('DATABASE_URL', 'production')].map(row => EnvironmentVariableBindingInputV1Schema.parse(row));
+        current.detail.content.previewTemplate!.bindingBlueprints = blueprints;
+        const stored = [secret('API_KEY', 'old'), secret('SAME_KEY', 'same'), reference('API_URL', 'old-api'),
+            secret('DATABASE_URL', 'preview-branch')].map(row => EnvironmentVariableBindingV1Schema.parse({ ...row, grantRef }));
+        const result = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
+            readServingHead: async () => 'a'.repeat(40), readExistingPreview: async () => ({ environment: child, bindings: stored }) });
+        if (result.kind !== 'available') throw new Error(result.reason);
+        const update = result.definition.blocks[0];
+        if (update?.kind !== 'action') throw new Error('Expected the variables before the deploy');
+        expect(update.actionId).toBe(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1);
+        expect(await bindings(update.input)).toMatchObject({ environmentId: 'existing-child', set: [blueprints[0], blueprints[2]], remove: [] });
+        expect(result.definition.blocks).toHaveLength(2);
     });
 
     it('resolves exact current PR head with whenBusy: supersede and skips when already serving that current head', async () => {

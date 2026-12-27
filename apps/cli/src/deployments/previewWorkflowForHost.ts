@@ -80,6 +80,8 @@ async function previewOperands(input: Readonly<Record<string, WorkflowActionFiel
 function whenReady(conditions: readonly WorkflowCondition[]) {
     return conditions.length ? { onlyWhen: { kind: 'all' as const, conditions: [...conditions] } } : {};
 }
+/** The names a preview's own provider database is bound to. */
+const PREVIEW_CONNECTION_VARIABLES = ['DATABASE_URL', 'DIRECT_URL'];
 function previewConnectionBindings(saveId: string, path: readonly string[]): WorkflowActionTextBindingV1 {
     const input: WorkflowActionTextBindingV1['input'] = [];
     const references: WorkflowActionTextBindingV1['document']['references'] = [];
@@ -91,7 +93,7 @@ function previewConnectionBindings(saveId: string, path: readonly string[]): Wor
         references.push({ kind: MENTION_KIND_V1.workflowInput, ref, label, token });
         return token;
     };
-    const rows = ['DATABASE_URL', 'DIRECT_URL'].map(name =>
+    const rows = PREVIEW_CONNECTION_VARIABLES.map(name =>
         `{"purpose":"variable","phase":"runtime","name":"${name}","source":{"kind":"secret","ref":${token(name, 'ref')},"resourceRevision":${token(name, 'resourceRevision')}}}`);
     return { kind: 'text', document: { text: `[${rows.join(',')}]`, references }, input };
 }
@@ -199,10 +201,11 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             return { kind: 'refused', reason: 'restore_prepare_required' };
     } else if (existing) {
         if (!existing.environment.runtimeTargetLinkId) return { kind: 'refused', reason: 'target_mismatch' };
-        // The template's plain variables as they are now; what only the preview has, its databases and its secrets stay.
-        const changed = policy.bindingBlueprints.filter(next => next.source.kind === 'value' && !existing.dataVariables?.includes(next.name)
+        // The template's variables as they are now. What only the preview has stays, and so does the connection to its own database.
+        const changed = policy.bindingBlueprints.filter(next => !existing.dataVariables?.includes(next.name)
             && existing.bindings?.every(now => environmentSecretBindingIdentityV1(now) !== environmentSecretBindingIdentityV1(next)
-                || now.purpose === 'variable' && now.source.kind === 'value' && !sameStrictJsonValue(now.source, next.source)));
+                || now.purpose === 'variable' && !sameStrictJsonValue(now.source, next.source)
+                    && !(now.source.kind === 'secret' && PREVIEW_CONNECTION_VARIABLES.includes(now.name))));
         return finish([...changed.length ? [{
             id: 'preview-variables', kind: 'action' as const, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
             input: fields({ serverId: input.templateRef.serverId, environmentId: existing.environment.id,
