@@ -164,6 +164,16 @@ describe('AcpBackend negotiated session lifecycle', () => {
     expect(resumeSession).toHaveBeenCalledTimes(1);
   });
 
+  it('answers a replacement runner for the child Session opened by a fork', () => {
+    const sessionId = 'acp-child';
+    const fork = { sessionId: 'acp-parent', cwd: '/workspace' };
+    const response = { sessionId, modes: null };
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.requests['session/fork']).toBe('session');
+    const stored = ACP_SESSION_HOLDER_HANDSHAKE.record!('session/fork', fork, response);
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer!('session/load', { sessionId }, stored, false)).toEqual(response);
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer!('session/load', fork, stored, false)).toBeUndefined();
+  });
+
   it('answers a held Session reopened with session/resume from the stored handshake', () => {
     const stored = ACP_SESSION_HOLDER_HANDSHAKE.record!('session/resume', { sessionId: 'acp-held' }, { modes: null });
     expect(ACP_SESSION_HOLDER_HANDSHAKE.requests['session/resume']).toBe('session');
