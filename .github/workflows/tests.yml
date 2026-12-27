@@ -2561,6 +2561,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       HAPPIER_GITHUB_TOKEN: ${{ github.token }}
       HAPPIER_CLI_TMUX_INTEGRATION: "1"
+      # The bundled program, unpacked by the install below.
+      HAPPIER_CLI_ZELLIJ_INTEGRATION: "1"
       HAPPIER_CLI_DAEMON_REATTACH_INTEGRATION: "1"
       HAPPIER_NO_BROWSER_OPEN: "1"
       HAPPIER_CLI_VITEST_PART: ${{ matrix.part }}
