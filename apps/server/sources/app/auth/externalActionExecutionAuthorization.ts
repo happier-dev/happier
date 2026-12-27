@@ -4881,7 +4881,7 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
         if (artifactId) {
             const content = await db.deploymentEnvironment.findFirst({ where: { id: environmentId, contentArtifactId: artifactId, deletedAt: null },
                 select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
-            if (content) return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
+            if (content) return { deploymentChildArtifactRead: { content: { ...content, contentArtifactId: artifactId }, requesterAccountId: verified.binding.accountId } };
         }
         return readDeploymentComparisonReceiptHttpPurpose(verified, proof, serverId, [environmentId], artifactId);
     }
