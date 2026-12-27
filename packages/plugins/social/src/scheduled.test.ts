@@ -2441,12 +2441,11 @@ describe('Social v2 Actions', () => {
             expect('body' in artifact && artifact.body).toContain('https://social.example/eligible');
             expect('body' in artifact && artifact.body).toContain('https://social.example/cloud-post');
             expect('body' in artifact && artifact.body).toContain('likes 0');
-            expect('body' in artifact && artifact.body).toContain('https://social.example/tracked · Provider metrics unavailable for the feedback window · 6 site clicks');
+            expect('body' in artifact && artifact.body).toContain('https://social.example/tracked · likes 0, as of ' + new Date(now).toJSON() + ' · 6 site clicks');
             expect('body' in artifact && artifact.body).toContain('Site visits were measured for 1 of 4 eligible publications.');
             expect('body' in artifact && artifact.body).not.toMatch(/social\.example\/(old|recent)/u);
-            expect(fixture.trigger.mock.calls.filter(([id]) => typeof id === 'object' && id.localId === SOCIAL_ACTIONS.metrics).map(([id, input]) => [id, input])).toEqual([
-                [{ pluginId: 'happier.social', localId: SOCIAL_ACTIONS.metrics }, { account, postId: 'feedback' }],
-            ]);
+            expect(fixture.trigger.mock.calls.filter(([id]) => typeof id === 'object' && id.localId === SOCIAL_ACTIONS.metrics)
+                .map(([, input]) => (input as { postId: string }).postId).sort()).toEqual(['cloud-post', 'eligible', 'feedback', 'tracked']);
             expect(fixture.calls).toHaveLength(0);
         } finally { clock.mockRestore(); await host.dispose(); }
     });

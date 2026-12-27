@@ -226,7 +226,6 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     const { invokedAtMs, signal } = effects;
     const min = invokedAtMs - (request.lookbackDays ?? 21) * day;
     const max = invokedAtMs - (request.feedbackHours ?? 48) * hour;
-    const earliestFeedback = invokedAtMs - 72 * hour;
     const entries: string[] = [];
     let observedMetrics = 0;
     let measuredVisits = 0;
@@ -236,26 +235,25 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
         signal.throwIfAborted();
         const page = await effects.readPage(cursor);
         if (isPluginActionApprovalRequestCreated(page)) return page;
-        const pagePosts: Array<Readonly<{ visitRecordId: string | null; account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
+        const pagePosts: Array<Readonly<{ visitRecordId: string | null; account: QualifiedConnectedAccountRef; id: string; url: string }>> = [];
         const selected: SavedPostValue[] = [];
         for (const { value } of page.rows) {
             if (request.campaign && value.campaign !== request.campaign) continue;
             const outcome = asObject(value.outcome);
             if (typeof outcome.publishedAt !== 'number' || outcome.publishedAt < min || outcome.publishedAt > max) continue;
             selected.push(value);
-            const readMetrics = outcome.publishedAt >= earliestFeedback;
             const posts = recordedPosts(outcome);
             if (posts.length > 0) eligibleVisitRecords++;
             for (const [partIndex, post] of posts.entries()) {
                 // Provider metrics are per part. Website attribution belongs to the saved record.
                 const visitRecordId = partIndex === 0 ? value.id : null;
-                pagePosts.push({ visitRecordId, account: value.account, id: post.id, url: post.url, readMetrics });
+                pagePosts.push({ visitRecordId, account: value.account, id: post.id, url: post.url });
             }
         }
         const metricsByPost = await mapWithConcurrency(
             pagePosts,
             WEEKLY_LEARNING_METRICS_CONCURRENCY,
-            (item) => item.readMetrics ? effects.readMetrics(item.account, item.id) : Promise.resolve<string[]>([]),
+            (item) => effects.readMetrics(item.account, item.id),
             signal,
         );
         const visits = await effects.readSiteVisits?.(selected);
@@ -268,7 +266,7 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             const siteResult = site?.status === 'available'
                 ? ' · ' + [`${site.count} site clicks`, ...site.goals.map(goal => `${goal.event} ${goal.count}`),
                     `cumulative through ${new Date(site.asOf).toISOString()}`].join(', ') : '';
-            entries.push(`- ${post.url} · ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}${siteResult}`);
+            entries.push(`- ${post.url} · ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable'}${siteResult}`);
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
