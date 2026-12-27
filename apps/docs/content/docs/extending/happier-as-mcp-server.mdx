@@ -312,9 +312,10 @@ When you change the rules of a profile an assistant uses, what you take away is
 off with the save. What you add starts when the app has given the connection the
 new rules, right after the save. On an encrypted Account, Home can't read what you
 took away, so the connection can't run anything for that moment and calls return
-`credential_grant_updating`. If a connection could not be updated, it is shown as
-**Out of date**; retry it from your API tokens. A profile changed by an agent or
-from the command line always needs that retry. If you delete the profile or
+`credential_grant_updating`. Open **API tokens** to find connections marked
+**Out of date**. Choose **Retry** to apply the new rules. If the connection offers
+**Edit access**, open it and choose **Save**. Profile changes made by an agent or
+from the command line always need this step. If you delete the profile or
 let someone else edit it, calls return `credential_grant_unavailable` until you
 choose a profile for the connection. Embeds made from the connection stop working
 in both cases. Renaming a profile stops nothing.

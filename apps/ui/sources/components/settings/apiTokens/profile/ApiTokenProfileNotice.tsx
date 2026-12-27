@@ -61,7 +61,7 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     // the Home accepts it again.
     if (state.status === 'out_of_date' && reason !== 'not_owner_exclusive') {
         return <OutOfDateNotice token={token} stopped={state.stopped} alert={reason !== null} reasonText={reasonText}
-            onEditAccess={props.onEditAccess} onRetry={() => { void apply(state.profileId, true); }} />;
+            proofRefused={reason === 'connection_proof_required'} onEditAccess={props.onEditAccess} onRetry={() => { void apply(state.profileId, true); }} />;
     }
     const shared = state.status === 'unavailable' ? state.reason === 'shared' : reason === 'not_owner_exclusive';
     return (
@@ -80,12 +80,13 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
 });
 
 /** Out of date, with Retry, or Edit access where a retry is always refused. Which profile changed is read only here, so a working key's page reads no profile name. */
-function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped: boolean; alert: boolean; reasonText: string | null; onEditAccess: () => void; onRetry: () => void }>) {
+function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped: boolean; alert: boolean; reasonText: string | null; proofRefused: boolean; onEditAccess: () => void; onRetry: () => void }>) {
     const profileName = useApiTokenGrantProfileName(props.token.grant);
     const connection = props.token.grant.oauth;
     // On an encrypted Account the Home refuses every retry for a connection without a proof; saving its access makes one.
     const withoutProof = connection !== undefined && connection !== null && connection.encryptedContentProof === undefined;
-    const needsProof = useAccountEncryptionMode({ enabled: withoutProof }) === 'e2ee' && withoutProof;
+    const mode = useAccountEncryptionMode({ enabled: withoutProof });
+    const needsProof = props.proofRefused || (withoutProof && mode === 'e2ee');
     return (
         <AttentionBanner
             testID={TEST_ID}

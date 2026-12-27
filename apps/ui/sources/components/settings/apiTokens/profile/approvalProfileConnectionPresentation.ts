@@ -13,6 +13,7 @@ const FAILURE_KEYS = {
     profile_unavailable: 'approvalProfileConnections.failure.profileUnavailable',
     not_owner_exclusive: 'approvalProfileConnections.failure.notOwnerExclusive',
     connection_gone: 'approvalProfileConnections.failure.connectionGone',
+    connection_proof_required: 'apiTokenRecord.saveAccessForComputerCalls',
     failed: 'approvalProfileConnections.failure.failed',
 } as const satisfies Record<ApprovalProfileApplyFailure, TranslationKeyNoParams>;
 

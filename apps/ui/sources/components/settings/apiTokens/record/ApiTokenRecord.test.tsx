@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
-import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, holdApiTokenGrantForProfileUpdateV1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
@@ -85,10 +85,11 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
             context.dispose();
         }
         // This older key kept the materialization it was issued with.
-        Object.assign(token, { grant: materializeApiTokenApprovalProfileGrantV1(grant, {
+        const installed = materializeApiTokenApprovalProfileGrantV1(grant, {
             id, revision: { headerVersion: 1, bodyVersion: 1 },
             profile: { id, name: 'Installed rules', unlistedDefault: 'off', actions: { 'daemon.filesystem.readFile': {} } },
-        }) });
+        });
+        Object.assign(token, { grant: grant.approvalProfileUpdating ? holdApiTokenGrantForProfileUpdateV1(installed, null) : installed });
     }
     const { ApiTokenSettingsScope } = await import('../collection/ApiTokenSettingsScope');
     const { ApiTokenDetailScreen } = await import('../ApiTokenDetailScreen');
@@ -223,6 +224,39 @@ describe('a key’s record', () => {
             await vi.waitFor(() => expect(screen.findByTestId(`settings-api-token-profile.${offered}`)).not.toBeNull());
             expect(screen.findByTestId(`settings-api-token-profile.${absent}`)).toBeNull();
         });
+
+    it.each([
+        { updateFailure: 'scope-denied', listAvailable: true, action: 'edit-access', message: 'apiTokenRecord.saveAccessForComputerCalls' },
+        { updateFailure: 'scope-denied', listAvailable: false, action: 'retry', message: 'approvalProfileConnections.failure.failed' },
+        { updateFailure: 'lost-response', listAvailable: true, action: 'retry', message: 'approvalProfileConnections.failure.offline' },
+        { updateFailure: 'encryption-unavailable', listAvailable: true, action: 'retry', message: 'approvalProfileConnections.failure.failed' },
+    ] as const)('offers $action after $updateFailure from Retry (Home read available: $listAvailable)', async ({
+        updateFailure, listAvailable, action, message,
+    }) => {
+        let home!: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>;
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1,
+            oauth: { ...oauth, encryptedContentProof: 'unverifiable-fixture-proof' },
+            actions: { families: [], ids: ['session.status.get'] },
+            approvalProfile: { profileId: '33333333-3333-4333-8333-333333333333', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
+            approvalProfileUpdating: true,
+        }, null, { mode: 'e2ee', editProfile: true, beforeMount: harness => { home = harness; } });
+        home.setUpdateFailure(updateFailure);
+        home.setListAvailable(listAvailable);
+        const updates = () => home.requests.filter(request => request.path === '/v1/auth/api-tokens/update');
+        expect(updates()).toHaveLength(0);
+        expect(screen.findByTestId('settings-api-token-profile.edit-access')).toBeNull();
+        await screen.pressByTestIdAsync('settings-api-token-profile.retry');
+        await vi.waitFor(() => expect(updates()).toHaveLength(1));
+        expect(updates()[0]?.body.profileUpdate).toMatchObject({ kind: 'retry' });
+        expect(updates()[0]?.body).not.toHaveProperty('oauthEncryptedContentProof');
+        await vi.waitFor(() => {
+            const text = screen.getTextContent();
+            expect(text.match(/(?:approvalProfileConnections\.failure\.\w+|apiTokenRecord\.saveAccessForComputerCalls)/)?.[0]).toBe(message);
+        });
+        expect(screen.findByTestId(`settings-api-token-profile.${action}`)).not.toBeNull();
+        const other = action === 'retry' ? 'edit-access' : 'retry';
+        expect(screen.findByTestId(`settings-api-token-profile.${other}`)).toBeNull();
+    });
 
     it('on an encrypted Account, an older connection with the switch off says what its access reaches on the computer', async () => {
         const row = async (grant: Partial<ApiTokenGrantV1>) => {

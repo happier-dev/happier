@@ -21,7 +21,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
  */
 export type ApiTokenSettingsControllerHarnessOptions = Readonly<{
     failure?: 'network' | 'mismatch' | 'unsupported' | 'malformed' | 'conflict' | 'account-disabled';
-    updateFailure?: 'network' | 'unsupported' | 'lost-response' | 'encryption-unavailable';
+    updateFailure?: 'network' | 'unsupported' | 'lost-response' | 'encryption-unavailable' | 'scope-denied';
     revokeFailure?: 'network' | 'not-revoked';
     /** Holds the create response after the Home has durably accepted it. */
     hold?: Promise<void>;
@@ -63,6 +63,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
     const requests: ApiTokenSettingsControllerHarnessRequest[] = [];
     const rows: Record<string, unknown>[] = [...(options.rows ?? [])];
     let listAvailable = true;
+    let updateFailure = options.updateFailure;
     const homeId = `srv_${String(++nextHome).padStart(32, '0')}`;
     const account = await createSecretSettingsTestHarness({
         mode: options.mode ?? 'e2ee', sharedEnabled: false, serverIdentityId: options.omitHomeIdentity ? null : homeId,
@@ -191,9 +192,12 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
                 && proof.oauthEncryptedContentProof)).length };
         }
         if (url.pathname === '/v1/auth/api-tokens/update') {
-            if (options.updateFailure === 'network') throw new Error('update failed');
-            if (options.updateFailure === 'unsupported') return new Response(null, { status: 501 });
-            if (options.updateFailure === 'encryption-unavailable') {
+            if (updateFailure === 'network') throw new Error('update failed');
+            if (updateFailure === 'unsupported') return new Response(null, { status: 501 });
+            if (updateFailure === 'scope-denied') {
+                return Response.json({ error: 'credential_scope_denied' }, { status: 403 });
+            }
+            if (updateFailure === 'encryption-unavailable') {
                 return Response.json({ error: 'api_token_encryption_unavailable' }, { status: 409 });
             }
             const tokenId = typeof body.tokenId === 'string' ? body.tokenId : '';
@@ -230,7 +234,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
                 };
                 response = { apiToken: rows[rowIndex] };
             }
-            if (options.updateFailure === 'lost-response') throw new Error('update response lost after commit');
+            if (updateFailure === 'lost-response') throw new Error('update response lost after commit');
         }
         if (url.pathname.endsWith('/revoke')) {
             if (revokeFailure === 'network') throw new Error('revoke failed');
@@ -283,6 +287,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
         withdrawCurrentness: () => { failNextCurrentness = true; },
         /** Whether the Home answers the token list from the next read on. */
         setListAvailable: (next: boolean) => { listAvailable = next; },
+        setUpdateFailure: (failure: typeof updateFailure) => { updateFailure = failure; },
         /** The Account's recipient-envelope readiness the Home reports from the next read on. */
         setReadiness: (next: 'available' | 'unavailable') => { readiness = next; },
     };

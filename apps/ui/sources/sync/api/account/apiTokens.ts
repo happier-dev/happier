@@ -41,6 +41,8 @@ const UNAVAILABLE_MESSAGE = 'account_api_tokens_unavailable';
 
 type CurrentAccountApiTokensResult<T> = T | ActionExecuteFailure;
 
+export const API_TOKEN_RETRY_NEEDS_ACCESS_SAVE = 'api_token_retry_needs_access_save';
+
 function unavailable(): never {
     throw new Error(UNAVAILABLE_MESSAGE);
 }
@@ -391,7 +393,7 @@ async function prepareAccountApiTokenProfileProofs(
     profileUpdate: NonNullable<AccountApiTokensUpdateHttpInputV1['profileUpdate']>,
     options?: CurrentAccountApiTokensOptionsV1,
     tokenId?: string,
-): Promise<Readonly<{ proofs: NonNullable<AccountApiTokensReapplyProfileHttpInputV1['proofs']>; waitingCount: number }>> {
+): Promise<Readonly<{ proofs: NonNullable<AccountApiTokensReapplyProfileHttpInputV1['proofs']>; waitingCount: number; connectionProofUnavailable: boolean }>> {
     return await withCurrentAccountContentRoot({
         lifetime: options?.accountContext?.accountLifetime, signal: options?.signal,
     }, async ({ contentRoot, serverIdentityId: homeId, accountId, request, signal }) => {
@@ -400,6 +402,7 @@ async function prepareAccountApiTokenProfileProofs(
         const { renewRemoteAssistantProfileProofV2 } = await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
         const proofs: NonNullable<AccountApiTokensReapplyProfileHttpInputV1['proofs']> = [];
         let computers: Promise<Awaited<ReturnType<typeof readOwnApiTokenComputers>> | null> | undefined;
+        let connectionProofUnavailable = false;
         const waiting = tokenId ? listed.tokens : listed.tokens.filter(token =>
             token.grant.approvalProfileUpdating && token.grant.approvalProfile?.profileId === profileUpdate.binding.profileId);
         for (const token of waiting) {
@@ -409,6 +412,7 @@ async function prepareAccountApiTokenProfileProofs(
                 proofs.push({ tokenId: token.tokenId, oauthEncryptedContentProof });
                 continue;
             }
+            if (tokenId === token.tokenId && token.grant.oauth) connectionProofUnavailable = true;
             const binding = token.embedSessionRecipient?.binding;
             const expected = { homeId, accountId, tokenId: token.tokenId };
             const stated = verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
@@ -422,8 +426,8 @@ async function prepareAccountApiTokenProfileProofs(
             const embedSessionRecipientBinding = renewEmbedSessionRecipientBindingV2({ binding, expected, contentRoot, grant, computers: ownedComputers });
             if (embedSessionRecipientBinding) proofs.push({ tokenId: token.tokenId, embedSessionRecipientBinding });
         }
-        return { proofs, waitingCount: waiting.length };
-    }, () => ({ proofs: [], waitingCount: 0 }));
+        return { proofs, waitingCount: waiting.length, connectionProofUnavailable };
+    }, () => ({ proofs: [], waitingCount: 0, connectionProofUnavailable: false }));
 }
 
 /** Prove changed rules, or an older Embed's changed targets, or drop a proof this Account can no longer renew. */
@@ -465,9 +469,15 @@ export async function updateCurrentAccountApiToken(
         request.grant === undefined ? undefined : deliverToProvenEmbed,
     );
     if (input.profileUpdate) {
-        const { proofs: [proof] } = await prepareAccountApiTokenProfileProofs(input.profileUpdate, options, input.tokenId)
-            .catch(() => ({ proofs: [] }));
-        return await send(proof ? { ...input, ...proof } : input);
+        const { proofs: [proof], connectionProofUnavailable } = await prepareAccountApiTokenProfileProofs(input.profileUpdate, options, input.tokenId)
+            .catch(() => ({ proofs: [], connectionProofUnavailable: false }));
+        const result = await send(proof ? { ...input, ...proof } : input);
+        // Scope denied alone is broad. Advise saving access only when Retry opened the grant and could not renew its proof.
+        if (input.profileUpdate.kind === 'retry' && connectionProofUnavailable
+            && 'errorCode' in result && result.errorCode === 'credential_scope_denied') {
+            return { ...result, details: { reason: API_TOKEN_RETRY_NEEDS_ACCESS_SAVE } };
+        }
+        return result;
     }
     let proofRequest = input;
     if (input.grant?.oauth && input.oauthEncryptedContentProof === undefined) {
