@@ -329,12 +329,12 @@ export function createMachineSetupPlanAction(params: Readonly<{
           : { observation: await params.apiMachine.refreshMachineSetupUpdates(options) };
         if (input.mode === 'effects') {
           await params.apiMachine.publishMachineSetupUpdates(updates.observation);
-          if (updates.observation.status === 'unavailable' || updates.observation.status === 'unsupported') {
+          if (!('plan' in updates) || !updates.plan) {
             return fail(updates.observation.reason ?? 'required_fact_unavailable');
           }
           // Without a total, an empty list doesn't mean that nothing is waiting.
           if (input.updates.scope === 'all' && updates.observation.pendingAll === undefined
-            && 'plan' in updates && !updates.plan?.steps.length) return fail('required_fact_unavailable');
+            && !updates.plan.steps.length) return fail('required_fact_unavailable');
         }
         return withAdministratorPrerequisite(projectMachineSetupPlanResult({ desiredRevision: current.policy.revision, sources: current.policy.sources,
           exclusions: current.policy.exclusions, support: [], updates,
