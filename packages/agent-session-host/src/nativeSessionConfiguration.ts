@@ -16,7 +16,7 @@ import {
 import { readAcpConfigOptionIntentFromMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
@@ -37,10 +37,16 @@ export function projectNativeAgentProviderBindingConfiguration(
 ): AgentSessionConfigurationSnapshot {
     // The host refuses unlisted tools when the Agent asks. Where no tool is listed, no mode may act without asking.
     const allowsNoTool = configuration.unlistedTools === 'deny' && !configuration.allowedTools?.length;
+    const effortDefault = providerBinding?.source?.kind === 'team_resource' ? providerBinding.source.reasoningEffortDefault : undefined;
+    const appliesDefault = effortDefault !== undefined && configuration.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value == null
+        && providerBinding && readProviderReasoningEffortOption(providerBinding.model)?.options?.some(option => option.value === effortDefault);
     return {
         ...configuration,
         ...(allowsNoTool ? { permissionIntent: { ...configuration.permissionIntent, value: 'read-only' as const } } : {}),
         ...(providerBinding ? { model: { ...configuration.model, value: providerBinding.model.id } } : {}),
+        ...(appliesDefault ? { options: { ...configuration.options,
+            [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effortDefault, updatedAtMs: configuration.model.updatedAtMs },
+        } } : {}),
     };
 }
 
@@ -72,7 +78,7 @@ export function applyNativeAgentConfigurationUpdate(
     const options = nextModel && nextModel.id !== currentProviderBinding?.model.id && effort
         && !offersReasoningEffort(nextModel.modelOptions, effort.value) ? otherOptions : current.options;
     const workspaceWrites = update.workspaceWrites ?? (getWorkspaceWrites ? getWorkspaceWrites() : current.workspaceWrites);
-    const snapshot = projectNativeAgentProviderBindingConfiguration(AgentSessionConfigurationSnapshotV1Schema.parse({
+    const intent = AgentSessionConfigurationSnapshotV1Schema.parse({
         ...(current.allowedTools === undefined ? {} : { allowedTools: current.allowedTools }),
         ...(current.unlistedTools === undefined ? {} : { unlistedTools: current.unlistedTools }),
         ...(current.nativeSandbox === undefined ? {} : { nativeSandbox: current.nativeSandbox }),
@@ -92,11 +98,13 @@ export function applyNativeAgentConfigurationUpdate(
                 [configOptionId]: { value: configOptionValue, updatedAtMs },
             }
             : options,
-    }), update.providerBinding ?? currentProviderBinding);
+    });
+    const applied = projectNativeAgentProviderBindingConfiguration(intent, update.providerBinding ?? currentProviderBinding);
     return {
-        snapshot,
+        // The share's default is runtime configuration, never stored as member intent.
+        snapshot: { ...applied, options: intent.options },
         request: {
-            ...snapshot,
+            ...applied,
             ...(update.providerBinding ? { providerBinding: update.providerBinding } : {}),
         },
     };

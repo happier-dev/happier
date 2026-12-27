@@ -5,6 +5,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import {
+  AgentModelOptionValueIdSchema,
   ProviderModelDescriptorV1Schema,
   type AgentModelDescriptor,
 } from '../../models/descriptor.js';
@@ -53,6 +54,7 @@ export const AgentSessionTeamProviderBindingV1Schema = lazyZodSchema(() => (<T e
     kind: z.literal('team_resource'),
     resourceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     resourceRevision: z.number().check(z.int(), z.nonnegative()),
+    reasoningEffortDefault: z.optional(AgentModelOptionValueIdSchema),
   }),
 })));
 
@@ -85,6 +87,8 @@ export type AgentSessionProviderBinding = Readonly<{
         kind: 'team_resource';
         resourceId: string;
         resourceRevision: number;
+        /** Default supplied by the admitted broker for an omitted Agent option. */
+        reasoningEffortDefault?: string;
       }> | Readonly<{ kind: 'connected_account'; purpose: QualifiedConnectedAccountPurposeV1; account: QualifiedConnectedAccountRef }>;
     }>
 );

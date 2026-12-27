@@ -3363,13 +3363,24 @@ Team consumers use the same endpoint metadata projection and reader. The signed
 application and current Home metadata authorization admit the selected model's
 runtime materialization before its endpoint path is published; this demand does
 not forward inference, expose upstream credentials or create a UsageEvent.
-A brokered Session start with no overlap between the selected Agent's runnable
-efforts and the Team policy is refused before the broker opens the source.
-After authorizing the current job and selected model, the broker returns
-`reasoning_effort_not_allowed` to the requester with both effort sets.
-The Team catalog and resource editor do not project this refusal.
-Ordinary inference still passes through the request-policy and Home admission
-owners, including the canonical Anthropic `/v1/messages` route.
+In unreleased 0.3, the same metadata read carries the admitted Team share's
+reasoning effort default to Sessions, Runs and Workflow steps, including guest
+placements. An Agent that offers this value receives it when the requester leaves
+effort unset. The broker supplies the default when the wire leaves effort unset,
+using the selected model's declared thinking control for an on/off default.
+An effort restriction always names a default in its allowed set. An unrestricted
+share keeps the Agent's and Provider's ordinary defaults.
+The Team catalog and running Session show the selected Agent's allowed efforts
+and mark the share's default when the Agent offers it. The running Session
+publishes the admitted descriptor after the Agent confirms the selected model.
+A brokered Session with a nonempty list of
+runnable efforts that has no overlap with the share is refused before opening
+the source, with both effort sets shown to the requester.
+The share limits generation protocols, catalog models and reasoning effort.
+The broker checks the admitted protocol and model and refuses explicit efforts
+outside the share's allowed set with `reasoning_effort_not_allowed`.
+Request policy and Home admission also apply on the canonical Anthropic
+`/v1/messages` route.
 
 In unreleased 0.3 source, the custodian sends a brokered same-protocol saved
 Provider Connection request directly to its admitted upstream endpoint. The

@@ -21131,6 +21131,7 @@ const italian: TeamsTranslationRoot = {
                 notEnded: "È ancora condivisa. Il tuo elenco di account condivisi non è stato aggiornato, quindi non è cambiato nulla. Riprova.",
                 memberCheckFailed: "Impossibile verificare se è ancora condivisa. Riprova.",
                 requestConstraintUnsupported: "Questa connessione condivisa non può applicare i propri limiti di ragionamento alle impostazioni della richiesta.",
+                reasoningEffortNotAllowed: "Questo team non consente il livello di ragionamento selezionato per questo modello.",
                 againWhat: ({ account, team }: { account: string; team: string }) => `Condivide ${account} con ${team}.`,
                 againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
                     ? `Condivide 1 account di ${name} con ${team}.`

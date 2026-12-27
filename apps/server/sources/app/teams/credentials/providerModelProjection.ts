@@ -1,4 +1,6 @@
-import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1, type TeamCredentialResourceSourcePresentationV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1, type TeamCredentialResourceSourcePresentationV1, type TeamCredentialRequestPolicyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { type ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { admitTeamCredentialSourceModelRowsV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, type TeamCredentialSourceModelProjectionFailureV1, type DaemonProviderTeamCredentialRequestPolicySupportV1, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
@@ -163,6 +165,7 @@ type TeamCredentialProviderModelInput = Readonly<{
     agentTargetKey: string;
     application: ProviderBrokerApplicationBindingV1;
     allowedModelIds: readonly string[] | null;
+    reasoningEffort?: TeamCredentialRequestPolicyV1['reasoningEffort'];
     source: TeamCredentialSourceBindingV1;
     deliveryMode: 'brokered' | 'direct' | 'vendor-native';
     directMaterialReferences?: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string }>[];
@@ -177,6 +180,25 @@ export function projectTeamCredentialProviderModels(
 
 export function isTeamCredentialModelAllowed(allowedModelIds: readonly string[] | null, modelId: string): boolean {
     return allowedModelIds === null || allowedModelIds.includes(modelId);
+}
+
+function projectMemberReasoningEffort(
+    descriptor: ProviderModelDescriptorV1,
+    policy: NonNullable<TeamCredentialRequestPolicyV1['reasoningEffort']>,
+): ProviderModelDescriptorV1 {
+    const effort = readProviderReasoningEffortOption(descriptor);
+    const options = effort?.options?.filter(option => policy.allowedValues.includes(option.value));
+    const defaultIsOffered = options?.some(option => option.value === policy.defaultValue);
+    const modelOptions = descriptor.modelOptions?.flatMap(option => {
+        if (option.id === PROVIDER_REASONING_EFFORT_OPTION_ID) {
+            return defaultIsOffered ? [{ ...option, options, currentValue: policy.defaultValue }] : [];
+        }
+        const override = option.overridesWhenOn;
+        if (override?.optionIds.includes(PROVIDER_REASONING_EFFORT_OPTION_ID) && override.forcedValue !== undefined
+            && !policy.allowedValues.includes(override.forcedValue)) return [];
+        return [option];
+    });
+    return modelOptions === undefined ? descriptor : { ...descriptor, modelOptions };
 }
 
 export function projectAdmittedTeamCredentialProviderModels(
@@ -213,7 +235,8 @@ export function projectAdmittedTeamCredentialProviderModels(
                     modelId: row.descriptor.id,
                     deliveryMode: input.deliveryMode,
                 },
-                descriptor: row.descriptor,
+                descriptor: input.reasoningEffort
+                    ? projectMemberReasoningEffort(row.descriptor, input.reasoningEffort) : row.descriptor,
                 sources: row.sources,
                 confidence: row.confidence,
                 application: row.application,

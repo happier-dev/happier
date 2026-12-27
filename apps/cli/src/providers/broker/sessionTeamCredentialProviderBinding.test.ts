@@ -1,4 +1,12 @@
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { activate as activateQwen, PLUGIN_MANIFEST as QWEN_MANIFEST } from '@happier-dev/plugins-qwen';
 import { createBrokerProviderRegistry } from './providerBroker.testkit';
+import { projectNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
+import { plainShareAdmission } from './teamCredentialShareAdmission.testkit';
+import { createProviderBrokerRequestHandler } from './providerBrokerRequestHandler';
+import { startProviderBrokerApplicationServer } from './providerBrokerApplicationServer';
+import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
 import { resolveProviderConnectionBrokerDownstreamUrl } from './providerConnectionBrokerApplication';
 import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -74,13 +82,17 @@ const materializeNullBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (
 });
 
 function lease(adapter: ProviderAdapter, protocol = 'openai-responses', credentialHeader?: string,
-  connectedAccountLaunch?: typeof KIMI_CONNECTED_ACCOUNT_LAUNCH): PluginRuntimeRegistryLease {
+  connectedAccountLaunch?: typeof KIMI_CONNECTED_ACCOUNT_LAUNCH, reasoningEffortValues?: readonly string[],
+  qwenAgent?: NonNullable<typeof QWEN_MANIFEST.contributes.agents>[number]): PluginRuntimeRegistryLease {
+  const agentId = qwenAgent?.id ?? 'codex';
+  const pluginId = qwenAgent ? QWEN_MANIFEST.id : 'happier.agent.codex';
   const registry = {
     contributes: {
-      agentDefinitionsById: new Map([['codex', { definition: {
-        id: 'codex', kindVersion: 1,
-        providerRequirements: {
+      agentDefinitionsById: new Map([[agentId, { definition: {
+        id: agentId, kindVersion: 1,
+        providerRequirements: qwenAgent?.providerRequirements ?? {
           acceptsProtocols: [protocol], required: { streaming: true, toolRoundTrips: true },
+          ...(reasoningEffortValues?.length ? { supportsReasoningEffort: true, reasoningEffortValues } : {}),
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{
             protocol,
             destination: { kind: 'httpHeader', names: credentialHeader ? [credentialHeader] : 'anyValidated', formats: credentialHeader ? [credentialHeader === 'authorization' ? 'bearer' : 'raw'] : ['raw', 'bearer'] },
@@ -88,10 +100,10 @@ function lease(adapter: ProviderAdapter, protocol = 'openai-responses', credenti
           authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['BROKER_AUTHORITY'] },
           materialization: connectedAccountLaunch ? 'configFile' : 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: false,
         },
-      }, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }]]),
+      }, identity: { pluginId, localId: agentId } }]]),
     },
-    agentRuntimesByAgentId: new Map([['codex', {
-      pluginId: 'happier.agent.codex', pluginVersion: '1', agentId: 'codex', generation: '1',
+    agentRuntimesByAgentId: new Map([[agentId, {
+      pluginId, pluginVersion: '1', agentId, generation: '1',
       providerBinding: adapter, isCurrent: () => true,
       ...(connectedAccountLaunch ? { connectedAccountLaunch } : {}),
       retirementSignal: new AbortController().signal,
@@ -144,6 +156,136 @@ const authority = {
 
 describe('Session Team credential Provider binding', () => {
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+
+  it.each([
+    { entry: 'Session', consumer: { kind: 'session', sessionId: 'session-1' }, nativeEfforts: ['low', 'medium', 'high'] },
+    { entry: 'Qwen Session', consumer: { kind: 'session', sessionId: 'qwen-1' }, nativeEfforts: ['low', 'medium'] },
+    { entry: 'guest Session', consumer: { kind: 'session', sessionId: 'guest-1' }, nativeEfforts: [] },
+    { entry: 'Run', consumer: { kind: 'execution_run', executionRunId: 'run-1' }, nativeEfforts: ['low', 'medium', 'high'] },
+    { entry: 'Workflow step', consumer: { kind: 'execution_run', executionRunId: 'step-run' }, nativeEfforts: ['low', 'medium', 'high'] },
+  ] as const)('uses the owner’s default for a $entry and refuses unshared choices', async ({ entry, consumer, nativeEfforts }) => {
+    vi.unstubAllGlobals();
+    const protocol = 'anthropic';
+    const qwenAgent = entry === 'Qwen Session' ? QWEN_MANIFEST.contributes.agents?.[0] : undefined;
+    if (entry === 'Qwen Session' && !qwenAgent) throw new Error('Expected the Qwen Agent declaration');
+    const agentTargetKey = qwenAgent ? `agent:${QWEN_MANIFEST.id}/${qwenAgent.id}` : row.application.agentTargetKey;
+    let adapter: ProviderAdapter = { v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv };
+    if (qwenAgent) {
+      const activation = await createPluginTestkit({ manifest: QWEN_MANIFEST, module: { activate: activateQwen } });
+      onTestFinished(() => activation.dispose());
+      const registeredAdapter = activation.registration('agents', qwenAgent.id)?.providerBinding;
+      if (!registeredAdapter) throw new Error('Expected the Qwen Provider adapter');
+      adapter = registeredAdapter;
+    }
+    const application = { ...row.application, agentTargetKey, endpointTemplateId: 'messages', protocol };
+    const descriptor = { ...row.descriptor, id: 'standin-1', capabilities: {
+      ...row.descriptor.capabilities, reasoningControls: 'supported' as const,
+    }, ...(nativeEfforts.length === 0 ? {} : { modelOptions: [{
+      id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Reasoning effort', type: 'select' as const,
+      currentValue: qwenAgent ? 'low' : 'high', options: nativeEfforts.map(value => ({ value, name: value })),
+    }] }) };
+    const occurrence = consumer.kind === 'execution_run' ? { executionRunOccurrenceId: 'occurrence-1' } : {};
+    const payload = { ...authority.payload, application, consumer, ...occurrence };
+    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const selectedAuthority = { payload, signature: { ...authority.signature,
+      valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+        Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey)).toString('base64url'),
+    } };
+    const policySnapshot = {
+      resourceRevision: 3, sourceRevision: row.sourceRevision, application,
+      source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
+        connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
+      policy: { allowedProtocolKinds: ['anthropic_messages' as const], allowedModelIds: [descriptor.id],
+        reasoningEffort: { allowedValues: ['medium', 'low'], defaultValue: 'low' } },
+      modelCatalog: { models: [descriptor, { id: 'standin-2' }],
+        resolveModel: (id: string) => [descriptor.id, 'standin-2'].includes(id) ? { id } : null },
+    };
+    const forwarded: unknown[] = [];
+    const access = {
+      endpointUrl: () => 'http://127.0.0.1:1234',
+      request: async (request: { body?: Uint8Array }) => {
+        forwarded.push(JSON.parse(new TextDecoder().decode(request.body)));
+        return { ok: true, status: 200, statusText: 'OK', headers: {}, body: null };
+      },
+    };
+    const handler = createProviderBrokerRequestHandler({
+      shareAdmission: plainShareAdmission(), createRequestId: () => 'request-1',
+      authorizeModelCatalog: async () => ({ ok: true, requestPolicySnapshot: policySnapshot }),
+      resolveRequestPolicy: async () => policySnapshot,
+      admit: async admission => {
+        expect(admission.authority.payload.initiator.accountId).toBe('account-1');
+        expect(admission.authority.payload.target.custodianAccountId).toBe('account-2');
+        return { ok: true, access, sourceMemberKey: 'member' };
+      },
+    });
+    const requester = { authenticatedRemoteEndpointId: payload.initiator.endpointId,
+      authority: selectedAuthority, expected: payload,
+      streamLifetime: { acquireSource: async () => ({ access, sourceMemberKey: 'member' }),
+        retire: async () => {}, close: async () => {} } };
+    const capability = 'c'.repeat(64);
+    const broker = await startProviderBrokerApplicationServer({ handler, localConsumer: {
+      agentProtocol: protocol,
+      authorize: headers => headers[MACHINE_HTTP_LOCAL_CAPABILITY_HEADER] === capability,
+      request: request => handler({ context: requester, request }),
+    } });
+    onTestFinished(() => broker.close());
+    const localOrigin = broker.localConsumerEndpointUrl!;
+    const signal = new AbortController().signal;
+    const opened = await openExactSessionTeamCredentialProviderBinding({
+      consumer, machineId: payload.initiator.machineId, agentId: qwenAgent?.id ?? 'codex',
+      selection: { ...row.selection, agentTargetKey, modelId: descriptor.id, descriptor, application, sourceRevision: row.sourceRevision,
+        sourceFacts: { ...row.sourceFacts, endpoint: { ...row.sourceFacts.endpoint, id: application.endpointTemplateId, protocol },
+          compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({ ...override, agentTargetKey, protocol })) },
+        brokerMachineId: payload.target.machineId },
+      lease: lease(adapter, protocol, undefined, undefined, nativeEfforts, qwenAgent),
+      materializationBaseDir: '/tmp/happier-team-effort-test', signal,
+      openBroker: async () => ({ ok: true, authority: selectedAuthority, target: {
+        custodianAccountId: payload.target.custodianAccountId, brokerMachineId: payload.target.machineId,
+        endpointId: payload.target.endpointId, endpointRevision: 1, endpoint: { endpointId: payload.target.endpointId },
+      } }),
+      openTunnel: async () => ({ localPort: Number(new URL(localOrigin).port), localCapability: capability,
+        observedPath: 'direct', retire: async () => {}, close: async () => {} }),
+      ...(entry === 'guest Session' ? { exposeEndpoint: async () => ({
+        endpointUrl: localOrigin, cleanup: async () => {},
+      }) } : {}),
+    });
+    try {
+      const unset = { value: null, updatedAtMs: 1 };
+      if (qwenAgent) {
+        expect(opened.providerBinding.model.modelOptions?.[0]?.options?.map(option => option.value)).toEqual(['low', 'medium']);
+      }
+      const send = async (choice?: string, model?: string, path = '/v1/messages?beta=true') => {
+        const configuration = projectNativeAgentProviderBindingConfiguration({
+          mode: unset, model: unset, permissionIntent: unset, options: choice === undefined ? {}
+            : { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: choice, updatedAtMs: 1 } },
+        }, opened.providerBinding);
+        const effort = configuration.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+        const body = qwenAgent || nativeEfforts.length === 0
+          ? { thinking: { type: 'enabled', budget_tokens: 32000 },
+            ...(effort === undefined ? {} : { output_config: { effort } }) }
+          : { thinking: { type: 'adaptive', display: 'omitted' }, output_config: { effort: effort ?? 'high' } };
+        return fetch(new URL(path, opened.providerBinding.upstream.normalizedUrl!), {
+          method: 'POST', headers: { [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: capability, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: model ?? configuration.model.value, max_tokens: 32000, ...body }),
+        });
+      };
+      expect((await send()).ok).toBe(true);
+      expect((await send('medium')).ok).toBe(true);
+      expect((await send('low')).ok).toBe(true);
+      expect(forwarded).toEqual(['low', 'medium', 'low'].map(effort => expect.objectContaining({
+        model: descriptor.id, max_tokens: 32000, output_config: { effort },
+        thinking: qwenAgent || nativeEfforts.length === 0 ? { type: 'enabled', budget_tokens: 32000 } : { type: 'adaptive', display: 'omitted' },
+      })));
+      for (const [response, reason] of [
+        [await send('high'), 'reasoning_effort_not_allowed'],
+        [await send(undefined, 'standin-2'), 'model_not_allowed'],
+        [await send(undefined, descriptor.id, '/v1/chat/completions'), 'route_not_allowed'],
+      ] as const) {
+        expect([response.status, response.headers.get(PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER)]).toEqual([403, reason]);
+      }
+      expect(forwarded).toHaveLength(3);
+    } finally { await opened.cleanup(); }
+  });
 
   it.each([
     { kind: 'session', sessionId: 'session-1' },

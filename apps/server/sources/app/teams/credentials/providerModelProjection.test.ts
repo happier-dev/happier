@@ -25,6 +25,24 @@ const parsedSource = TeamCredentialSourceBindingV1Schema.parse({
 if (parsedSource.kind !== "provider_connection") throw new Error("expected Provider Connection source fixture");
 const source = parsedSource;
 
+it('projects only the Team’s allowed effort choices and its default into the member’s model row', () => {
+    const policy = { allowedValues: ['medium', 'low'], defaultValue: 'low' };
+    const catalog = response();
+    catalog.groups[0]!.rows[0]!.descriptor.modelOptions[0]!.options.push({ value: 'high', name: 'High' });
+    const input = {
+        resourceId: 'share', teamId: 'team', resourceRevision: 7,
+        agentTargetKey: application.agentTargetKey, source, application,
+        allowedModelIds: ['gpt-5'], deliveryMode: 'brokered' as const, response: catalog,
+    };
+    expect(projectTeamCredentialProviderModels(input).models[0]?.descriptor.modelOptions?.[0]).toMatchObject({
+        currentValue: 'medium', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+    });
+    const restricted = { ...input, reasoningEffort: policy };
+    expect(projectTeamCredentialProviderModels(restricted).models[0]?.descriptor.modelOptions?.[0]).toMatchObject({
+        currentValue: 'low', options: [{ value: 'low' }, { value: 'medium' }],
+    });
+});
+
 function response(fingerprint: typeof source.connectionSecurityFingerprint = source.connectionSecurityFingerprint) {
     return {
         status: "success",

@@ -59,7 +59,8 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         resourceId === null ? null : input.resolveResourceDisplayName(resourceId),
         // A reconnect refusal is its title; the body adds only who can reconnect it.
         bindingReason ? presentSessionTeamCredentialBindingRejection(bindingReason)
-            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : teamCredentialShareRefusalForMember(reason, resourceId === null ? null : input.resolveSourceOwnerName?.(resourceId))
+            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : teamCredentialShareRefusalForMember(
+                reason, resourceId === null ? null : input.resolveSourceOwnerName?.(resourceId), issue.failureCause?.actionCause)
                 ?? credentialApprovalFailureMessage(reason) ?? reason,
         usageLimit?.metric === undefined ? null : limitMetricLabel(usageLimit.metric),
         usageLimit?.remaining === undefined ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),

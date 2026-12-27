@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { projectProviderModelReasoningForAgent, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { readProviderCatalogReasoningModelOptions, projectProviderModelReasoningForAgent, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { AgentProviderRequirementsV1Schema, ProviderContributionV1Schema } from '@happier-dev/protocol';
 import * as pi from '../../../../../packages/plugins/pi/src/index';
 import * as omp from '../../../../../packages/plugins/ohmypi/src/index';
 import { PLUGIN_MANIFEST as CLAUDE_PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
+import { PLUGIN_MANIFEST as QWEN_PLUGIN_MANIFEST } from '@happier-dev/plugins-qwen';
 import { buildClaudeEffortCliArgs } from '../../../../../packages/plugins/claude/src/agent/runtime/reasoningEffort';
 // Composed source test: consume the actual catalog producer, independent of
 // an installed plugin artifact that the release publisher rebuilds separately.
@@ -27,6 +28,19 @@ describe('gateway SDK effort facts at Agent admission', () => {
     }
     expect(readProviderReasoningEffortOption(source)?.currentValue).toBe('minimal');
   });
+  it('limits a personal Provider catalog offering every tier to the Qwen ACP choices', () => {
+    const qwen = QWEN_PLUGIN_MANIFEST.contributes.agents?.find(row => row.id === 'qwen');
+    const support = AgentProviderRequirementsV1Schema.parse(qwen?.providerRequirements);
+    const source = {
+      id: 'personal-model', name: 'Personal model',
+      capabilities: { reasoningControls: 'supported' as const },
+      modelOptions: readProviderCatalogReasoningModelOptions({ supported_efforts: null, default_effort: 'minimal' }),
+    };
+    const model = projectProviderModelReasoningForAgent(source, support, 'openai-chat');
+    expect(readProviderReasoningEffortOption(model)?.options?.map(row => row.value))
+      .toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+  });
+
   it.each(['pi', 'ohMyPi'] as const)('preserves Meta minimal effort for %s and materializes native reasoning support', async agentId => {
     const plugin = agentId === 'pi' ? pi : omp;
     const localId = agentId === 'pi' ? 'pi' : 'ohmypi';

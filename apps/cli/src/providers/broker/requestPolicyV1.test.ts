@@ -38,7 +38,7 @@ describe('projectTeamCredentialNativeRequestMatchesV1', () => {
     // Native URL projection must not widen the existing managed broker routes.
     expect(classifyTeamCredentialRequestRouteV1('/codex/v1/responses')).toBeNull();
     expect(classifyTeamCredentialRequestRouteV1('/v1/messages?beta=true'))
-      .toEqual({ kind: 'anthropic_messages', generation: true });
+      .toEqual({ kind: 'anthropic_messages', generation: true, wireProtocol: 'anthropic' });
   });
 
   it('admits only the native Messages and token-count paths for a versioned Anthropic endpoint', () => {
@@ -176,6 +176,27 @@ describe('evaluateTeamCredentialRequestPolicyV1', () => {
       model: 'claude', max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 3000 },
     }) });
     expect(bodyOf(messages)).toMatchObject({ max_tokens: 4096, output_config: { effort: 'low' }, thinking: { budget_tokens: 3000 } });
+  });
+
+  it.each([
+    { format: 'thinking-type', path: '/v1/chat/completions', expected: { thinking: { type: 'disabled' } } },
+    { format: 'reasoning-enabled', path: '/v1/responses', expected: { reasoning: { enabled: false } } },
+  ] as const)('uses the owner’s default for an omitted $format switch', ({ format, path, expected }) => {
+    const result = evaluateTeamCredentialRequestPolicyV1({
+      policy: { ...policy, reasoningEffort: { allowedValues: ['on', 'off'], defaultValue: 'off' } },
+      request: request(path, { model: 'gpt-5' }),
+      resolveModel: id => ({ id, thinkingControl: format }),
+    });
+    expect(bodyOf(result)).toEqual({ model: 'gpt-5', ...expected });
+  });
+
+  it('refuses explicit binary effort in the flat Chat field without adding a switch', () => {
+    const result = evaluateTeamCredentialRequestPolicyV1({
+      policy: { ...policy, reasoningEffort: { allowedValues: ['on', 'off'], defaultValue: 'on' } },
+      request: request('/v1/chat/completions', { model: 'gpt-5', reasoning_effort: 'off' }),
+      resolveModel: id => ({ id, thinkingControl: 'thinking-type' }),
+    });
+    expect(result).toEqual({ ok: false, reasonCode: 'request_constraint_unsupported' });
   });
 
   it('applies the Team’s reasoning restriction to an explicit Chat thinking switch', () => {

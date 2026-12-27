@@ -47,6 +47,9 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         providerRequirements: {
           acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
           required: { streaming: true, toolRoundTrips: true },
+          // Qwen Code 0.29.4 applies named tiers through ACP reasoning_effort on bound models.
+          supportsReasoningEffort: true,
+          reasoningEffortValues: ['none', 'default', 'low', 'medium', 'high', 'xhigh', 'max'],
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [
             { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
             { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },

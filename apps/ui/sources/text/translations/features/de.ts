@@ -20937,6 +20937,7 @@ const german: TeamsTranslationRoot = {
                 notEnded: "Dies ist weiterhin geteilt. Deine Liste geteilter Konten konnte nicht aktualisiert werden, es wurde nichts geändert. Versuche es erneut.",
                 memberCheckFailed: "Es konnte nicht geprüft werden, ob dies noch geteilt ist. Versuche es erneut.",
                 requestConstraintUnsupported: "Diese geteilte Verbindung kann ihre Limits für den Denkaufwand nicht auf die Einstellungen der Anfrage anwenden.",
+                reasoningEffortNotAllowed: "Dieses Team erlaubt den ausgewählten Denkaufwand für dieses Modell nicht.",
                 againWhat: ({ account, team }: { account: string; team: string }) => `Teilt ${account} mit ${team}.`,
                 againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
                     ? `Teilt 1 Konto aus ${name} mit ${team}.`

@@ -671,7 +671,8 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 const runnable = ReasoningEffortValuesV1Schema.safeParse(declaredEfforts);
                 if (!runnable.success) return { ok: false, reasonCode: 'request_malformed' };
                 const { allowedValues } = effortPolicy;
-                if (!runnable.data.some(value => allowedValues.includes(value))) {
+                // An Agent without a native effort control can omit it on the wire.
+                if (runnable.data.length > 0 && !runnable.data.some(value => allowedValues.includes(value))) {
                     return { ok: false, reasonCode: REASONING_EFFORT_NOT_ALLOWED, failureCause: {
                         phase: 'providers.team_credential.binding', errorClass: 'Error',
                         errorCode: REASONING_EFFORT_NOT_ALLOWED, httpStatus: 403,
@@ -681,7 +682,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             }
             input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
             if (!share.poolShareResourceId && authority.payload.connectedPool && policySnapshot.borrowedEndpointUrl) {
-                const response = projectProviderBrokerEndpointMetadata(policySnapshot.borrowedEndpointUrl);
+                const response = projectProviderBrokerEndpointMetadata(policySnapshot.borrowedEndpointUrl, effortPolicy?.defaultValue);
                 return response ? { ok: true, response } : teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
             }
             // The exact runtime must be materialized to read its declaration.
@@ -701,7 +702,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             if ('reasonCode' in selected) return selected;
             request.signal?.throwIfAborted();
             const response = projectProviderBrokerEndpointMetadata(selected.access.endpointUrl(
-                authority.payload.application.endpointTemplateId));
+                authority.payload.application.endpointTemplateId), effortPolicy?.defaultValue);
             return response ? { ok: true, response } : teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
         }
         if (request.method === 'GET' && request.pathAndQuery === '/v1/models') {

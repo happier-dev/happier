@@ -21,8 +21,8 @@ import {
     ProviderBrokerAdmissionFailureCodeV1Schema,
     type ProviderBrokerAdmissionFailureCodeV1,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
-import { formatReasoningEffortTierLabel, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { readVisitorFailureCode, VISITOR_FAILURE_COPY } from './visitorRuntimeIssue';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -192,7 +192,8 @@ function resolveSessionStartupFailureCause(
     }
     const reconnect = teamCredentialReconnectPresentation(code);
     if (reconnect) return reconnect.message;
-    const shareRefusal = teamCredentialShareRefusalForMember(issue?.teamCredential?.reasonCode ?? code);
+    const shareRefusal = teamCredentialShareRefusalForMember(
+        issue?.teamCredential?.reasonCode ?? code, undefined, failureCause?.actionCause);
     if (shareRefusal) return shareRefusal;
     if (issue?.teamCredential?.reasonCode === 'access_removed') {
         return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
@@ -283,12 +284,7 @@ function resolveSessionStartupFailureCause(
         return t('errors.agentIsolationUnavailable');
     }
     if (preparation === REASONING_EFFORT_NOT_ALLOWED) {
-        const actionCause = failureCause?.actionCause;
-        const effort = actionCause && 'reasoningEffort' in actionCause ? actionCause.reasoningEffort : undefined;
-        return effort ? t('session.startFailure.teamReasoningEffortRefused', {
-            allowed: effort.allowedValues.map(formatReasoningEffortTierLabel).join(', '),
-            runnable: effort.runnableValues.map(formatReasoningEffortTierLabel).join(', ') || t('common.none'),
-        }) : t('session.startFailure.cause.teamCredential');
+        return teamCredentialShareRefusalForMember(preparation, undefined, failureCause?.actionCause);
     }
     return isTeamCredentialRefusal(preparation)
         ? t('session.startFailure.cause.teamCredential')

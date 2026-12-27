@@ -4,6 +4,7 @@ import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/home
 import { normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { AgentModelOptionValueIdSchema } from '@happier-dev/protocol/models/descriptor';
 import { ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AgentProviderRequirementsV1, ProviderCredentialTransportV1, ProviderWireProtocol } from '@happier-dev/protocol';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema, type TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
@@ -54,6 +55,7 @@ export function teamCredentialBrokerLocalCredentialTransport(protocol: ProviderW
 
 /** Host-private members of the existing signed broker application. They are not
  * part of a Provider's `/v1` surface and never reach Provider dispatch. */
+const PROVIDER_BROKER_DEFAULT_EFFORT_HEADER = 'x-happier-provider-broker-default-effort';
 export const PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER = 'x-happier-provider-broker-runnable-efforts' as const;
 /** UTF-8 percent-encoded model identity for local Fetch, whose headers cannot carry arbitrary Unicode. */
 export const PROVIDER_BROKER_MODEL_ID_UTF8_HEADER = 'x-happier-provider-model-id-utf8' as const;
@@ -98,14 +100,19 @@ export const PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH =
 
 /** Both Account and Team applications project the admitted runtime endpoint,
  * never a protocol-derived prefix or the upstream origin/credential. */
-export function projectProviderBrokerEndpointMetadata(endpointUrl: string | null): ManagedServiceResponse | null {
+export function projectProviderBrokerEndpointMetadata(
+  endpointUrl: string | null,
+  reasoningEffortDefault?: string,
+): ManagedServiceResponse | null {
   if (!endpointUrl) return null;
   try {
     const endpoint = new URL(endpointUrl);
     if (endpoint.search || endpoint.hash) return null;
     const path = normalizeProviderOriginRelativePathSyntax(endpoint.pathname);
     return { ok: true, status: 204, statusText: 'No Content',
-      headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: path }, body: null };
+      headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: path,
+        ...(reasoningEffortDefault === undefined ? {}
+          : { [PROVIDER_BROKER_DEFAULT_EFFORT_HEADER]: encodeURIComponent(reasoningEffortDefault) }) }, body: null };
   } catch { return null; }
 }
 
@@ -115,6 +122,7 @@ export async function readProviderBrokerEndpointUrl(input: Readonly<{
   headers: Readonly<Record<string, string>>;
   signal: AbortSignal;
   fetchImpl?: typeof fetch;
+  onReasoningEffortDefault?: (value: string) => void;
   onRefusal?: (code: TeamCredentialBrokerApplicationFailureCodeV1, failureCause?: ActionFailureCauseV1) => void;
 }>): Promise<string> {
   const response = await fetchWithCredentialRedirectRefusal(new URL(PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, input.localOrigin).href, {
@@ -145,5 +153,10 @@ export async function readProviderBrokerEndpointUrl(input: Readonly<{
   }
   const path = normalizeProviderOriginRelativePathSyntax(declaredPath);
   input.signal.throwIfAborted();
+  const value = response.headers.get(PROVIDER_BROKER_DEFAULT_EFFORT_HEADER);
+  if (value !== null && input.onReasoningEffortDefault) {
+    const effort = AgentModelOptionValueIdSchema.parse(decodeURIComponent(value));
+    input.onReasoningEffortDefault(effort);
+  }
   return new URL(path, input.localOrigin).href;
 }

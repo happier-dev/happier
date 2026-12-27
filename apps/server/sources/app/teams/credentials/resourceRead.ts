@@ -12,7 +12,7 @@ import type { MachinePoolPrivateLabelProjectionV1 } from '@happier-dev/protocol/
 
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import type { TeamCredentialAutomationScopeV1, TeamCredentialErrorCodeV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialAutomationScopeV1, TeamCredentialErrorCodeV1, TeamCredentialRequestPolicyV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import {
     qualifyTeamOperationAuthenticationInTx,
@@ -614,6 +614,7 @@ export type TeamCredentialCatalogProjectionRequest = Readonly<{
     brokerPoolId: string | null;
     source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse>;
     allowedModelIds: readonly string[] | null;
+    reasoningEffort?: TeamCredentialRequestPolicyV1['reasoningEffort'];
     deliveryMode: 'brokered' | 'direct' | 'vendor-native';
     nativeTarget?: NonNullable<Awaited<ReturnType<typeof readManagedNativeCredentialTargetInTx>>>;
     directMaterialReferences: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string }>[];
@@ -1254,7 +1255,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 allowedModelIds: requestPolicy.data?.allowedModelIds ?? null,
             };
             if (entitlement.mayBroker && hasBrokerPlacement) {
-                projectionRequests.push({ ...base, deliveryMode: "brokered", directMaterialReferences: [] });
+                projectionRequests.push({ ...base, deliveryMode: "brokered",
+                    reasoningEffort: requestPolicy.data?.reasoningEffort, directMaterialReferences: [] });
             }
             if (entitlement.mayReceiveDirect) {
                 projectionRequests.push({ ...base, deliveryMode: "direct", directMaterialReferences });

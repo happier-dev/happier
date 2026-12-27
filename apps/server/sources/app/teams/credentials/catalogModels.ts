@@ -159,6 +159,7 @@ export async function projectTeamCredentialCatalogModels(
                 agentTargetKey: application.agentTargetKey,
                 application,
                 allowedModelIds: modelId ? [modelId] : projectionRequest.allowedModelIds,
+                reasoningEffort: projectionRequest.reasoningEffort,
                 source: projectionRequest.source,
                 deliveryMode: projectionRequest.deliveryMode,
                 directMaterialReferences: projectionRequest.directMaterialReferences,

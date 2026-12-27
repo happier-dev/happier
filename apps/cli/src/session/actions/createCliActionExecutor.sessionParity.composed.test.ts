@@ -9,6 +9,8 @@ import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServi
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID } from '@happier-dev/protocol/sessions/control/sessionConfigOptionV1';
 import { parseSocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
+import { createSessionActiveModelSelection, projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAccountTokenForTests } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
@@ -131,8 +133,28 @@ function installConfigSession(metadata: NonNullable<ReturnType<typeof createSess
 }
 
 describe('CLI current-Session control owners', () => {
-  it('uses the Session Account for option choices and writes on a shared Machine', async () => {
-    const readRow = installConfigSession();
+  it.each([false, true])('uses the requester’s options on a shared Machine (limited Team model: %s)', async limited => {
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const modelId = 'standin-1';
+    const model = { id: modelId, name: 'Shared model' };
+    const teamRef = { source: 'team_resource' as const, deliveryMode: 'brokered' as const,
+      agentTargetKey, teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 3, modelId };
+    const effort = { id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Thinking', type: 'select' as const,
+      currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }] };
+    const activeSelection = createSessionActiveModelSelection({
+      source: 'runtime_readback', runner: { pid: 42, processStartTimeMs: 1 },
+      selection: { agentTargetKey, providerConnectionId: null, modelId },
+      teamCredentialModel: projectSessionModelRefToExecutionModelSelection({ ...teamRef, expectedResourceRevision: 4 }).teamCredentialModel,
+    });
+    if (!activeSelection) throw new Error('Expected the Agent’s admitted Team model');
+    const readRow = installConfigSession(limited ? {
+      path: '/checkout', host: 'test', flavor: 'claude', machineId,
+      modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: teamRef },
+      sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 2, currentModelId: modelId,
+        availableModels: [model], currentModel: { ...model, modelOptions: [effort] },
+        activeSelectionV1: activeSelection,
+      },
+    } : undefined);
     const custodian = { token: createAccountTokenForTests('machine-custodian'), encryption: null };
     const installationId = 'test-installation';
     const attribution = { serverId, accountId, machineId, installationId };
@@ -159,11 +181,37 @@ describe('CLI current-Session control owners', () => {
         machineId, installationId, role: 'use', encryptionMode: 'plain' } };
     const read = handlers.get(RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES)!;
     const write = handlers.get(RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET)!;
-    const request = { sessionId, configId: 'effort', valueId: 'high' };
-    expect(await read({ sessionId }, context)).toMatchObject({
-      options: expect.arrayContaining([{ id: 'effort', label: 'Thinking', values: expect.arrayContaining([{ id: 'high', label: 'High' }]) }]),
-    });
-    expect(await write(request, context)).toEqual({ ...request, metadataVersion: readRow().metadataVersion });
+    if (limited) {
+      daemonAnswer = (method, raw, rpcContext) => runWithServerHttpBaseUrl('https://session-parity.test',
+        () => Promise.resolve(handlers.get(method.slice(machineId.length + 1))!(raw, { ...rpcContext, ...context })));
+      const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_session_parity' } } });
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: 'https://session-parity.test',
+        pluginActionExecutionOwner: 'current_process', serverIdentityId: 'srv_session_parity',
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
+        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) });
+      const actionContext = { surface: 'cli' as const, authority: 'account_automation' as const, defaultSessionId: sessionId };
+      const request = { sessionId, configId: effort.id, valueId: 'low' };
+      expect(await executor.execute(ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, {
+        actionId: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, fieldPath: 'valueId',
+        optionsSourceId: SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, sessionId, draftInput: { sessionId, configId: effort.id },
+      }, actionContext)).toMatchObject({
+        ok: true, result: { options: [{ value: 'low' }, { value: 'medium' }, { value: null }] },
+      });
+      expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, request, actionContext))
+        .toMatchObject({ ok: true, result: request });
+      const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(readRow().ownerMetadata);
+      if (owner.t !== 'plain') throw new Error('Expected plain Account metadata');
+      const visible = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(readRow().metadata), ownerMetadata: owner.v });
+      expect(visible.acpConfigOptionOverridesV1).toMatchObject({ overrides: { [effort.id]: { value: 'low' } } });
+      expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, { ...request, valueId: 'high' }, actionContext))
+        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    } else {
+      const request = { sessionId, configId: 'effort', valueId: 'high' };
+      expect(await read({ sessionId }, context)).toMatchObject({
+        options: expect.arrayContaining([{ id: 'effort', label: 'Thinking', values: expect.arrayContaining([{ id: 'high', label: 'High' }]) }]),
+      });
+      expect(await write(request, context)).toEqual({ ...request, metadataVersion: readRow().metadataVersion });
+    }
     const reads = vi.mocked(axios.get).mock.calls
       .filter(([url]) => String(url).includes(`/v2/sessions/${sessionId}`))
       .map(([, config]) => AxiosHeaders.from(config?.headers).get('Authorization') === `Bearer ${credentials.token}`);

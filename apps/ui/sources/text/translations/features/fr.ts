@@ -21204,6 +21204,7 @@ const french: TeamsTranslationRoot = {
                 notEnded: "Le partage est toujours actif. Ta liste de comptes partagés n’a pas pu être mise à jour, rien n’a changé. Réessaie.",
                 memberCheckFailed: "Impossible de vérifier si ce partage est toujours actif. Réessaie.",
                 requestConstraintUnsupported: "Cette connexion partagée ne peut pas appliquer ses limites de raisonnement aux paramètres de la requête.",
+                reasoningEffortNotAllowed: "Cette équipe n’autorise pas l’effort de raisonnement sélectionné pour ce modèle.",
                 againWhat: ({ account, team }: { account: string; team: string }) => `Partage ${account} avec ${team}.`,
                 againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
                     ? `Partage 1 compte de ${name} avec ${team}.`

@@ -334,6 +334,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   try {
     input.signal.throwIfAborted();
     const localOrigin = `http://127.0.0.1:${tunnel.localPort}`;
+    let reasoningEffortDefault: string | undefined;
     const readEndpoint = (signal: AbortSignal) => observePhase('broker_endpoint_resolve', () => discovery.readEndpointUrl({
       localOrigin,
       headers: { [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: tunnel.localCapability,
@@ -341,6 +342,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         ...(consumer.kind === 'session' ? { [PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER]:
           encodeURIComponent(JSON.stringify(readProviderReasoningEffortOption(descriptor)?.options?.map(option => option.value) ?? [])) } : {}),
       },
+      onReasoningEffortDefault: value => { reasoningEffortDefault = value; },
       signal,
     }));
     const credentialTransport = teamCredentialBrokerLocalCredentialTransport(selection.application.protocol,
@@ -452,6 +454,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
           kind: 'team_resource',
           resourceId: selection.resourceId,
           resourceRevision: selection.expectedResourceRevision,
+          ...(reasoningEffortDefault === undefined ? {} : { reasoningEffortDefault }),
         },
         model: descriptor,
         upstream: {

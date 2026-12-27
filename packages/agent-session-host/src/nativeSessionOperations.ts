@@ -6,6 +6,7 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { findCurrentSessionModel, isSessionModeSelectionUnavailable } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
@@ -26,6 +27,7 @@ import {
     type AgentSessionGoalControlContext,
     type AgentSessionGoalMutation,
     type AgentSessionGoalMutationResult,
+    type AgentSessionModel,
     type AgentSessionModelsSnapshot,
     type AgentSessionOpenRequest,
     type AgentSessionRuntime,
@@ -424,22 +426,49 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             : snapshot;
         const model = providerBinding?.model;
         const currentModelId = projected.currentModelId;
-        const contextWindowTokens = model?.contextWindowTokens;
         if (providerBinding?.source?.kind !== 'team_resource' || !model
-            || snapshot.currentModelId !== model.id || !currentModelId || contextWindowTokens === undefined) {
+            || snapshot.currentModelId !== model.id || !currentModelId) {
             return projected;
         }
 
-        // Team bindings open inside this runtime, outside the host's Provider handoff.
-        // Carry the admitted window as a current-model fact even when native discovery is withheld.
+        // A broker-issued default also identifies the reasoning effort policy.
+        // Unrestricted shares project only the admitted context window.
+        const limited = providerBinding.source.reasoningEffortDefault !== undefined;
+        const contextWindowTokens = model.contextWindowTokens;
+        if (!limited && contextWindowTokens === undefined) return projected;
         const models = projected.models?.slice() ?? [];
-        const index = models.findIndex(candidate => candidate.id === currentModelId);
-        if (index === -1) {
-            models.push({ id: currentModelId, name: model.name, contextWindowTokens });
-        } else {
-            models[index] = { ...models[index]!, contextWindowTokens };
-        }
-        return { ...projected, models, ...(projected.models === null ? { observedAt: 0 } : {}) };
+        const index = models.findIndex(candidate => candidate.id === currentModelId || (limited && candidate.id === model.id));
+        const reportedCurrent = projected.currentModel?.id === model.id ? projected.currentModel : undefined;
+        const admitted = limited ? readProviderReasoningEffortOption(model) : null;
+        const projectAdmittedFacts = (reported: AgentSessionModel): AgentSessionModel => {
+            const published = { ...reported, id: currentModelId,
+                ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }) };
+            if (!limited) return published;
+
+            // The Agent owns every other option and an effort value still offered by the share.
+            const options = reported.modelOptions?.slice() ?? [];
+            const effortIndex = options.findIndex(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
+            if (admitted) {
+                const native = options[effortIndex];
+                const nativeValue = native?.currentValue;
+                const currentValue = admitted.options?.some(choice => choice.value === nativeValue)
+                    ? nativeValue ?? admitted.currentValue : admitted.currentValue;
+                const effort = { ...admitted, ...native, type: admitted.type, currentValue,
+                    options: admitted.options, groups: undefined };
+                if (effortIndex === -1) options.push(effort);
+                else options[effortIndex] = effort;
+            } else if (effortIndex !== -1) {
+                options.splice(effortIndex, 1);
+            }
+            return { ...published, modelOptions: options };
+        };
+        const offered = projectAdmittedFacts(models[index] ?? (limited ? reportedCurrent : undefined)
+            ?? { id: currentModelId, name: model.name });
+        if (index === -1) models.push(offered);
+        else models[index] = offered;
+        return { ...projected, models,
+            ...(limited ? { currentModel: reportedCurrent ? projectAdmittedFacts(reportedCurrent) : offered } : {}),
+            ...(projected.models === null ? { observedAt: 0 } : {}) };
     };
     const rollbackTurns: Array<Readonly<{
         turnId: string;

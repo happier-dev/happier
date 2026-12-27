@@ -142,6 +142,8 @@ export type AgentSessionProviderBinding = Readonly<{
         kind: 'team_resource';
         resourceId: string;
         resourceRevision: number;
+        /** Default supplied by the admitted broker for an omitted Agent option. */
+        reasoningEffortDefault?: string;
       }> | Readonly<{ kind: 'connected_account';
         purpose: Readonly<{ consumer: Readonly<{ pluginId: string; localId: string }>; purpose: string }>;
         account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;

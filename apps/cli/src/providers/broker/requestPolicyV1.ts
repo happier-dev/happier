@@ -1,7 +1,7 @@
 import { readProviderRequestFallbackModelIdsV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
 import type { TeamCredentialRequestModelCatalog } from './teamCredentialModelCatalog';
 import {
-    isProviderThinkingSwitchValue, readProviderChatThinkingSwitch, readProviderOpenAiRequestReasoning,
+    buildProviderThinkingControlBody, isProviderThinkingSwitchValue, readProviderChatThinkingSwitch, readProviderOpenAiRequestReasoning,
     REASONING_EFFORT_NOT_ALLOWED,
 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
@@ -208,10 +208,11 @@ export function projectTeamCredentialNativeRequestMatchesV1(input: Readonly<{
 export function classifyTeamCredentialRequestRouteV1(pathAndQuery: string): Readonly<{
     kind: TeamCredentialRequestProtocolKindV1;
     generation: boolean;
+    wireProtocol: string;
 }> | null {
     const path = pathAndQuery.split('?', 1)[0];
     const route = REQUEST_ROUTES.find(route => route.brokerPath === path);
-    return route ? { kind: route.kind, generation: route.generation } : null;
+    return route ? { kind: route.kind, generation: route.generation, wireProtocol: route.wireProtocol } : null;
 }
 
 /** The selected endpoint's headers take precedence over protocol defaults. */
@@ -305,6 +306,7 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         ? readProviderChatThinkingSwitch(body) : undefined;
     let effort: ReturnType<typeof configuredEffort>;
     let preserveWireEffort = false;
+    let requestedEffort: unknown;
     if (route.kind !== 'anthropic_messages') {
         const chat = route.kind === 'openai_chat_completions';
         if (body.reasoning !== undefined && !isObject(body.reasoning)) {
@@ -316,12 +318,9 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         const modes = [chatThinking, flatEffort, nested.effort].filter(value => value !== undefined);
         if (modes.length > 1 || nested.conflicting) return { ok: false, reasonCode: 'request_malformed' };
         if (nested.hasBudget) return { ok: false, reasonCode: 'request_constraint_unsupported' };
-        const requestedEffort = chatThinking ?? (nested.effort === undefined ? flatEffort : nested.effort);
+        requestedEffort = chatThinking ?? (nested.effort === undefined ? flatEffort : nested.effort);
         effort = configuredEffort(reasoningPolicy, requestedEffort);
         if (!effort.ok) return effort;
-        if (requestedEffort === undefined && isProviderThinkingSwitchValue(effort.value)) {
-            return { ok: false, reasonCode: 'request_constraint_unsupported' };
-        }
         preserveWireEffort = chatThinking !== undefined || nested.effort !== undefined;
         if (chat && body.max_tokens !== undefined && body.max_completion_tokens !== undefined) {
             return { ok: false, reasonCode: 'request_malformed' };
@@ -336,15 +335,24 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
     } else {
         if (body.output_config !== undefined && !isObject(body.output_config)) return { ok: false, reasonCode: 'request_malformed' };
         const outputConfig = body.output_config as JsonObject | undefined;
-        effort = configuredEffort(reasoningPolicy, outputConfig?.effort);
+        requestedEffort = outputConfig?.effort;
+        effort = configuredEffort(reasoningPolicy, requestedEffort);
         if (!effort.ok) return effort;
         if (readPositiveInteger(body.max_tokens) === null) return { ok: false, reasonCode: 'request_malformed' };
     }
 
-    if (!preserveWireEffort && isProviderThinkingSwitchValue(effort.value)) {
-        return { ok: false, reasonCode: 'request_constraint_unsupported' };
+    if (!preserveWireEffort) {
+        if (isProviderThinkingSwitchValue(effort.value)) {
+            if (requestedEffort !== undefined) return { ok: false, reasonCode: 'request_constraint_unsupported' };
+            const thinking = buildProviderThinkingControlBody(selectedModel?.thinkingControl, route.wireProtocol, effort.value);
+            if (!thinking) return { ok: false, reasonCode: 'request_constraint_unsupported' };
+            for (const [field, value] of Object.entries(thinking)) {
+                body[field] = { ...(isObject(body[field]) ? body[field] : {}), ...(isObject(value) ? value : {}) };
+            }
+        } else {
+            applyProviderBrokerGenerationEffortV1(body, route.kind, effort.value);
+        }
     }
-    if (!preserveWireEffort) applyProviderBrokerGenerationEffortV1(body, route.kind, effort.value);
     return {
         ok: true,
         request: {

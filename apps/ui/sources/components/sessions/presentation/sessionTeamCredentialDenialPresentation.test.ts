@@ -24,6 +24,20 @@ const resourceNames: Readonly<Record<string, string>> = { 'resource-acme': 'Acme
 const resolveResourceDisplayName = (resourceId: string) => resourceNames[resourceId] ?? null;
 
 describe('presentSessionTeamCredentialDenial', () => {
+    it('names the refused effort in the Session transcript', () => {
+        const issue = runtimeIssue({ teamCredential: {
+            v: 1, resourceId: 'resource-acme', reasonCode: 'reasoning_effort_not_allowed',
+        } });
+        const message = normalizeRawMessage('failure', 'failure', issue.occurredAt, {
+            role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+                type: 'message', message: issue.sanitizedPreview,
+            } }, meta: { source: 'runtime', runtimeIssueV1: issue },
+        }, { seq: 10 });
+        const presentation = presentSessionTeamCredentialDenial({
+            issue: readRuntimeIssueMessageMeta(message?.meta), resolveResourceDisplayName,
+        });
+        expect(presentation?.body).toMatch(/Team does not allow the selected reasoning effort/i);
+    });
     it('says who has to share it again, by name when this viewer knows it, and never the code', () => {
         const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'share_again_required' } });
         const named = presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' });

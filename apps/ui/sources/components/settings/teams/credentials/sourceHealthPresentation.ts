@@ -1,5 +1,8 @@
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { formatReasoningEffortTierLabel, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+
 import { t } from '@/text';
 
 /** Present a confirmed source fact; absence or upstream prose is not authentication evidence. */
@@ -15,7 +18,18 @@ export function isTeamCredentialShareAgainReason(reason: unknown): boolean {
 }
 
 /** Explain a shared credential refusal to the member who made the request. */
-export function teamCredentialShareRefusalForMember(code: unknown, sourceOwnerDisplayName?: string | null): string | null {
+export function teamCredentialShareRefusalForMember(
+    code: unknown,
+    sourceOwnerDisplayName?: string | null,
+    actionCause?: ActionFailureCauseV1,
+): string | null {
+    if (code === REASONING_EFFORT_NOT_ALLOWED) {
+        const effort = actionCause && 'reasoningEffort' in actionCause ? actionCause.reasoningEffort : undefined;
+        return effort ? t('session.startFailure.teamReasoningEffortRefused', {
+            allowed: effort.allowedValues.map(formatReasoningEffortTierLabel).join(', '),
+            runnable: effort.runnableValues.map(formatReasoningEffortTierLabel).join(', ') || t('common.none'),
+        }) : t('teams.credentials.share.reasoningEffortNotAllowed');
+    }
     if (code === 'request_constraint_unsupported') return t('teams.credentials.share.requestConstraintUnsupported');
     if (code === 'share_record_unavailable') return t('teams.credentials.share.memberCheckFailed');
     if (code === 'shared_connection_changed') return teamCredentialConnectionChangedMessage(sourceOwnerDisplayName);

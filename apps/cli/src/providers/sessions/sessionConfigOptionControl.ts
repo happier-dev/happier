@@ -18,7 +18,7 @@ import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId }
 import { findCurrentSessionModel, readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import { readAuthoredSessionModelSelection, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { readAuthoredSessionModelSelection, resolveRetainedTeamProviderBindingRevisionV1, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { RpcError } from '@happier-dev/protocol/rpc/errors';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import {
@@ -70,13 +70,13 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     const connectionId = readSessionModelRefProviderConnectionId(ref);
     const team = active && 'teamCredentialModel' in active ? active.teamCredentialModel : null;
     const exactTeam = team && 'source' in ref && ref.source === 'team_resource'
-      && team.teamId === ref.teamId && team.resourceId === ref.resourceId
-      && team.expectedResourceRevision === ref.expectedResourceRevision && team.deliveryMode === ref.deliveryMode
-      && team.agentTargetKey === ref.agentTargetKey && team.modelId === ref.modelId;
+      && team.agentTargetKey === ref.agentTargetKey && team.modelId === ref.modelId
+      && resolveRetainedTeamProviderBindingRevisionV1(ref, team) !== null;
     if (binding?.model?.id === ref.modelId && (connectionId ? connectionId === binding.connectionId : exactTeam)) {
       model = binding.model;
     } else if (exactTeam) {
-      model = observed?.availableModels.find(candidate => candidate.id === ref.modelId);
+      model = currentModel?.id === ref.modelId
+        ? currentModel : observed?.availableModels.find(candidate => candidate.id === ref.modelId);
     } else if (connectionId && env.readProviderModels) {
       const projection = await env.readProviderModels({
         machineId: env.machineId, agentTargetKey: ref.agentTargetKey,
