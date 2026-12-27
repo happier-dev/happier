@@ -31,7 +31,11 @@ export function resolveSessionGuardComposerState(input: Readonly<{
     if (input.sessionActive || !input.messageStartsSession) return null;
     return {
         kind: 'stopped',
-        text: guard.rule === 'ceiling' ? t('machineGuard.session.stoppedAtCeiling') : t('machineGuard.session.stoppedToFreeMemory'),
+        text: guard.rule === 'idle_sessions'
+            ? t('machineGuard.activity.because.idle_sessions')
+            : guard.rule === 'ceiling'
+                ? t('machineGuard.session.stoppedAtCeiling')
+                : t('machineGuard.session.stoppedToFreeMemory'),
         placeholder: t('machineGuard.session.wakePlaceholder'),
     };
 }

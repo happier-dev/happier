@@ -2077,7 +2077,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         setMachineOnline(true);
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
-            expect(queueLine(screen)?.text).toBe('machineGuard.session.stoppedToFreeMemory');
+            expect(queueLine(screen)?.text).toBe('machineGuard.activity.because.idle_sessions');
             await act(async () => { updateSession(patch); });
             expect(queueLine(screen)?.text).toBe(text);
             expect(findAgentInput(screen).props.placeholder).not.toBe('machineGuard.session.wakePlaceholder');
@@ -2264,7 +2264,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         setMachineOnline(false);
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
-            expect(queueLine(screen)?.text).toBe(starts ? 'machineGuard.session.stoppedToFreeMemory' : 'session.inactiveMachineOffline');
+            expect(queueLine(screen)?.text).toBe(starts ? 'machineGuard.activity.because.idle_sessions' : 'session.inactiveMachineOffline');
             expect(findAgentInput(screen).props.placeholder === 'machineGuard.session.wakePlaceholder').toBe(starts);
             await changeText(screen, 'Go on');
             await send(screen);
