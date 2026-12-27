@@ -2258,12 +2258,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.activity.machineOffline'
     | 'plugins.database.activity.metadataInstrumentationDisabled'
     | 'plugins.database.activity.metadataUnavailable'
-    | 'plugins.database.activity.metadataVisibilityRestricted'
     | 'plugins.database.activity.nIdle'
     | 'plugins.database.activity.nTransaction'
     | 'plugins.database.activity.nWaiting'
     | 'plugins.database.activity.nWorking'
     | 'plugins.database.activity.none'
+    | 'plugins.database.activity.noneVisible'
+    | 'plugins.database.activity.partialVisibility'
     | 'plugins.database.activity.performanceSchemaDisabled'
     | 'plugins.database.activity.refreshInterval'
     | 'plugins.database.activity.refreshIntervalDescription'
@@ -2637,6 +2638,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.meanTime'
     | 'plugins.database.insights.memory'
     | 'plugins.database.insights.memoryCaption'
+    | 'plugins.database.insights.mysqlPreparedStatements'
     | 'plugins.database.insights.never'
     | 'plugins.database.insights.new'
     | 'plugins.database.insights.newLine'
@@ -13999,12 +14001,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.activity.machineOffline",
   "plugins.database.activity.metadataInstrumentationDisabled",
   "plugins.database.activity.metadataUnavailable",
-  "plugins.database.activity.metadataVisibilityRestricted",
   "plugins.database.activity.nIdle",
   "plugins.database.activity.nTransaction",
   "plugins.database.activity.nWaiting",
   "plugins.database.activity.nWorking",
   "plugins.database.activity.none",
+  "plugins.database.activity.noneVisible",
+  "plugins.database.activity.partialVisibility",
   "plugins.database.activity.performanceSchemaDisabled",
   "plugins.database.activity.refreshInterval",
   "plugins.database.activity.refreshIntervalDescription",
@@ -14378,6 +14381,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.meanTime",
   "plugins.database.insights.memory",
   "plugins.database.insights.memoryCaption",
+  "plugins.database.insights.mysqlPreparedStatements",
   "plugins.database.insights.never",
   "plugins.database.insights.new",
   "plugins.database.insights.newLine",
