@@ -51,7 +51,8 @@ import { materializeWorkflowAcceptedSnapshotV1, workflowStepStartsAgentV1, resol
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
-import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
+import { ActionIdSchema, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
@@ -1616,14 +1617,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const replayInputs = replaySource
       ? readWorkflowReplayInputsV1(fullReplay, replaySource.accepted.inputs, input.inputs, input.runId)
       : undefined;
+    const prepareRound = replaySource?.accepted.authoredDefinition.blocks[0];
+    const startsAnotherRound = replayRequest?.intent === 'another_round'
+      || (prepareRound?.kind === 'action' && prepareRound.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1
+        && prepareRound.input.previousRoundContext?.kind === 'input'
+        && prepareRound.input.previousRoundContext.name === WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1
+        && prepareRound.input.reviewRound?.kind === 'input'
+        && ReviewRoundBindingV1Schema.safeParse(replaySource?.accepted.inputs[prepareRound.input.reviewRound.name]).success);
     let startInputs = replayInputs ?? input.inputs;
-    if (replayRequest?.intent === 'another_round' && replaySource && replayInputs) {
+    if (replayRequest && replaySource && replayInputs && startsAnotherRound) {
       const { state } = replaySource.snapshot.run;
       // An interrupted Run executes nothing (a reviewer that hit its usage limit leaves one): a person may start anew.
       if (!(isTerminalAutomationRunStateV3(state) || state === 'interrupted')
-        || replayRequest.agentOverride !== undefined
         || !supportsWorkflowAnotherRoundV1(replaySource.accepted.authoredDefinition)
-        || (input.inputs !== undefined && !sameStrictJsonValue(input.inputs, replaySource.accepted.inputs))) {
+        || (replayRequest.intent === 'another_round' && input.inputs !== undefined
+          && !sameStrictJsonValue(input.inputs, replaySource.accepted.inputs))) {
         throw workflowError('invalid_input');
       }
       const previousInputs = replayInputs;
@@ -2307,7 +2315,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides: input.roleOverrides,
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
-          anotherRound: replayRequest.intent === 'another_round',
+          anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
         admission: args.context.surface === 'agent' ? { kind: 'agent',
         admitRun: async ({ permissionCeiling, frozenChildrenSavedBy }) => admitActionAgentStartV1(args.context, {

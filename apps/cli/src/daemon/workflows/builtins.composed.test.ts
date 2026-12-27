@@ -54,12 +54,13 @@ import {
   resolveBuiltinWorkflowDefinitionV1, type WorkflowDefinitionV1, type WorkflowAcceptedAuthorizationV1, type WorkflowStep,
   WorkflowDefinitionV1Schema,
   captureWorkflowDiscussionV1,
-  WorkflowTriggerRemoveRequestV1Schema,
+  WorkflowTriggerRemoveRequestV1Schema, prepareWorkflowRunStartV1,
 } from '@happier-dev/protocol/workflows';
 import { workflowInvocationKey, type WorkflowStepExecutor } from './coordinator';
 import { bindAutomationWorkflowInputs, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
+import { enqueueWorkflowSessionInput } from './stepExecution';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecutorDispatcher } from './executionRunStepExecutor';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
@@ -211,6 +212,7 @@ type Fixtures = {
   prepareWorkspace?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['prepareWorkspace'];
   reviewSessionAccess?: (observation: number) => boolean;
   freshSessionId?: string;
+  sessionInputEnqueue?: typeof enqueueWorkflowSessionInput;
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
   observeNativeStart?: (
@@ -616,12 +618,12 @@ function harness(fixtures: Fixtures = {}) {
       const freshModel = usesFreshModelConversation(params);
       const sessionId = freshModel ? (await freshConversations.materialize(prepared, params)).sessionId : prepared.existing?.sessionId ?? 'origin';
       if (freshModel) { sessionTargets.push(sessionId); sessionSteps.set(sessionId, params); }
-      return { sessionId, machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'native-input' }) };
+      return { sessionId, machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }) };
     },
-    sessionInput: { enqueue: async (request) => {
+    sessionInput: { enqueue: fixtures.sessionInputEnqueue ?? (async (request) => {
       if (request.reviewVerification) pendingVerification.set(request.sessionId, request.reviewVerification);
       return { status: 'accepted', localId: `pending-${enqueueIndex++}` };
-    },
+    }),
       observe: async (request) => {
         const currentStep = sessionSteps.get(request.sessionId) ?? sessionStep;
         if (!currentStep) throw new Error('Missing native session input');
@@ -680,11 +682,7 @@ function harness(fixtures: Fixtures = {}) {
     }, action: { executor, buildContext: async (params) => context(params),
       // The remote daemon boundary consumes the exact snapshot admitted by the real Run owner.
       observeWorkflow: async target => {
-        const snapshot = openRetainedSnapshot(target.runId);
-        const run = await coordinator().run({ ...snapshot, runId: target.runId,
-          ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
-            ? { originSessionId: snapshot.origin.originSessionId } : {}) });
-        terminalWorkflows.set(target.runId, run);
+        const run = await runRetained(target.runId);
         const usageSummary = readRunUsage(target.runId);
         return { observation: 'terminal', matchedCondition: 'terminal', result: run.finalOutput,
           run: { ...runSummary(target.runId), state: run.state, ...(run.reason ? { errorCode: run.reason } : {}),
@@ -706,12 +704,20 @@ function harness(fixtures: Fixtures = {}) {
           ...(fixtures.reviewerUsage ? { usage: fixtures.reviewerUsage } : {}) },
     },
   });
+  const runRetained = async (runId: string) => {
+    const snapshot = openRetainedSnapshot(runId);
+    const run = await coordinator().run({ ...snapshot, runId,
+      ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
+        ? { originSessionId: snapshot.origin.originSessionId } : {}) });
+    terminalWorkflows.set(runId, run);
+    return run;
+  };
   let goalInitialized = false;
   return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
     readReviewMetadata: reviewRecords.readMetadata,
     readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
-    readRunUsage, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
+    readRunUsage, runRetained, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
       .then(({ reviewRound }) => reviewRound),
@@ -2223,6 +2229,98 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.sessionTargets).toEqual(['model-session']);
     expect(h.aggregateReads).toEqual([]);
   });
+  it('runs a Review Workflow again in a fresh round and preserves settled evidence', async () => {
+    const published: { roundOrdinal: number; summary: string }[] = [];
+    let answer: unknown = 'not a review';
+    const setFinding = (summary: string) => {
+      answer = { reviewOutcome: 'complete', summary, overviewMarkdown: summary, questions: [], assumptions: [],
+        findings: [{ id: 'input', title: summary, summary, severity: 'high',
+          category: 'correctness', filePath: 'a.ts', startLine: 1 }] };
+    };
+    const sessionId = 'c123456789012345678901234';
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+      if (url.endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+          updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+      }
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) {
+        return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: true,
+          encryptionMode: 'plain', machineId: workspace.machineId, metadata: JSON.stringify({ machineId: workspace.machineId }) }) } };
+      }
+      throw new Error(`Unexpected Session wire read: ${url}`);
+    });
+    onTestFinished(() => { get.mockRestore(); });
+    const h = harness({ freshSessionId: sessionId, sessionInputEnqueue: enqueueWorkflowSessionInput,
+      session: () => answer,
+      commentWrite: async (_actionId, input) => {
+        const finding = input as { reviewId: string; body: string; appearance: { roundOrdinal: number } };
+        published.push({ roundOrdinal: finding.appearance.roundOrdinal, summary: finding.body });
+        const id = `finding-${finding.appearance.roundOrdinal}`;
+        return { comment: ReviewCommentV1Schema.parse({ v: 1, id, accountId: 'account', reviewId: finding.reviewId,
+          workspace: { machineId: workspace.machineId, path: workspace.directory }, sessionId,
+          body: finding.body, bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: id, transitions: [],
+          anchor: { kind: 'line', filePath: 'a.ts', line: 1 }, snapshot: { kind: 'none', capturedAt: 1 },
+          author: { kind: 'workflow', runId: 'publisher' }, state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1 }) };
+      },
+    });
+    const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'read-only',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' },
+    } as const;
+    const start = await h.executeAction('review.start', {
+      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', instructions: 'Review this repository read-only.',
+      reviewers: [{ kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+        directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } }],
+    }, ui);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!start.ok) throw new Error('Review admission failed');
+    const { run: initialRun, reviewRound } = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+    const { reviewId } = reviewRound;
+    const runAgain = async (from: string, runId: string, swapReviewer = false) => {
+      const accepted = h.openRetainedSnapshot(from);
+      const { source, inputs, executionTarget, roleOverrides, metadata } = prepareWorkflowRunStartV1({
+        definition: accepted.authoredDefinition, acceptedContext: accepted, replay: { runId: from,
+          ...(swapReviewer ? { agentOverride: { sourceKey: '$root', blockId: 'step-1-reviewer-1', agentTarget: otherAgentTarget } } : {}) },
+      });
+      const repeated = await h.executeAction('workflow.run.start', {
+        runId, source, inputs, executionTarget, roleOverrides, metadata,
+      }, { ...ui, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+      expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: runId } } });
+      const replay = h.openRetainedSnapshot(runId);
+      expect(replay.inputs.previousRoundContext).toMatchObject({ runId: from });
+      // The in-memory checkpoint belongs to one Run. Keep old invocation rows available to replay admission.
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+      const outcome = await h.runRetained(runId);
+      expect(outcome, JSON.stringify({ outcome, failures: h.store.list()
+        .filter(row => row.runId === runId && row.lifecycle === 'failed').map(({ blockId, reason, failureCause }) => ({ blockId, reason, failureCause })) }))
+        .toMatchObject({ state: 'succeeded' });
+      return (await h.readReview(reviewId))?.rounds;
+    };
+
+    await h.runRetained(initialRun.id);
+    const failed = (await h.readReview(reviewId))?.rounds[0];
+    expect(failed).toMatchObject({ ordinal: 1, state: 'failed' });
+    expect(h.sessionInputs, JSON.stringify(h.store.list().filter(row => row.blockId === 'step-1-reviewer-1').map(({ reason, failureCause }) => ({ reason, failureCause }))))
+      .toMatchObject([{ sessionId, stepId: 'step-1-reviewer-1' }]);
+    expect(JSON.stringify(h.store.list())).toContain('invalid_output');
+    expect(published).toEqual([]);
+
+    setFinding('Check the input bounds.');
+    const secondRunId = '00000000-0000-4000-8000-000000000bef';
+    const second = await runAgain(initialRun.id, secondRunId);
+    expect(second).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'completed' }]);
+    expect(second?.[0]).toEqual(failed);
+    expect(published).toEqual([{ roundOrdinal: 2, summary: expect.stringContaining('Check the input bounds.') }]);
+
+    setFinding('Handle the empty input.');
+    const third = await runAgain(secondRunId, '00000000-0000-4000-8000-000000000bf0', true);
+    expect(third).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'completed' },
+      { ordinal: 3, state: 'completed' }]);
+    expect(third?.slice(0, 2)).toEqual(second);
+    expect(published[1]).toEqual({ roundOrdinal: 3, summary: expect.stringContaining('Handle the empty input.') });
+  });
+
   it.each([
     { ending: 'after stopping only its existing Session reviewer', stop: 'session' },
     { ending: 'after stopping only its newly launched Agent reviewer', stop: 'model' },
