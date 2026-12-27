@@ -47,10 +47,7 @@ the material-safe direct-preparation census, and lists shared Saved Secrets
 through the same canonical host Actions used by bundled callers. It also uses
 the public Provider and Connected Account services and contribution identities;
 there is no host import, private first-party route, or duplicate catalog.
-`update-shared-secret` demonstrates a content-bearing Saved Secret mutation:
-the host may return an `approval_request_created` result unchanged, and domain
-failures retain their typed `PluginError` code/details. The replacement value is never
-returned. Raw material resolution remains with the host-owned materializer and
+Raw material resolution remains with the host-owned materializer and
 is intentionally not exposed as a generic public Action.
 
 The paired contributor is `../action-contract-consumer`.
