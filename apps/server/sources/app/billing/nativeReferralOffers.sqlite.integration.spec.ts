@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -46,6 +46,76 @@ describe('native customer referral offers', () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-native-referrals-' });
     }, 120_000);
     afterAll(async () => harness?.close());
+
+    it.each([
+        { reason: 'undersized reward', olderAmount: 699, withdrawn: false, code: 'FIXTUREPROUPGRADE' },
+        { reason: 'withdrawn offer', olderAmount: 1900, withdrawn: true, code: 'FIXTUREPROCURRENT' },
+    ])('issues and reopens the next Apple reward after an older $reason', async ({ olderAmount, withdrawn, code }) => {
+        const { id: referrerId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const productId = 'dev.happier.app.pro.monthly';
+        const config = HAPPIER_CLOUD_PLANS_CATALOG_V1.config;
+        const plans = config.plans.map(plan => plan.id === 'pro' ? {
+            ...plan, prices: plan.prices.map(price => ({
+                ...price, storeProductIds: { appStore: productId, playStore: 'pro:monthly' },
+            })),
+        } : plan);
+        const env = {
+            REVENUECAT_SECRET_KEY: 'revenuecat_native_referral_fixture',
+            REVENUECAT_WEBHOOK_AUTH: 'Bearer fixture-revenuecat-webhook',
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...config, plans }),
+            HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS: JSON.stringify({
+                v: 1, apple: { appId: '0000000000', lowStock: 0, products: {}, rewards: {
+                    [productId]: { offerId: 'fixture-pro-current', codes: [code, `${code}SPARE`] },
+                } },
+            }),
+        };
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl: async (input) => {
+            if (new URL(String(input)).pathname !== `/v1/subscribers/${referrerId}`) return new Response(null, { status: 404 });
+            return Response.json({ subscriber: {
+                entitlements: {}, non_subscriptions: {},
+                subscriptions: { [productId]: {
+                    store: 'app_store', is_sandbox: false, purchase_date: '2025-01-01T00:00:00Z', expires_date: null,
+                } },
+            } });
+        } });
+        const claim = async () => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/billing/referral-offer',
+                payload: { purpose: 'reward', store: 'app_store' }, headers: { 'x-test-user-id': referrerId },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        try {
+            const older = await db.customerReferralReward.create({ data: {
+                firstOrderId: randomUUID(), referrer: { connect: { id: referrerId } },
+                state: 'qualified', friendAmountMinor: olderAmount,
+                earnedAt: new Date('2025-01-01'),
+                ...(withdrawn ? { appleCode: { create: {
+                    digest: createHash('sha256').update('FIXTUREWITHDRAWN').digest('hex'),
+                    productId, offerId: 'fixture-pro-withdrawn',
+                } } } : {}),
+            } });
+            expect(await claim()).toEqual({ kind: 'none' });
+            const newer = await db.customerReferralReward.create({ data: {
+                firstOrderId: randomUUID(), referrerId, state: 'qualified', friendAmountMinor: 1900,
+                earnedAt: new Date('2025-01-02'),
+            } });
+            const expected = { kind: 'apple_offer_code', appId: '0000000000', code };
+            expect(await claim()).toEqual(expected);
+            expect(await claim()).toEqual(expected);
+            await expect(db.customerReferralReward.findMany({
+                where: { referrerId }, orderBy: { earnedAt: 'asc' },
+                select: { firstOrderId: true, state: true, appleCodeDigest: true },
+            })).resolves.toEqual([
+                { firstOrderId: older.firstOrderId, state: 'qualified', appleCodeDigest: older.appleCodeDigest },
+                { firstOrderId: newer.firstOrderId, state: 'qualified', appleCodeDigest: createHash('sha256').update(code).digest('hex') },
+            ]);
+        } finally {
+            await app.close();
+        }
+    });
 
     it('assigns the one Apple code once, falls back on empty stock, and selects the configured Play offer', async () => {
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
