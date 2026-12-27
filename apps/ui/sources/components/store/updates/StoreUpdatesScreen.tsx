@@ -64,7 +64,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
   const presented = focused && layoutPresented;
   // The execution Machine can carry an Account-wide check. Only an explicit Machine scopes the inventory.
   const selectedMachine = useStoreMachineScope(false);
-  const externalActionTarget = useStoreActionTarget(undefined, true, scope ?? undefined);
+  const externalActionTarget = useStoreActionTarget(undefined, false, scope ?? undefined);
   const query = React.useMemo<StoreInstalledInput>(
     () => ({ scope, machine: selectedMachine ? { serverIdentityId: selectedMachine.serverId, machineId: selectedMachine.machineId } : null, projectKey: null }),
     [scope, selectedMachine],

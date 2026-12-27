@@ -205,6 +205,48 @@ it('checks only the selected Store Machine and shows its current installed exten
     expect(screen.findHostByTestId(rowId)).not.toBeNull();
 });
 
+it.each([false, true])('checks Account updates past a remembered computer (online: %s)', async online => {
+    const { writeMachineAdministrationTargetPreferenceToDevice } = await import('@/sync/domains/state/machineAdministrationUiState');
+    const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+    const machines = [
+        createMachineFixture({ id: 'remembered', createdAt: 2, activeAt: online ? Date.now() : 1 }),
+        createMachineFixture({ id: 'working', createdAt: 1, activeAt: Date.now() }),
+    ];
+    const scope = await account.restore({ currentAccount: true, serverIdentityId: 'srv_remembered_updates', machines });
+    const settingsScope = storage.getState().settingsScope;
+    if (!settingsScope) throw new Error('Expected the mounted Account settings scope');
+    const { useStoreActionTarget } = await import('@/components/settings/plugins/model/useStoreMachineScope');
+    const { renderHook } = await import('@/dev/testkit');
+    writeMachineAdministrationTargetPreferenceToDevice(settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
+        { serverIdentityId: settingsScope.serverId, machineId: 'remembered' });
+    const target = await renderHook(() => useStoreActionTarget(undefined, true, settingsScope));
+    await vi.waitFor(() => expect(target.getCurrent()).toEqual({ kind: 'machine', machineId: 'remembered' }));
+    const targets: string[] = [];
+    account.home.answer(scope.serverId, '/v1/actions/registries.updates.check', { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        const machineId = envelope.target?.kind === 'machine' ? envelope.target.machineId : '';
+        targets.push(machineId);
+        return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
+            execution: machineId === 'working'
+                ? { ok: true, result: { checkedAt: 10, results: [{ kind: 'skill', key: 'held-skill',
+                    upstream: { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } } }] } }
+                : { ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check' } } };
+    } });
+    const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
+        <StoreUpdatesScreen />
+    </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(targets).toContain('working'));
+        if (online) expect(targets[0]).toBe('remembered');
+        else expect(targets).not.toContain('remembered');
+    } finally {
+        await screen.unmount();
+        writeMachineAdministrationTargetPreferenceToDevice(settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins, null);
+    }
+});
+
 it("opens a plugin's update on the Machine it was found on, not the one the surface shows", async () => {
     const { readStoreMachineRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
     const materialization = (machineId: string) => ({ serverIdentityId: 'srv_updates', machineId, materializationId: `tools-${machineId}`,
