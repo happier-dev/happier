@@ -3,6 +3,7 @@ import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/cont
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { createSessionFixture, createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { readActivitySessionRuleMatches, type ActivitySessionRuleMatchSource } from '@/activity/source/readActivitySessionRulePolicies';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -25,10 +26,11 @@ it('uses comparison rules to read source facts for an unfiltered draft', async (
     const serverUrl = 'https://overlap-preview.test';
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
     const home = await homes.addHome({ name: 'Overlap preview', serverUrl, accountId, currentAccount: true, credentials });
-    const rows = ['first', 'sibling'].map(id => {
-        const session = createSessionFixture({ id, serverId: home, ownerAccountId: accountId });
-        return { ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session) };
-    });
+    const sessions = ['first', 'sibling'].map(id => createSessionFixture({
+        id, serverId: home, ownerAccountId: accountId, ...(id === 'sibling' ? { currentStorageState: 'machine_only' } : {}),
+    }));
+    const rows = sessions.map(session => ({ ...createPlainSessionByIdResponseFixture(session).session,
+        viewer: createSessionOwnerViewerFixture(session), currentStorageState: session.currentStorageState }));
     homes.answer(home, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
     homes.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({ sessions: rows, nextCursor: null,
         hasNext: false, attentionNextCursor: null, attentionHasNext: false }) });
@@ -56,7 +58,21 @@ it('uses comparison rules to read source facts for an unfiltered draft', async (
     const result = await executeSessionFollowAction({ actionId: 'follow.preview',
         input: { receiver: { kind: 'account' }, filter }, serverId, expectedAccountId: accountId, readInputs: { rules } });
     expect(result).toMatchObject({ kind: 'ok', value: { coverage: 'partial', matchCount: 2, matches, unavailable: [],
-        overlaps: [{ ruleId: 'persisted', matches }] } });
+        overlaps: [{ ruleId: 'persisted', matches: [matches[0]] }] } });
+    const storageSources = ['persisted', 'direct'] as const;
+    const activitySource = { personalFollowRulesByServerId: { [serverId]: { status: 'ready', accountId,
+        rules: storageSources.map(source => ({ ruleId: source, receiver: { kind: 'account' }, version: 1,
+            definition: { v: 1, enabled: true, filter: { ...filter, source }, policy: { preset: 'quiet' } } })),
+    } } } satisfies ActivitySessionRuleMatchSource;
+    for (const [index, source] of storageSources.entries()) {
+        expect(await executeSessionFollowAction({ actionId: 'follow.preview',
+            input: { receiver: { kind: 'account' }, filter: { ...filter, source } },
+            serverId, expectedAccountId: accountId, readInputs: { rules } }))
+            .toMatchObject({ kind: 'ok', value: { matchCount: 1, matches: [matches[index]] } });
+        const session = sessions[index]!;
+        expect(readActivitySessionRuleMatches(activitySource, { serverId, sessionId: session.id }, session, 1_000)
+            .map(match => match.rule.ruleId)).toEqual([source]);
+    }
 });
 
 it.each([true, false])('previews Project matches with bounded body reads and safe older-Home paging (selector: %s)', async supported => {
