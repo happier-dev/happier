@@ -202,3 +202,31 @@ diff --git a/android/src/main/java/expo/modules/fetch/NativeResponse.kt b/androi
        return
      }
  
+diff --git a/src/async-require/hmr.ts b/src/async-require/hmr.ts
+--- a/src/async-require/hmr.ts
++++ b/src/async-require/hmr.ts
+@@ -280,6 +280,10 @@
+     hideLoading();
+ 
+     if ('type' in error) {
++      if (error.type === 'UpdateTooLargeError') {
++        reload();
++        return;
++      }
+       if (error.type === 'GraphNotFoundError') {
+         hmrClient.close();
+         setHMRUnavailableReason('Expo CLI has restarted since the last edit. Reload to reconnect.');
+diff --git a/build/async-require/hmr.js b/build/async-require/hmr.js
+--- a/build/async-require/hmr.js
++++ b/build/async-require/hmr.js
+@@ -182,6 +182,10 @@
+         assert(typeof error === 'object' && error != null, 'Expected data to be an object');
+         hideLoading();
+         if ('type' in error) {
++            if (error.type === 'UpdateTooLargeError') {
++                reload();
++                return;
++            }
+             if (error.type === 'GraphNotFoundError') {
+                 hmrClient.close();
+                 setHMRUnavailableReason('Expo CLI has restarted since the last edit. Reload to reconnect.');
