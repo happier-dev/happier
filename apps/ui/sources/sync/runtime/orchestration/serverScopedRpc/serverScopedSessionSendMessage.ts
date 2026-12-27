@@ -7,6 +7,8 @@ import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/stru
 
 import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { SessionMessageHostAdmissionOrigin } from '@/sync/domains/session/input/types';
 import { loadSessionModelModes, loadSessionModelModeUpdatedAts, loadSessionPermissionModes, loadSessionPermissionModeUpdatedAts } from '@/sync/domains/state/sessionPersistence';
 import { resolveSessionInputModes } from '@/sync/store/domains/resolveSessionInputModes';
@@ -63,7 +65,7 @@ export function projectServerScopedSessionSendMessageResult(
 }
 
 export type ServerScopedSessionSendMessageDeps = Readonly<{
-  getSession: (sessionId: string) => Session | null;
+  getSession: (sessionId: string, serverId?: string) => Session | null;
   resolveContext: typeof resolveServerAccountRequestContext;
   getScopedSessionEncryption: (params: Readonly<{
     context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
@@ -75,7 +77,7 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
     displayText: string | undefined,
     metaOverrides: Record<string, unknown> | undefined,
     options: Readonly<{ localId: string; requestedAction: PendingMessageRequestedActionV1; recipient?: ParticipantRecipientV1; targetMachineId?: string;
-      hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean }>,
+      hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean; serverId?: string }>,
   ) => Promise<Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>>;
   schedulePendingOutboxRetry: (params: Readonly<{
     sessionId: string;
@@ -147,7 +149,8 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
   }>) => Promise<ServerScopedSessionSendMessageResult>;
 }> {
   const d: ServerScopedSessionSendMessageDeps = {
-    getSession: deps?.getSession ?? ((sessionId) => storage.getState().sessions[sessionId] ?? null),
+    getSession: deps?.getSession ?? ((sessionId, serverId) =>
+      selectHomeQualifiedSession(storage.getState(), sessionId, serverId, getActiveServerId())),
     resolveContext: deps?.resolveContext ?? resolveServerAccountRequestContext,
     getScopedSessionEncryption: deps?.getScopedSessionEncryption ?? defaultGetScopedSessionEncryption,
     enqueuePendingMessageActive: deps?.enqueuePendingMessageActive ?? (async (sessionId, message, displayText, metaOverrides, options) =>
@@ -161,6 +164,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
   return {
     async sendSessionMessageWithServerScope(args) {
       const sessionId = normalizeServerScopeId(args.sessionId);
+      const serverId = normalizeServerScopeId(args.serverId) || undefined;
       const message = String(args.message ?? '');
       const profileId = normalizeServerScopeId(args.profileId);
       const localId = normalizeServerScopeId(args.messageLocalId) || randomUUID();
@@ -178,7 +182,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         serverId: args.serverId,
         // A cold exact target uses the incumbent scoped read/enqueue owner even
         // on the active Home; it must not depend on a mounted Session projection.
-        ...(!d.getSession(sessionId) ? { preferScoped: true } : {}),
+        ...(!d.getSession(sessionId, serverId) ? { preferScoped: true } : {}),
         timeoutMs: typeof args.timeoutMs === 'number' && args.timeoutMs > 0 ? args.timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
       });
       try {
@@ -192,7 +196,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
       let result: Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>;
       let outboxScope: ServerAccountScope | null = null;
       if (context.scope === 'active') {
-        const session = d.getSession(sessionId);
+        const session = d.getSession(sessionId, serverId);
         if (!session) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
         const serverWireMode = args.providerDeliveryIntent === 'first_turn' || args.hostAdmissionOrigin === 'file_review_note'
           ? resolvePendingInputServerWireMode(await getServerFeaturesSnapshot({
@@ -214,6 +218,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           {
             localId,
             requestedAction,
+            ...(serverId ? { serverId } : {}),
             ...(args.recipient ? { recipient: args.recipient } : {}),
             ...(args.targetMachineId ? { targetMachineId: args.targetMachineId } : {}),
             ...(args.hostAdmissionOrigin ? { hostAdmissionOrigin: args.hostAdmissionOrigin } : {}),

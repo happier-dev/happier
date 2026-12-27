@@ -301,6 +301,48 @@ describe('sendSessionMessageWithServerScope', () => {
       metadata: { machineId: 'remote-machine', path: '/remote', host: 'remote', flavor: 'claude' } }) });
   }
 
+  it('sends to the explicitly selected active Home when only another Home has a cached Session with that id', async () => {
+    const selected = await upsertServerProfile({ serverUrl: 'https://chosen-send.example.test', name: 'Chosen' });
+    const other = await upsertServerProfile({ serverUrl: 'https://other-send.example.test', name: 'Other' });
+    await setActiveServerId(selected.id, { scope: 'device' });
+    storage.getState().applySessions([createSession({ id: 's1', serverId: other.id, encryptionMode: 'plain' })]);
+    expect(storage.getState().sessions.s1?.serverId).toBe(other.id);
+    const token = createAccountTokenForTests('chosen-send-account', { currentAccount: true });
+    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+    primeHomeFeatures({
+      status: 'ready',
+      features: FeaturesResponseSchema.parse({ features: {}, capabilities: { session: { pendingInput: { protocolVersion: 3 } } } }),
+    }, selected.id, other.id);
+    const writes: string[] = [];
+    const request = createSessionReadBatchFetchBoundary(async (input, init) => {
+      const { href, pathname } = new URL(String(input));
+      if (init?.method === 'POST') {
+        writes.push(href);
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ requestedAction: body.requestedAction, pending: { localId: body.localId } });
+      }
+      if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+      if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+      if (pathname === '/v2/sessions/s1') return plainScopedSessionResponse();
+      if (pathname === '/v1/sessions/s1/turns') return Response.json({ error: 'not_found' }, { status: 404 });
+      throw new Error(`Unexpected network request: ${init?.method} ${href}`);
+    });
+    runtimeFetchMock.mockImplementation(({ url, init }) => request(url, init));
+    const { sendSessionMessageWithServerScope } = createServerScopedSessionSendMessage({
+      markSessionLiveTailIntent: (sessionId) => sync.markSessionLiveTailIntent(sessionId),
+      schedulePendingOutboxRetry: (params) => sync.schedulePendingOutboxOperationRetry(params),
+      enqueuePendingMessageActive: (...args) => sync.enqueuePendingMessage(...args),
+    });
+
+    const result = await sendSessionMessageWithServerScope({
+      sessionId: 's1', serverId: selected.id, message: 'Hello chosen Home', messageLocalId: 'chosen-1',
+    });
+
+    expect(result, JSON.stringify(runtimeFetchMock.mock.calls.map(([request]) => new URL(request.url).pathname)))
+      .toMatchObject({ ok: true, ack: { localId: 'chosen-1', accepted: true } });
+    expect(writes.map((url) => new URL(url).origin)).toEqual([selected.serverUrl]);
+  });
+
   it('writes active ordinary input with an explicit enqueue action', async () => {
     const enqueuePendingMessageActive = vi.fn(async () => ({ localId: 'local-1', accepted: true }));
     const { sendSessionMessageWithServerScope } = createServerScopedSessionSendMessage({
@@ -378,7 +420,7 @@ describe('sendSessionMessageWithServerScope', () => {
 
     expect(enqueuePendingMessageActive).toHaveBeenCalledWith(
       's1', 'continue', undefined, undefined,
-      { localId: 'run-local-1', recipient, requestedAction: { v: 1, kind: 'enqueue' } },
+      { localId: 'run-local-1', serverId: 'server-exact', recipient, requestedAction: { v: 1, kind: 'enqueue' } },
     );
   });
 
