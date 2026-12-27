@@ -599,6 +599,40 @@ describe('SessionTarget at the Actions front door', () => {
     }
   });
 
+  it('previews exact restricted children with one rooted read per target', async () => {
+    const h = harness();
+    const reads: { sessionIds: readonly string[]; underSessionId: string | undefined }[] = [];
+    const lists: string[] = [];
+    const executor = createActionExecutor({ ...h.deps,
+      sessionList: async ({ query }) => {
+        lists.push(query?.storage ?? '');
+        throw new Error('The Home list is unavailable');
+      },
+      sessionRead: async ({ sessionIds, underSessionId }) => {
+        reads.push({ sessionIds, underSessionId });
+        return createSessionMembershipReadFixture(sessionIds, ['a']);
+      },
+    });
+    const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+    const restricted = { ...context, surface: 'agent', sessionListAccess: 'current_session', actionCaller: caller,
+      agentStartContext: { caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
+        ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
+    } as const;
+    const preview = (target: string) => executor.execute('session.targets.resolve', {
+      actionId: 'session.messages.recent.get', target,
+    }, restricted);
+
+    const child = await preview('a');
+    const outsider = await preview('outside');
+    expect.soft(lists).toEqual([]);
+    expect.soft(reads).toEqual([
+      { sessionIds: ['a'], underSessionId: 'parent' },
+      { sessionIds: ['outside'], underSessionId: 'parent' },
+    ]);
+    expect.soft(child).toMatchObject({ ok: true, result: { coverage: 'complete', addresses: [{ serverId: 'home', sessionId: 'a' }] } });
+    expect(outsider).toMatchObject({ ok: true, result: { coverage: 'unavailable', addresses: [] } });
+  });
+
   it('resolves operational selectors once before exact handler parsing, retaining manager CAS identities', async () => {
     const h = harness();
     const effects: unknown[] = [];
@@ -1317,18 +1351,30 @@ describe('SessionTarget at the Actions front door', () => {
     expect(h.effects).toEqual([]);
   });
 
-  it('includes archived children while their canonical manager relation remains attached', async () => {
+  it('reads each active or archived worker status once and retains ordered outcomes', async () => {
     const h = harness();
+    const reads: { sessionId: string; live: boolean | undefined }[] = [];
+    const completed: string[] = [];
     const executor = createActionExecutor({ ...h.deps,
+      sessionStatusGet: async args => {
+        reads.push({ sessionId: args.sessionId, live: args.live });
+        if (args.sessionId === 'archived-child') return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+        return await h.deps.sessionStatusGet(args);
+      },
       sessionList: async ({ query }) => markSessionListQueryResultV1({
         sessions: [{ id: query?.storage === 'archived' ? 'archived-child' : 'active-child',
           active: false, updatedAt: 1, presence: 'offline', manager: { sessionId: 'parent' } }],
         nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
       }),
-    } as unknown as ActionExecutorDeps);
-    await expect(executor.execute('session.status.get', { sessionId: { selector: 'workers' } }, context))
-      .resolves.toMatchObject({ ok: true, result: { kind: 'fanout', results: [
-        { target: { sessionId: 'active-child' } }, { target: { sessionId: 'archived-child' } },
+    });
+    const result = await executor.execute('session.status.get', { sessionId: { selector: 'workers' }, live: true }, {
+      ...context, onSessionTargetResult: event => { completed.push(event.target.sessionId); },
+    });
+    expect.soft(reads).toEqual([{ sessionId: 'active-child', live: true }, { sessionId: 'archived-child', live: true }]);
+    expect(completed.sort()).toEqual(['active-child', 'archived-child']);
+    expect(result).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
+        { target: { sessionId: 'active-child' }, result: { ok: true, result: { session: { id: 'active-child' } } } },
+        { target: { sessionId: 'archived-child' }, result: { ok: false, errorCode: 'permission_denied' } },
       ] } });
   });
 

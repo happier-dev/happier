@@ -61,6 +61,7 @@ export function registerHappierSessionAgentToolRpc(
                         isCredentialCurrent: opts?.isCredentialCurrent,
                         authorityScope: opts?.authorityScope ?? 'account',
                         ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+                        ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),
                         actionsSettingsProvider: actionSettingsProvider,
                         accountSettings: opts?.accountSettings ?? null,
                         getAccountSettings: opts?.getAccountSettings ?? null,

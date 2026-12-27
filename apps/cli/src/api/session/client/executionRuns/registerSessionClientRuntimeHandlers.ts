@@ -815,6 +815,7 @@ export function registerSessionClientRuntimeHandlers(
                     credentials,
                     accountCredentials: readsRequesterAccount ? ownerCredentials : null,
                     sessionList,
+                    sessionRead,
                     accountSettings,
                     accountSettingsSnapshot,
                     ...(readExecutionSource ? { readExecutionSource } : {}),
@@ -974,34 +975,35 @@ export function registerSessionClientRuntimeHandlers(
         : null;
     const executionBudgetRegistry = createExecutionBudgetRegistry();
     let executionRunManager: ExecutionRunHostBridgeContract | null = null;
-    const sessionList: ActionExecutorDeps['sessionList'] = async (input) => {
+    const resolveRuntimeSessionReaders = async (context: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]['context']) => {
         if (
-            input.context.sessionListAccess !== 'current_session'
-            || input.context.defaultSessionId !== params.sessionId
-            || input.context.runtimeAccountId !== runtimeAccountId
+            context.sessionListAccess !== 'current_session'
+            || context.defaultSessionId !== params.sessionId
+            || context.runtimeAccountId !== runtimeAccountId
         ) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };
+            return { ok: false as const, errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };
         }
         const ownerCredentials = await readOwnerAccountCredentials();
         const credentials = ownerCredentials ?? restrictedRuntimeAdmission?.credentials ?? null;
         if (!credentials || credentials.token !== params.token) {
-            return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+            return { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' };
         }
-        // This ad-hoc Run read has no client list-membership owner: it returns the
-        // canonical Action result only and cannot replace ordinary/query membership.
-        return await (ownerCredentials
-            ? createSessionListActionDeps({
-                credentials,
-                serverId: approvalServerId,
-                serverHttpBaseUrl: approvalServerApiUrl,
-            }).sessionList
-            : createRestrictedCurrentSessionListActionDependency({
-                credentials,
-                sessionId: params.sessionId,
-                serverId: approvalServerId,
-                serverHttpBaseUrl: approvalServerApiUrl,
-                material: sessionTransportMaterial,
-            }))(input);
+        const binding = { credentials, serverId: approvalServerId, serverHttpBaseUrl: approvalServerApiUrl };
+        const readers = createSessionListActionDeps(binding);
+        return {
+            sessionList: ownerCredentials ? readers.sessionList : createRestrictedCurrentSessionListActionDependency({
+                ...binding, sessionId: params.sessionId, material: sessionTransportMaterial,
+            }),
+            sessionRead: readers.sessionRead,
+        };
+    };
+    const sessionList: NonNullable<ActionExecutorDeps['sessionList']> = async input => {
+        const readers = await resolveRuntimeSessionReaders(input.context);
+        return 'ok' in readers ? readers : await readers.sessionList(input);
+    };
+    const sessionRead: NonNullable<ActionExecutorDeps['sessionRead']> = async input => {
+        const readers = await resolveRuntimeSessionReaders(input.context);
+        return 'ok' in readers ? readers : await readers.sessionRead(input);
     };
     const isApprovalExecutionOriginCurrent: NonNullable<
         ActionExecutorDeps['isApprovalExecutionOriginCurrent']

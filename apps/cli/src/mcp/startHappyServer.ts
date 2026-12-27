@@ -152,6 +152,7 @@ export type HappySessionToolRuntimeOptions = Readonly<{
     isCredentialCurrent?: () => boolean | Promise<boolean>;
     authorityScope?: 'account' | 'session';
     sessionList?: ActionExecutorDeps['sessionList'];
+    sessionRead?: ActionExecutorDeps['sessionRead'];
     actionsSettingsProvider?: RuntimeActionSettingsProvider;
     accountSettings?: AccountSettings | null;
     getAccountSettings?: (() => AccountSettings | null) | null;
@@ -261,6 +262,7 @@ export async function startHappyServer(
                     savedSecretOperationContext: opts?.savedSecretOperationContext,
                     authorityScope: opts?.authorityScope ?? 'account',
                     ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+                    ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),
                     actionsSettingsProvider: actionSettingsProvider,
                     accountSettings: opts?.accountSettings ?? null,
                     getAccountSettings: opts?.getAccountSettings ?? null,
@@ -299,6 +301,7 @@ export async function startHappyServer(
         isCredentialCurrent: opts?.isCredentialCurrent,
         authorityScope: opts?.authorityScope ?? 'account',
         ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+        ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),
         actionsSettingsProvider: actionSettingsProvider,
         accountSettings: opts?.accountSettings ?? null,
         getAccountSettings: opts?.getAccountSettings ?? null,

@@ -229,6 +229,7 @@ type RunnerMcpServersParams = Readonly<{
   /** Account-wide Action authority; explicit null keeps the runtime Session-scoped. */
   accountCredentials?: StoredCredentials | null;
   sessionList?: ActionExecutorDeps['sessionList'];
+  sessionRead?: ActionExecutorDeps['sessionRead'];
   accountSettings: AccountSettings | null;
   accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
   /** The existing invocation's Home/Account custody; never borrowed by Session authority. */
@@ -1221,6 +1222,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     ...(operationContext ? { isCredentialCurrent: operationContext.isCurrent, savedSecretOperationContext: operationContext } : {}),
     authorityScope: accountCredentials ? 'account' : 'session',
     ...(params.sessionList ? { sessionList: params.sessionList } : {}),
+    ...(params.sessionRead ? { sessionRead: params.sessionRead } : {}),
     accountSettings,
     ...(params.actionsSettingsProvider
       ? { actionsSettingsProvider: params.actionsSettingsProvider }

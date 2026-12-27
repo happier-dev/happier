@@ -9,7 +9,6 @@ import { parseAgentPermissionIntentV1Alias } from '../../../runtime/permissionIn
 import type { SessionGoalSetRequestV1 } from '../../../sessions/work/state/sessionWorkStateRpc.js';
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
-import { isKeepGoingTriggerTargetV1 } from '../../../workflows/triggers/triggerTargetV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 
@@ -122,7 +121,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           const context: ActionExecutorContext = { ...ctx, ...(serverId ? { serverId } : {}),
             surface: ctx.surface === 'agent' ? 'cli' : ctx.surface, actionCaller: { kind: 'host' } };
           const listed = await deps.workflowAction({ actionId: 'workflow.trigger.list', input: { lifetimeSession: { sessionId } }, context,
-            triggerSetsOnly: true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            triggerSetsOnly: 'keepGoing', ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const listResult = completeActionResult(listed);
           if (!listResult.ok) return listResult;
           const sets = WorkflowTriggerListResultV1Schema.parse(listed).sets;
@@ -132,7 +131,6 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           // Preserve a refused Goal mutation's continuation. A later detach failure is
           // returned honestly; retrying Clear can finish the retained attachment.
           for (const set of sets) {
-            if (!isKeepGoingTriggerTargetV1(set.target)) continue;
             for (const trigger of set.triggers) {
               const removed = completeActionResult(await deps.workflowAction({ actionId: 'workflow.trigger.remove',
                 input: { automationId: set.automationId, triggerId: trigger.id }, context, ...(ctx.signal ? { signal: ctx.signal } : {}) }));

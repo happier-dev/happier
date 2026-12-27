@@ -84,10 +84,12 @@ describe('CLI Session target composition', () => {
     const child = createSessionRuntimeManagedSubtreeRecordFixture({ id: managerId, encryptionMode: 'plain', manager: { sessionId } });
     let detached = false;
     const queries: SessionListQueryV1[] = [];
+    const batches: string[][] = [];
     vi.spyOn(axios, 'get').mockImplementation(async () => { throw new Error('No Account or foreign detail authority'); });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/v2/sessions/read-batch')) {
         expect(body).toMatchObject({ underSessionId: sessionId });
+        batches.push(body.sessionIds);
         return { status: 200, data: createSessionReadBatchResponseFixture({ request: body, sessions: [
           parent, ...(!detached ? [child] : []),
         ] }) };
@@ -103,11 +105,14 @@ describe('CLI Session target composition', () => {
     });
     const sessionList = createRestrictedCurrentSessionListActionDependency({ credentials, sessionId,
       serverId: context.serverId, serverHttpBaseUrl: home, material: { mode: 'plain' } });
+    const readers = { sessionList,
+      sessionRead: createSessionListActionDeps({ credentials, serverId: context.serverId, serverHttpBaseUrl: home }).sessionRead,
+    };
     const harness = createCliActionExecutorHarness({ token: credentials.token, sessionId, mode: 'plain', ctx: null,
       serverId: context.serverId, serverHttpBaseUrl: home,
       getCurrentSessionMetadata: () => ({ machineId: 'machine', path: '/repo' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }),
-    }, { sessionList, sessionRead: createSessionListActionDeps({ credentials, serverId: context.serverId, serverHttpBaseUrl: home }).sessionRead });
+    }, readers);
     const executor = createSessionAccountActionExecutor({ base: harness.executor, hasSessionReader: true, client: {
       sessionId, getServerBinding: () => ({ serverId: context.serverId, serverUrl: home }), updateMetadata() {},
       rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} },
@@ -134,7 +139,7 @@ describe('CLI Session target composition', () => {
       getActiveTurnPermissionWitness: () => ({ turnId: 'target-turn', causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
       } }),
-    }, { authorityScope: 'session', sessionCredentials: credentials, sessionList });
+    }, { authorityScope: 'session', sessionCredentials: credentials, ...readers });
     const mcpClient = new Client({ name: 'native-target-composition', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     try {
@@ -145,6 +150,8 @@ describe('CLI Session target composition', () => {
       } });
       expect(listing, JSON.stringify(listing)).toMatchObject({ ok: true, result: { sessions: [{ id: sessionId }, { id: managerId }] } });
       for (const target of [{ selector: 'workers', of: sessionId }, managerId, { selector: 'self', of: managerId }]) {
+        const queryCount = queries.length;
+        const batchCount = batches.length;
         const response = CallToolResultSchema.parse(await mcpClient.callTool({ name: 'action_execute', arguments: {
           actionId: 'session.targets.resolve', input: { actionId: 'session.goal.get', target },
         } }));
@@ -152,6 +159,10 @@ describe('CLI Session target composition', () => {
         if (content?.type !== 'text') throw new Error('Missing native target response');
         expect.soft(JSON.parse(content.text), content.text).toMatchObject({ coverage: 'complete',
           addresses: [{ serverId: context.serverId, sessionId: managerId }] });
+        if (typeof target === 'string') {
+          expect.soft(queries.slice(queryCount)).toEqual([]);
+          expect.soft(batches.slice(batchCount)).toEqual([[managerId]]);
+        }
       }
     } finally { await mcpClient.close(); await runtime.mcp.close(); }
     const beforeForeignList = queries.length;
@@ -1042,8 +1053,7 @@ describe('CLI Session target composition', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'fanout', results: ids.map(id => ({
           target: { serverId: 'srv_target_home', sessionId: id }, result: { ok: true, result: { session: { id } } },
         })) } });
-        // Each Session is read for its computer first, so known placements run in parallel, and then for its own answer.
-        expect(leafReads).toEqual([...ids, ...ids]);
+        expect([...leafReads].sort()).toEqual(ids);
         expect([...patchedSessionIds].sort()).toEqual(ids);
       } else {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });

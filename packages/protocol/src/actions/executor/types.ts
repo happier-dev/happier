@@ -1753,8 +1753,8 @@ type WorkflowActionExecuteArgsV1 = {
     /** The admitted item when this device can't open it, so the delete reads no content. */
     lockedArtifact?: LockedArtifactDocumentV1;
   } : TActionId extends 'workflow.trigger.list' ? {
-    /** Host-private: a Session's own trigger sets, without waiting for its pull request links; never serialized. */
-    triggerSetsOnly?: true;
+    /** Host-private: list Session trigger sets without pull request links, optionally limited to Goal continuation. */
+    triggerSetsOnly?: true | 'keepGoing';
   } : {})>
 }[WorkflowActionIdV1];
 

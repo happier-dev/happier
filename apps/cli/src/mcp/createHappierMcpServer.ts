@@ -269,6 +269,7 @@ export type CreateHappierMcpServerOptions = Readonly<{
   isCredentialCurrent?: () => boolean | Promise<boolean>;
   authorityScope?: 'account' | 'session';
   sessionList?: ActionExecutorDeps['sessionList'];
+  sessionRead?: ActionExecutorDeps['sessionRead'];
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   accountSettings?: AccountSettings | null;
   getAccountSettings?: (() => AccountSettings | null) | null;
@@ -765,6 +766,7 @@ function createHappierMcpToolRuntime(
         await executionRuns.wait(request, readBoundRunOptions(options))),
 
       ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+      ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),
       ...(client.readAdmittedSkill ? { skillsRead: client.readAdmittedSkill } : {}),
 
       ...(!credentials || daemonAuthorityPath

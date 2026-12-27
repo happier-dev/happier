@@ -2426,28 +2426,36 @@ describe('trigger source display provenance', () => {
     expect(f.rows.get(own.set.automationId)?.triggers).toHaveLength(0);
     expect(f.rows.get(sibling.set.automationId)?.triggers).toHaveLength(1);
   });
-  it.each([true, false])('keeps an unreadable set apart from a Clear of its neighbour (own set unreadable: %s)', async ownUnreadable => {
+  it.each(['own', 'neighbor', 'other-workflow'] as const)('scopes Goal Clear reads when the unreadable set is %s', async unreadableSet => {
     const f = fixture();
     const resolveSession = async () => ({ project, nativeGoalOwner: false });
     const caller = { surface: 'ui', authority: 'present_user' } as const;
     const actions = createWorkflowTriggerActions({ ...f.deps, resolveSession });
-    const attach = async (sessionId: string) => (await actions.add({ lifetimeSession: { sessionId },
-      target: { kind: 'workflow', ref: 'builtin:keep-going' },
+    const attach = async (sessionId: string, ref = 'builtin:keep-going') => (await actions.add({ lifetimeSession: { sessionId },
+      target: { kind: 'workflow', ref },
       trigger: { kind: 'sessionLifecycle', enabled: true, subject: { kind: 'session' as const, serverId: 'portable-home', sessionId },
         events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } } }, caller)).set.automationId;
     const sibling = await attach('session-two');
     const own = await attach('session-one');
+    const unrelated = await attach('session-one', workflow);
+    const ownUnreadable = unreadableSet === 'own';
+    const blockedRow = ownUnreadable ? own : unreadableSet === 'neighbor' ? sibling : unrelated;
+    let unrelatedOpens = 0;
     const unreadable = createWorkflowTriggerActions({ ...f.deps, resolveSession, openSessionLifecycleTrigger: async (row, trigger) => {
-      if (row.id === (ownUnreadable ? own : sibling)) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+      if (row.id === unrelated) unrelatedOpens += 1;
+      if (row.id === blockedRow) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
       return await f.deps.openSessionLifecycleTrigger!(row, trigger);
     } });
     let goalPresent = true;
     const boundary = f.executor(unreadable, { sessionGoalClear: async () => { goalPresent = false; return { ok: true }; } });
     const result = await boundary.execute('session.goal.clear', { sessionId: 'session-one' }, caller);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: !ownUnreadable });
+    expect.soft(unrelatedOpens).toBe(0);
+    expect(result, JSON.stringify(result)).toMatchObject(ownUnreadable
+      ? { ok: false, errorCode: 'content_unavailable' } : { ok: true });
     expect(goalPresent).toBe(ownUnreadable);
     expect(f.rows.get(own)?.triggers).toHaveLength(ownUnreadable ? 1 : 0);
     expect(f.rows.get(sibling)?.triggers).toHaveLength(1);
+    expect(f.rows.get(unrelated)?.triggers).toHaveLength(1);
   });
   it.each([
     ['an Agent that leads neither Session', { ...ownCaller.agentStartContext.caller }],

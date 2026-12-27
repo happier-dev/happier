@@ -15,6 +15,18 @@ export async function runActionSessionFanout(args: Readonly<{
   deps: ActionExecutorDeps;
   execute: (target: ActionSessionAddress, position: number, machineId: string | null) => Promise<ActionExecuteResult>;
 }>) {
+  const results: Array<{ target: ActionSessionAddress; result: ActionExecuteResult }> = new Array(args.targets.length);
+  async function runTarget(position: number, machineId: string | null) {
+    const target = args.targets[position];
+    const result = await args.execute(target, position, machineId);
+    results[position] = { target, result };
+    args.context.onSessionTargetResult?.({ actionId: args.actionId, position, target, result });
+  }
+  if (args.actionId === 'session.status.get') {
+    await Promise.all(args.targets.map((_, position) => runTarget(position, null)));
+    return results;
+  }
+
   const machines = await Promise.all(args.targets.map(async target => {
     if (args.targets.length === 1 || args.context.signal?.aborted || !args.deps.sessionStatusGet) return null;
     try {
@@ -42,17 +54,10 @@ export async function runActionSessionFanout(args: Readonly<{
     if (group) group.push(position);
     else sequentialHomes.set(target.serverId, [position]);
   }
-  const results: Array<{ target: ActionSessionAddress; result: ActionExecuteResult }> = new Array(args.targets.length);
-  async function runTarget(position: number) {
-    const target = args.targets[position];
-    const result = await args.execute(target, position, machines[position]);
-    results[position] = { target, result };
-    args.context.onSessionTargetResult?.({ actionId: args.actionId, position, target, result });
-  }
   await Promise.all([
-    ...parallelPositions.map(runTarget),
+    ...parallelPositions.map(position => runTarget(position, machines[position])),
     ...[...sequentialHomes.values()].map(async positions => {
-      for (const position of positions) await runTarget(position);
+      for (const position of positions) await runTarget(position, machines[position]);
     }),
   ]);
   return results;

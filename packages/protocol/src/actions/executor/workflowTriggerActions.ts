@@ -347,7 +347,7 @@ export interface WorkflowTriggerActions {
     triggers: readonly WorkflowTriggerSummaryInputV1[]; nextRunAt: number | null;
   }>>>;
   listSubjects: (raw: WorkflowSubjectsListRequestV1) => Promise<WorkflowSubjectsListResultV1>;
-  list: (raw: WorkflowTriggerListRequestV1, caller?: Caller, options?: Readonly<{ triggerSetsOnly?: true }>) => Promise<ReturnType<typeof WorkflowTriggerListResultV1Schema.parse>>;
+  list: (raw: WorkflowTriggerListRequestV1, caller?: Caller, options?: Pick<WorkflowActionExecuteArgs<'workflow.trigger.list'>, 'triggerSetsOnly'>) => Promise<ReturnType<typeof WorkflowTriggerListResultV1Schema.parse>>;
   /** Called by definition Create with the accepted Artifact data. */
   saveWorkflowSchedule: (input: NonNullable<WorkflowDefinitionCreateRequestV1['schedule']> & Readonly<{
     definitionId: string; definition: WorkflowDefinitionV1; metadata: WorkflowDefinitionCreateRequestV1['metadata'];
@@ -2847,20 +2847,22 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (resolved.nativeGoalOwner === null) refuse('target_unavailable');
     if (rolePolicy !== undefined && resolved.rolePolicy?.status === 'refused') refuse(resolved.rolePolicy.code);
   };
-  const readSessionSets = async (sessionId: string) => {
+  const readSessionSets = async (sessionId: string, keepGoingOnly = false) => {
     const rows = (await automationRows(deps.automations.listDetails, { scopeSessionId: sessionId }))
-      .filter(row => row.scopeSessionId === sessionId);
+      .filter(row => row.scopeSessionId === sessionId && (!keepGoingOnly || (row.workflowDefinitionId != null
+        && isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: row.workflowDefinitionId }))));
     const resolveWorkflow = resolveWorkflowSourcesForList(rows.flatMap(row =>
       row.workflowDefinitionId && !row.hostedWorkflow ? [row.workflowDefinitionId] : []));
-    return await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow })));
+    const sets = await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow })));
+    return keepGoingOnly ? sets.filter(set => isKeepGoingTriggerTargetV1(set.target)) : sets;
   };
   const sessionActions: WorkflowTriggerActions = { ...actions,
     removeSessionKeepGoingTriggers: async (raw, caller) => {
-      const listed = await sessionActions.sessionList(raw, caller);
+      const { sessionId } = SessionTriggerListRequestV1Schema.parse(raw);
+      const listed = await sessionActions.list({ lifetimeSession: { sessionId } }, caller, { triggerSetsOnly: 'keepGoing' });
       for (const set of listed.sets) {
-        if (!isKeepGoingTriggerTargetV1(set.target)) continue;
         for (const trigger of set.triggers) {
-          await sessionActions.sessionRemove({ sessionId: listed.sessionId, triggerId: trigger.id }, caller);
+          await sessionActions.sessionRemove({ sessionId, triggerId: trigger.id }, caller);
         }
       }
     },
@@ -2903,7 +2905,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       return prepared;
     },
-    list: async (raw: WorkflowTriggerListRequestV1, caller?: Caller, options?: Readonly<{ triggerSetsOnly?: true }>) => {
+    list: async (raw, caller, options) => {
       const input = WorkflowTriggerListRequestV1Schema.parse(raw);
       if (!('lifetimeSession' in input)) return actions.list(input, caller);
       if ('automationId' in input) {
@@ -2915,7 +2917,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       if (options?.triggerSetsOnly) {
         await assertSessionAdmission(input.lifetimeSession.sessionId, caller);
-        const sets = await readSessionSets(input.lifetimeSession.sessionId);
+        const sets = await readSessionSets(input.lifetimeSession.sessionId, options.triggerSetsOnly === 'keepGoing');
         caller?.signal?.throwIfAborted();
         return { lifetimeSession: input.lifetimeSession, sets };
       }

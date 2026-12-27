@@ -34,7 +34,9 @@ export async function resolveActionSessionAddress(
     && sessionId !== id(context.defaultSessionId)) {
     const root = await resolveActionSessionAddress(deps, { sessionId: context.defaultSessionId }, context, actionId, true);
     if (root.kind !== 'unique') return root;
-    const sessions = await readActionCallerLedSubtreeSessions(deps, { ...context, serverId: root.address.serverId });
+    const sessions = await readActionCallerLedSubtreeSessions(
+      deps, { ...context, serverId: root.address.serverId }, root.address.sessionId, [sessionId],
+    );
     if (!sessions) return { kind: 'incomplete' };
     return sessions.has(sessionId) ? { kind: 'unique', address: { serverId: root.address.serverId, sessionId } } : { kind: 'none' };
   }
