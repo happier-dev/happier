@@ -204,6 +204,7 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
             return 'workspaceSync.error.authorizationExpired';
         case 'root_changed':
         case 'root_not_authorized':
+        case 'workspace_root_unsafe':
             return 'workspaceSync.error.rootNoLongerAuthorized';
         case 'workspace_sync_recovery_needed': return 'workspaceSync.error.conflictRecoveryNeeded';
         case 'conflict_changed':

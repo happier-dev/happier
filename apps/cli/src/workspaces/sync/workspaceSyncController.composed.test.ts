@@ -181,6 +181,128 @@ describe('WorkspaceSyncController', () => {
       expect(admissions).toBe(5);
     } finally { await controller.shutdown(); await rm(fixture, { recursive: true, force: true }); }
   });
+  it('preserves the folder refusal when retrying Sync with an online target and a replaced root', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'sync-target-root-'));
+    const sourceRoot = join(fixture, 'source');
+    const targetRoot = join(fixture, 'target');
+    await Promise.all([mkdir(sourceRoot), mkdir(targetRoot)]);
+    const relationship = { ...definition, mode: 'keep_both_in_sync' as const };
+    const snapshot: ActiveProjectAccountRowsSnapshot = {
+      source: 'network', graphRevision: 1, loadedAtMs: 1, organizations: [], rows: [], scopeKey: 'owner',
+      workspaceRefs: [
+        { id: 'a', serverId: 'home', machineId: 'm1', rootPath: sourceRoot, createdAtMs: 1 },
+        { id: 'b', serverId: 'home', machineId: 'm2', rootPath: targetRoot, createdAtMs: 1 },
+      ],
+      relationships: [relationship],
+    };
+    const resolveWorkspaceRef = (id: string) => resolveWorkspaceRefById(snapshot.workspaceRefs, id, 'home');
+    const target = createWorkspaceSyncTargetAuthority({
+      localServerId: 'home', localMachineId: 'm2',
+      getProjectSnapshot: () => snapshot,
+      callMachineRpc: async () => { throw new Error('Unexpected machine RPC'); },
+      bootstrap: {
+        materializationDirectory: join(fixture, 'materializations'),
+        rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'target-locks') }),
+      },
+    });
+    const targetRequest = {
+      v: 1 as const, bootstrapOperationId: relationship.relationshipId,
+      owner: { kind: 'relationship' as const, relationshipId: relationship.relationshipId },
+      targetWorkspaceRefId: 'b', targetMachineId: 'm2', endpointRole: 'beta' as const,
+      policyDigest: relationship.contentPolicy.policyDigest, createIfMissing: true,
+    };
+    const cap = '1'.repeat(64);
+    const ingressRefusals: string[] = [];
+    // The carrier closes its local stream when target admission refuses. The
+    // target authority and the controller's broker on either side stay real.
+    const carrier = createServer(socket => {
+      socket.once('data', () => {
+        void target.authorizeWorkspaceSyncMachineAgent({ operationId: relationship.relationshipId,
+          sourceMachineId: 'm1', targetMachineId: 'm2' }).then(
+          () => socket.end(),
+          (error: unknown) => {
+            if (error && typeof error === 'object' && 'code' in error) ingressRefusals.push(String(error.code));
+            socket.resetAndDestroy();
+          },
+        );
+      });
+    });
+    carrier.listen(0, '127.0.0.1');
+    await once(carrier, 'listening');
+    const address = carrier.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture carrier port');
+
+    const socketPath = join(fixture, 'broker.sock');
+    const launchSecret = Buffer.alloc(32, 1);
+    const broker = await listenWorkspaceSyncBroker({ socketPath, launchSecret,
+      openExternalStream: request => controller.openExternalStream(request) });
+    const client = new WorkspaceSyncBrokerClient({ endpointPath: socketPath, brokerInstanceId: broker.brokerInstanceId,
+      launchNonce: broker.launchNonce, launchSecret, sidecarPid: process.pid });
+    let native: MutagenSessionSummaryV1 | null = null;
+    client.onCommand(async command => {
+      if (command.t === 'list') return { sessions: native ? [native] : [], nextCursor: null };
+      if (command.t === 'create') {
+        native = {
+          identifier: 'native-r1', name: 'r1', labels: command.session.labels, mode: 'two-way-safe',
+          alpha: { protocol: 'external', host: new URL(command.session.alpha).hostname, path: '', state: status.endpointStates.alpha },
+          beta: { protocol: 'external', host: new URL(command.session.beta).hostname, path: '', state: status.endpointStates.beta },
+          paused: false, status: 'watching', successfulCycles: 1, conflictCount: 0,
+        };
+        return native;
+      }
+      if (command.t === 'get') return native;
+      if (command.t === 'flush') {
+        const ingress = await client.openStream(deriveWorkspaceSyncEndpointId(relationship.relationshipId, 'beta'));
+        await ingress.done;
+        throw new Error('Native Flush finished after a refused carrier');
+      }
+      throw new Error(`Unexpected native command: ${command.t}`);
+    });
+    const controller: WorkspaceSyncController = new WorkspaceSyncController({
+      adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef,
+        send: (command, signal, operationId) => broker.command(command, { signal, operationId }) }),
+      lifecycle: lifecycle(), localServerId: 'home', localMachineId: 'm1', resolveWorkspaceRef,
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'source-locks') }),
+      prepareRelationshipTarget: async () => { await target.prepareBootstrapAtTarget(targetRequest); },
+      openMachineCarrierTunnel: async () => ({
+        localPort: address.port, localCapability: cap, observedPath: 'direct', close: async () => undefined,
+      }),
+    });
+    try {
+      await client.connectControl();
+      await target.prepareBootstrapAtTarget({ ...targetRequest, transientRelationship: relationship, targetBootstrap: 'use_existing' });
+      await target.releaseBootstrapAtTarget({ v: 1, bootstrapOperationId: relationship.relationshipId,
+        targetWorkspaceRefId: 'b', targetMachineId: 'm2', reason: 'relationship_committed' });
+      await controller.ensure(relationship);
+      await rename(targetRoot, join(fixture, 'original-target'));
+      await writeFile(targetRoot, 'replacement file');
+
+      const manager = new RpcHandlerManager({ scopePrefix: 'm1', encryptionMode: 'plain', logger: () => {} });
+      const unused = async (): Promise<never> => { throw new Error('Unexpected unrelated RPC'); };
+      registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: manager, service: {
+        controller, relationshipOwner: { setEnabled: unused, stop: unused, create: unused },
+        prepareBetween: unused, readFileAtTarget: unused, observeEntryAtTarget: unused,
+        preflightHandoffTargetReplacement: unused, prepareBootstrapAtTarget: unused,
+        releaseBootstrapAtTarget: unused, inspectRetiredState: unused,
+      } });
+      const flush = () => manager.handleRequest({ method: `m1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH}`, params: { relationshipId: relationship.relationshipId } });
+      const result = await flush();
+      expect({ result, ingressRefusals }).toMatchObject({
+        result: { errorCode: 'workspace_root_unsafe' },
+        ingressRefusals: ['root_changed'],
+      });
+      await expect(flush()).resolves.toMatchObject({ errorCode: 'workspace_root_unsafe' });
+      await expect(readFile(targetRoot, 'utf8')).resolves.toBe('replacement file');
+    } finally {
+      await controller.shutdown();
+      await client.close();
+      await broker.close();
+      await new Promise<void>((resolve, reject) => carrier.close(error => error ? reject(error) : resolve()));
+      await target.releaseAllRetainedBootstraps();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('resolves each admitted endpoint fact once before staging a reviewed effect', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-resolution-facts-'));
     const sourceRoot = join(fixture, 'source');

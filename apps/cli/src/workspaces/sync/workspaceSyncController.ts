@@ -1592,7 +1592,23 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }
       await this.lifecycle.start();
       await this.assertRelationshipOwnershipCurrent(id);
-      return this.publish(await this.adapter.flush(id, signal));
+      try {
+        return this.publish(await this.adapter.flush(id, signal));
+      } catch (error) {
+        if (!definition || signal?.aborted || readErrorCode(error) !== 'peer_unavailable') throw error;
+        // A remote ingress refusal closes the carrier without a reason. Ask the
+        // existing target owner for a folder result before reporting reachability.
+        try {
+          await this.prepareTarget(definition, signal, undefined, transfer.preparation);
+        } catch (targetError) {
+          abortIfRequested(signal);
+          const code = readErrorCode(targetError);
+          if (code === 'root_changed' || code === 'workspace_root_unsafe' || code === 'target_bootstrap_required') {
+            throw targetError;
+          }
+        }
+        throw error;
+      }
     } finally {
       delete transfer.preparation;
       if (expected) delete transfer.admission;
