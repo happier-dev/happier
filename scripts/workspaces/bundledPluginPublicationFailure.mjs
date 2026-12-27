@@ -62,9 +62,9 @@ export function readHostRequiredBundledPlugins(repoRoot) {
 export function assertHostCanExcludeBundledPlugin(repoRoot, packageName, originalError) {
   if (!readHostRequiredBundledPlugins(repoRoot).has(packageName)) return;
   const detail = originalError instanceof Error ? originalError.message : String(originalError ?? '').trim();
-  throw new Error(
+  throw new WorkspacePackageBuildError(
+    originalError,
     `Bundled plugin '${packageName}' is required by host code${detail ? `: ${detail}` : ''}`,
-    originalError instanceof Error ? { cause: originalError } : undefined,
   );
 }
 
@@ -144,16 +144,9 @@ export function createBundledPluginPublicationFailure({
 }) {
   // Moving inputs are a phase failure, not optional-plugin unavailability.
   if (error instanceof BuildInputDriftError) throw error;
-  try {
-    // Retaining a published artifact, like UI-only unavailability, does not
-    // exclude the required daemon/runtime package from the host closure.
-    if (code !== 'plugin_ui_artifact_invalid' && !retainsPublishedArtifact) assertHostCanExcludeBundledPlugin(repoRoot, packageName, error);
-  } catch (requiredPluginError) {
-    // Keep the host policy's diagnostic while preserving the command's
-    // terminal classification for the enclosing generator request.
-    if (error instanceof WorkspacePackageBuildError) throw new WorkspacePackageBuildError(requiredPluginError);
-    throw requiredPluginError;
-  }
+  // Retaining a published artifact and UI-only unavailability both leave the
+  // required daemon/runtime package in the host closure.
+  if (code !== 'plugin_ui_artifact_invalid' && !retainsPublishedArtifact) assertHostCanExcludeBundledPlugin(repoRoot, packageName, error);
   return Object.freeze({
     packageName,
     pluginId,

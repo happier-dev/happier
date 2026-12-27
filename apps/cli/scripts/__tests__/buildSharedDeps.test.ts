@@ -529,7 +529,7 @@ describe('buildSharedDeps', () => {
         env: process.env,
         quiet: true,
         mode: 'check',
-      })).resolves.toEqual({ pluginFailures: [] });
+      })).resolves.toEqual({ publishedPackageNames: [], failures: [] });
       const progress: string[] = [];
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
         progress.push(String(chunk));
@@ -648,7 +648,7 @@ describe('buildSharedDeps', () => {
           publications.push([...workspaceNames]);
           return true;
         },
-      })).resolves.toBe(true);
+      })).resolves.toEqual({ publishedPackageNames: [], failures: [] });
       expect(publications).toEqual([['plugins-pi']]);
 
       // The Plugin's UI has no manifest here, so building it would fail. A Plugin the publisher left out isn't built again.
@@ -660,11 +660,11 @@ describe('buildSharedDeps', () => {
         workspaceNames: ['plugins-pi'],
         env: {},
         bundledPluginArtifactPublication: { mode: 'write' },
-        publishBundledPluginArtifactsImpl: async () => ({ pluginFailures: [{
+        publishBundledPluginArtifactsImpl: async () => ({ publishedPackageNames: [], failures: [{
           packageName: '@happier-dev/plugins-pi', pluginId: 'happier.pi',
           diagnostic: { code: 'plugin_package_build_failed', message: 'fixture' },
         }] }),
-      })).resolves.toBe(true);
+      })).resolves.toMatchObject({ failures: [{ packageName: '@happier-dev/plugins-pi' }] });
 
       await expect(publishBundledPluginArtifactsAfterWorkspaceBuild({
         repoRoot,
@@ -1528,131 +1528,155 @@ describe('buildSharedDeps', () => {
     }
   });
 
-  it('keeps every installed plugin package and still stamps readiness when the scoped plugin publisher fails', async () => {
-    const repoRoot = createTempDirSync('happier-cli-plugin-last-green-');
-    const installedRoot = resolve(repoRoot, 'apps', 'cli', 'node_modules', '@happier-dev');
-    const preparedRoot = resolve(repoRoot, 'prepared');
-    const healthyCurrentBytes = 'export const healthy = "current";\n';
-    const healthyOldBytes = 'export const healthy = "old";\n';
-    const failedLastGreenBytes = 'export const failed = "last-green";\n';
-    const failedCurrentBytes = 'export const failed = "incoherent-current";\n';
+  function createRuntimePublisherFixture() {
+    const sandbox = createPackageLayoutSandbox('happier-cli-runtime-publisher-');
+    const { repoRoot, happyCliDir } = sandbox;
+    const pluginIds = ['healthy', 'failed'];
+    const workspaceNames = pluginIds.map(id => `plugins-${id}`);
+    const pluginRoots = Object.fromEntries(pluginIds.map(id => {
+      const root = writeWorkspacePackageFixture({
+        repoRoot, workspacePath: `packages/plugins/${id}`, packageName: `@happier-dev/plugins-${id}`,
+        files: { 'tsconfig.json': '{}', 'dist/index.d.ts': 'export {};', '.happier-plugin/plugin.json': '{"contributes":{"resources":[]}}' },
+      });
+      writeBundledPluginSourceInputs({ repoRoot, pluginId: id, writePackageJson: false });
+      markFixtureWorkspaceOutputsCurrent(root);
+      return [id, root];
+    }));
+    writeCliBundledHostPackage({ happyCliDir, bundledDependencies: workspaceNames.map(name => `@happier-dev/${name}`) });
+    writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/protocol', packageName: '@happier-dev/protocol' });
 
-    const writePackageTree = (packageDir: string, packageName: string, bytes: string): void => {
-      mkdirSync(resolve(packageDir, 'dist'), { recursive: true });
-      writeFileSync(
-        resolve(packageDir, 'package.json'),
-        `${JSON.stringify({ name: packageName })}\n`,
-        'utf8',
-      );
-      writeFileSync(resolve(packageDir, 'dist', 'index.js'), bytes, 'utf8');
-    };
+    const generatorPath = join(happyCliDir, 'scripts', 'build-owned', 'generateBundledPluginEntries.ts');
+    mkdirSync(dirname(generatorPath), { recursive: true });
+    symlinkSync(dirname(workspaceScriptsSourceDir), join(repoRoot, 'scripts'), 'junction');
+    cpSync(join(cliScriptsSourceDir, 'withNodeHeapLimit.mjs'), join(happyCliDir, 'scripts', 'withNodeHeapLimit.mjs'));
+    const installedRoot = join(happyCliDir, 'node_modules', '@happier-dev');
+    const reportFallback = vi.fn();
+    const run = (publicationMode = 'live') => main({
+      mode: 'runtime', publicationMode, repoRoot, workspaceNames, quiet: true,
+      // The fixture supplies compiler bytes and isolates the installer from the
+      // workspace toolchain. Publication, UI and copy admission still run.
+      resolveCliCommonWorkspacesHelpersAfterBuildImpl: async () => ({}),
+      reportBundledPluginRuntimeFallback: reportFallback,
+    });
+    return { ...sandbox, pluginRoots, workspaceNames, generatorPath, installedRoot, reportFallback, run };
+  }
 
+  it('rejects a cold runtime build when the publisher child crashes', async () => {
+    const fixture = createRuntimePublisherFixture();
     try {
-      mkdirSync(resolve(repoRoot, 'packages', 'protocol', 'dist'), { recursive: true });
-      mkdirSync(resolve(repoRoot, 'apps', 'cli'), { recursive: true });
-      writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
-      writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# fixture\n', 'utf8');
-      writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
-      writeFileSync(resolve(repoRoot, 'packages', 'protocol', 'dist', 'index.js'), 'export {};\n', 'utf8');
-      writeFileSync(resolve(repoRoot, 'apps', 'cli', 'package.json'), JSON.stringify({
-        name: '@happier-dev/cli',
-        dependencies: {
-          '@happier-dev/plugins-healthy': '0.0.0',
-          '@happier-dev/plugins-failed': '0.0.0',
-        },
-        bundledDependencies: [
-          '@happier-dev/plugins-healthy',
-          '@happier-dev/plugins-failed',
-        ],
-      }), 'utf8');
+      writeFileSync(fixture.generatorPath, "throw new Error('generator crashed');");
+      await expect(fixture.run()).rejects.toThrow('generator crashed');
+      expect(existsSync(fixture.installedRoot)).toBe(false);
+    } finally { fixture.cleanup(); }
+  });
 
-      writePackageTree(
-        resolve(repoRoot, 'packages', 'plugins', 'healthy'),
-        '@happier-dev/plugins-healthy',
-        healthyCurrentBytes,
-      );
-      writePackageTree(
-        resolve(repoRoot, 'packages', 'plugins', 'failed'),
-        '@happier-dev/plugins-failed',
-        failedCurrentBytes,
-      );
-      for (const pluginId of ['healthy', 'failed']) {
-        writeBundledPluginSourceInputs({ repoRoot, pluginId, writePackageJson: false });
-        writeFileSync(resolve(repoRoot, 'packages', 'plugins', pluginId, 'tsconfig.json'), '{}\n', 'utf8');
+  it('warns and preserves verified installed copies when the publisher child crashes', async () => {
+    const fixture = createRuntimePublisherFixture();
+    const { repoRoot, pluginRoots, workspaceNames, installedRoot } = fixture;
+    try {
+      for (const id of ['healthy', 'failed']) {
+        const destination = join(installedRoot, `plugins-${id}`);
+        mkdirSync(dirname(destination), { recursive: true });
+        cpSync(pluginRoots[id]!, destination, { recursive: true });
       }
-      writePackageTree(
-        resolve(installedRoot, 'plugins-healthy'),
-        '@happier-dev/plugins-healthy',
-        healthyOldBytes,
-      );
-      writePackageTree(
-        resolve(installedRoot, 'plugins-failed'),
-        '@happier-dev/plugins-failed',
-        failedLastGreenBytes,
-      );
-      writePackageTree(
-        resolve(preparedRoot, 'plugins-healthy'),
-        '@happier-dev/plugins-healthy',
-        healthyCurrentBytes,
-      );
-      writePackageTree(
-        resolve(preparedRoot, 'plugins-failed'),
-        '@happier-dev/plugins-failed',
-        failedCurrentBytes,
-      );
+      expect(publishSourceDevReadinessFromRuntimeClosure({ repoRoot, workspaceNames })).toEqual({ stamped: true });
+      const relativeEntry = '.happier-plugin/plugin.json';
+      const installedEntry = join(installedRoot, 'plugins-failed', relativeEntry);
+      const old = readFileSync(installedEntry, 'utf8');
+      writeFileSync(join(pluginRoots.failed!, relativeEntry), '{"partial":"new"}');
+      writeFileSync(fixture.generatorPath, "throw new Error('generator crashed');");
 
-      const syncedWorkspaceNames: string[] = [];
-      const publishReadiness = vi.fn(() => ({ stamped: false, reason: 'stale-plugin-source' }));
-      const reportFallback = vi.fn();
-      const publishBundledPluginArtifacts = vi.fn(async () => {
-        // The scoped publisher commits healthy plugin projections before reporting
-        // the requested failed plugin. Runtime publication must keep that progress.
-        throw new Error('bundled plugin failures: plugins-failed');
-      });
-      await main({
-        mode: 'runtime',
-        repoRoot,
-        workspaceNames: ['plugins-healthy', 'plugins-failed'],
-        inspectSourceDevSharedDepsForSourceDevImpl: () => ({ current: false, reason: 'not-current' }),
-        ensureWorkspacePackagesBuiltByNameImpl: async () => ({
-          ok: true,
-          built: ['@happier-dev/plugins-healthy', '@happier-dev/plugins-failed'],
-          skipped: [],
-        }),
-        publishBundledPluginArtifactsImpl: publishBundledPluginArtifacts,
-        withBuildSharedDepsLockImpl: async (operation: () => Promise<unknown>) => await operation(),
-        resolveCliCommonWorkspacesHelpersAfterBuildImpl: async () => ({}),
-        syncBundledWorkspaceDistImpl: (options: {
-          workspaceNames?: readonly string[];
-          validatePreparedPackage?: (context: { packageName: string; packageDir: string }) => void;
-        }) => {
-          for (const workspaceName of options.workspaceNames ?? []) {
-            const packageName = `@happier-dev/${workspaceName}`;
-            const preparedDir = resolve(preparedRoot, workspaceName);
-            options.validatePreparedPackage?.({ packageName, packageDir: preparedDir });
-            cpSync(preparedDir, resolve(installedRoot, workspaceName), {
-              recursive: true,
-              force: true,
-            });
-            syncedWorkspaceNames.push(workspaceName);
-          }
-        },
-        syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        publishSourceDevReadinessFromRuntimeClosureImpl: publishReadiness,
-        reportBundledPluginRuntimeFallback: reportFallback,
-      });
+      await expect(fixture.run()).resolves.toBeUndefined();
+      expect(fixture.reportFallback).toHaveBeenCalledWith(expect.stringContaining('generator crashed'));
+      expect(readFileSync(installedEntry, 'utf8')).toBe(old);
+      await expect(fixture.run('artifact')).rejects.toThrow('generator crashed');
 
-      expect(publishBundledPluginArtifacts).toHaveBeenCalledTimes(1);
-      expect(String(reportFallback.mock.calls[0])).toContain('bundled plugin failures: plugins-failed');
-      expect(syncedWorkspaceNames).toEqual([]);
-      expect(readFileSync(resolve(installedRoot, 'plugins-healthy', 'dist', 'index.js'), 'utf8'))
-        .toBe(healthyOldBytes);
-      expect(readFileSync(resolve(installedRoot, 'plugins-failed', 'dist', 'index.js'), 'utf8'))
-        .toBe(failedLastGreenBytes);
-      expect(publishReadiness).toHaveBeenCalledTimes(1);
-    } finally {
-      removeTempDirSync(repoRoot);
-    }
+      rmSync(installedEntry);
+      await expect(fixture.run()).rejects.toThrow('generator crashed');
+    } finally { fixture.cleanup(); }
+  });
+
+  it('carries a child-only optional failure through UI, sync and publication', async () => {
+    const fixture = createRuntimePublisherFixture();
+    const { pluginRoots, installedRoot } = fixture;
+    const failedEntry = join(installedRoot, 'plugins-failed', 'dist/index.js');
+    try {
+      mkdirSync(dirname(dirname(failedEntry)), { recursive: true });
+      cpSync(pluginRoots.failed!, dirname(dirname(failedEntry)), { recursive: true });
+      writeFileSync(failedEntry, 'export const retained = true;');
+      // This UI export requires a declaration that the failed generator package
+      // never published. The healthy plugin still supplies its runtime package.
+      const packageJsonPath = join(pluginRoots.failed!, 'package.json');
+      const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+      packageJson.exports['./happier-plugin-ui/manifest.json'] = './dist/happier-plugin-ui/manifest.json';
+      writeFileSync(packageJsonPath, JSON.stringify(packageJson));
+      markFixtureWorkspaceOutputsCurrent(pluginRoots.failed!);
+      const failure = {
+        packageName: '@happier-dev/plugins-failed', pluginId: 'happier.failed',
+        diagnostic: { code: 'plugin_manifest_invalid', message: 'manifest evaluation failed' },
+      };
+      writeFileSync(fixture.generatorPath, [
+        "import { writeFileSync } from 'node:fs';",
+        `writeFileSync('packages/plugins/healthy/.happier-plugin/plugin.json', '{"contributes":{"resources":[]},"generation":2}');`,
+        `writeFileSync('packages/plugins/failed/.happier-plugin/plugin.json', '{"partial":true}');`,
+        `console.log(JSON.stringify(${JSON.stringify({ publishedPackageNames: ['@happier-dev/plugins-healthy'], failures: [failure] })}));`,
+      ].join('\n'));
+      await expect(fixture.run()).resolves.toBeUndefined();
+      expect(fixture.reportFallback).toHaveBeenCalledWith(expect.stringContaining('@happier-dev/plugins-failed'));
+      expect(readBundledPluginPublicationFailures(fixture.repoRoot)).toEqual([failure]);
+      expect(readFileSync(failedEntry, 'utf8')).toBe('export const retained = true;');
+      expect(JSON.parse(readFileSync(join(installedRoot, 'plugins-healthy/.happier-plugin/plugin.json'), 'utf8'))).toMatchObject({ generation: 2 });
+    } finally { fixture.cleanup(); }
+  });
+
+  it('keeps a live build going with a warning when only an optional plugin UI fails', async () => {
+    const fixture = createRuntimePublisherFixture();
+    const { pluginRoots, installedRoot } = fixture;
+    try {
+      mkdirSync(join(fixture.repoRoot, 'apps/ui'), { recursive: true });
+      writeFileSync(join(fixture.repoRoot, 'apps/ui/package.json'), JSON.stringify({ dependencies: {} }));
+      // The generator succeeds without publishing the declaration this UI needs.
+      const packageJsonPath = join(pluginRoots.failed!, 'package.json');
+      const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+      packageJson.exports['./happier-plugin-ui/manifest.json'] = './dist/happier-plugin-ui/manifest.json';
+      writeFileSync(packageJsonPath, JSON.stringify(packageJson));
+      markFixtureWorkspaceOutputsCurrent(pluginRoots.failed!);
+      writeFileSync(fixture.generatorPath, [
+        "import { writeFileSync } from 'node:fs';",
+        `writeFileSync('packages/plugins/healthy/.happier-plugin/plugin.json', '{"contributes":{"resources":[]},"generation":2}');`,
+        `console.log(JSON.stringify({ publishedPackageNames: ['@happier-dev/plugins-healthy', '@happier-dev/plugins-failed'], failures: [] }));`,
+      ].join('\n'));
+
+      await expect(fixture.run()).resolves.toBeUndefined();
+      expect(fixture.reportFallback).toHaveBeenCalledWith(expect.stringContaining('Source Plugin UI artifact preparation failed'));
+      expect(JSON.parse(readFileSync(join(installedRoot, 'plugins-healthy/.happier-plugin/plugin.json'), 'utf8'))).toMatchObject({ generation: 2 });
+    } finally { fixture.cleanup(); }
+  });
+
+  it('refuses a required failure reported by the child even with verified installed copies', async () => {
+    const fixture = createRuntimePublisherFixture();
+    const { repoRoot, pluginRoots, workspaceNames, installedRoot } = fixture;
+    try {
+      for (const id of ['healthy', 'failed']) {
+        const destination = join(installedRoot, `plugins-${id}`);
+        mkdirSync(dirname(destination), { recursive: true });
+        cpSync(pluginRoots[id]!, destination, { recursive: true });
+      }
+      expect(publishSourceDevReadinessFromRuntimeClosure({ repoRoot, workspaceNames })).toEqual({ stamped: true });
+      writeFileSync(join(pluginRoots.failed!, '.happier-plugin/plugin.json'), '{"partial":true}');
+      const hostSource = join(repoRoot, 'apps', 'cli', 'src');
+      mkdirSync(hostSource, { recursive: true });
+      writeFileSync(join(hostSource, 'entry.ts'), "import '@happier-dev/plugins-failed';");
+      const moduleUrl = (file: string) => JSON.stringify(pathToFileURL(resolve(workspaceScriptsSourceDir, file)).href);
+      writeFileSync(fixture.generatorPath, [
+        `import { assertHostCanExcludeBundledPlugin } from ${moduleUrl('bundledPluginPublicationFailure.mjs')};`,
+        `import { serializeTerminalBuildFailure } from ${moduleUrl('buildInputConvergence.mjs')};`,
+        `try { assertHostCanExcludeBundledPlugin(process.cwd(), '@happier-dev/plugins-failed', new Error('manifest failed')); }`,
+        `catch (error) { const result = serializeTerminalBuildFailure(error); if (result) console.log(JSON.stringify(result)); throw error; }`,
+      ].join('\n'));
+      await expect(fixture.run()).rejects.toThrow('is required by host code: manifest failed');
+      expect(fixture.reportFallback).not.toHaveBeenCalled();
+    } finally { fixture.cleanup(); }
   });
 
   it('refuses artifact publication when an included bundled plugin fails to build', async () => {

@@ -121,7 +121,7 @@ describe('source CLI Plugin UI preparation with the real compiler', () => {
       writeFileSync(join(packageRoot, 'src/card.ts'), 'export function renderSurface() { return null; }\n');
       // TypeScript output can already be current after the UI compiler fails.
       // Retry the selected UI even when no semantic package needs rebuilding.
-      expect(await prepare([])).toBe(true);
+      expect(await prepare([])).toEqual({ publishedPackageNames: [], failures: [] });
       const graph = await readGeneratedPluginUiArtifactsManifest(packageRoot);
       expect(graph?.entries.map(entry => entry.artifactId)).toEqual(['card']);
       for (const entry of graph!.entries) {

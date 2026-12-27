@@ -122,7 +122,7 @@ export async function runWorkspacePackageBuild({
     // copies can consume the package's complete declared runtime inventory.
     for (const prepared of preparedComponents) {
       await syncWorkspaceComponentBundledDependencies(prepared.componentDir, {
-        env, publicationMode: 'live', pluginFailures: prepared.pluginFailures,
+        env, publicationMode: 'live', pluginFailures: published?.failures ?? prepared.pluginFailures,
       });
     }
   }

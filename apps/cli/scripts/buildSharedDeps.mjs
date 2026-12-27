@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BUILD_INPUT_RECORD,
@@ -13,7 +14,8 @@ import {
   readWorkspaceBuildFileDigest,
   readWorkspacePackageInputFingerprint,
 } from '../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
-import { isTerminalBuildFailure } from '../../../scripts/workspaces/buildInputConvergence.mjs';
+import { readTerminalBuildFailure } from '../../../scripts/workspaces/buildInputConvergence.mjs';
+import { parseBundledPluginPublicationFailures } from '../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import {
   collectPackageBuildOutputTargets,
   isLocalPackageBuildOutputTarget,
@@ -240,20 +242,29 @@ export async function runCanonicalBundledPluginArtifactPublisher({
     throw new Error(`Canonical bundled plugin artifact publisher is missing: ${generatorPath}`);
   }
 
-  if (mode === 'write' && !aggregateOnly && !compilerInputsOnly && scope !== 'projections') {
+  const packageArtifacts = mode === 'write' && !aggregateOnly && !compilerInputsOnly && scope !== 'projections';
+  if (packageArtifacts) {
     // Package-artifact publication consumes compiler outputs. A cold replica
     // must admit them here, not wait for the caller's later dependency pass.
     const failedWorkspaceNames = new Set(pluginFailures.map(({ packageName }) => (
       packageName.replace(/^@happier-dev\//, '')
     )));
-    const selectedWorkspaceNames = workspaceNames.length > 0 ? workspaceNames
-      : resolveCliBundledWorkspacePackageNames({ repoRoot }).filter(name => name.startsWith(PLUGINS_WORKSPACE_PREFIX));
+    const bundledWorkspaceNames = workspaceDependencyBuildOrder.resolveBundledWorkspaceDependencyBuildOrder({
+      repoRoot,
+      hostPackageDir: resolve(repoRoot, 'apps', 'cli'),
+    });
+    const selectedWorkspaceNames = workspaceNames.length === 0 ? bundledWorkspaceNames : [
+      ...bundledWorkspaceNames.filter(name => !name.startsWith(PLUGINS_WORKSPACE_PREFIX)),
+      ...workspaceNames,
+    ];
     const prepared = await prepareBundledWorkspaceDependenciesForCli({
       repoRoot, env, quiet, publicationMode,
       workspaceNames: selectedWorkspaceNames.filter(name => !failedWorkspaceNames.has(name)),
     });
     pluginFailures = [...pluginFailures, ...prepared.failedPluginBuilds];
   }
+  // An empty failure list still hands off a completed workspace preparation.
+  const sendInheritedFailures = packageArtifacts || pluginFailures.length > 0;
 
   const { sourceBuildNodeArgs } = await import('../../stack/scripts/utils/proc/runSourceBuildCommand.mjs');
   const command = process.execPath;
@@ -265,8 +276,8 @@ export async function runCanonicalBundledPluginArtifactPublisher({
     repoRoot,
     '--mode',
     mode,
-    ...(scope === 'projections' ? ['--scope', 'projections'] : mode === 'write' && !aggregateOnly && !compilerInputsOnly ? ['--package-artifacts'] : []),
-    ...(pluginFailures.length > 0 ? ['--inherited-failures-stdin'] : []),
+    ...(scope === 'projections' ? ['--scope', 'projections'] : packageArtifacts ? ['--package-artifacts'] : []),
+    ...(sendInheritedFailures ? ['--inherited-failures-stdin'] : []),
     ...(compilerInputsOnly
       ? ['--compiler-inputs']
       : aggregateOnly
@@ -276,9 +287,10 @@ export async function runCanonicalBundledPluginArtifactPublisher({
             ...(targetOwnedOnly ? ['--target-owned-only'] : []),
           ]),
   ];
-  await new Promise((resolvePromise, reject) => {
+  return await new Promise((resolvePromise, reject) => {
     let stderr = '';
     let stderrTruncated = false;
+    let response;
     const captureMaxBytes = resolveChildFailureDiagnosticCaptureMaxBytes(env);
     const child = spawn(command, args, {
       cwd: repoRoot,
@@ -286,25 +298,52 @@ export async function runCanonicalBundledPluginArtifactPublisher({
         ...env,
         HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: publicationMode,
       },
-      stdio: pluginFailures.length > 0
-        ? ['pipe', quiet ? 'ignore' : 'inherit', quiet ? 'pipe' : 'inherit']
-        : quiet ? ['ignore', 'ignore', 'pipe'] : 'inherit',
+      stdio: [sendInheritedFailures ? 'pipe' : quiet ? 'ignore' : 'inherit', 'pipe', 'pipe'],
     });
-    if (pluginFailures.length > 0) child.stdin.end(JSON.stringify(pluginFailures));
+    if (sendInheritedFailures) {
+      // The child's exit or terminal response supplies the failure if it closes stdin early.
+      child.stdin.once('error', () => {});
+      child.stdin.end(JSON.stringify(pluginFailures));
+    }
     child.stderr?.on('data', (chunk) => {
-      if (progress) process.stderr.write(chunk);
+      if (!quiet || progress) process.stderr.write(chunk);
       stderrTruncated ||= Buffer.byteLength(`${stderr}${String(chunk)}`, 'utf8') > captureMaxBytes;
       stderr = appendChildFailureDiagnostic(stderr, chunk, captureMaxBytes);
     });
-    child.once('error', reject);
+    if (!quiet) child.stdout.on('data', chunk => process.stdout.write(chunk));
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => {
+      if (!line.startsWith('{')) return;
+      let value;
+      try { value = JSON.parse(line); } catch { return; }
+      if (value && typeof value === 'object' && ('buildFailure' in value || 'publishedPackageNames' in value)) response = value;
+    });
+    child.once('error', error => reject(new BundledPluginGeneratorCrash(error.message, { cause: error })));
     child.once('close', (status, signal) => {
-      if (status === 0 && signal === null) {
-        resolvePromise();
+      try {
+        const terminalFailure = readTerminalBuildFailure(response);
+        if (terminalFailure) throw terminalFailure;
+        if (response) {
+          const failures = parseBundledPluginPublicationFailures(JSON.stringify(response.failures));
+          if (!Array.isArray(response.publishedPackageNames)
+            || !response.publishedPackageNames.every(name => typeof name === 'string')) {
+            throw new Error('Invalid bundled plugin publication result');
+          }
+          if (isArtifactPublicationMode(publicationMode)) assertCompleteArtifactPluginPublication(failures);
+          if (status === 0 && signal === null) {
+            resolvePromise({ publishedPackageNames: response.publishedPackageNames, failures });
+            return;
+          }
+        } else if (status === 0 && signal === null) {
+          resolvePromise({ publishedPackageNames: [], failures: pluginFailures });
+          return;
+        }
+      } catch (error) {
+        reject(error);
         return;
       }
 
       const diagnostic = formatChildFailureDiagnostic(stderr, env, stderrTruncated);
-      const error = new Error(
+      const error = new BundledPluginGeneratorCrash(
         `Command failed: ${command} ${args.join(' ')} `
         + `(code=${status ?? 'null'}, sig=${signal ?? 'null'})${diagnostic}`,
       );
@@ -317,7 +356,18 @@ export async function runCanonicalBundledPluginArtifactPublisher({
       reject(error);
     });
   });
-  return { pluginFailures };
+}
+
+class BundledPluginGeneratorCrash extends Error {}
+
+function assertCompleteArtifactPluginPublication(failures) {
+  if (failures.length === 0) return;
+  throw new AggregateError(
+    failures.map(({ diagnostic }) => new Error(diagnostic.message)),
+    '[build-shared] bundled plugin publication build failed: ' + failures.map(({ packageName, diagnostic }) => (
+      `${packageName}: ${diagnostic.message}`
+    )).join('; '),
+  );
 }
 
 /**
@@ -494,18 +544,23 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
   if (published === false) {
     throw new Error('Canonical bundled plugin artifact publisher did not complete');
   }
+  const publication = typeof published === 'object' && published !== null
+    ? published : { publishedPackageNames: [], failures: pluginFailures };
   if (mode === 'write' && opts.bundledPluginArtifactPublication?.aggregateOnly !== true) {
     const { prepareSourceCliPluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
     const result = await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: sourcePluginUiWorkspaceNames,
-      pluginFailures: published?.pluginFailures ?? pluginFailures });
+      pluginFailures: publication.failures });
     if (result?.pluginFailures.length > 0) {
-      // A required CLI build retries unavailable graphs before declaring ready.
-      throw Object.assign(new Error('Source Plugin UI artifact preparation failed'), {
+      const error = Object.assign(new Error('Source Plugin UI artifact preparation failed'), {
         code: 'plugin_ui_artifact_invalid',
       });
+      // A required CLI build retries unavailable graphs before declaring ready.
+      // A live build keeps its healthy runtime and says which part is missing.
+      if (typeof opts.reportSourcePluginUiFailure !== 'function') throw error;
+      opts.reportSourcePluginUiFailure(error);
     }
   }
-  return true;
+  return publication;
 }
 
 export async function rebuildWorkspacesInvalidatedByBundledPluginPublication(opts = {}) {
@@ -1680,7 +1735,7 @@ export function inspectUsableSourceDevSharedDepsLastGreen(opts = {}) {
   const recordedCandidateCount = candidates.length;
 
   const inspectPublication = (entry) => {
-    if (!sourceDevWorkspaceOutputsContainRecordedPublication({
+    if (!opts.installedOnly && !sourceDevWorkspaceOutputsContainRecordedPublication({
       repoRoot,
       signature: entry.signature,
       exists,
@@ -1689,7 +1744,7 @@ export function inspectUsableSourceDevSharedDepsLastGreen(opts = {}) {
       stat,
       requireExactOutputs: opts.requireExactOutputs === true,
     })) return null;
-    if (opts.verifyMaterializedOutputs === true && !sourceDevSharedDepsOutputsExist({
+    if ((opts.installedOnly || opts.verifyMaterializedOutputs === true) && !sourceDevSharedDepsOutputsExist({
       repoRoot, signature: entry.signature, exists, readFile, readDir, stat,
       requireExactOutputs: opts.requireExactOutputs === true,
     })) return null;
@@ -1709,7 +1764,7 @@ export function inspectUsableSourceDevSharedDepsLastGreen(opts = {}) {
   // stamping that source current. Exact source + installed-output verification
   // can admit those bytes through their canonical package build records; a
   // stale materialization history must not become a second build authority.
-  if (opts.requireExactOutputs === true && opts.verifyMaterializedOutputs === true) {
+  if (!opts.installedOnly && opts.requireExactOutputs === true && opts.verifyMaterializedOutputs === true) {
     const publication = inspectPublication({
       signature: computeSourceDevSharedDepsSignature({
         repoRoot, workspaceNames, includeDevDependencies: false,
@@ -2020,15 +2075,12 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
   const rebuiltWorkspaceNames = prebuildResult.builtWorkspaceNames.filter(
     canPublishPreparedWorkspaceDist,
   );
-  const pluginFailures = [
+  let pluginFailures = [
     ...(opts.pluginFailures ?? []),
     ...prebuildResult.failedPluginBuilds.filter((failure) => (
       !(opts.pluginFailures ?? []).some((prior) => prior.packageName === failure.packageName)
     )),
   ];
-  const failedPluginWorkspaceNames = new Set(
-    pluginFailures.map(({ packageName }) => packageName.replace(/^@happier-dev\//, '')),
-  );
   const rebuiltPluginWorkspaceNames = resolveSelectedBundledPluginWorkspaceNames({
     repoRoot,
     workspaceNames: rebuiltWorkspaceNames,
@@ -2037,7 +2089,6 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
     ...rebuiltPluginWorkspaceNames,
   ]).filter((workspaceName) => (
     !sourceChangedWorkspaceNames.has(workspaceName)
-    && !failedPluginWorkspaceNames.has(workspaceName)
   ));
   let publishedBundledPluginArtifacts = false;
   let rebuiltGeneratedSourceWorkspaces = [];
@@ -2080,6 +2131,7 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
       publishBundledPluginArtifactsImpl: opts.publishBundledPluginArtifactsImpl,
     });
     if (publishedBundledPluginArtifacts) {
+      pluginFailures = publishedBundledPluginArtifacts.failures;
       rebuiltGeneratedSourceWorkspaces = await rebuildWorkspacesInvalidatedByBundledPluginPublication({
         repoRoot,
         workspaceNames,
@@ -2100,9 +2152,13 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
     reportSourceDevSharedDepsProgress(reportProgress, {
       stage: 'bundled-plugin-publish',
       event: 'done',
-      published: publishedBundledPluginArtifacts,
+      published: Boolean(publishedBundledPluginArtifacts),
     });
   }
+
+  const failedPluginWorkspaceNames = new Set(
+    pluginFailures.map(({ packageName }) => packageName.replace(/^@happier-dev\//, '')),
+  );
 
   if (staleBuildsBeforeLock.length > 0 || publishedBundledPluginArtifacts) {
     reportSourceDevSharedDepsProgress(reportProgress, {
@@ -2436,7 +2492,7 @@ function createBundledPluginPreparedPackageValidator({ repoRoot }) {
 function syncPreparedRuntimeWorkspacePackages({
   repoRoot,
   workspaceNames,
-  failedPluginBuilds = [],
+  publicationFailures,
   cliCommonWorkspacesModule,
   syncBundledDist,
   syncBundledRuntimeDependencies,
@@ -2448,7 +2504,8 @@ function syncPreparedRuntimeWorkspacePackages({
     (workspaceName) => workspaceName.startsWith(PLUGINS_WORKSPACE_PREFIX),
   );
   const syncedWorkspaceNames = [];
-  const pluginFailures = [];
+  const pluginFailures = [...publicationFailures];
+  const failedPackageNames = new Set(publicationFailures.map(({ packageName }) => packageName));
 
   if (ordinaryWorkspaceNames.length > 0) {
     syncBundledDist({
@@ -2462,6 +2519,7 @@ function syncPreparedRuntimeWorkspacePackages({
   const pluginAdmission = createBundledPluginPreparedPackageValidator({ repoRoot });
   for (const workspaceName of pluginWorkspaceNames) {
     const packageName = `@happier-dev/${workspaceName}`;
+    if (failedPackageNames.has(packageName)) continue;
     const installedPackageDir = resolve(
       repoRoot,
       'apps',
@@ -2489,15 +2547,6 @@ function syncPreparedRuntimeWorkspacePackages({
       // can receive a daemon-readiness stamp.
       pluginFailures.push(createBundledPluginPublicationFailure({ repoRoot, packageName, error }));
     }
-  }
-
-  const recordedPluginFailures = new Set(
-    pluginFailures.map((failure) => failure.packageName),
-  );
-  for (const failure of failedPluginBuilds) {
-    const packageName = failure.packageName;
-    if (recordedPluginFailures.has(packageName)) continue;
-    pluginFailures.push(failure);
   }
 
   if (syncedWorkspaceNames.length > 0) {
@@ -2528,41 +2577,31 @@ async function publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts 
     opts.ensureWorkspacePackagesBuiltByNameImpl ?? ensureWorkspacePackagesBuiltByName;
   const publicationEnv = opts.publishBundledPluginArtifactsEnv ?? opts.env ?? process.env;
 
-  let bundledPluginPublicationAttempted = false;
-  let bundledPluginPublicationFailed = false;
-  try {
-    bundledPluginPublicationAttempted = await publishBundledPluginArtifactsAfterWorkspaceBuild({
-      repoRoot: resolvedRepoRoot,
-      workspaceNames,
-      pluginWorkspaceNames: rebuiltPluginWorkspaceNames,
-      pluginFailures: prepared.failedPluginBuilds,
-      publicationMode: prepared.publicationMode,
-      syncId: opts.syncId ?? `build-shared-publish.${process.pid}`,
-      syncBundledWorkspaceDistImpl: opts.syncBundledWorkspaceDistImpl,
-      env: publicationEnv,
-      quiet: opts.quiet === true,
-      progress: opts.progress === true,
-      bundledPluginArtifactPublication: opts.bundledPluginArtifactPublication
-        ?? (String(publicationEnv.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1'
-          ? {
-              // A one-way execution replica owns the ignored build and installed-package
-              // trees consumed by this run. Keep only its excluded installed artifacts
-              // and inventories coherent; source-synchronized projections remain read-only.
-              mode: 'write',
-              targetOwnedOnly: true,
-            }
-          : undefined),
-      publishBundledPluginArtifactsImpl: opts.publishBundledPluginArtifactsImpl,
-    });
-  } catch (error) {
-    // The workspace owner already isolates optional packages. A terminal build
-    // failure escaping that phase cannot yield a usable host preparation.
-    if (isTerminalBuildFailure(error) || typeof opts.onBundledPluginPublicationError !== 'function') throw error;
-    bundledPluginPublicationFailed = true;
-    bundledPluginPublicationAttempted = rebuiltPluginWorkspaceNames.length > 0;
-    opts.onBundledPluginPublicationError(error);
-  }
-  if (bundledPluginPublicationAttempted) {
+  const publication = await publishBundledPluginArtifactsAfterWorkspaceBuild({
+    repoRoot: resolvedRepoRoot,
+    workspaceNames,
+    pluginWorkspaceNames: rebuiltPluginWorkspaceNames,
+    pluginFailures: prepared.failedPluginBuilds,
+    publicationMode: prepared.publicationMode,
+    syncId: opts.syncId ?? `build-shared-publish.${process.pid}`,
+    syncBundledWorkspaceDistImpl: opts.syncBundledWorkspaceDistImpl,
+    env: publicationEnv,
+    quiet: opts.quiet === true,
+    progress: opts.progress === true,
+    bundledPluginArtifactPublication: opts.bundledPluginArtifactPublication
+      ?? (String(publicationEnv.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1'
+        ? {
+            // A one-way execution replica owns the ignored build and installed-package
+            // trees consumed by this run. Keep only its excluded installed artifacts
+            // and inventories coherent; source-synchronized projections remain read-only.
+            mode: 'write',
+            targetOwnedOnly: true,
+          }
+        : undefined),
+    publishBundledPluginArtifactsImpl: opts.publishBundledPluginArtifactsImpl,
+    reportSourcePluginUiFailure: opts.reportSourcePluginUiFailure,
+  });
+  if (publication) {
     await rebuildWorkspacesInvalidatedByBundledPluginPublication({
       repoRoot: resolvedRepoRoot,
       workspaceNames,
@@ -2574,7 +2613,7 @@ async function publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts 
       ensureWorkspacePackagesBuiltByNameImpl: ensureWorkspacePackagesBuilt,
     });
   }
-  if (isArtifactPublicationMode(prepared.publicationMode) && !bundledPluginPublicationFailed) {
+  if (isArtifactPublicationMode(prepared.publicationMode)) {
     // Settle the existing physical artifact publication before a caller captures
     // its runtime identity or compiles against package-private import scopes.
     const { bundleWorkspaceDeps } = await import('./bundleWorkspaceDeps.mjs');
@@ -2586,12 +2625,13 @@ async function publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts 
     });
   }
 
-  return workspaceNames;
+  return publication;
 }
 
 export async function buildBundledWorkspaceDependenciesForCli(opts = {}) {
   const prepared = await prepareBundledWorkspaceDependenciesForCli(opts);
-  return await publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts);
+  await publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts);
+  return prepared.workspaceNames;
 }
 
 function isCurrentRuntimeClosureReusable(options = {}) {
@@ -2641,15 +2681,24 @@ export async function main(options = {}) {
     deferPluginBuildToGenerator: true,
   });
   const buildRepoRoot = prepared.resolvedRepoRoot;
-  let bundledPluginPublicationError = null;
-  const workspaceNames = await publishPreparedBundledWorkspaceDependenciesForCli(prepared, {
-    ...options,
-    onBundledPluginPublicationError: (error) => {
-      bundledPluginPublicationError = error;
-    },
-  });
-  if (publishesArtifact && bundledPluginPublicationError) {
-    throw bundledPluginPublicationError;
+  const { workspaceNames } = prepared;
+  const reportFallback = options.reportBundledPluginRuntimeFallback ?? (message => console.warn(message));
+  let publication;
+  try {
+    publication = await publishPreparedBundledWorkspaceDependenciesForCli(prepared, {
+      ...options,
+      reportSourcePluginUiFailure: publishesArtifact
+        ? undefined
+        : error => reportFallback(`[build-shared] ${error.message}`),
+    });
+  } catch (error) {
+    if (publishesArtifact || !(error instanceof BundledPluginGeneratorCrash)) throw error;
+    const installed = inspectUsableSourceDevSharedDepsLastGreen({
+      ...options, repoRoot: buildRepoRoot, workspaceNames, installedOnly: true, requireExactOutputs: true,
+    });
+    if (!installed.usable) throw error;
+    reportFallback(`[build-shared] kept last good installed bundled plugin packages after the generator crashed\n${error.message}`);
+    return;
   }
   // The loader may prepare a cold or newly invalidated cli-common package.
   // Finish that admitted compiler work before holding the runtime-copy lock.
@@ -2712,36 +2761,20 @@ export async function main(options = {}) {
     const pluginSyncFailures = syncPreparedRuntimeWorkspacePackages({
       repoRoot: buildRepoRoot,
       workspaceNames: workspaceNamesToSync,
-      failedPluginBuilds: prepared.failedPluginBuilds,
+      publicationFailures: publication ? publication.failures : [],
       cliCommonWorkspacesModule,
       syncBundledDist,
       syncBundledRuntimeDependencies,
     });
     // Release publication requires every included package. Live publication
     // projects failed plugins as catalog diagnostics and keeps the host closure.
-    const unrecoveredPluginFailures = publishesArtifact
-      ? pluginSyncFailures
-      : [];
-    if (unrecoveredPluginFailures.length > 0) {
-      const failureDetails = unrecoveredPluginFailures.map((failure) => (
-        `${failure.packageName}: ${failure.diagnostic.message}`
-      ));
-      throw new AggregateError(
-        unrecoveredPluginFailures.map((failure) => new Error(failure.diagnostic.message)),
-        '[build-shared] bundled plugin publication build failed: ' + failureDetails.join('; '),
-      );
-    }
+    if (publishesArtifact) assertCompleteArtifactPluginPublication(pluginSyncFailures);
     reconcilePostSyncBundledPluginFailures(buildRepoRoot, pluginSyncFailures);
-    if (bundledPluginPublicationError || pluginSyncFailures.length > 0) {
-      const reportFallback = options.reportBundledPluginRuntimeFallback
-        ?? ((message) => console.warn(message));
+    if (pluginSyncFailures.length > 0) {
       const failedWorkspaceNames = pluginSyncFailures.map((failure) => failure.packageName);
       reportFallback(
         '[build-shared] excluded failed bundled plugin packages after a partial plugin refresh'
-        + (failedWorkspaceNames.length > 0
-          ? `: ${failedWorkspaceNames.join(', ')}`
-          : '')
-        + (bundledPluginPublicationError ? `\n${bundledPluginPublicationError.message}` : ''),
+        + `: ${failedWorkspaceNames.join(', ')}`,
       );
     }
     publishSourceDevReadinessAfterRuntimeBuild({

@@ -73,6 +73,7 @@ import { resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRu
 import { readAgentNativeHomeEnvironmentKeys } from '../../src/plugins/authoring/agentNativeHomeEnvironmentKeys.ts';
 import { projectPackedSessionRunnerModulePath } from '../../src/plugins/authoring/projectPackedSessionRunnerModulePath.ts';
 import { isPluginTestSupportPath, parseBundledPluginPublicationFailures } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { serializeTerminalBuildFailure } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import {
   resolveWorkspaceBundleLockPath,
   withWorkspaceBundleLock,
@@ -4989,10 +4990,9 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   }
   try {
     const failures = readInheritedBundledPluginFailures(options.inheritedFailuresStdin, options.rootDir);
-    if (options.packageArtifacts && resolvePluginAuthorRuntimeLoadScope(options) === 'full') {
-      // Direct artifact publication needs the same fresh workspace outputs as
-      // buildSharedDeps callers. Prepare before taking publication custody so
-      // nested compilers can acquire their own capacity and package leases.
+    if (options.packageArtifacts && !options.inheritedFailuresStdin && resolvePluginAuthorRuntimeLoadScope(options) === 'full') {
+      // Artifact publication via buildSharedDeps inherits its preparation on
+      // stdin. Direct calls prepare before nested compilers take their leases.
       const workspaces = await importCanonicalWorkspaceModule('@happier-dev/cli-common', 'workspaces') as CliCommonWorkspacesModule;
       const selectedPackageNames = options.workspaceNames.length > 0
         ? new Set(resolveSelectedBundledPluginPackageNames(bundledPluginPackageNames, options.workspaceNames))
@@ -5003,8 +5003,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
           repoRoot: options.rootDir,
           hostPackageDir: resolve(options.rootDir, 'apps', 'cli'),
         }).filter(bundle => !selectedPackageNames || !bundledPackageNames.has(bundle.packageName)
-          || selectedPackageNames.has(bundle.packageName)),
-        undefined, new Set(failures.map(failure => failure.packageName)));
+          || selectedPackageNames.has(bundle.packageName)));
       timing.phase('runtime-workspaces-ready');
     }
     const generate = async (lease?: WorkspaceBundleLockContext) => {
@@ -5077,7 +5076,14 @@ export async function runBundledPluginGeneratorCli(
   argv: readonly string[],
   writeResult: (line: string) => void,
 ): Promise<0 | 1> {
-  const result = await main(argv);
+  let result: BundledPluginPublicationResult | void;
+  try {
+    result = await main(argv);
+  } catch (error) {
+    const failure = serializeTerminalBuildFailure(error);
+    if (failure) writeResult(JSON.stringify(failure));
+    throw error;
+  }
   if (!result) return 0;
   writeResult(JSON.stringify(result));
   // Release callers refuse an incomplete closure after healthy packages

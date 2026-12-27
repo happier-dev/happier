@@ -383,9 +383,9 @@ export class BuildInputDriftError extends Error {
 
 /** A failed compiler/projection command is not evidence of input drift. */
 export class WorkspacePackageBuildError extends Error {
-  /** @param {unknown} cause */
-  constructor(cause) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  /** @param {unknown} cause @param {string} [message] */
+  constructor(cause, message = cause instanceof Error ? cause.message : String(cause)) {
+    super(message, { cause });
     this.name = 'WorkspacePackageBuildError';
     // Preserve the process owner's existing timeout/exit diagnostic contract.
     this.code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string'

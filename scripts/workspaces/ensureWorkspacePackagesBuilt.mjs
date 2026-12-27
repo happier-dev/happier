@@ -2625,16 +2625,18 @@ export async function syncWorkspaceComponentBundledDependencies(componentDir, {
   const componentPackageJson = await readJson(componentPackageJsonPath);
   const resolvedPublicationMode = resolveWorkspaceBundlePublicationMode({ mode: publicationMode });
   if (hasBundledWorkspaceDependencies(componentPackageJson)) {
+    const packages = collectBundledWorkspaceDependencyNames(componentPackageJson)
+      .filter((packageName) => !pluginFailures.some((failure) => failure.packageName === packageName))
+      .map((packageName) => packageName.split('/').at(-1))
+      .filter(Boolean);
+    if (packages.length === 0) return;
     await withWorkspaceBundleLock(
       async () => {
         syncBundledWorkspacePackages({
           repoRoot: monorepoRoot,
           hostPackageDirs: [componentDir],
           publicationMode: resolvedPublicationMode,
-          packages: collectBundledWorkspaceDependencyNames(componentPackageJson)
-            .filter((packageName) => !pluginFailures.some((failure) => failure.packageName === packageName))
-            .map((packageName) => packageName.split('/').at(-1))
-            .filter(Boolean),
+          packages,
           replaceExisting: true,
           pruneStale: resolvedPublicationMode === 'artifact',
           syncId: `component-workspace-preflight.${process.pid}`,

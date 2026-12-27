@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createSourceFile, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isVariableStatement, ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,6 +18,7 @@ import { renderUiBundledPluginEntriesTs } from './bundledPlugins/agentUi.ts';
 import { renderBundledVoiceEntriesTs, renderBundledVoiceSelectionOptionsTs } from './bundledPlugins/voice.ts';
 import type { BundledFirstPartyVoiceProjectionSource, BundledPluginPackage } from './bundledPlugins/projectionFacts.ts';
 import { QWEN_UI_DESCRIPTOR } from '../../../../packages/plugins/qwen/src/ui/descriptor.ts';
+import { runCanonicalBundledPluginArtifactPublisher } from '../buildSharedDeps.mjs';
 
 // Prepare the publisher's genuine source graph outside individual scenarios,
 // matching the adjacent Account declaration publication harness.
@@ -133,6 +135,78 @@ describe('scoped bundled publication', () => {
     }
     return { ...sandbox, uiPath, catalog: join(happyCliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts') };
   }
+
+  it('prepares once for cold and warm parent publication and still prepares when invoked directly', async () => {
+    const fixture = await createScopedPublicationFixture();
+    const source = (relativePath: string) => new URL(relativePath, import.meta.url);
+    const generator = join(fixture.happyCliDir, 'scripts', 'build-owned', 'generateBundledPluginEntries.ts');
+    const loader = join(fixture.repoRoot, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
+    const lines: string[] = [];
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    vi.stubEnv('HAPPIER_SOURCE_DEV_SHARED_DEPS_PROGRESS', 'json-v1');
+    vi.stubEnv('HAPPIER_STACK_CANONICAL_HOME_DIR', join(fixture.repoRoot, 'stack-home'));
+    try {
+      mkdirSync(dirname(generator), { recursive: true });
+      mkdirSync(dirname(loader), { recursive: true });
+      writeFileSync(join(fixture.repoRoot, 'package.json'), JSON.stringify({
+        name: 'repo', private: true, workspaces: ['apps/*', 'packages/*', 'packages/plugins/*'],
+      }));
+      writeFileSync(join(fixture.repoRoot, 'apps/ui/package.json'), '{"name":"@fixture/ui"}');
+      const inspector = join(fixture.repoRoot, 'packages/plugins/inspector');
+      const inspectorManifest = join(inspector, 'package.json');
+      writeFileSync(inspectorManifest, JSON.stringify({
+        ...JSON.parse(readFileSync(inspectorManifest, 'utf8')),
+        scripts: { build: 'node compile-fixture.mjs' },
+      }));
+      writeFileSync(join(inspector, 'compile-fixture.mjs'), `
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+for (const name of ['index.js', 'index.d.ts']) {
+  writeFileSync(join(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, name), 'export {};\\n');
+}
+`);
+      unlinkSync(join(inspector, 'dist/index.js'));
+      symlinkSync(fileURLToPath(source('../../../../scripts')), join(fixture.repoRoot, 'scripts'), 'junction');
+      cpSync(source('../withNodeHeapLimit.mjs'), join(fixture.happyCliDir, 'scripts', 'withNodeHeapLimit.mjs'));
+      writeFileSync(loader, `import ${JSON.stringify(source('../../../../packages/cli-common/registerSourceRuntime.mjs').href)};`);
+      writeFileSync(join(dirname(generator), 'package.json'), '{"type":"module"}');
+      writeFileSync(generator, [
+        `import { runBundledPluginGeneratorCli } from ${JSON.stringify(source('./generateBundledPluginEntries.ts').href)};`,
+        'process.exitCode = await runBundledPluginGeneratorCli(process.argv.slice(2), console.log);',
+      ].join('\n'));
+      const publish = () => runCanonicalBundledPluginArtifactPublisher({
+        repoRoot: fixture.repoRoot, workspaceNames: ['plugins-inspector'], quiet: true, progress: true,
+        env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(source('../../tsconfig.runtime.json')) },
+      });
+      const preparations = [];
+      for (const invocation of ['cold', 'warm']) {
+        lines.length = 0;
+        await expect(publish()).resolves.toEqual({ publishedPackageNames: ['@happier-dev/plugins-inspector'], failures: [] });
+        const progress = lines.join('');
+        preparations.push({
+          invocation,
+          parent: progress.match(/"stage":"workspace-build","event":"result","workspaceName":"plugins-inspector"/gu)?.length ?? 0,
+          child: progress.match(/phase=runtime-workspaces-ready/gu)?.length ?? 0,
+        });
+      }
+
+      lines.length = 0;
+      await expect(main(['--root', fixture.repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector', '--package-artifacts']))
+        .resolves.toEqual({ publishedPackageNames: ['@happier-dev/plugins-inspector'], failures: [] });
+      expect(lines.join('').match(/phase=runtime-workspaces-ready/gu)).toHaveLength(1);
+      expect(preparations).toEqual([
+        { invocation: 'cold', parent: 1, child: 0 },
+        { invocation: 'warm', parent: 1, child: 0 },
+      ]);
+    } finally {
+      stderr.mockRestore();
+      vi.unstubAllEnvs();
+      fixture.cleanup();
+    }
+  }, 240_000);
 
   it('projection check rejects an Account Collection missing from the bundled manifest', async () => {
     const fixture = await createScopedPublicationFixture();
