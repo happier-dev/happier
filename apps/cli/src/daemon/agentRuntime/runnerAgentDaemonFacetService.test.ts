@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 
 import {
   createAgentSessionRunnerFactoryBinding,
@@ -14,12 +13,12 @@ import type {
   HostExternalTranscriptFollowEvent,
 } from '@/session/external/privateContract';
 import {
-  attestRetainedAgentForVoice,
+  resolveRetainedAgentVoiceAuthority,
   createRunnerAgentDaemonFacetService,
 } from './runnerAgentDaemonFacetService';
 import { readRetainedFirstPartyDevelopmentManifest, resolveRetainedFirstPartyDevelopmentRoot } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import { readRetainedBundledAgentFactory } from '@/plugins/runtime/retainedBundledAgentFactory';
-import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
 const sessionId = 'session-1';
 const retainedAgentGeneration = 'generation-1';
@@ -221,18 +220,23 @@ describe('runner Agent daemon-owned facet service', () => {
       sourceCustody: { kind: 'development', registeredRootId: sourceRoot },
       locator: factory.locator, normalizedModulePath: factory.normalizedModulePath, loadMode: factory.loadMode,
     });
-    const input = {
-      paths: resolvePluginStorePaths({ happyHomeDir: join(tmpdir(), 'happier-voice-source-attestation') }),
-      retainedAgent: binding,
-      runner: { ...runner, snapshotIdentity: `path:${cliRoot}` },
-    };
-    await expect(attestRetainedAgentForVoice(input)).resolves.toMatchObject({
-      sourceKind: 'development', manifestAuthority: 'bundled_first_party',
-      binding, declaredAgent: { id: 'codex' },
-    });
-    await expect(attestRetainedAgentForVoice({
-      ...input, runner: { ...runner, snapshotIdentity: 'path:/not-the-admitted-runner/apps/cli' },
-    })).resolves.toBeNull();
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [pluginId] } });
+    try {
+      const input = {
+        registry: fixture.registry,
+        retainedAgent: binding,
+        runner: { ...runner, snapshotIdentity: `path:${cliRoot}` },
+      };
+      await expect(resolveRetainedAgentVoiceAuthority(input)).resolves.toMatchObject({
+        sourceCustody: binding.sourceCustody,
+        authority: { policyAgentRef: { pluginId, localId: 'codex' } },
+      });
+      await expect(resolveRetainedAgentVoiceAuthority({
+        ...input, runner: { ...runner, snapshotIdentity: 'path:/not-the-admitted-runner/apps/cli' },
+      })).resolves.toBeNull();
+    } finally {
+      await fixture.dispose();
+    }
   });
 
   it('rebinds an unchanged retained Agent after the host-operation generation is replaced', async () => {

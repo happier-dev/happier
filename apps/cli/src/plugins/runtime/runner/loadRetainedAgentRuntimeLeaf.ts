@@ -52,6 +52,7 @@ import {
 } from './createHostDeclarativeAcpAgentRuntimeFactory';
 import {
     attestRetainedPluginSource,
+    isRunnerPinnedDevelopmentAgentSource,
     readRetainedExternalDevelopmentSource,
     readRetainedFirstPartyDevelopmentManifest,
     resolveRetainedFirstPartyDevelopmentRoot,
@@ -94,8 +95,26 @@ export type RetainedAgentRuntimePreparation = Readonly<{
 /** Source proof shared by daemon services after exact runner admission. */
 export type RetainedRunnerAgentServiceBinding = Pick<
     Awaited<ReturnType<typeof verifyRunnerAgentBindingAgainstGeneration>>,
-    'binding' | 'manifest' | 'manifestAuthority' | 'declaredAgent' | 'assertStillAvailable'
+    'binding' | 'sourceKind' | 'cacheIdentity' | 'manifest' | 'manifestAuthority' | 'declaredAgent' | 'assertStillAvailable'
 >;
+
+export async function loadAttestedRunnerAgentRuntimeLeaf(input: Readonly<{
+    paths: PluginStorePaths;
+    attested: RetainedRunnerAgentServiceBinding;
+    runnerSnapshotIdentity?: string;
+}>): Promise<RetainedAgentRuntimeLeaf> {
+    const { paths, attested, runnerSnapshotIdentity } = input;
+    return await loadRetainedAgentRuntimeLeaf({
+        paths,
+        binding: attested.binding,
+        ...(attested.sourceKind === 'development' ? {
+            developmentOccurrenceId: attested.cacheIdentity,
+            ...(isRunnerPinnedDevelopmentAgentSource(attested.binding)
+                ? { developmentRunnerSnapshotIdentity: runnerSnapshotIdentity }
+                : {}),
+        } : {}),
+    });
+}
 
 export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     paths: PluginStorePaths;

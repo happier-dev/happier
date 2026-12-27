@@ -15,11 +15,12 @@ import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 import type { AgentContribution } from '@happier-dev/plugin-sdk/agents';
+import { resolveRetainedAgentFollowContribution, resolveRetainedAgentVoiceAuthority } from '@/daemon/agentRuntime/runnerAgentDaemonFacetService';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { resolvePluginStorePaths } from '../../store/paths';
-import { approveSourceInPlacePluginFixture } from '../../store/registry/currentState.testkit';
+import { approveSourceInPlacePluginFixture, seedCurrentLocalPathPluginFixture } from '../../store/registry/currentState.testkit';
 import {
   createPluginManifestV2Fixture,
 } from '../../testkit/manifestV2Fixture';
@@ -41,6 +42,7 @@ import { resolveFirstPartyInstallLayout } from '@happier-dev/cli-common/firstPar
 import { explainPinnedRunnerSnapshotUnreadiness } from '@happier-dev/cli-common/pinnedRunnerSnapshot';
 import { publishPinnedRunnerSnapshotFixture } from '@/testkit/process/spawnHappyCliHarness';
 import { readCliNodeWorkspaceRuntimeIdentityFromRuntimeRoot } from '@happier-dev/cli-common/componentArtifacts/copyCliNodeRuntimePayload';
+import { resolveExecutablePluginRuntimeRegistry } from '../resolveExecutablePluginRuntimeRegistry';
 import { createBundledActivationSourceResolver } from '../bundledActivationSource';
 import { bindPluginRuntimeSourceAuthority } from '../sourceAuthority';
 import { loadVerifiedPluginModule } from '../loadPluginModule';
@@ -284,6 +286,7 @@ async function prepareDevelopmentFactory(input: Readonly<{
   sourceRootPath: string;
   moduleBytes?: string;
   pluginId?: string;
+  activateAgent?: boolean;
 }>) {
   const pluginId = input.pluginId ?? 'acme.development-runner';
   const localAgentId = 'fixture';
@@ -312,7 +315,15 @@ async function prepareDevelopmentFactory(input: Readonly<{
       }],
     },
   });
-  await writeFile(manifestPath, `export const manifest = ${JSON.stringify(manifest)};\nexport function activate() {}\n`);
+  const activation = input.activateAgent
+    ? `import { createFixtureAgentRuntime } from './agent/runtime/factory.mjs';
+export function activate(api) {
+  api.agents.register('${localAgentId}', createFixtureAgentRuntime, {
+    sessionRunnerFactory: { module: './agent/runtime/factory', export: 'createFixtureAgentRuntime', runtimeApiVersion: 1 },
+  });
+}`
+    : 'export function activate() {}';
+  await writeFile(manifestPath, `export const manifest = ${JSON.stringify(manifest)};\n${activation}\n`);
   await writeFile(
     join(input.sourceRootPath, 'agent', 'runtime', 'factory.mjs'),
     input.moduleBytes
@@ -880,6 +891,92 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
         developmentOccurrenceId: 'occurrence:development-runner:1',
       })).rejects.toThrow('immutable declaration source mismatch');
     } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+      await rm(sourceRootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('opens Follow and observes Voice retirement for an admitted external development Agent', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-external-facet-home-'));
+    const sourceRootPath = await mkdtemp(join(tmpdir(), 'happier-external-facet-source-'));
+    let registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | undefined;
+    try {
+      const fixture = await prepareDevelopmentFactory({ happyHomeDir, sourceRootPath, activateAgent: true });
+      const provider = { pluginId: 'acme.dev-facet-voice', localId: 'fixture-voice' };
+      const voiceRoot = join(happyHomeDir, 'voice-fixture');
+      await mkdir(join(voiceRoot, '.happier-plugin'), { recursive: true });
+      await writeFile(join(voiceRoot, 'daemon.mjs'), 'export function activate() {}');
+      await writeFile(join(voiceRoot, '.happier-plugin', 'plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
+        id: provider.pluginId,
+        activation: { events: [{ kind: 'startup' }] },
+        contributes: { voiceProviders: [{
+          id: provider.localId,
+          title: 'Fixture Voice',
+          kind: 'conversation',
+          roles: ['realtime_conversation'],
+          platforms: ['web'],
+          capabilities: { turn: { cancelResponse: false, bargeIn: false } },
+          execution: {
+            kind: 'experimental_agent_session_realtime',
+            agent: { pluginId: fixture.binding.pluginId, localId: fixture.binding.localAgentId },
+            supportedRuntimeVersions: ['1.0.0'],
+          },
+          client: { artifactId: 'fixture-voice', exportName: 'activate' },
+        }] },
+      })));
+      await seedCurrentLocalPathPluginFixture({
+        happyHomeDir, pluginRoot: voiceRoot, pluginId: provider.pluginId, manifestVersion: '1.0.0',
+      });
+      const rootPath = await realpath(sourceRootPath);
+      const authority = bindPluginRuntimeSourceAuthority({
+        custody: { kind: 'development', registeredRootId: rootPath },
+        resolvedRoot: rootPath,
+        observedRevision: 0,
+      });
+      registry = await resolveExecutablePluginRuntimeRegistry({
+        happyHomeDir,
+        pluginIds: [fixture.binding.pluginId, provider.pluginId],
+        accountStorageDependencies: { readCredentials: async () => null },
+        resolveDevelopmentSourceAuthority: ({ pluginId, rootPath: candidateRoot }) =>
+          pluginId === fixture.binding.pluginId && candidateRoot === rootPath && authority.kind === 'development'
+            ? authority
+            : null,
+      });
+      const binding = registry.agentRuntimesByAgentId.get(fixture.binding.agentId)?.sessionRunnerFactoryBinding;
+      if (!binding) throw new Error('Expected the external Agent activation to publish the runner binding');
+      const cliRoot = await realpath(join(import.meta.dirname, '../../../..'));
+      const runner = {
+        pid: 123,
+        processStartTimeMs: 1_000,
+        processCommandHash: 'b'.repeat(64),
+        snapshotIdentity: `path:${cliRoot}`,
+      };
+      const input = { registry, retainedAgent: binding, runner };
+      const follow = await resolveRetainedAgentFollowContribution({ ...input, paths: fixture.paths });
+      try {
+        expect(follow).toMatchObject({
+          id: binding.agentId,
+          identity: { pluginId: binding.pluginId, localId: binding.localAgentId },
+          catalogEntry: expect.any(Object),
+        });
+      } finally {
+        await follow?.dispose();
+      }
+
+      const voice = await resolveRetainedAgentVoiceAuthority(input);
+      if (!voice) throw new Error('Expected Voice authority for the admitted external Agent');
+      const lifecycle = registry.resolveVoiceProviderRuntimeLifecycle?.(provider);
+      if (!lifecycle) throw new Error('Expected an active Voice provider');
+      expect(voice.sourceCustody).toEqual(binding.sourceCustody);
+      expect(voice.authority.resolveDeclaration(provider)).toMatchObject({ kind: 'conversation' });
+      expect(voice.authority.resolveProviderOccurrenceId(provider)).toBe(lifecycle.occurrenceId);
+      const retirement = voice.authority.resolveRetirementSignal(provider);
+      expect(retirement?.aborted).toBe(false);
+      registry.retireConsumers();
+      expect(retirement?.aborted).toBe(true);
+      await expect(resolveRetainedAgentVoiceAuthority(input)).resolves.toBeNull();
+    } finally {
+      await registry?.dispose();
       await rm(happyHomeDir, { recursive: true, force: true });
       await rm(sourceRootPath, { recursive: true, force: true });
     }

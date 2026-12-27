@@ -395,11 +395,11 @@ import type {
 import type { StablePluginManagedDependenciesHost } from './invocation/services/managedDependencies';
 import { composeProviderBindingProcessAccess } from './providerBindings/invocationAccess';
 import {
-    loadRetainedAgentRuntimeLeaf,
+    loadAttestedRunnerAgentRuntimeLeaf,
     verifyRunnerAgentBindingAgainstGeneration,
     type RetainedRunnerAgentServiceBinding,
 } from './runner/loadRetainedAgentRuntimeLeaf';
-import { isRunnerPinnedDevelopmentAgentSource, retainedAgentSourceMatchesRunner } from './retainedPluginSourceAttestation';
+import { isRunnerPinnedDevelopmentAgentSource } from './retainedPluginSourceAttestation';
 import type {
     AgentExecutionRunRunnerBindingV1,
 } from './runner/agentSessionRunnerFactoryBinding';
@@ -7551,8 +7551,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const verifiedBinding = verifyAgentExecutionRunRunnerBindingV1(binding);
             if (verifiedBinding.sourceCustody.kind === 'development') {
                 if (runnerSnapshotIdentity
-                    && isRunnerPinnedDevelopmentAgentSource(verifiedBinding)
-                    && retainedAgentSourceMatchesRunner(runnerSnapshotIdentity, verifiedBinding)) {
+                    && isRunnerPinnedDevelopmentAgentSource(verifiedBinding)) {
                     return await verifyRunnerAgentBindingAgainstGeneration({
                         paths: resolvePluginStorePaths({ happyHomeDir: params?.happyHomeDir }),
                         binding: verifiedBinding,
@@ -8719,15 +8718,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 systemTools: verified.manifest.contributes.systemTools,
                 hostAccess: verified.manifest.hostAccess,
             });
-            const retainedLeaf = await loadRetainedAgentRuntimeLeaf({
+            const retainedLeaf = await loadAttestedRunnerAgentRuntimeLeaf({
                 paths,
-                binding: verified.binding,
-                ...(verified.sourceKind === 'development' ? {
-                    developmentOccurrenceId: verified.cacheIdentity,
-                    ...(isRunnerPinnedDevelopmentAgentSource(verified.binding) ? {
-                        developmentRunnerSnapshotIdentity: input.runnerSnapshotIdentity,
-                    } : {}),
-                } : {}),
+                attested: verified,
+                runnerSnapshotIdentity: input.runnerSnapshotIdentity,
             });
             let acquired = false;
             try {

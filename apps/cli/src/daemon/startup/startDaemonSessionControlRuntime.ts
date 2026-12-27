@@ -573,13 +573,12 @@ import {
 } from '../agentRuntime/runnerAgentSessionOpenAttestation';
 import { persistProtectedRunnerOwnerMetadata } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
 import { authorizeRunnerAgentNewTurn, authorizeRunnerAgentTurnAdmission, type RunnerSessionBrokeredTeamEndpoint } from '../agentRuntime/runnerAgentTurnAdmission';
-import { attestRetainedAgentForVoice, createRunnerAgentDaemonFacetService } from '../agentRuntime/runnerAgentDaemonFacetService';
+import { createRunnerAgentDaemonFacetService, resolveRetainedAgentFollowContribution, resolveRetainedAgentVoiceAuthority } from '../agentRuntime/runnerAgentDaemonFacetService';
 import { projectRunnerDaemonPluginServiceOperationFailure, projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
 
 import { authorizeTrackedRunnerAgentDaemonServiceOperation } from '../agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation';
 import { RunnerAgentDaemonFacetOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonFacetProtocol';
 import {
-  resolveRetainedAgentSessionRealtimeVoiceAuthority,
   snapshotAgentSessionRealtimeVoiceProviders,
 } from '@/agent/runtime/session/realtime/resolveAgentSessionRealtimeVoiceAuthority';
 import {
@@ -589,7 +588,7 @@ import {
   transformAgentRequestThroughRuntimeRegistry,
   transformSessionInputThroughRuntimeRegistry,
 } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
-import { loadRetainedAgentRuntimeLeaf, verifyRunnerAgentBindingAgainstGeneration, type RetainedRunnerAgentServiceBinding } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
+import type { RetainedRunnerAgentServiceBinding } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { isActivatedExecutionRunFactoryBinding, type AgentExecutionRunRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 
@@ -8360,68 +8359,28 @@ export async function startDaemonSessionControlRuntime(
         ).status === 'admitted'
       );
     },
-    resolveRetainedExternalSessionAgentContribution: async ({
-      retainedAgent,
-      runner,
-    }) => {
+    resolveRetainedExternalSessionAgentContribution: async ({ retainedAgent, runner }) => {
+      const lease = await acquireDaemonPluginRuntimeRegistryLease();
       try {
-        const verified = await verifyRunnerAgentBindingAgainstGeneration({
-          paths: resolvePluginStorePaths({
-            happyHomeDir: configuration.happyHomeDir,
-          }),
-          binding: retainedAgent,
-          developmentRunnerSnapshotIdentity: runner.snapshotIdentity,
-        });
-        const leaf = await loadRetainedAgentRuntimeLeaf({
+        return await resolveRetainedAgentFollowContribution({
           paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }),
-          binding: retainedAgent,
-          developmentRunnerSnapshotIdentity: runner.snapshotIdentity,
-        });
-        return Object.freeze({ ...projectManifestAgentContribution({
-          definition: verified.declaredAgent,
-          provenance:
-            verified.manifestAuthority === 'bundled_first_party'
-              ? 'first_party'
-              : 'external',
-          source: {
-            kind:
-              verified.manifestAuthority === 'bundled_first_party'
-                ? 'bundled'
-                : 'package',
-          },
-          pluginId: verified.manifest.id,
-        }), catalogEntry: leaf.catalogEntry, dispose: leaf.dispose });
-      } catch {
-        return null;
-      }
-    },
-    snapshotVoiceAuthority: async ({ retainedAgent, runner }) => {
-      const verifiedRetainedAgent =
-        await attestRetainedAgentForVoice({
-          paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }),
+          registry: lease.registry,
           retainedAgent,
           runner,
         });
-      if (!verifiedRetainedAgent) return null;
+      } finally {
+        await lease.release();
+      }
+    },
+    snapshotVoiceAuthority: async ({ retainedAgent, runner }) => {
       const lease = await acquireDaemonPluginRuntimeRegistryLease();
       try {
-        if (
-          (
-            await authorizeRunnerAgentNewTurn({
-              retainedAgent: verifiedRetainedAgent.binding,
-            })
-          ).status !== 'admitted'
-        ) {
-          return null;
-        }
-        const voiceAuthority =
-          resolveRetainedAgentSessionRealtimeVoiceAuthority({
-            runtimeRegistry: lease.registry,
-            retainedAgent: verifiedRetainedAgent.binding,
-          });
-        if (!voiceAuthority) return null;
+        if ((await authorizeRunnerAgentNewTurn({ retainedAgent })).status !== 'admitted') return null;
+        const voice = await resolveRetainedAgentVoiceAuthority({ registry: lease.registry, retainedAgent, runner });
+        if (!voice) return null;
+        const voiceAuthority = voice.authority;
         return {
-          agentSourceCustody: verifiedRetainedAgent.binding.sourceCustody,
+          agentSourceCustody: voice.sourceCustody,
           providers: snapshotAgentSessionRealtimeVoiceProviders({
             runtimeRegistry: lease.registry,
             policyAgentRef: voiceAuthority.policyAgentRef,
@@ -8457,30 +8416,12 @@ export async function startDaemonSessionControlRuntime(
       providerGeneration,
       signal,
     }) => {
-      const verifiedRetainedAgent =
-        await attestRetainedAgentForVoice({
-          paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }),
-          retainedAgent,
-          runner,
-        });
-      if (!verifiedRetainedAgent) return;
       const lease = await acquireDaemonPluginRuntimeRegistryLease();
       let retirementSignal: AbortSignal | null = null;
       try {
-        if (
-          (
-            await authorizeRunnerAgentNewTurn({
-              retainedAgent: verifiedRetainedAgent.binding,
-            })
-          ).status !== 'admitted'
-        ) {
-          return;
-        }
-        const voiceAuthority =
-          resolveRetainedAgentSessionRealtimeVoiceAuthority({
-            runtimeRegistry: lease.registry,
-            retainedAgent: verifiedRetainedAgent.binding,
-          });
+        if ((await authorizeRunnerAgentNewTurn({ retainedAgent })).status !== 'admitted') return;
+        const voice = await resolveRetainedAgentVoiceAuthority({ registry: lease.registry, retainedAgent, runner });
+        const voiceAuthority = voice?.authority;
         retirementSignal =
           voiceAuthority &&
           voiceAuthority.isCurrent(provider) &&

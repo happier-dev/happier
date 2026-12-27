@@ -19,7 +19,10 @@ import {
 import type {
   AgentSessionRunnerBindingV1,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
-import { verifyRunnerAgentBindingAgainstGeneration } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
+import { loadAttestedRunnerAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
+import { resolveRetainedAgentSessionRealtimeVoiceAuthority } from '@/agent/runtime/session/realtime/resolveAgentSessionRealtimeVoiceAuthority';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type {
   ExternalSessionHostOperationOwner,
@@ -152,23 +155,60 @@ export type RunnerAgentDaemonFacetService = Readonly<{
   dispose(): Promise<void>;
 }>;
 
-/** Re-attest the exact runner-carried Agent before projecting Voice authority. */
-export async function attestRetainedAgentForVoice(input: Readonly<{
-  paths: PluginStorePaths;
+type RetainedDaemonFacetAgent = Readonly<{
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'attestRetainedRunnerAgentServiceBinding'>;
   retainedAgent: AgentSessionRunnerBindingV1;
   runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-}>) {
+}>;
+
+async function attestRetainedDaemonFacetAgent(input: RetainedDaemonFacetAgent) {
   try {
-    return await verifyRunnerAgentBindingAgainstGeneration({
-      paths: input.paths,
+    return await input.registry.attestRetainedRunnerAgentServiceBinding?.({
       binding: input.retainedAgent,
-      ...(input.retainedAgent.sourceCustody.kind === 'development'
-        ? { developmentRunnerSnapshotIdentity: input.runner.snapshotIdentity }
-        : {}),
-    });
+      runnerSnapshotIdentity: input.runner.snapshotIdentity,
+    }) ?? null;
   } catch {
     return null;
   }
+}
+
+export async function resolveRetainedAgentFollowContribution(
+  input: RetainedDaemonFacetAgent & Readonly<{ paths: PluginStorePaths }>,
+): Promise<(ConfiguredExternalSessionSourceAgentContribution & Readonly<{ dispose(): Promise<void> }>) | null> {
+  const attested = await attestRetainedDaemonFacetAgent(input);
+  if (!attested) return null;
+  try {
+    const provenance = attested.manifestAuthority === 'bundled_first_party' ? 'first_party' : 'external';
+    const contribution = projectManifestAgentContribution({
+      definition: attested.declaredAgent,
+      provenance,
+      source: { kind: provenance === 'first_party' ? 'bundled' : 'package' },
+      pluginId: attested.manifest.id,
+      admittedAgentId: attested.binding.agentId,
+    });
+    const leaf = await loadAttestedRunnerAgentRuntimeLeaf({
+      paths: input.paths,
+      attested,
+      runnerSnapshotIdentity: input.runner.snapshotIdentity,
+    });
+    return Object.freeze({ ...contribution, catalogEntry: leaf.catalogEntry, dispose: leaf.dispose });
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveRetainedAgentVoiceAuthority(
+  input: RetainedDaemonFacetAgent & Readonly<{
+    registry: NonNullable<Parameters<typeof resolveRetainedAgentSessionRealtimeVoiceAuthority>[0]['runtimeRegistry']>;
+  }>,
+) {
+  const attested = await attestRetainedDaemonFacetAgent(input);
+  if (!attested) return null;
+  const authority = resolveRetainedAgentSessionRealtimeVoiceAuthority({
+    runtimeRegistry: input.registry,
+    retainedAgent: attested.binding,
+  });
+  return authority && { authority, sourceCustody: attested.binding.sourceCustody };
 }
 
 export function createRunnerAgentDaemonFacetService(input: Readonly<{
