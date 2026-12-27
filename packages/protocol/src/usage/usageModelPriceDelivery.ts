@@ -18,12 +18,14 @@ export type UsageModelPriceReadResult = z.infer<typeof UsageModelPriceReadResult
 
 export function selectUsageModelPriceCatalog(catalog: UsageModelPriceCatalog, modelIds: readonly string[]): UsageModelPriceCatalog {
   const rows: Array<readonly [string, UsageModelPriceCatalog['models'][string]]> = [];
+  const retainEntry = (id: string, entry: UsageModelPriceCatalog['models'][string]) => {
+    rows.push([id, entry]);
+  };
   for (const id of modelIds) {
-    if (Object.hasOwn(catalog.models, id)) rows.push([id, catalog.models[id]!]);
-    else {
-      const selected = resolveUsageModelPrice(id, catalog);
-      if (selected) rows.push([selected.modelId, selected.rates]);
-    }
+    if (Object.hasOwn(catalog.models, id)) retainEntry(id, catalog.models[id]!);
+    // Keep fallback entries only when the lookup resolves.
+    const start = rows.length;
+    if (!resolveUsageModelPrice(id, catalog, undefined, retainEntry)) rows.length = start;
   }
   return { ...catalog, models: Object.fromEntries(rows) };
 }

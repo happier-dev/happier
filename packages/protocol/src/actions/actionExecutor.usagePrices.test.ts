@@ -22,6 +22,25 @@ describe('model price Action delivery', () => {
     expect(modelIds.map(id => resolveUsageModelPrice(id, selected))).toEqual(modelIds.map(id => resolveUsageModelPrice(id, prices)));
   });
 
+  it.each(Object.values(USAGE_PRICE_ACTION_IDS))('%s preserves pricing for a single qualified Haiku snapshot', async actionId => {
+    const modelId = 'anthropic/claude-haiku-4-5-20251001';
+    const rates = { inputUsdPerMillion: 1, outputUsdPerMillion: 5, provider: 'anthropic' };
+    const catalog = { ...bundledUsageModelPriceCatalog, models: {
+      'claude-haiku-4-5-20251001': rates,
+      'vertex_ai/claude-haiku-4-5-20251001': { ...rates, inputUsdPerMillion: 2 },
+    } };
+    const executor = createActionExecutorWithEmptyAutomationPort({ usageActions: {
+      query: async () => { throw new Error('Price reads do not query private Usage'); },
+      prices: { get: async selection => projectUsageModelPriceDelivery(catalog, selection), refresh: async () => catalog },
+    } } as ActionExecutorDeps);
+
+    const result = await executor.execute(actionId, { modelIds: [modelId] }, { surface: 'cli', authority: 'present_user' });
+    if (!result.ok) throw new Error(result.errorCode);
+    const selected = UsageModelPriceCatalogSchema.parse(result.result);
+    expect(resolveUsageModelPrice(modelId, selected)).toEqual(resolveUsageModelPrice(modelId, catalog));
+    expect(resolveUsageModelPrice('vertex_ai/claude-haiku-4-5-20251001', selected)).toBeNull();
+  });
+
   const catalog = bundledUsageModelPriceCatalog;
   const executor = createActionExecutorWithEmptyAutomationPort({ usageActions: {
     query: async () => { throw new Error('Price reads do not query private Usage'); },

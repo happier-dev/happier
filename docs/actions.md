@@ -5095,7 +5095,10 @@ The bundled offline snapshot carries its upstream revision, timestamp and MIT
 licence. Only standard text-token tariffs are projected; unsupported models or
 missing tariffs remain unpriced.
 Price Actions return the model count and provenance by default on every surface.
-Supply `modelIds` to read exact catalog entries. Unknown ids remain absent.
+Supply `modelIds` to read the catalog entries needed to price those models.
+The selection includes the original catalog keys used by supported aliases, so
+the same lookup resolves against either the selection or the full catalog.
+Unknown ids remain absent.
 Use `includeCatalog: true` without `modelIds` to read the full catalog, as the
 price editor does to populate its mapping choices. Public HTTP uses the existing
 24,000,000-byte Action response envelope limit. Pi limits rendered tool output
