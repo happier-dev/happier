@@ -2917,7 +2917,7 @@ describe('Project deployments page', () => {
       await waitForContent(screen, notice);
       expect(deploy).not.toHaveBeenCalled();
       await screen.pressByTestIdAsync(`${notice}.action`);
-      expect(deploy).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, targetLinkId: 'target-link' });
+      expect(deploy).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', requestKey: expect.any(String) });
       expect(requested).toHaveBeenCalledExactlyOnceWith('secret-approval');
       expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
       expect(screen.findByTestId(`${notice}.action`)).toBeNull();
@@ -3985,7 +3985,7 @@ describe('Project deployments page', () => {
       />,
     );
     await screen.pressByTestIdAsync('project-deployments.environment.deploy');
-    expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link' });
+    expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', requestKey: expect.any(String) });
     expect(requested).toEqual(['approval-a']);
     // While that review is open, the page says so and offers it again instead of a second Deploy.
     expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
@@ -4510,7 +4510,7 @@ describe('Project deployments page', () => {
       }
       await waitForHomeGovernance(() => expect(deploy, JSON.stringify({ text: screen.getTextContent(),
         requests: homes.requests.slice(beforeRead).map(request => `${request.method} ${request.path}`) })).toHaveBeenLastCalledWith({ environmentId: detail.environment.id,
-        targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: recorded ?? 'gitIntegration' }));
+        targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: recorded ?? 'gitIntegration', requestKey: expect.any(String) }));
       expect(homes.requests.slice(beforeRead).filter(request =>
         request.path.split('?')[0] === `/v1/projects/sources/${detail.environment.projectSourceId}`)).toHaveLength(1);
       const protectedReads = homes.requests.slice(beforeRead)
@@ -4538,7 +4538,7 @@ describe('Project deployments page', () => {
         await vi.waitFor(() => expect(method().props.value).toBe('gitIntegration'));
         await screen.pressByTestIdAsync('project-deployments.environment.deploy');
         await vi.waitFor(() => expect(deploy).toHaveBeenLastCalledWith({ environmentId: detail.environment.id,
-          targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: 'gitIntegration' }));
+          targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: 'gitIntegration', requestKey: expect.any(String) }));
       }
     } finally { releaseSource(); await screen.unmount(); controller.retire(); await installed.dispose(); context.dispose(); }
   });
@@ -4558,7 +4558,7 @@ describe('Project deployments page', () => {
     );
     expect(pluginScreen.findByTestId('project-deployments.environment.unavailable.noTarget')).toBeNull();
     await pluginScreen.pressByTestIdAsync('project-deployments.environment.deploy');
-    expect(deploy).toHaveBeenCalledWith({ environmentId: plugin.environment.id, targetLinkId: plugin.environment.runtimeTargetLinkId });
+    expect(deploy).toHaveBeenCalledWith({ environmentId: plugin.environment.id, targetLinkId: plugin.environment.runtimeTargetLinkId, requestKey: expect.any(String) });
     expect(pluginScreen.findByTestId('project-deployments.outcome.refused.unsupported')).not.toBeNull();
     first.controller.retire();
 
@@ -4599,7 +4599,7 @@ describe('Project deployments page', () => {
       await waitForContent(screen, 'project-deployments.environment.deploy.more.redeploy');
       await screen.pressByTestIdAsync('project-deployments.environment.deploy.more.redeploy');
       await waitForHomeGovernance(() => expect(deploy).toHaveBeenCalledExactlyOnceWith({
-        environmentId: detail.environment.id, targetLinkId: detail.environment.runtimeTargetLinkId,
+        environmentId: detail.environment.id, targetLinkId: detail.environment.runtimeTargetLinkId, requestKey: expect.any(String),
       }));
     } finally { await screen.unmount(); controller.retire(); }
   });
@@ -4753,6 +4753,48 @@ describe('Project deployments page', () => {
       await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'arrived' }); });
       await waitForContent(screen, 'project-deployments.receipt.row.arrived');
       expect(screen.findByTestId(banner)).not.toBeNull();
+    } finally { controller.retire(); }
+  });
+
+  it('replaces its Deploy refusal with the settled build interruption and lets the person deploy again', async () => {
+    const detail = environmentDetailForHome();
+    const before = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'before', environmentId: detail.environment.id }) });
+    const history = [before];
+    const { controller } = controllerFor({ detail, history });
+    const openRecovery = vi.fn();
+    type Deploy = NonNullable<React.ComponentProps<typeof DeploymentEnvironmentDetail>['deploy']>;
+    const deploy = vi.fn<Deploy>(async () => { throw new HappyError('action_forbidden', false, { code: 'action_forbidden' }); });
+    const banner = 'project-deployments.outcome.refused.other';
+    try {
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy}
+          review={{ ...noReview, openRecovery }} onOpenReceipt={() => {}} />,
+      );
+      await waitForContent(screen, 'project-deployments.receipt.row.before');
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      await waitForContent(screen, banner);
+      expect(screen.getTextContent()).toContain('This change is not permitted with your current access.');
+      expect(screen.getTextContent()).toContain('Check access');
+      await screen.pressByTestIdAsync(`${banner}.action`);
+      expect(openRecovery).toHaveBeenCalledWith('permissions', undefined);
+
+      const request = deploy.mock.calls[0]?.[0];
+      const requestKey = request && 'requestKey' in request ? request.requestKey : undefined;
+      expect(requestKey).toEqual(expect.any(String));
+      history.unshift(createDeploymentReceiptDetailV1({
+        deployment: createOpenedReceiptHeaderV1({ id: 'interrupted', environmentId: detail.environment.id,
+          state: 'failed', requestKey: requestKey ?? 'interrupted-request', settledAtMs: 6_000 }),
+        content: { ...before.content, failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
+          failureCause: { phase: 'deployment.child', errorClass: 'RpcError', errorCode: 'RPC_OUTCOME_UNKNOWN', httpStatus: null } } },
+      }));
+      await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'interrupted' }); });
+      await waitForContent(screen, 'project-deployments.receipt.row.interrupted');
+      expect(screen.findByTestId(banner)).toBeNull();
+      expect(screen.getTextContent()).toContain('Happier lost its connection to the computer during this step.');
+      expect(screen.getTextContent()).toContain('Deploy again');
+      await screen.pressByTestIdAsync('project-deployments.environment.run.fix');
+      expect(deploy).toHaveBeenCalledTimes(2);
     } finally { controller.retire(); }
   });
 

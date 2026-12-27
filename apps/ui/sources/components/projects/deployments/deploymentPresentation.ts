@@ -762,9 +762,9 @@ export function deploymentEnvironmentAttention(facts: DeploymentEnvironmentAtten
   if (facts.machineReinstalled) return { kind: 'machineReinstalled' };
   if (facts.noTarget) return { kind: 'noTarget' };
   if (facts.controller?.state === 'paused') return { kind: 'controllerPaused' };
-  // A press that ran and failed is the latest failure itself: one banner, the same before and after a reload (R15-D6).
-  const refusalIsLatestFailure = facts.latest?.state === 'failed' && facts.refusedDeploymentId === facts.latest.id;
-  if (facts.refused && !refusalIsLatestFailure) return { kind: 'actionRefused' };
+  // Once the matching receipt has an outcome, it speaks for the press (R15-D6).
+  const receiptHasOutcome = facts.latest && !openRun && facts.refusedDeploymentId === facts.latest.id;
+  if (facts.refused && !receiptHasOutcome) return { kind: 'actionRefused' };
   if (facts.latest?.state === 'failed') return { kind: 'latestFailed', deploymentId: facts.latest.id };
   // A deploy Happier could not confirm is said here once, as the rail says "Unconfirmed" (R18-D2).
   if (facts.latest?.state === 'outcome_unknown') return { kind: 'latestUnknown', deploymentId: facts.latest.id };

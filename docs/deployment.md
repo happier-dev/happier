@@ -2489,7 +2489,8 @@ for the installed Account on its captured controller. The recorded build step
 must still be open, with no live Action operation or evidence that activation
 began. The signed failure updates the open deploy sheet, which says that nothing
 changed and offers Deploy again for the saved Environment. The preceding
-deployment keeps serving.
+deployment keeps serving. The matching settled receipt also supplies the
+connection-loss notice and Deploy again action on an open Environment Overview.
 
 When the controller loses its connection to a native child during preparation,
 the receipt names the source or build step if the same receipt revision still

@@ -214,7 +214,7 @@ import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/compone
 import { MachineServiceStateWord, machineServiceColumnFields, machineServiceStateField } from '@/components/machines/services/machineServiceColumns';
 import { machineServiceIcon, machineServiceStateLabel } from '@/components/machines/services/machineServicesPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentFailureRecoverySentencesV1, type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 import { DeploymentAdminLogin } from './DeploymentAdminLogin';
 import type { DeploymentEnvironmentProposedServiceEditV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
@@ -349,7 +349,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       };
     }, [detailStoredDefinition, props.review]);
     const {
-      running: deploying, outcome, reviewPending, press, banner,
+      running: deploying, outcome, reviewPending, press, banner, isLastPress,
     // The Overview stays where the person pressed: the Deploying banner offers its receipt, and the page never jumps
     // to it on its own when the Action answers (R17-D7).
     } = useDeploymentPress(reviewWithDefinition, STAY_ON_OVERVIEW);
@@ -917,16 +917,17 @@ export const DeploymentEnvironmentDetail = React.memo(
       return deployAction(...args);
     } : null;
     // Overview holds the deploy card with its steps: a press on another tab opens it instead of only spinning there.
-    const pressOnOverview = (run: Parameters<typeof press>[0]) => {
+    const pressOnOverview = (run: (requestKey: string) => ReturnType<Parameters<typeof press>[0]>) => {
       if (!overview) openTab('overview');
-      return press(run);
+      const requestKey = randomUUID();
+      return press(() => run(requestKey), { controlKey: requestKey });
     };
     const pressDeploy = async (targetLinkId = availability.kind === 'ready' ? availability.targetLinkId : null) => {
       if (!deploy || !targetLinkId) return;
       const branch = detail.content?.definition.kind === 'repository' ? detail.content.definition.ref : undefined;
       const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch });
-      await pressOnOverview(() => deploy(hosted ? { environmentId, ...hosted, ...(hosted.brokerReview && branch ? { branch } : {}) }
-        : { environmentId, targetLinkId, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
+      await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...(hosted.brokerReview && branch ? { branch } : {}) }
+        : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
     };
     const liveSource = active.snapshot.value?.facts?.source ?? null;
     const liveSha = liveSource?.kind === 'repository' ? liveSource.sha : null;
@@ -940,11 +941,11 @@ export const DeploymentEnvironmentDetail = React.memo(
       if (!deploy || availability.kind !== 'ready') return;
       if (hostedRuntime && hostedSource) {
         const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource });
-        await pressOnOverview(() => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource }));
+        await pressOnOverview(requestKey => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource, requestKey }));
       } else if (redeployStoredImage) {
         await pressDeploy();
       } else if (liveSha) {
-        await pressOnOverview(() => deploy({ environmentId, targetLinkId: availability.targetLinkId,
+        await pressOnOverview(requestKey => deploy({ environmentId, targetLinkId: availability.targetLinkId, requestKey,
           ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
       }
     };
@@ -1378,7 +1379,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       controller: overview ? detail.controller ?? null : null,
       refused: outcome?.kind === 'refused',
       refusedDeploymentId: outcome?.kind === 'refused'
-        ? DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details).data?.deploymentId ?? null : null,
+        ? DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details).data?.deploymentId
+          ?? (latest && isLastPress(latest.requestKey) ? latest.id : null)
+        : null,
       reviewPending,
       latest,
       health: overview ? detail.healthAggregate ?? null : null,
@@ -1389,7 +1392,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     // "Deploy when finished" runs the repository's newest commit after the running one; a stored definition has no newer
     // source to wait for, so it is offered only where a repository can move ahead (R16-D2).
     const deployWhenFinished = ready && deploy && availability.kind === 'ready' && detail.content.definition.kind === 'repository' ? () => {
-      void press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
+      void pressOnOverview(requestKey => deploy({ environmentId, targetLinkId: availability.targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
     } : null;
     const liveDomain = liveAddress?.attention ? liveAddress.domain : null;
     const checkDomainHealth = canDeploy ? props.domainActions?.checkDomainHealth : undefined;
@@ -1476,14 +1479,19 @@ export const DeploymentEnvironmentDetail = React.memo(
       // The cause's own fix when the receipt names one, else the receipt.
       const railpackFix = buildRecovery(failure?.code, runId, { details: failure, failureCause: failure?.failureCause });
       const cause = failure && !railpackFix ? readDeploymentRefusalRecovery(failure.code, failure) : null;
+      const retryInterruptedBuild = ready && !deployBlocked && failure?.phase === 'build'
+        && readDeploymentFailureRecoverySentencesV1(failure.code, failure).action?.id === 'preparation_connection_lost';
       const fix = cause && banner.openRecovery && cause.nextAction.destination !== 'logs'
         && cause.nextAction.destination !== 'deploy' ? cause.nextAction : null;
+      const action = railpackFix?.action ?? (retryInterruptedBuild ? {
+        label: t('projects.deployments.deployAgain'), testID: 'project-deployments.environment.run.fix', onPress: () => { void pressDeploy(); },
+      } : fix ? { label: fix.label, testID: 'project-deployments.environment.run.fix', onPress: () => banner.openRecovery?.(fix.destination,
+        { deploymentId: runId, statefulService: fix.statefulService }) } : null);
       return {
         kind: 'failed', band, lead: railpackFix?.text ?? lead, steps: latest?.steps ?? NO_RUN_STEPS, startedAtMs: null,
         title: words.title,
-        action: railpackFix?.action ?? (fix ? { label: fix.label, testID: 'project-deployments.environment.run.fix', onPress: () => banner.openRecovery?.(fix.destination,
-          { deploymentId: runId, statefulService: fix.statefulService }) } : openRun),
-        secondaryAction: railpackFix?.action || fix ? openRun : null,
+        action: action ?? openRun,
+        secondaryAction: action ? openRun : null,
         recovery: railpackFix?.editor,
       };
     })();
@@ -1996,8 +2004,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                 disabled={!ready || deployBlocked} onDeploy={canDeploy ? async sourceIntent => {
                   if (!deploy || availability.kind !== 'ready') return;
                   // This press asked for an exact pull-request head; its refusal's remedy speaks to that head.
-                  await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), sourceIntent, requestKey: randomUUID() }),
-                    sourceIntent.pullRequestHead ? { request: { pullRequestHead: true } } : undefined);
+                  const requestKey = randomUUID();
+                  await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), sourceIntent, requestKey }),
+                    { controlKey: requestKey, ...(sourceIntent.pullRequestHead ? { request: { pullRequestHead: true } } : {}) });
                 } : null} /> : null}
               {runtime && runtime.members.length > 1 ? (
                 <EnvironmentServersSection
