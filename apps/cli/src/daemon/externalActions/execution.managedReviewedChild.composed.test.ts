@@ -136,6 +136,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   onTestFinished(() => { releaseGuest.resolve(); });
   let differentInstalledAccountResult: Awaited<ReturnType<typeof executeExternalAction>> | undefined;
   let storedChildRoot: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
+  let originalActionEnvelope: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['envelope'] | undefined;
   const harness = createCliActionExecutorHarness({ token, credentials, mode, ctx: null,
     sessionId: '', serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: guestServerUrl,
     externalActionMachineInstallationId: guest.installationId, externalActionMachineRequestPrivateKey: guestKeys.secretKey,
@@ -247,6 +248,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
         acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest },
     } });
     storedChildRoot = childAuthorization;
+    originalActionEnvelope = body.envelope;
     const receive = (receivedAuthorization = childAuthorization, installedCredentials = credentials) => executeExternalAction({
       actionId: 'machines.setup.adminAccess.set', envelope: body.envelope,
       executionAuthorization: receivedAuthorization, principal: { accountId: 'requester', authority, authentication,
@@ -421,14 +423,20 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   // A guest Ask on this child stores the root without private ports (L12 r197).
   // Its approved replay reopens the same own-guest-Account custody as ingress.
   const stored = ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(JSON.stringify(storedChildRoot)));
+  vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+    version: 1, installationId: guest.installationId, createdAt: 1,
+    publicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),
+    privateKey: Buffer.from(guestKeys.secretKey).toString('base64url'),
+  });
   const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ ...guest, serverId: homeId, serverBaseUrl: serverUrl,
     daemonWorkSignal: new AbortController().signal,
+    installedAccountId: 'requester',
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: guest.machineId }),
     prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
       purpose: { kind: 'external_action' }, ...guest, installationPrivateKey: guestKeys.secretKey,
       serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, ownCredentials: credentials,
       isCurrent: async () => true, createExecutor: () => executor }) });
-  const prepared = await prepare({ authorization: stored });
+  const prepared = await prepare({ authorization: stored, originalActionEnvelope });
   onTestFinished(async () => { await prepared?.dispose?.(); });
   expect(prepared?.authorization.token).toBe(stored.token);
   // The approved replay passes the child's own Project admission on that prepared root (L12 r202:

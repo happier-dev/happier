@@ -228,9 +228,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
           const codec = await withInstallationXWing(opening, installationXWing =>
             openManagedCreationActionCodecV1({ ...opening, envelope, installationXWing, includeInvocation: true }));
           if (!codec) { await prepared.dispose?.(); return null; }
-          codec.material.machineKey.fill(0);
+          codec.material?.machineKey.fill(0);
           evidence = { openedCodec: {} };
-        } else if (!openedCodec && envelope?.v === 2 && !accountKeyProofChecked && !original.invocationTransportKey) {
+        } else if (!openedCodec && envelope?.v === 2 && envelope.target && !accountKeyProofChecked && !original.invocationTransportKey) {
           const encryption = await input.resolveEncryption?.(request.signal, original);
           if (encryption?.accountContentEncryption && encryption.serverIdentityId === binding.serverIdentityId
             && openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
