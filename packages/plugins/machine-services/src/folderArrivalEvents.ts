@@ -650,6 +650,12 @@ export async function runFolderArrivalObserver(context: BackgroundServiceContext
     });
 }
 
+/** A setup result takes at most 256 characters as label; the end of a long path names the folder. */
+function labelForDirectory(directoryPath: string): string {
+    const characters = Array.from(directoryPath.normalize('NFC'));
+    return characters.length > 256 ? `…${characters.slice(-255).join('')}` : characters.join('');
+}
+
 export const folderArrivalEventActions = {
     [FOLDER_WATCH_SETUP_ACTION_ID]: {
         title: { key: 'plugins.machineServices.text.watchLocalFolderForArrivedFiles', fallback: 'Watch local folder for arrived files' },
@@ -701,7 +707,7 @@ export const folderArrivalEventActions = {
                 sourceInstanceId,
                 sourceContractVersion: 1,
                 sourceConfig,
-                displayLabel: sourceConfig.directoryPath,
+                displayLabel: labelForDirectory(sourceConfig.directoryPath),
             };
         },
     },
