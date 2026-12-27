@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1134,7 +1134,9 @@ describe('exact-machine filesystem Actions', () => {
       expect(store.get(scope, 'native-copy-unknown')).toMatchObject({ observation: { kind: 'outcome_uncertain', code: 'indeterminate' } });
       expect(store.get(scope, 'native-copy-unknown')).not.toHaveProperty('settledAt');
       expect(retainedCustody).toBeDefined();
-      if (retainedCustody) await expect(readFile(join(retainedCustody, 'stage', 'entry'))).resolves.toEqual(bytes);
+      const kept = await readdir(join(retainedCustody!, 'capture'));
+      expect(kept).toHaveLength(1);
+      expect(await readFile(join(retainedCustody!, 'capture', kept[0]!))).toEqual(bytes);
       await expect(stat(join(rootPath, 'copy.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await readFile(join(rootPath, 'source.bin'))).toEqual(bytes);
     } finally {
