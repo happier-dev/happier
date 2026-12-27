@@ -1,5 +1,6 @@
 import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -18,6 +19,10 @@ import {
 } from './sessionAuthoringNormalization';
 import type { SessionAuthoringSnapshot } from './sessionAuthoringSnapshot';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+
+export function readSessionAuthoringAdmittedPreset(metadata: ReturnType<typeof readSessionOwnerMetadataView>) {
+    return readSessionCreationCorrespondence(metadata)?.recipe.admittedPresetSecretBindingsV1;
+}
 
 export function deriveSessionAuthoringSnapshot(params: Readonly<{
     session: Pick<

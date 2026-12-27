@@ -16,6 +16,11 @@ import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/cre
 import type { SessionForkPoint } from '@happier-dev/protocol/sessions/forkPoint';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -98,7 +103,7 @@ describe("an encrypted Session moves to another person's computer", () => {
   });
 
   async function world(options: Readonly<{ onBens?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
-    sessionMode?: 'plain' | 'e2ee'; guestCanOnlyUse?: boolean;
+    sessionMode?: 'plain' | 'e2ee'; guestCanOnlyUse?: boolean; presetSource?: 'named' | 'crew';
     launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }> }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
@@ -116,7 +121,31 @@ describe("an encrypted Session moves to another person's computer", () => {
     homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
 
     const runsOn = options.onBens ? BENS : 'machine-own';
-    const openedMetadata = { path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
+    const presetId = 'repository-environment';
+    if (options.presetSource) {
+      const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Repository environment',
+          createdAt: 1, updatedAt: 1, extraEnvironmentVariables: [{ name: 'BUILD_CHANNEL', value: 'preview' }] } } });
+      const codec = { mode: 'e2ee' as const, material: { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
+      const content = sealProfileRecordContentV1({ ...codec, record });
+      const transfer = sealProfileTransferContentV1({ ...codec,
+        record: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } });
+      homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: {
+        row: { status: 'present', revision: 1, content }, transferControl: { status: 'present', revision: 1, content: transfer },
+      } });
+    }
+    const admittedPreset = options.presetSource === 'crew' ? {
+      sessionCreationCorrespondenceV1: SessionCreationCorrespondenceV1Schema.parse({ v: 1,
+        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'test:crew', creationKey: SESSION }),
+        recipe: { execution: { machineId: runsOn, directory: { kind: 'path', path: '/home/ada/app' } },
+          organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          modelSelection: null, profileId: null, admittedPresetSecretBindingsV1: { presetId, requirements: [], bindings: {} },
+          requestedPermissionMode: 'default', agentModeId: null, configuration: null, connectedServices: null,
+          capabilitySelection: null, transcriptStorage: 'persisted', terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
+      }),
+    } : options.presetSource === 'named' ? { profileId: presetId } : {};
+    const openedMetadata = { ...admittedPreset, path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
       flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1, ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
     const [metadata] = await new AES256Encryption(dataKey).encrypt([openedMetadata]);
     const plainSession = createPlainSessionCurrentProjectionRecordFixture({
@@ -244,6 +273,24 @@ describe("an encrypted Session moves to another person's computer", () => {
     expect(started[0]?.birth.sessionId).toBe(SESSION);
     expect(decodeBase64(started[0]!.birth.sessionDataKey)).toEqual(dataKey);
     expect(started[0]?.input).toMatchObject({ directory: withoutFolder ? { kind: 'managed' } : { kind: 'path', path: '/home/ben/app' } });
+  });
+
+  it('starts on the other computer with the same environment whether the Session named it or received it from its Crew', async () => {
+    const readMovedEnvironment = async (presetSource: 'named' | 'crew') => {
+      const { started, move } = await world({ presetSource });
+      const result = await move();
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+      const profile = started[0]?.box.startValues?.launchProfile;
+      return profile && 'extraEnvironmentVariables' in profile ? profile.extraEnvironmentVariables : undefined;
+    };
+
+    const named = await readMovedEnvironment('named');
+    expect(named).toEqual([{ name: 'BUILD_CHANNEL', value: 'preview' }]);
+    await connection?.dispose();
+    connection = undefined;
+    await homes.reset();
+    storage.setState(originalState, true);
+    expect(await readMovedEnvironment('crew')).toEqual(named);
   });
 
   it('and keeps running where it is when the folder is missing there', async () => {

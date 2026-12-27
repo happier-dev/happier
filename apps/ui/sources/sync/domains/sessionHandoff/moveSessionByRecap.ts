@@ -1,5 +1,6 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
-import { readSessionRolesV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
@@ -16,13 +17,14 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import type { Settings } from '@/sync/domains/settings/settings';
+import { readSessionAuthoringAdmittedPreset } from '@/sync/domains/sessionAuthoring/deriveSessionAuthoringSnapshot';
 
 type AuthoredStart = ReturnType<typeof import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters').buildSessionSpawnNewInputV2FromAuthoringDraft>;
 type MovableSession = Omit<Session, 'presence'> & { presence?: 'online' | number };
 /** A start as its first one was made, with what limits the Agent wherever it runs. The computer's own sandbox rule applies there. */
 type MovedStart = Readonly<{
     start: AuthoredStart;
-    context: Readonly<{ admittedSessionRolesV1?: SessionRolesV1; workspaceWrites?: 'allow' | 'deny' }>;
+    context: Pick<ActionExecutorContext, 'admittedSessionRolesV1' | 'admittedPresetSecretBindingsV1' | 'workspaceWrites'>;
 }>;
 /** Up to where the copy goes, and the person's message they edit there. It starts empty when that was their first one. */
 export type CopiedConversation = Readonly<{ upToSeqInclusive: number; firstPrompt: boolean; draft?: Readonly<{ text: string; sourceMessageId: string }> }>;
@@ -56,8 +58,12 @@ async function projectMovedSessionStart(input: Readonly<{
         permissionMode: draft.permissionMode ?? 'default', configurationUpdatedAtMs: draft.permissionModeUpdatedAt ?? 0, creationKey: requestId,
     });
     const { allowedTools, unlistedTools, workspaceWrites, approvalProfileId } = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.runtime ?? {};
-    const roles = readSessionRolesV1(readSessionOwnerMetadataView(session));
-    return { context: { ...(roles ? { admittedSessionRolesV1: roles } : {}), ...(workspaceWrites ? { workspaceWrites } : {}) }, start: { ...start, transcriptStorage: 'persisted',
+    const metadata = readSessionOwnerMetadataView(session);
+    const roles = readSessionRolesV1(metadata);
+    const admittedPresetSecretBindingsV1 = readSessionAuthoringAdmittedPreset(metadata);
+    return { context: { ...(roles ? { admittedSessionRolesV1: roles } : {}),
+        ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}),
+        ...(workspaceWrites ? { workspaceWrites } : {}) }, start: { ...start, transcriptStorage: 'persisted',
         ...(allowedTools ? { allowedTools } : {}), ...(unlistedTools ? { unlistedTools } : {}),
         // Also a Team's profile: what limits the Agent keeps limiting it.
         ...(approvalProfileId === undefined ? {} : { approvalProfileId }) } };
