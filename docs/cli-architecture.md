@@ -6152,7 +6152,9 @@ lock. A shorter period applies only while the current one still equals the one t
 person saw (`expectedCurrentDays`); a longer one removes nothing and always applies. Claude Keep moves the selected log's timestamp
 forward. Happier persists a private reminder and publishes its next due date.
 The Local History owner recomputes kept deadlines from current native retention
-on review and connection. While kept records exist, it uses the host's file
+on review and connection. Due review keeps reminders for unavailable Agent
+sources and lists the sessions it could verify from other sources. While kept
+records exist, it uses the host's file
 watcher on the Agent-declared retention paths, including settings changed by
 Account policy fan-out. Only the aggregate review date reaches Machine metadata.
 The Claude settings document offers no shared conditional write, so an edit Claude

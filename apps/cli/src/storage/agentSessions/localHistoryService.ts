@@ -131,13 +131,13 @@ export function createLocalHistoryService(deps: Readonly<{
     }
 
     function withNotice<T>(previous: readonly KeptSession[], current: readonly KeptSession[], retentionRows: RetentionRows, value: T,
-        periods = periodsFromRows(retentionRows)) {
+        periods = periodsFromRows(retentionRows), retainUnobservedWatches = false) {
         if (!lifetime.signal.aborted) {
             const referenced = new Set(current.map(localHistorySourceKey));
             const paths = new Set(retentionRows.flatMap(({ source, retention }) =>
                 referenced.has(localHistorySourceKey(source.key)) ? retention?.watchPaths ?? [] : []));
             for (const [path, stop] of watches) {
-                if (paths.has(path)) continue;
+                if (paths.has(path) || (retainUnobservedWatches && referenced.size > 0)) continue;
                 stop();
                 watches.delete(path);
             }
@@ -217,12 +217,16 @@ export function createLocalHistoryService(deps: Readonly<{
         return kept.change<LocalHistoryDueListResultV1>(async records => {
             if (records.length === 0) return { records, dueAtMs: null, value: { rows: [] } };
             signal?.throwIfAborted();
-            const sources = await discover([...new Set(records.map(record => record.agentId))], signal);
-            const retentionRows = await retentionForRecords(records, sources, signal);
-            const periods = periodsFromRows(retentionRows);
-            const removed = new Set<KeptSession>();
-            const rowsBySource = await Promise.all(retentionRows.map(async ({ source }) => {
+            const referenced = new Set(records.map(localHistorySourceKey));
+            const sources = (await discover([...new Set(records.map(record => record.agentId))], signal))
+                .filter(source => referenced.has(localHistorySourceKey(source.key)));
+            const observedRetention: RetentionRows = [];
+            const outcomes = await Promise.all(sources.map(source => readLocalHistorySource(source, async () => {
+                const retention = await readRetention(source, signal);
+                observedRetention.push({ source, retention });
+                const periods = periodsFromRows([{ source, retention }]);
                 const rows: LocalHistorySessionRowV1[] = [];
+                const removed: KeptSession[] = [];
                 const candidates = records.filter(record => sameSource(record, source.key)
                     && (leavesAt(periods, record, record.activityMs, record) ?? Infinity) <= dateNow + noticeMs);
                 for (let offset = 0; offset < candidates.length; offset += pageSize) {
@@ -238,7 +242,7 @@ export function createLocalHistoryService(deps: Readonly<{
                         const activity = log?.exists && log.mtimeMs !== null ? readKeptSessionActivity(record, log.mtimeMs) : null;
                         const date = leavesAt(periods, record, record.activityMs, record);
                         if (activity === null || date === null || date <= dateNow) {
-                            removed.add(record);
+                            removed.push(record);
                             continue;
                         }
                         rows.push({
@@ -250,14 +254,19 @@ export function createLocalHistoryService(deps: Readonly<{
                         });
                     }
                 }
-                return rows;
-            }));
+                return { retention, rows, removed };
+            }, signal)));
+            signal?.throwIfAborted();
+            const complete = outcomes.flatMap(outcome => 'value' in outcome ? [outcome] : []);
+            const periods = periodsFromRows(complete.map(({ source, value }) => ({ source, retention: value.retention })));
+            const removed = new Set(complete.flatMap(({ value }) => value.removed));
             const current = records.filter(record => !removed.has(record));
-            const next = withNotice(records, current, retentionRows, undefined, periods);
-            const incomplete = next.records.some(record => record.noticeAtMs != null && record.noticeAtMs <= dateNow
-                && !periods.has(localHistorySourceKey(record)));
+            const next = withNotice(records, current, observedRetention, undefined, periods, observedRetention.length < sources.length);
+            const incomplete = complete.length !== outcomes.length
+                || next.records.some(record => record.noticeAtMs != null && record.noticeAtMs <= dateNow
+                    && !periods.has(localHistorySourceKey(record)));
             return { ...next, value: {
-                rows: rowsBySource.flat().sort((a, b) => a.leavesAtMs! - b.leavesAtMs!),
+                rows: complete.flatMap(({ value }) => value.rows).sort((a, b) => a.leavesAtMs! - b.leavesAtMs!),
                 ...(incomplete ? { incomplete: true } : {}),
             } };
         });
