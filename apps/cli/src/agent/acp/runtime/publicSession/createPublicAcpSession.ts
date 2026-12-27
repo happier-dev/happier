@@ -303,6 +303,7 @@ type ActiveTurn = {
   /** Settles once a host prompt's submission is settled, after its pre-acknowledgement output is admitted. */
   submissionSettlement?: Promise<void>;
   assistantSegmentText: string;
+  assistantMessageId?: string;
   outputFailureNotice?: Readonly<{ message: ProjectedBackendMessage; text: string; diagnostic: PluginDiagnosticData }>;
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
   assistantTurnText: string;
@@ -711,7 +712,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   awaitableAdapter: PublicAcpAwaitableAdapter,
 ): Promise<PublicAcpSessionRuntime | PublicAcpConversationRuntime> {
   const executionRunRequest = 'runId' in request ? request : null;
-  const showEmptyAnswerNotice = !executionRunRequest && !dependencies.executionRunId;
+  const isRunInteraction = Boolean(executionRunRequest || dependencies.executionRunId);
+  const showEmptyAnswerNotice = !isRunInteraction;
   if (request.configuration?.workspaceWrites === 'deny') {
     throw Object.assign(new Error(AGENT_STARTUP_FAILURE_PREVIEWS.role_policy_unenforceable), { code: 'role_policy_unenforceable' });
   }
@@ -1123,11 +1125,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
 
   const sessionUpdates = options.definition?.sessionUpdates;
   const outputFailureCodec = sessionUpdates?.projectOutputFailureNotice ? sessionUpdates : undefined;
+  const publishAssistantDelta = (turn: ActiveTurn, text: string, message: ProjectedBackendMessage) => {
+    const messageId = isRunInteraction ? (turn.assistantMessageId ??= randomUUID()) : undefined;
+    publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text,
+      ...(messageId === undefined ? {} : { messageId }),
+    }, message);
+  };
   const flushOutputFailureNotice = (turn: ActiveTurn) => {
     const notice = turn.outputFailureNotice;
     if (!notice) return;
     turn.outputFailureNotice = undefined;
-    publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text: notice.text }, notice.message);
+    publishAssistantDelta(turn, notice.text, notice.message);
   };
   /** The Agent's verdict on a turn it answered (completed or refused): null when the turn succeeded. */
   const classifyAnsweredTurnFailure = (turn: ActiveTurn, outcome: AcpTurnOutcome | null) => {
@@ -1455,6 +1463,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ...(stopToolId ? { stopToolId } : {}),
         });
       }
+      if (turn && !message.lateUpdate) turn.assistantMessageId = undefined;
       publish({
         kind: 'tool-call',
         turnId,
@@ -1488,7 +1497,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         // Only the native end_turn can confirm that this was a standalone failure notice.
         if (notice) turn.outputFailureNotice = { message, text, diagnostic: notice };
-        else if (text) publish({ kind: 'message-delta', turnId, channel: 'assistant', text }, message);
+        else if (text) publishAssistantDelta(turn, text, message);
         return;
       }
       case 'native-subagent-chunk':
