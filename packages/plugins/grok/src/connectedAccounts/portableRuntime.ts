@@ -9,7 +9,7 @@ import { readXaiCredential, type XaiCredential } from './credential.js';
 import { fetchXaiQuota, requestXaiBilling, CREDITS_URL } from './quota.js';
 import { readXaiPolicyReason, xaiDiagnostic as diagnostic } from './failures.js';
 import { serializeGrokSelectedAuth } from './nativeAuth.js';
-import { GROK_XAI_CLIENT_ID, GROK_XAI_ISSUER, GROK_CONNECTED_ACCOUNT_MODE_ENV, XAI_SELECTED_API_KEY_ENV } from './service.js';
+import { GROK_XAI_CLIENT_ID, GROK_XAI_ISSUER, GROK_AUTH_PROVIDER_COMMAND_ENV, GROK_AUTH_PROVIDER_FILE, GROK_CONNECTED_ACCOUNT_MODE_ENV, XAI_SELECTED_API_KEY_ENV } from './service.js';
 
 export const XAI_CREDENTIAL_KEY = 'xaiCredential';
 const DEVICE_KEY = 'xaiDevice';
@@ -93,7 +93,11 @@ export async function saveCredential(credential: XaiCredential, context: Connect
   };
 }
 
-export function createXaiPortableConnectedAccountRuntime(): ConnectedAccountRuntime {
+export function createXaiPortableConnectedAccountRuntime(options: Readonly<{
+  /** Prints GROK_AUTH_PROVIDER_FILE; only a Machine that starts Grok has one. */
+  authProviderCommand?: string;
+}> = {}): ConnectedAccountRuntime {
+  const { authProviderCommand } = options;
   return {
     async testConnection(context, options) {
       const signal = options?.signal ?? context.signal;
@@ -239,13 +243,21 @@ export function createXaiPortableConnectedAccountRuntime(): ConnectedAccountRunt
             XAI_OAUTH_TOKEN: credential.accessToken,
             GROK_OAUTH2_ISSUER: credential.issuer ?? GROK_XAI_ISSUER,
             GROK_OAUTH2_CLIENT_ID: credential.clientId ?? GROK_XAI_CLIENT_ID,
+            ...(authProviderCommand ? { [GROK_AUTH_PROVIDER_COMMAND_ENV]: authProviderCommand } : {}),
           }),
         };
         return { kind: 'environment', env: Object.fromEntries(request.keys.filter(key => key in available).map(key => [key, available[key]])), secretValues };
       }
       if (request.kind === 'files') {
-        return { kind: 'files', files: Object.fromEntries(request.fileIds.filter(id => id === 'auth.json')
-          .map(id => [id, new TextEncoder().encode(serializeGrokSelectedAuth(credential, { nowMs: context.invokedAtMs }))])), secretValues };
+        // Grok 1.x signs in from auth.json, 2.x through its sign-in command.
+        const available: Readonly<Record<string, string>> = {
+          'auth.json': serializeGrokSelectedAuth(credential, { nowMs: context.invokedAtMs }),
+          // Empty for an API key, so a former subscription of this home leaves nothing behind.
+          [GROK_AUTH_PROVIDER_FILE]: credential.mode === 'subscription'
+            ? JSON.stringify({ access_token: credential.accessToken, issuer: credential.issuer ?? GROK_XAI_ISSUER }) : '',
+        };
+        return { kind: 'files', files: Object.fromEntries(request.fileIds.filter(id => id in available)
+          .map(id => [id, new TextEncoder().encode(available[id])])), secretValues };
       }
       if (request.kind !== 'httpHeaders') throw new Error('Unsupported xAI materialization');
       const base = BASES[credential.mode];

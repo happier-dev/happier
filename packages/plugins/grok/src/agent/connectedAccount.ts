@@ -5,7 +5,7 @@ import type { XaiCredential } from '../connectedAccounts/credential.js';
 import { GROK_AGENT_HOST_DATABASE_FILE, GROK_AGENT_HOST_METADATA_FILE, GROK_AGENT_HOST_SESSIONS_PATH } from './externalSessions/agentHostPaths.js';
 import { isSessionId } from './externalSessions/source.js';
 
-import { GROK_CONNECTED_ACCOUNT_MODE_ENV } from '../connectedAccounts/service.js';
+import { GROK_AUTH_PROVIDER_COMMAND_ENV, GROK_AUTH_PROVIDER_FILE, GROK_CONNECTED_ACCOUNT_MODE_ENV } from '../connectedAccounts/service.js';
 export { GROK_CONNECTED_ACCOUNT_MODE_ENV } from '../connectedAccounts/service.js';
 export const GROK_OAUTH2_ISSUER_ENV = 'GROK_OAUTH2_ISSUER';
 export type GrokConnectedAccountMode = XaiCredential['mode'];
@@ -49,12 +49,12 @@ export async function verifyGrokResumeReachable(input: AgentConnectedAccountResu
 
 // The host copies non-secret configuration, projects selected auth, and owns this home's lifecycle.
 export const GROK_CONNECTED_ACCOUNT_LAUNCH = {
-  environmentUses: [GROK_CONNECTED_ACCOUNT_MODE_ENV, GROK_OAUTH2_ISSUER_ENV, 'GROK_OAUTH2_CLIENT_ID']
+  environmentUses: [GROK_CONNECTED_ACCOUNT_MODE_ENV, GROK_OAUTH2_ISSUER_ENV, 'GROK_OAUTH2_CLIENT_ID', GROK_AUTH_PROVIDER_COMMAND_ENV]
     .map(environmentKey => ({ purpose: 'primary', environmentKey })),
   environmentUnsetUses: [
     GROK_OAUTH2_ISSUER_ENV, 'GROK_OAUTH2_CLIENT_ID',
     'XAI_API_KEY', 'GROK_CODE_XAI_API_KEY', 'GROK_AUTH', 'GROK_AUTH_PATH',
-    'GROK_AUTH_PROVIDER_COMMAND', 'GROK_OIDC_ISSUER', 'GROK_OIDC_CLIENT_ID',
+    GROK_AUTH_PROVIDER_COMMAND_ENV, 'GROK_OIDC_ISSUER', 'GROK_OIDC_CLIENT_ID',
     'GROK_OAUTH2_PRINCIPAL_TYPE', 'GROK_OAUTH2_PRINCIPAL_ID', 'GROK_LOCAL_AUTH',
   ].map(environmentKey => ({ purpose: 'primary', environmentKey })),
   switchContinuity: {
@@ -82,7 +82,7 @@ export const GROK_CONNECTED_ACCOUNT_LAUNCH = {
       { path: GROK_AGENT_HOST_SESSIONS_PATH, mode: 'linked', requiresRealDirectory: true },
     ],
       sharedStatePrivacyRiskAcknowledgementRequired: true, symlinkUnavailableDegradePolicy: 'block_continuity' },
-    authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
+    authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json', GROK_AUTH_PROVIDER_FILE] },
     transforms: [{ entry: 'config.toml', kind: 'rewrite_toml', spec: {
       setStringValues: {},
       removeKeyPaths: [

@@ -1,4 +1,5 @@
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -358,7 +359,7 @@ it.each(['subscription', 'api-key'] as const)('launches selected Grok %s B over 
       model: { first: { api_key: 'fake-paid-c', env_key: 'FAKE_PAID_KEY', max_tokens: 123 } } });
     await writeFile(join(native, 'config.toml'), config);
     const inherited = { GROK_HOME: native, GROK_AUTH_PATH: join(native, 'auth.json'), XAI_API_KEY: 'fake-paid-c', GROK_AUTH: 'fake-cached-a',
-      GROK_OAUTH2_ISSUER: 'https://enterprise.example.test', GROK_OAUTH2_CLIENT_ID: 'fake-ambient-client' };
+      GROK_AUTH_PROVIDER_COMMAND: 'fake-external-a', GROK_OAUTH2_ISSUER: 'https://enterprise.example.test', GROK_OAUTH2_CLIENT_ID: 'fake-ambient-client' };
     const launch = async (key: string) => {
       const bindings = [binding];
       leases.push(owner.activateSessionPurposeBindings({ sessionId: key, purposes: declaration.purposes, bindings }));
@@ -397,8 +398,18 @@ it.each(['subscription', 'api-key'] as const)('launches selected Grok %s B over 
       probe: { accountSettings: null, environment: Object.fromEntries(Object.keys(child).map(key => [key, true])),
         nonblankEnvironment: Object.fromEntries(Object.entries(child).map(([key, value]) => [key, value.trim().length > 0])) },
     })).toEqual({ methodId: mode === 'subscription' ? 'cached_token' : 'xai.api_key', metadata: { headless: true } });
-    if (mode === 'api-key') expect(child).not.toHaveProperty('GROK_OAUTH2_ISSUER');
-    else expect(child.GROK_OAUTH2_ISSUER).toBe('https://auth.x.ai');
+    if (mode === 'api-key') {
+      expect(child).not.toHaveProperty('GROK_OAUTH2_ISSUER');
+      expect(child).not.toHaveProperty('GROK_AUTH_PROVIDER_COMMAND');
+      expect(await readFile(join(child.GROK_HOME!, 'happier-auth-provider.json'), 'utf8')).toBe('');
+    } else {
+      expect(child.GROK_OAUTH2_ISSUER).toBe('https://auth.x.ai');
+      // Grok 2.x runs this through the platform shell, as here, and no longer reads an xAI entry in auth.json.
+      const [shell, flag] = process.platform === 'win32' ? ['cmd', '/C'] : ['sh', '-c'];
+      const printed = execFileSync(shell, [flag, child.GROK_AUTH_PROVIDER_COMMAND],
+        { env: { PATH: process.env.PATH, GROK_HOME: child.GROK_HOME }, encoding: 'utf8' });
+      expect(JSON.parse(printed)).toEqual({ access_token: 'fake-selected-b', issuer: 'https://auth.x.ai' });
+    }
     expect(selectGrokAuthentication(context, inherited)).toMatchObject({ methodId: 'xai.api_key' });
     expect(await readFile(join(native, 'auth.json'), 'utf8')).toBe(nativeAuth);
     expect(await readFile(join(native, 'config.toml'), 'utf8')).toBe(config);
