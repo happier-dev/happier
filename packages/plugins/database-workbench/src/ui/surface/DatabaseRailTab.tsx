@@ -29,7 +29,7 @@ import {
   WorkbenchRailList,
   type RailIntent,
 } from './WorkbenchRail.js';
-import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { useOpenWorkbench } from './useOpenWorkbench.js';
 import { WorkbenchMain } from './WorkbenchPage.js';
 import { InsightsDetailsTab, InsightsRailList } from './insights/InsightsRail.js';
 import { AddTelemetrySetup } from './insights/InsightsSetup.js';
@@ -176,6 +176,7 @@ function RailTab(
     }
   }, [instance, currentKey]);
   const [connecting, setConnecting] = React.useState(false);
+  const { open: openDatabase, failure: openFailure } = useOpenWorkbench(props.context.hostApi);
   const scope = props.launch.scope;
   const connectHere = identity?.tab === 'database' && scope.kind === 'worktree';
   const open = React.useCallback(
@@ -200,12 +201,12 @@ function RailTab(
     },
     [current, instance, picker.setOpened, props.context, props.launch.scope],
   );
-  const connectSheet = connectHere ? <ConnectDatabaseSheet open={connecting} scope={scope} onFileOpened={() => setConnecting(false)}
+  const connectSheet = connectHere ? <>{openFailure}<ConnectDatabaseSheet open={connecting} scope={scope} onFileOpened={() => setConnecting(false)}
     onCancel={() => setConnecting(false)} onConnected={descriptor => {
       picker.select(databaseTargetKey(descriptor));
       setConnecting(false);
-      void openWorkbenchPage(props.context.hostApi, descriptor);
-    }} /> : null;
+      openDatabase(descriptor);
+    }} /></> : null;
   if (picker.restoringSelection || (picker.status === 'loading' && picker.targets.length === 0))
     return <LoadingState layout="line" rows={6} rowShape="compact" />;
   if (picker.status === 'unavailable') return <CatalogueReadFailure error={picker.error} refresh={picker.refresh} />;

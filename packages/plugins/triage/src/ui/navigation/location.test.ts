@@ -518,7 +518,7 @@ describe('PRs & Issues route owner', () => {
     const filtered = lens({
       filters: {
         ...TRIAGE_LIST_NO_FILTERS_V1,
-        scopes: Array.from({ length: 16 }, (_u, i) => scopeValue(i)),
+        scopes: Array.from({ length: 64 }, (_u, i) => scopeValue(i)),
       },
     });
 

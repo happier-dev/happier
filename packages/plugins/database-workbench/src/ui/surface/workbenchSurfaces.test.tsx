@@ -6078,6 +6078,16 @@ describe('Database workbench surfaces', () => {
         }),
       );
       expect(openSurface.mock.lastCall?.[0]).not.toHaveProperty('input');
+      // A place that does not open says so beside the databases, and the retry opens the same one.
+      openSurface.mockRejectedValueOnce(new Error('refused'));
+      await act(async () => {
+        await fixture.press((await fixture.getAllByRole('button')).find(button => button.name?.includes('billing_dev'))!);
+      });
+      await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
+      await settle();
+      expect(openSurface).toHaveBeenCalledTimes(3);
+      expect(openSurface.mock.calls[2]?.[0].subPath).toBe(openSurface.mock.calls[0]?.[0].subPath);
+      expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Try again');
     } finally {
       await fixture.dispose();
     }

@@ -177,6 +177,18 @@ const LONG_ENTRY_ID = '9'.repeat(128);
 const LONG_REF_ROW_TITLE = 'An entry with a very long canonical reference';
 /** Long enough to pad a location to the bound; bounded by the wire's 512 bytes. */
 const SUMMARY_PADDING = 'x'.repeat(512);
+/** A page location close to the bound whose filters and query still match the long-reference row. */
+function nearlyFullLocation(): string {
+    const at = (others: number) => buildTriageRouteSubPathV1({
+        ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: SUMMARY_PADDING, selection: null,
+        filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, scopes: [LONG_SCOPE,
+            ...Array.from({ length: others }, (_value, index) => `other-scope-${index}`),
+        ].map(collisionScope => ({ source: SOURCE, collisionScope })) },
+    });
+    let others = 0;
+    while (new TextEncoder().encode(at(others + 1)).byteLength <= PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1) others += 1;
+    return at(others);
+}
 const PROTOCOL = Object.freeze({
     id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
@@ -4442,13 +4454,7 @@ describe('opening a row into the source detail', () => {
         // window (`core/SURFACE.md` §6) — so it is a run the target row's own
         // summary contains. A run nothing matched would empty the list, and the
         // press this case is about would have nothing to press.
-        const query = SUMMARY_PADDING.slice(
-            0,
-            PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 - selectionSegmentBytes - 1,
-        );
-        const openedAt = buildTriageRouteSubPathV1({
-            ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query, selection: null,
-        });
+        const openedAt = nearlyFullLocation();
         // The page's own location is legal; only ADDING the selection is not.
         expect(bytes(openedAt)).toBeLessThanOrEqual(PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1);
         expect(bytes(openedAt) + selectionSegmentBytes)
@@ -4702,13 +4708,7 @@ describe('opening a row into the source detail', () => {
         })) - bytes(buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: 'x', selection: null,
         }));
-        const query = SUMMARY_PADDING.slice(
-            0,
-            PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 - selectionSegmentBytes - 1,
-        );
-        const openedAt = buildTriageRouteSubPathV1({
-            ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query, selection: null,
-        });
+        const openedAt = nearlyFullLocation();
         // The page's own location is legal; only ADDING the launched selection
         // to it is not.
         expect(bytes(openedAt)).toBeLessThanOrEqual(PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1);

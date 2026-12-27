@@ -33,8 +33,11 @@ const launchInput = defineProtocolJsonValue({
 export const PluginUiLaunchInputV1Schema = asProtocolZod(launchInput);
 export type PluginUiLaunchInputV1 = PluginUiJsonValueV1;
 
-/** The bound on a full-page destination's plugin-local location. */
-export const PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 = 1_024;
+/**
+ * The bound on a full-page destination's plugin-local location. A location may name a file or checkout by its
+ * encoded path, and as part of a page's address it stays within the 8 KB request line web servers accept.
+ */
+export const PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 = 4_096;
 
 // Validate the authored spelling. Slash canonicalization belongs to the
 // navigation operation, not to a data-only composable command boundary.
