@@ -11,6 +11,7 @@ import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectPluginUiOpenSurfaceFailureCauseV1, PluginUiPresentActionFailureRequestV1Schema, type PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HappyError } from '@/utils/errors/errors';
@@ -21,11 +22,24 @@ import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/prot
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 
 import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from './resolveActionExecutionFailureMessage';
-import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
+import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('shows the sandbox refusal when a Session spawn tries to rejoin an archived Session', () => {
+        const code = SESSION_MANAGED_TARGET_BUSY_CODE;
+        const expected = 'The shared sandbox already has a Session';
+        const launchError = { kind: 'launch_error' as const, code,
+            message: 'The shared sandbox already has a Session. Retry to acquire an available sandbox.' };
+        expect(resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: false, launchError }))
+            .toBe(expected);
+        const errorDetail = { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY, code } as const;
+        expect(resolveSessionSpawnErrorDetailFailureMessage(errorDetail)).toBe(expected);
+        expect(resolveResumeFailurePresentation({ errorDetail }, 'Fallback')).toMatchObject({ errorCode: code, message: expected });
+    });
+
     it('keeps the guest package manager command when localizing a library refusal', async () => {
         await preloadTranslations('de');
         const previous = getPreferredLanguage();

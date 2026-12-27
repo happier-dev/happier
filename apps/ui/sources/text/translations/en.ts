@@ -12951,6 +12951,7 @@ const enSessionInfo = {
   unarchiveSessionConfirm: 'Are you sure you want to unarchive this session?',
   unarchiveSessionSubtitle: 'Move this session back to Inactive',
   failedToUnarchiveSession: 'Failed to unarchive session',
+  managedTargetBusy: 'The shared sandbox already has a Session',
   metadata: 'Metadata',
   host: 'Host',
   path: 'Path',

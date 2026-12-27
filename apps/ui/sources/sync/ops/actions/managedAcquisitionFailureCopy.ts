@@ -1,4 +1,5 @@
 import { t } from '@/text';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
@@ -10,6 +11,7 @@ import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolv
  */
 export function describeManagedAcquisitionRefusal(code: string): string | null {
     switch (code) {
+        case SESSION_MANAGED_TARGET_BUSY_CODE: return t('sessionInfo.managedTargetBusy');
         case 'permission_denied': return t('session.startFailure.cause.permission_denied');
         case 'controller_unavailable': return t('managedMachines.controller.requiredUnnamed');
         case 'credential_unavailable': return t('session.startFailure.cause.credential_unavailable');

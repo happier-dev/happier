@@ -12,7 +12,7 @@ import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/
 import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
-import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
@@ -29,6 +29,7 @@ import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/prot
 import { t } from '@/text';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
+import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 
 /** Read the creation owner's refusal directly or inside its Action settlement. */
 export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpawnNewResultV1, { type: 'error' }> | null {
@@ -347,6 +348,9 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
 
 /** A creator refusal carried as a spawn error detail (a Fork) reads the same words as a refused Session start. */
 export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
+    if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
+        return describeManagedAcquisitionRefusal(detail.code);
+    }
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
         return presentSessionCreationRefusal(detail.code);
     }
@@ -366,6 +370,10 @@ function resolveSessionSpawnNewResultFailureBody(
         if (requesterMaterialCopy) return requesterMaterialCopy;
     }
     const launchError = result.type === 'error' && result.code === 'spawn_failed' ? result.launchError : undefined;
+    if (launchError?.code === SESSION_MANAGED_TARGET_BUSY_CODE) {
+        const message = describeManagedAcquisitionRefusal(launchError.code);
+        if (message) return message;
+    }
     const launchMessage = launchError && redactBugReportSensitiveText(launchError.message);
     const failureCause = launchError?.failureCause;
     const safeCause = failureCause?.providerErrorMessage ? { ...failureCause,

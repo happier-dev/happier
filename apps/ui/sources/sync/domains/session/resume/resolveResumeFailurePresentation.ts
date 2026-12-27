@@ -1,9 +1,10 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { writePersistedBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isSessionNativeConversationUnreachable, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionSpawnNewConnectedAccountFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeSessionSharedModelRefusal, type SharedModelSession } from '@/providers/connection/sharedModelRefusal';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -82,6 +83,10 @@ export function resolveResumeFailurePresentation(result: Readonly<{
         message: resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: diagnostic.retryable,
             launchError: { kind: 'launch_error', code: diagnostic.code, uxDiagnostic: diagnostic, message: fallbackMessage } }) };
     const ownerCode = cause ?? errorCode;
+    if (ownerCode === SESSION_MANAGED_TARGET_BUSY_CODE) {
+        const message = describeManagedAcquisitionRefusal(ownerCode);
+        if (message) return { kind: 'alert', errorCode: ownerCode, message };
+    }
     const runtimeCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
     const sharedModel = describeSessionSharedModelRefusal(ownerCode, runtimeCause, session);
     if (ownerCode && sharedModel) return { kind: 'alert', errorCode: ownerCode, message: sharedModel };

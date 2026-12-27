@@ -182,8 +182,10 @@ describe('default Action original Home selection', () => {
             { surface: 'voice' })).toBeUndefined();
     });
 
-    it.each(['session.spawn_new', 'session.open', 'archived resume', 'archived restore refused', 'rich-resume', 'spawn acknowledgement loss', 'spawn canonical uncertainty', 'spawn confirmation', 'spawn Voice', 'spawn plugin'] as const)('uses the authenticated Action relay for shared %s with the original Home intact', async (operation) => {
-        const actionId = operation === 'rich-resume' || operation === 'archived resume' || operation === 'archived restore refused' ? 'session.open'
+    it.each(['session.spawn_new', 'session.open', 'archived resume', 'archived restore refused', 'archived sandbox busy', 'rich-resume', 'spawn acknowledgement loss', 'spawn canonical uncertainty', 'spawn confirmation', 'spawn Voice', 'spawn plugin'] as const)('uses the authenticated Action relay for shared %s with the original Home intact', async (operation) => {
+        const { SESSION_MANAGED_TARGET_BUSY_CODE } = await import('@happier-dev/protocol/spawnSession');
+        const actionId = operation === 'rich-resume' || operation === 'archived resume' || operation === 'archived restore refused'
+            || operation === 'archived sandbox busy' ? 'session.open'
             : operation === 'spawn acknowledgement loss' || operation === 'spawn canonical uncertainty' || operation === 'spawn confirmation' || operation === 'spawn Voice' || operation === 'spawn plugin' ? 'session.spawn_new' : operation;
         const localStorage = installLocalStorageMock();
         try {
@@ -224,6 +226,7 @@ describe('default Action original Home selection', () => {
                 if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (url.pathname === '/v2/sessions/bob-session/unarchive') {
+                    if (operation === 'archived sandbox busy') return Response.json({ error: SESSION_MANAGED_TARGET_BUSY_CODE }, { status: 409 });
                     return operation === 'archived restore refused'
                         ? Response.json({ error: 'forbidden' }, { status: 403 })
                         : Response.json({ success: true, archivedAt: null });
@@ -356,11 +359,13 @@ describe('default Action original Home selection', () => {
                 ? await executeSessionSpawnNewAction(input, context, executor)
                 : await executor.execute(actionId, resumeInput, context);
             account?.dispose();
-            if (operation === 'archived restore refused') {
-                expect(outcome).toMatchObject({ ok: false });
+            if (operation === 'archived restore refused' || operation === 'archived sandbox busy') {
                 expect(httpPaths).toContain('/v2/sessions/bob-session/unarchive');
                 expect(httpPaths).not.toContain('/v1/actions/session.open');
                 expect(machineRpcBoundary).not.toHaveBeenCalled();
+                expect(outcome).toMatchObject(operation === 'archived sandbox busy' ? {
+                    ok: false, errorCode: SESSION_MANAGED_TARGET_BUSY_CODE, error: 'The shared sandbox already has a Session',
+                } : { ok: false });
                 return;
             }
             if (operation === 'archived resume') {

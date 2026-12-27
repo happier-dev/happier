@@ -10055,6 +10055,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         unarchiveSessionConfirm: '您確定要取消封存此工作階段嗎？',
         unarchiveSessionSubtitle: '將此工作階段移回到非使用中',
         failedToUnarchiveSession: '取消封存工作階段失敗',
+        managedTargetBusy: "共用沙箱中已有工作階段",
         metadata: '中繼資料',
         host: '主機',
         path: '路徑',

@@ -1,5 +1,6 @@
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { apiSocket } from '../api/session/apiSocket';
 import { storage } from '../domains/state/storage';
 import { nowServerMs } from '../runtime/time';
@@ -13,6 +14,7 @@ import { createServerRequestForResolvedServerScope, type ServerAccountRequestAut
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { SessionArchiveTimeoutError, withSessionArchiveDeadline } from './sessionArchiveLifecycle';
+import { describeManagedAcquisitionRefusal } from './actions/managedAcquisitionFailureCopy';
 
 export interface SessionArchiveResponse {
     success: boolean;
@@ -86,6 +88,9 @@ async function readArchiveFailure(response: Response, fallbackMessage: string): 
     const message = await response.text().catch(() => '');
     const payload = maybeParseJson(message);
     const code = payload && typeof payload === 'object' && 'error' in payload ? payload.error : undefined;
+    if (response.status === 409 && code === SESSION_MANAGED_TARGET_BUSY_CODE) {
+        return { success: false, code, message: describeManagedAcquisitionRefusal(code) ?? fallbackMessage };
+    }
     const transient = readTransientAvailabilityFailure(code, { safeToRetry: true });
     return transient ? { success: false, code: transient.code, message: transient.message }
         : { success: false, message: message || fallbackMessage };

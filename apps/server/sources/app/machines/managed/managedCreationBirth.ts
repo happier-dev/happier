@@ -1,4 +1,5 @@
 import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -11,7 +12,16 @@ import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineIn
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
 export class ManagedCreationBusyError extends Error {
-    constructor() { super('session-managed-target-busy'); this.name = 'ManagedCreationBusyError'; }
+    constructor() { super(SESSION_MANAGED_TARGET_BUSY_CODE); this.name = 'ManagedCreationBusyError'; }
+}
+
+/** Call only while holding the resource lock through the containing Session write. */
+async function requireVacantManagedSessionTargetInTx(tx: Tx, managedId: string, restoringSessionId?: string): Promise<void> {
+    const incumbent = await tx.session.findFirst({
+        where: { managedCreationId: managedId, archivedAt: null, ...(restoringSessionId ? { id: { not: restoringSessionId } } : {}) },
+        select: { id: true },
+    });
+    if (incumbent) throw new ManagedCreationBusyError();
 }
 
 /** Fresh Session/Run birth binds the admitted creator or controller access to the exact guest. */
@@ -61,9 +71,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
             || signedCommitter && (resource.controllerMachineId !== signedCommitter.machineId
                 || resource.controllerInstallationId !== signedCommitter.installationId
                 || resource.custodianAccountId !== signedCommitter.custodianAccountId)) return false;
-        if (await tx.session.findFirst({ where: { managedCreationId: resource.id, archivedAt: null }, select: { id: true } })) {
-            throw new ManagedCreationBusyError();
-        }
+        await requireVacantManagedSessionTargetInTx(tx, resource.id);
         return resource;
     }
     if (!resource.enrolledMachineId
@@ -192,6 +200,9 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     const row = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
     if (!row || row.creationState !== 'active' || row.archivedAt !== null) return;
     const { resourceBoundSessionEnded, ...admission } = readManagedAdmissionState(row.admittedInput);
+    if (input.source.kind === 'session' && input.endedAt === null && admission.acquisitionMode === 'resource-bound') {
+        await requireVacantManagedSessionTargetInTx(tx, row.id, input.source.sessionId);
+    }
     if (admission.enrollmentAccountId !== input.accountId) return;
     // A Broker's computer goes when the Run it was made for has ended.
     if (admission.privateProvisionBroker && input.source.kind === 'run' && row.enrolledMachineId !== null) {

@@ -75,7 +75,7 @@ import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataView
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { ACCOUNT_PLAN_GET_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID, SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1, SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from './actionIds.js';
 import { SupporterRingSetRefusalV1Schema } from '../plans/supporterV1.js';
-import { SessionLeavingKeepPinRefusalV1Schema } from '../retention/sessionLeavingV1.js';
+import { SessionLeavingKeepRefusalV1Schema } from '../retention/sessionLeavingV1.js';
 import { CommunityIndexActionErrorV1Schema, CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema } from '../registries/communityIndexV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
@@ -254,7 +254,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   HomeMonitorPlacementSetFailureV1Schema,
   PlanResetRedeemFailureV1Schema,
   SupporterRingSetRefusalV1Schema,
-  SessionLeavingKeepPinRefusalV1Schema,
+  SessionLeavingKeepRefusalV1Schema,
   CustomerReferralFailureV1Schema,
   ReviewHumanErrorV1Schema,
   ReviewCreationAudienceErrorV1Schema,

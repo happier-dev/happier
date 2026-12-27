@@ -12380,6 +12380,7 @@ localTailscale: {
     unarchiveSessionConfirm: "このセッションのアーカイブを解除してもよろしいですか？",
     unarchiveSessionSubtitle: "このセッションを非アクティブに戻す",
     failedToUnarchiveSession: "セッションのアーカイブ解除に失敗しました",
+    managedTargetBusy: "共有サンドボックスにはすでにセッションがあります",
     metadata: "メタデータ",
     host: "ホスト",
     path: "パス",

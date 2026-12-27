@@ -10115,6 +10115,7 @@ export const ru: TranslationStructure = {
     unarchiveSessionConfirm: "Вы уверены, что хотите разархивировать эту сессию?",
     unarchiveSessionSubtitle: "Переместить эту сессию обратно в Неактивные",
     failedToUnarchiveSession: "Не удалось разархивировать сессию",
+    managedTargetBusy: "В общей песочнице уже есть сессия",
     metadata: "Метаданные",
     host: "Хост",
     path: "Путь",

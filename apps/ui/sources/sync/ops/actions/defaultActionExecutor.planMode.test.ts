@@ -3779,6 +3779,24 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requests.filter(request => request.path === path)).toHaveLength(1);
   });
 
+  it('explains why Unarchive refused to restore a Session to an occupied sandbox', async () => {
+    const { SESSION_MANAGED_TARGET_BUSY_CODE } = await import('@happier-dev/protocol/spawnSession');
+    installActionSettings({ 'session.unarchive': { disabledSurfaces: [], approvalRequiredSurfaces: [] } });
+    const session = createSessionFixture({ id: 'sandbox-archived', serverId, owner: 'alice', active: false, archivedAt: 10 });
+    storage.getState().applySessions([session]);
+    const row = createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: false, archivedAt: 10 });
+    homes.answer(serverId, `/v2/sessions/${session.id}`, { body: { session: row } });
+    const path = `/v2/sessions/${session.id}/unarchive`;
+    homes.answer(serverId, path, { status: 409, body: { error: SESSION_MANAGED_TARGET_BUSY_CODE } });
+    const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
+    const { executeSessionAction } = await import('@/components/sessions/actions/sessionActionExecution');
+    await expect(executeSessionAction({ actionId: 'ui.session.unarchive',
+      target: createSessionActionTarget({ session, serverId, currentUserId: 'alice', isConnected: true, isPinned: false }),
+    })).rejects.toMatchObject({ code: SESSION_MANAGED_TARGET_BUSY_CODE, message: 'The shared sandbox already has a Session' });
+    expect(storage.getState().sessions[session.id]?.archivedAt).toBe(10);
+    expect(homes.requests.filter(request => request.path === path)).toHaveLength(1);
+  });
+
   it.each(['offline', 'online'] as const)('presents pending Stop from the real Archive Action receipt only (%s)', async machineState => {
     installActionSettings({ 'session.archive': { disabledSurfaces: [], approvalRequiredSurfaces: [] } });
     const session = createSessionFixture({ id: `archive-action-receipt-${machineState}`, serverId, owner: 'alice', active: false, archivedAt: null });

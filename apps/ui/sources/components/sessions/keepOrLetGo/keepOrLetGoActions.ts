@@ -1,8 +1,10 @@
 import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SessionLeavingKeepPinRefusalV1Schema } from '@happier-dev/protocol/retention/sessionLeavingV1';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { sessionOrganizationBatchRefusalError } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -34,6 +36,9 @@ export async function keepLeavingSession(
       surface: 'ui', serverId: input.serverId, expectedAccountId: input.expectedAccountId,
     });
     if (!outcome.ok) {
+      if (outcome.errorCode === SESSION_MANAGED_TARGET_BUSY_CODE) {
+        return { ok: false, message: describeManagedAcquisitionRefusal(outcome.errorCode) ?? outcome.error };
+      }
       const refusal = SessionLeavingKeepPinRefusalV1Schema.safeParse({
         error: outcome.errorCode, details: readRecord(outcome.details).details,
       });

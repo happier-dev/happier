@@ -509,7 +509,7 @@ import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featur
 import { resolveSessionForkReplayOptions } from '@/sync/domains/sessionFork/resolveSessionForkReplayOptions';
 import { forksSessionByRecap } from '@/sync/domains/sessionFork/forkUiSupport';
 import { resolveForkFromMessageSemantics } from '@/sync/domains/sessionFork/forkFromMessageSemantics';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { isSessionReplayEnabled } from '@happier-dev/protocol/sessions/fork';
 import { resolveSelectedForkMessageBoundary, type SessionForkPoint } from '@happier-dev/protocol/sessions/forkPoint';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
@@ -4054,7 +4054,8 @@ function deferActionPort<T>(create: () => T): () => T {
             authority: { scope: accountContext.accountLifetime.scope, request: accountContext.request },
           });
           if (!restored.success) return { ok: false, errorCode: restored.code ?? 'action_failed',
-            error: t('sessionInfo.failedToUnarchiveSession'), details: restored };
+            error: (restored.code === SESSION_MANAGED_TARGET_BUSY_CODE ? restored.message : undefined)
+              ?? t('sessionInfo.failedToUnarchiveSession'), details: restored };
         }
         // The person can't know a folder that another person's Machine made for their Session; Resume needs only the Machine.
         const messageTarget = projectSessionMessageTarget({ session, target: machineTarget });

@@ -24,6 +24,11 @@ import type { ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machi
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent } from './managedMutations';
 import { classifyLayout1SessionCreateThrow } from '@/app/session/create/createFreshBoundLayout1Session';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { registerSessionLeavingRoutes } from '@/app/api/routes/session/registerSessionLeavingRoutes';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 
 describe('creation scope retention at the real archive owner', () => {
     let harness: LightSqliteHarness;
@@ -69,6 +74,70 @@ describe('creation scope retention at the real archive owner', () => {
         await db.session.updateMany({ where: { managedCreationId: row.id }, data: { archivedAt: new Date() } });
         await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: { enrollmentAccountId: owner.id } } });
         expect(await admit()).toBe(false);
+    });
+
+    it.each([
+        ['resource-bound', 'unarchive'],
+        ['resource-bound', 'keep'],
+        ['resource-bound', 'tag rejoin'],
+        ['enrolled', 'unarchive'],
+    ] as const)('restores a %s Session through %s only when its placement permits it', async (placement, entry) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(), metadata: '{}' } });
+        const guest = placement === 'enrolled'
+            ? await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } })
+            : null;
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+            enrolledMachineId: guest?.id,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: owner.id,
+                ...(placement === 'resource-bound' ? { acquisitionMode: 'resource-bound' } : {}) },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Kept guest', choices: {} },
+            resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const app = createAuthenticatedTestApp();
+        registerSessionCreateOrLoadRoute(app);
+        registerSessionArchiveRoutes(app);
+        registerSessionLeavingRoutes(app);
+        const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+        const start = (tag: string) => app.inject({ method: 'POST', url: '/v1/sessions', headers,
+            payload: { tag, metadataLayoutVersion: 1, encryptionMode: 'plain',
+                sharedMetadata: { ciphertext: '{"v":1}' }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                managedCreation: { homeId, managedId: row.id,
+                    controller: { machineId: controller.id, installationId: controller.installationId } } } });
+        const archive = async (id: string) => {
+            const response = await app.inject({ method: 'POST', url: `/v2/sessions/${id}/archive`, headers });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        try {
+            const first = await start('first');
+            expect(first.statusCode, first.body).toBe(200);
+            const firstId = first.json().session.id;
+            await archive(firstId);
+            const second = await start('second');
+            expect(second.statusCode, second.body).toBe(200);
+            const secondId = second.json().session.id;
+            const readSession = (id: string) => db.session.findUniqueOrThrow({ where: { id } });
+            expect(await readSession(secondId)).toMatchObject({ archivedAt: null, managedCreationId: row.id });
+            const before = await readSession(firstId);
+            expect(before).toMatchObject({ archivedAt: expect.any(Date), managedCreationId: row.id });
+            const restore = () => entry === 'tag rejoin' ? start('first')
+                : app.inject({ method: 'POST', headers,
+                    url: `/v2/sessions/${firstId}/${entry === 'keep' ? 'retention/keep' : 'unarchive'}` });
+            if (placement === 'resource-bound') {
+                const refused = await restore();
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: SESSION_MANAGED_TARGET_BUSY_CODE });
+                expect(await readSession(firstId)).toEqual(before);
+                await archive(secondId);
+            }
+            const restored = await restore();
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect(await readSession(firstId)).toMatchObject({ archivedAt: null, managedCreationId: row.id });
+            if (placement === 'enrolled') expect(await readSession(secondId)).toMatchObject({ archivedAt: null });
+        } finally {
+            await app.close();
+        }
     });
 
     it.each(['archive', 'delete'] as const)('releases a Can-use member\'s binding on Session %s', async end => {

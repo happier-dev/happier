@@ -11740,6 +11740,7 @@ export const zhHans: TranslationStructure = {
     unarchiveSessionConfirm: "您确定要取消归档此会话吗？",
     unarchiveSessionSubtitle: "将此会话移回到非活动",
     failedToUnarchiveSession: "取消归档会话失败",
+    managedTargetBusy: "共享沙盒中已有会话",
     metadata: "元数据",
     host: "主机",
     path: "路径",
