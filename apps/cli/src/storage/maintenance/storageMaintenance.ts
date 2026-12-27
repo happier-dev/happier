@@ -19,7 +19,10 @@ export type StorageMaintenanceDeps = Readonly<{
   subscribePower: Subscribe;
   getTrashStore(): Promise<TrashStore>;
   logs: Readonly<{ run(days: number | null, nowMs: number, input?: Readonly<{ beforeEffect?: () => Promise<void> }>): Promise<LogRetentionPassResult> }>;
-  recordings: Pick<BrowserRecordingDaemonService, 'nextExpiryAtMs' | 'cleanupExpiredRecordings' | 'subscribeStorageChanges' | 'listStorageRecordings'>;
+  recordings: Pick<BrowserRecordingDaemonService, 'nextExpiryAtMs' | 'cleanupExpiredRecordings' | 'listStorageRecordings'> & Readonly<{
+    /** Says only that stored recordings changed; which one is the recording owner's business. */
+    subscribeStorageChanges(listener: () => void): () => void;
+  }>;
   runScheduledScan(): Promise<boolean>;
   activityLog: Pick<ActivityLog, 'append'>;
   actorAccountId: string;
