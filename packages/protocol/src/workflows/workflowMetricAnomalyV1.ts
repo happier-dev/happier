@@ -298,7 +298,7 @@ export function decideWorkflowMetricAlertObservation(input: Readonly<{
   now: number;
 }>):
   | Readonly<{ kind: 'skip' }>
-  | Readonly<{ kind: 'recovery' | 'cooldown' | 'deliver'; state: WorkflowAlertConditionStateV1 }> {
+  | Readonly<{ kind: 'recovery' | 'deliverRecovery' | 'cooldown' | 'deliver'; state: WorkflowAlertConditionStateV1 }> {
   const { condition, evaluation, periodTo, viewId, prior, now } = input;
   if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
     return { kind: 'skip' };
@@ -310,10 +310,13 @@ export function decideWorkflowMetricAlertObservation(input: Readonly<{
   const previous = prior?.conditionFingerprint === conditionFingerprint ? prior : null;
   if (previous && previous.lastObservedPeriodTo >= periodTo) return { kind: 'skip' };
   if (evaluation.kind === 'normal') {
-    return { kind: 'recovery', state: {
-      conditionFingerprint, signal: 'recovered', lastObservedPeriodTo: periodTo,
-      lastDeliveredAt: previous?.lastDeliveredAt ?? null,
-    } };
+    return {
+      kind: previous?.signal === 'active' && previous.lastDeliveredAt !== null ? 'deliverRecovery' : 'recovery',
+      state: {
+        conditionFingerprint, signal: 'recovered', lastObservedPeriodTo: periodTo,
+        lastDeliveredAt: previous?.lastDeliveredAt ?? null,
+      },
+    };
   }
   if (previous?.signal === 'active' && previous.lastDeliveredAt !== null
     && now - previous.lastDeliveredAt < condition.cooldownMs) {
@@ -322,6 +325,10 @@ export function decideWorkflowMetricAlertObservation(input: Readonly<{
   return { kind: 'deliver', state: {
     conditionFingerprint, signal: 'active', lastObservedPeriodTo: periodTo, lastDeliveredAt: null,
   } };
+}
+
+export function formatWorkflowMetricAlertPeriod(periodTo: number, value: number): string {
+  return `period ending ${new Date(periodTo).toISOString()}. Observed value: ${value}.`;
 }
 
 /** Preview a selected range against earlier complete periods in the supplied series. */

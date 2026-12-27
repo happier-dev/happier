@@ -4,7 +4,7 @@ import { DeploymentTargetFindPreviewResultV1Schema, type DeploymentTargetFindPre
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert, type ArmedHostedDataViewDigest,
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
-import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
@@ -287,7 +287,8 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
         if (decision.kind === 'recovery') return { kind: 'succeeded', alertObservation: decision.state };
         if (decision.kind === 'cooldown') return { kind: 'succeeded', deliveryOutcome: 'cooldown', alertObservation: decision.state };
         const latest = series.data.periods.at(-1)!;
-        const text = `Data View alert for period ending ${new Date(decision.state.lastObservedPeriodTo).toISOString()}. Observed value: ${latest.value}.`;
+        const title = decision.kind === 'deliverRecovery' ? 'Back to normal' : 'Data View alert';
+        const text = `${title} for ${formatWorkflowMetricAlertPeriod(decision.state.lastObservedPeriodTo, latest.value)}`;
         observation = decision.state;
         message = { text };
     }
@@ -298,7 +299,11 @@ export async function runArmedHostedDataViewAlert(input: Readonly<{
     }, fetchProvider);
     const outcome = settleHostedDataViewDelivery(result, 'alert');
     if (outcome.kind === 'succeeded') {
-        return { ...outcome, alertObservation: { ...observation, lastDeliveredAt: Date.now() } };
+        return { ...outcome, alertObservation: observation.signal === 'recovered'
+            ? observation : { ...observation, lastDeliveredAt: Date.now() } };
+    }
+    if (outcome.kind === 'retry' && observation.signal === 'recovered') {
+        return { kind: 'failed', errorCode: 'hosted_data_view_alert_not_delivered' };
     }
     return outcome.kind === 'retry' && !alert.retry ? { ...outcome, alertObservation: observation } : outcome;
 }

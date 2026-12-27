@@ -851,7 +851,9 @@ weeks. Then add a **Notify me** step. In the notification's **Step options → O
 result and enter an anomaly score. You can also set minimum absolute and percentage changes,
 compare periods by weekday or hour, and set a cooldown. Deleting or expiring
 Run history resets the cooldown. Choosing a different Data View also resets the
-cooldown. Overlapping Runs can send duplicate notices.
+cooldown. After a Data View alarm is delivered, the first normal reading sends a
+“Back to normal” notice to the same configured destinations. Overlapping Runs can
+send duplicate notices.
 
 In 0.3 development builds, the earlier-period percentage condition compares
 complete Data View periods of the same size, with optional weekday and hour

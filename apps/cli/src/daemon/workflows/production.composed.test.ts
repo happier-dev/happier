@@ -1231,7 +1231,7 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
   }),
 });
 
-it.each(['cooldown', 'recovery', 'retargeting'] as const)('carries alert observations through a later interruption (%s)', async scenario => {
+it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed'] as const)('carries alert observations through a later interruption (%s)', async scenario => {
   const { randomUUID } = await import('node:crypto');
   const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
   const { createCliNotificationActionDeps } = await import('@/session/actions/cliActionDeps/notifications');
@@ -1248,8 +1248,16 @@ it.each(['cooldown', 'recovery', 'retargeting'] as const)('carries alert observa
   setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
     notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
-  const send = vi.fn(async ({ deliveryId, channelId }: { deliveryId: string; channelId: string }) =>
-    ({ deliveryId, channelId, status: 'accepted' as const, evidence: 'provider' as const }));
+  let rejectNextDelivery = false;
+  const send = vi.fn(async ({ deliveryId, channelId }: {
+    deliveryId: string; channelId: string; title: string; body: string;
+  }) => {
+    if (rejectNextDelivery) {
+      rejectNextDelivery = false;
+      throw new Error('Test provider refused delivery');
+    }
+    return { deliveryId, channelId, status: 'accepted' as const, evidence: 'provider' as const };
+  });
   const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
     channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'fixture.alerts',
       definition: { id: 'mail', kind: 'plugin', title: 'Mail', defaultEnabled: true } }],
@@ -1268,14 +1276,17 @@ it.each(['cooldown', 'recovery', 'retargeting'] as const)('carries alert observa
     conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
   }, blocks: [
     { ...onlyStep, id: 'metric', result: { kind: 'json', schema: { type: 'object' } } },
+    { ...onlyStep, id: 'alarm-text' },
     { kind: 'action', id: 'alert', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
-      input: { message: { kind: 'literal', value: 'Metric changed' }, channels: { kind: 'literal', value: ['fixture.alerts/mail'] } },
+      input: { title: { kind: 'literal', value: 'Metric changed' }, channels: { kind: 'literal', value: ['fixture.alerts/mail'] },
+        message: { kind: 'result', producer: { blockId: 'alarm-text', scope: { kind: 'current' } }, path: [] } },
       onlyWhen: { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metric', scope: { kind: 'current' } }, path: [] },
         robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 7 * day } },
     { ...onlyStep, id: 'follow-up' },
   ] };
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
-  const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0) => {
+  const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
+    expectDeliveryFailure = false) => {
     const runId = randomUUID();
     const scheduledFor = (period + 1) * day + scheduleOffset;
     const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
@@ -1312,7 +1323,8 @@ it.each(['cooldown', 'recovery', 'retargeting'] as const)('carries alert observa
             return { period: { from: start * day, to: (start + 1) * day }, value: index === 6 ? metric : 10 };
           }),
           provenance: { viewId, queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
-        }) } : interrupt ? { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' } : { kind: 'final_text', text: 'done' },
+        }) } : observations === 2 ? { kind: 'final_text', text: metric === 10 ? 'stale alarm text' : 'Metric changed' }
+          : interrupt ? { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' } : { kind: 'final_text', text: 'done' },
       }),
     });
     const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId, machineId, storage,
@@ -1336,18 +1348,56 @@ it.each(['cooldown', 'recovery', 'retargeting'] as const)('carries alert observa
       accountCurrentness, causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
         inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       } }) });
-    expect(result).toMatchObject({ state: interrupt ? 'interrupted' : 'succeeded' });
-    expect(storage.run().state).toBe(interrupt ? 'interrupted' : 'succeeded');
+    const expectedState = interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
+    expect(result).toMatchObject({ state: expectedState });
+    expect(storage.run().state).toBe(expectedState);
     history.unshift(storage);
+    return { storage, observations };
   };
 
-  await runAt(6, 40, scenario !== 'recovery');
-  expect(send).toHaveBeenCalledTimes(1);
-  if (scenario === 'recovery') {
-    await runAt(7, 10, true);
+  if (scenario === 'never alarmed') {
+    await runAt(6, 10, false);
+    await runAt(7, 10, false);
+    expect(send).not.toHaveBeenCalled();
+    rejectNextDelivery = true;
+    await runAt(8, 40, false, 'view-a', 0, true);
+    await runAt(9, 10, false);
     expect(send).toHaveBeenCalledTimes(1);
-    await runAt(8, 40, false);
-    expect(send).toHaveBeenCalledTimes(2);
+    return;
+  }
+  await runAt(6, 40, scenario === 'cooldown' || scenario === 'retargeting');
+  expect(send).toHaveBeenCalledTimes(1);
+  if (scenario === 'recovery' || scenario === 'recovery from cooldown' || scenario === 'failed recovery') {
+    let normalPeriod = 7;
+    if (scenario === 'recovery from cooldown') {
+      await runAt(normalPeriod++, 40, false);
+      expect(send).toHaveBeenCalledTimes(1);
+    }
+    if (scenario === 'failed recovery') {
+      rejectNextDelivery = true;
+      await runAt(normalPeriod++, 10, false, 'view-a', 0, true);
+      expect(send).toHaveBeenCalledTimes(2);
+    }
+    const beforeRecovery = send.mock.calls.length;
+    const { storage, observations } = await runAt(normalPeriod, 10, scenario === 'recovery');
+    expect(send).toHaveBeenCalledTimes(beforeRecovery + 1);
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      channelId: send.mock.calls[0]?.[0].channelId, title: 'Back to normal: Metric changed',
+      body: expect.stringContaining(`period ending ${new Date((normalPeriod + 1) * day).toISOString()}. Observed value: 10.`),
+    });
+    expect(observations).toBe(3);
+    const completedRecovery = storage.rows().some(({ index, contentEnvelope }) => {
+      if (index.lifecycle !== 'completed') return false;
+      const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId: storage.run().id, recordId: index.id,
+          sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+      return opened.kind === 'available' && opened.content.invocationPath.blockId === 'alert' && opened.content.result === undefined;
+    });
+    expect(completedRecovery).toBe(true);
+    await runAt(normalPeriod + 1, 10, false);
+    expect(send).toHaveBeenCalledTimes(beforeRecovery + 1);
+    await runAt(normalPeriod + 2, 40, false);
+    expect(send).toHaveBeenCalledTimes(beforeRecovery + 2);
   } else {
     await runAt(7, 40, false);
     expect(send).toHaveBeenCalledTimes(1);

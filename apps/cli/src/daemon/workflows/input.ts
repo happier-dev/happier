@@ -435,7 +435,7 @@ async function evaluateWorkflowConditionLeaf(
 export async function evaluateWorkflowAnomalyCondition(
   condition: WorkflowSeriesCondition,
   runtime: WorkflowValueResolutionRuntime,
-): Promise<ReturnType<typeof evaluateWorkflowMetricSeries> & Readonly<{ viewId?: string }>> {
+): Promise<ReturnType<typeof evaluateWorkflowMetricSeries> & Readonly<{ viewId?: string; latestValue?: number }>> {
   const source = await resolveConditionValue(condition.series, runtime);
   const series = WorkflowMetricSeriesV1Schema.safeParse(source);
   if (!series.success) {
@@ -444,7 +444,8 @@ export async function evaluateWorkflowAnomalyCondition(
   }
   const observation = evaluateWorkflowMetricSeries(series.data, condition);
   const { viewId } = series.data.provenance;
-  return typeof viewId === 'string' ? { ...observation, viewId } : observation;
+  return { ...observation, latestValue: series.data.periods.at(-1)?.value,
+    ...(typeof viewId === 'string' ? { viewId } : {}) };
 }
 
 /** Uses ordinary short-circuit semantics and retains only the top-level winning arm. */

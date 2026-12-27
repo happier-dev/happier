@@ -20,7 +20,7 @@ import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBloc
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { decideWorkflowMetricAlertObservation, formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -2272,6 +2272,8 @@ async function executeBlock(
   await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
 }
 
+type WorkflowAlertRecovery = Readonly<{ state: WorkflowAlertConditionStateV1; message: string }>;
+
 async function executeBlockBody(
   block: WorkflowBlock,
   scope: WorkflowInvocationPath['scope'],
@@ -2291,6 +2293,7 @@ async function executeBlockBody(
   }
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
   let deliveredAlertState: WorkflowAlertConditionStateV1 | undefined;
+  let recovery: WorkflowAlertRecovery | undefined;
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
   if (!isSelectedTest && isWorkflowBlockUnstarted(current) && 'onlyWhen' in block && block.onlyWhen) {
     let matched: boolean;
@@ -2306,9 +2309,14 @@ async function executeBlockBody(
         if (!root) throw new WorkflowInputResolutionError('invalid_condition');
         const decision = decideWorkflowMetricAlertObservation({ ...observation, condition,
           prior: root.alertConditionStates?.[block.id] ?? null, now: Date.now() });
-        matched = decision.kind === 'deliver';
+        matched = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         if (decision.kind === 'deliver') deliveredAlertState = decision.state;
-        else if (decision.kind !== 'skip') {
+        else if (decision.kind === 'deliverRecovery') {
+          if (observation.latestValue === undefined) throw new WorkflowInputResolutionError('invalid_condition');
+          recovery = { state: decision.state, message: `Back to normal for ${formatWorkflowMetricAlertPeriod(
+            decision.state.lastObservedPeriodTo, observation.latestValue,
+          )}` };
+        } else if (decision.kind !== 'skip') {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
             alertConditionStates: { [block.id]: decision.state } });
         }
@@ -2325,7 +2333,7 @@ async function executeBlockBody(
           // loaded under its canonical key, not a child of itself.
           const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 }));
           if (root) await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-            resultProvenance: { [source.recordId]: { notificationCondition: matched ? 'matched' : 'suppressed' } } });
+            resultProvenance: { [source.recordId]: { notificationCondition: matched && !recovery ? 'matched' : 'suppressed' } } });
         }
       }
     }
@@ -2392,7 +2400,7 @@ async function executeBlockBody(
   if (block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait' || block.kind === 'workflow') {
     if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
     else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
-    else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal);
+    else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, [], recovery);
     if (block.kind === 'action' && deliveredAlertState && current?.lifecycle !== 'completed') {
       const completed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
         ...(parentKey ? { parentKey } : {}) });
@@ -2754,17 +2762,18 @@ async function executePublishedLeaf(
   block: WorkflowStep | WorkflowActionLeafV1 | Extract<WorkflowBlock, { kind: 'code' }>, scope: WorkflowInvocationPath['scope'], frame: Frame,
   context: ExecutionContext, parentKey: string | undefined, memberOrdinal: string,
   supplementalInputValues: readonly WorkflowJsonValue[] = [],
+  recovery?: WorkflowAlertRecovery,
 ): Promise<void> {
   if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
   const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
   const prior = context.deps.onInvocationSettled ? await context.deps.store.readCurrent(address) : undefined;
-  const retry = block.retry;
+  const retry = recovery ? undefined : block.retry;
   try {
     for (;;) {
       try {
         if (block.kind === 'step') await executeStepBlock(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
         else if (block.kind === 'code') await executeCodeBlock(block, scope, frame, context, parentKey, memberOrdinal);
-        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal);
+        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal, recovery);
         return;
       } catch (error) {
         if (!retry || retry.maxAttempts === 1 || !(error instanceof WorkflowLeafFailure)) throw error;
@@ -3231,7 +3240,7 @@ async function settleRetainedActionObservation(context: ExecutionContext, row: W
 
 async function executeActionBlock(
   leaf: WorkflowActionLeafV1, scope: WorkflowInvocationPath['scope'], frame: Frame,
-  context: ExecutionContext, parentKey?: string, memberOrdinal = '0',
+  context: ExecutionContext, parentKey?: string, memberOrdinal = '0', recovery?: WorkflowAlertRecovery,
 ): Promise<WorkflowJsonValue> {
   let row = await context.deps.store.readCurrent({ runId: context.runId, blockId: leaf.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
@@ -3413,10 +3422,22 @@ async function executeActionBlock(
     // attempt, reviewer decision or freshly resolved binding can change them.
     const heldInput = (setupConsentHold || settlesRoundAgain) && row.execution?.kind === 'action' ? row.execution.input : undefined;
     let input: Record<string, WorkflowJsonValue> = { ...(heldInput ?? frozen.actionInput) };
+    let authoredFields = heldInput ? [] : Object.entries(leaf.input);
+    if (recovery && !heldInput) {
+      // The recovery uses the same routing bindings without resolving any alarm content.
+      const { channels, channelDestinations } = input;
+      // Several alerts can end at one place, so the notice keeps the name the person gave this one.
+      const alertName = leaf.input.title?.kind === 'literal' && typeof leaf.input.title.value === 'string'
+        ? leaf.input.title.value : leaf.name;
+      input = { title: alertName ? `Back to normal: ${alertName}` : 'Back to normal', message: recovery.message,
+        ...(channels === undefined ? {} : { channels }),
+        ...(channelDestinations === undefined ? {} : { channelDestinations }) };
+      authoredFields = authoredFields.filter(([field]) => field === 'channels' || field === 'channelDestinations');
+    }
     const schema = frozen.actionContract.inputSchema;
     // A start whose Preset completed the input at admission keeps that input; only what was still open resolves now.
     const completedByPreset = frozen.admittedPresetSecretBindingsV1 !== undefined && Object.hasOwn(leaf.input, 'profileId');
-    for (const [field, binding] of Object.entries(heldInput ? {} : leaf.input)) {
+    for (const [field, binding] of authoredFields) {
       if (completedByPreset && !hasUnresolvedWorkflowValueV1(frozen.actionInput?.[field])) continue;
       try {
         input[field] = await resolveWorkflowActionFieldBinding(binding, runtime, context.originSessionId,
@@ -3945,7 +3966,7 @@ async function executeActionBlock(
     if (validated.ok || paidSourceUsage.length > 0) await settleRetainedActionObservation(context, row!);
   };
   const actionResult = validated.ok ? validated.value : null;
-  const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: leaf.pauseForReview === true,
+  const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: !recovery && leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
   if (!validated.ok && !reviewRequired) return await fail('schema_mismatch');
   if (reviewRequired) {
@@ -3961,7 +3982,19 @@ async function executeActionBlock(
   } else {
     if (!validated.ok) return await fail('schema_mismatch');
     const advances = canAdvanceCompletedFrontier(leaf, scope, context, parentKey, memberOrdinal);
-    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', result: actionResult, ...capturedExecution,
+    if (recovery) {
+      const receipt = NotificationsNotifyMeResultV1Schema.safeParse(actionResult);
+      if (receipt.success && receipt.data.deliveredChannels > 0) {
+        const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
+          blockId: '$root', scope: [], attempt: 0 }));
+        if (!root) throw new WorkflowInputResolutionError('invalid_condition');
+        await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+          alertConditionStates: { [leaf.id]: recovery.state } });
+      }
+    }
+    // A recovery completes the send without publishing an alarm result to later blocks.
+    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', ...capturedExecution,
+      ...(recovery ? {} : { result: actionResult }),
       ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}) });
     await settleRetainedObservation();
   }

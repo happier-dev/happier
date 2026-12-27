@@ -948,7 +948,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     { period: { from: observedPeriodEnd - 3_600_000, to: observedPeriodEnd }, value: 20 },
                 ],
             };
-            const expectAlert = async (offset: number, period: number, value: number, expected: 'delivered' | 'cooldown' | undefined) => {
+            const expectAlert = async (offset: number, period: number, value: number,
+                expected: 'delivered' | 'cooldown' | 'failed' | undefined) => {
                 const occurrence = await startOccurrence(scheduledFor + offset);
                 const alert = await readHostedDataViewDeliveryForClaim({ claim: occurrence, workerId });
                 if (alert.kind !== 'ready' || alert.intent !== 'alert') throw new Error('Expected the current leased alert');
@@ -961,23 +962,37 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         })),
                     }, signal: request.signal,
                 }, fetchTelegram);
-                expect(result).toMatchObject({ kind: 'succeeded' });
-                expect(result.kind === 'succeeded' && result.deliveryOutcome, `offset ${offset}`).toBe(expected);
+                if (expected === 'failed') {
+                    expect(result).toEqual({ kind: 'failed', errorCode: 'hosted_data_view_alert_not_delivered' });
+                } else {
+                    expect(result).toMatchObject({ kind: 'succeeded' });
+                    expect(result.kind === 'succeeded' && result.deliveryOutcome, `offset ${offset}`).toBe(expected);
+                }
                 expect(await settleCloudAutomationRun({
                     runId: occurrence.runId, workerId, attempt: occurrence.attempt, outcome: result,
                 })).toBe(true);
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: occurrence.runId } }))
-                    .toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: expected ?? null });
+                    .toMatchObject(expected === 'failed' ? { state: 'failed', hostedDataViewDeliveryOutcome: null }
+                        : { state: 'succeeded', hostedDataViewDeliveryOutcome: expected ?? null });
             };
             for (const [offset, period, value, expected] of [
+                [50, -1, 10, undefined],
                 [100, 0, 20, 'delivered'],
-                [300, 1, 20, 'cooldown'],
-                [400, 2, 10, undefined],
-                [500, 3, 20, 'delivered'],
-                [1_500, 3, 20, undefined],
+                [200, 1, 10, 'delivered'],
+                [250, 2, 10, undefined],
+                [300, 3, 20, 'delivered'],
+                [350, 4, 20, 'cooldown'],
+                [400, 5, 10, 'delivered'],
+                [500, 6, 20, 'delivered'],
+                [1_500, 6, 20, undefined],
             ] as const) await expectAlert(offset, period, value, expected);
-            expect(providerMethods).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage', 'getMe', 'sendMessage']);
-            expect(providerRequests).toHaveLength(3);
+            expect(providerMethods).toEqual(Array.from({ length: 6 }, () => ['getMe', 'sendMessage']).flat());
+            expect(providerRequests).toHaveLength(6);
+            const recoveryRequests = providerRequests.filter(request => (request as { text: string }).text.startsWith('Back to normal'));
+            expect(recoveryRequests).toEqual([1, 5].map(period => ({
+                chat_id: destination.endpoint.id, link_preview_options: { is_disabled: true },
+                text: `Back to normal for period ending ${new Date(observedPeriodEnd + period * 3_600_000).toISOString()}. Observed value: 10.`,
+            })));
 
             if (mode === 'plain') {
                 const independent = { automationId: randomUUID(), triggerId: randomUUID() };
@@ -1010,19 +1025,21 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         runId: occurrence.runId, workerId, attempt: occurrence.attempt, outcome,
                     })).toBe(true);
                 }
-                expect(providerMethods.splice(6)).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage']);
-                expect(providerRequests.splice(3)).toHaveLength(2);
+                expect(providerMethods.splice(12)).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage']);
+                expect(providerRequests.splice(6)).toHaveLength(2);
             }
 
             // The published View keeps the revision it was accepted with; the person only replaces the bot's key.
             await replaceKey('replacement-login');
             expect(await delivery.openCredential()).toBe('replacement-login');
             providerLogins.clear();
-            await expectAlert(1_850, 4, 10, undefined);
-            await expectAlert(1_860, 5, 20, 'delivered');
+            retryOnFirstSend = true;
+            await expectAlert(1_850, 7, 10, 'failed');
+            await expectAlert(1_860, 8, 10, 'delivered');
+            await expectAlert(1_865, 9, 20, 'delivered');
             expect([...providerLogins]).toEqual(['botreplacement-login']);
-            expect(providerMethods.splice(6)).toEqual(['getMe', 'sendMessage']);
-            expect(providerRequests.splice(3)).toHaveLength(1);
+            expect(providerMethods.splice(12)).toEqual(Array.from({ length: 3 }, () => ['getMe', 'sendMessage']).flat());
+            expect(providerRequests.splice(6)).toHaveLength(3);
             if (rotated) {
                 const readReview = async () => {
                     const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`, headers });
@@ -1070,7 +1087,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     await revert();
                     await expectFollowed();
                 }
-                expect(providerMethods).toHaveLength(6);
+                expect(providerMethods).toHaveLength(12);
                 for (const [name, change, revert] of [
                     ['another key', () => publish({ credentialResourceId: otherResourceId }), () => publish({})],
                     ['another chat', () => publish({ destinationDigest: 'b'.repeat(64) }), () => publish({})],
@@ -1176,7 +1193,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 .toEqual({ kind: 'suppressed', reason: 'currentnessUnavailable' });
             await expect(current.delivery.openCredential()).rejects.toMatchObject({ code: custodyRequired.code });
             expect(await runHostedDataViewDelivery({ ...input, claim: current.claim }, fetchTelegram)).toEqual(custodyRequired);
-            expect(providerRequests).toHaveLength(3);
+            expect(providerRequests).toHaveLength(6);
 
             if (rotated) {
                 const readArm = () => db.automation.findUniqueOrThrow({
