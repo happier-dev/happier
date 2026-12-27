@@ -144,16 +144,18 @@ it('carries an omitted sealed preset policy to admission without choosing client
     expect(input).not.toHaveProperty('wakeOnAcceptedMessage');
 });
 
-function bindingTransport(options: Readonly<{ beforeWrite?: () => Promise<void>; custodianAccountId?: string; homeId?: string; unrelatedRuns?: number; retainedEffect?: 'stop' | 'delete' }> = {}) {
+function bindingTransport(options: Readonly<{ beforeRead?: () => Promise<void>; beforeWrite?: () => Promise<void>; custodianAccountId?: string; homeId?: string; unrelatedRuns?: number; retainedRule?: ManagedMachineFullV1['creationScopeRetention'] }> = {}) {
     const rows = new Map<string, AutomationDefinitionDetail>();
     const births = new Map<string, string>(Array.from({ length: options.unrelatedRuns ?? 0 }, (_, index) =>
         [`unrelated-home:unrelated-managed-${index}`, `unrelated-run-${index}`] as const));
     let finCreates = 0;
+    let managedReads = 0;
+    const retentionRequests: unknown[] = [];
     const confirmations: string[] = [];
     let machine: ManagedMachineFullV1 = { ...baseMachine, homeId: options.homeId ?? baseMachine.homeId,
         custodianAccountId: options.custodianAccountId ?? baseMachine.custodianAccountId,
         enrolledMachineId: 'guest', reviewedFacts: draft.receipt,
-        ...(options.retainedEffect ? { creationScopeRetention: { effect: options.retainedEffect, source: { kind: 'session', sessionId: 'created-session' } } } : {}) };
+        creationScopeRetention: options.retainedRule };
     const runs = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => 'account',
         resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
@@ -166,6 +168,11 @@ function bindingTransport(options: Readonly<{ beforeWrite?: () => Promise<void>;
                 if (operation.managedCreation) {
                     const birth = SessionManagedCreationV1Schema.parse(operation.managedCreation);
                     births.set(`${birth.homeId}:${birth.managedId}`, operation.runId);
+                    if (machine.creationScopeRetention && !machine.creationScopeRetention.source
+                        && birth.managedId === machine.id && birth.homeId === machine.homeId) {
+                        machine = { ...machine, creationScopeRetention: { ...machine.creationScopeRetention,
+                            source: { kind: 'run', source: { kind: 'workflow_run', runId: operation.runId } } } };
+                    }
                 }
                 return { kind: 'created', run: createWorkflowRunSummaryFixture({
                     id: operation.runId, ownerAccountId: 'account', machineId: 'guest', state: 'queued', origin: { kind: 'direct' },
@@ -228,8 +235,13 @@ function bindingTransport(options: Readonly<{ beforeWrite?: () => Promise<void>;
             return true;
         },
         managedMachineAction: async request => {
-            if (request.actionId === 'machines.managed.get') return machine;
+            if (request.actionId === 'machines.managed.get') {
+                managedReads++;
+                await options.beforeRead?.();
+                return machine;
+            }
             if (request.actionId === 'machines.managed.retention.update') {
+                retentionRequests.push(request.input);
                 await options.beforeWrite?.();
                 const policy = ManagedMachineActionInputSchemasV1['machines.managed.retention.update'].parse(request.input);
                 if (!('creationScopeRetention' in policy)) throw new Error('Unexpected ordinary policy edit');
@@ -253,6 +265,7 @@ function bindingTransport(options: Readonly<{ beforeWrite?: () => Promise<void>;
         },
     }));
     return { rows, get machine() { return machine; }, confirmations, executeAction: createFrontDoorActionExecute(executor), finCreates: () => finCreates,
+        managedReads: () => managedReads, retentionRequests,
         lookupBirth: (input: unknown) => {
             const request = ManagedMachineActionInputSchemasV1['machines.managed.birth.get'].parse(input);
             const runId = births.get(`${request.homeId}:${request.managedId}`);
@@ -343,11 +356,23 @@ describe('New managed durable workflow continuation', () => {
         }
     });
 
-    it.each(['keep', 'stop', 'delete'] as const)('binds %s only after durable Run admission through the Action executor', async effect => {
-        const h = bindingTransport();
+    it.each([
+        { submitted: 'keep', effect: 'keep' },
+        { submitted: 'stop', effect: 'stop' },
+        { submitted: 'delete', effect: 'delete' },
+        { submitted: 'delete', effect: 'keep' },
+    ] as const)('settles $submitted → $effect only after durable Run admission through the Action executor', async ({ submitted, effect }) => {
+        const changesToKeep = submitted !== effect;
+        const reading = createDeferred<void>();
+        const release = createDeferred<void>();
+        const h = bindingTransport(changesToKeep ? { retainedRule: { effect: 'delete' }, beforeRead: async () => {
+            reading.resolve();
+            await release.promise;
+        } } : {});
         const runId = '11111111-1111-4111-8111-111111111111';
-        const result = await runNewManagedWorkflowCreation({
-            draft: { ...draft, archiveEffect: effect }, acquisition: { ...initial, managedId: baseMachine.id },
+        let scopeDraft = { ...draft, archiveEffect: submitted };
+        const pending = runNewManagedWorkflowCreation({
+            draft: scopeDraft, readScopeDraft: () => scopeDraft, acquisition: { ...initial, managedId: baseMachine.id },
             scope: { serverId: 'server', accountId: 'account' }, signal: new AbortController().signal, isCurrent: () => true,
             onAcquisitionChange: () => {}, onProgress: () => {}, onApprovalPending: () => {}, executeAction: h.executeAction,
             onAccepted: () => { expect(h.rows.size).toBe(0); },
@@ -363,9 +388,17 @@ describe('New managed durable workflow continuation', () => {
                 return WorkflowRunStartResultV1Schema.parse(started.result);
             },
         });
+        if (changesToKeep) {
+            await Promise.race([reading.promise, pending]);
+            scopeDraft = { ...scopeDraft, archiveEffect: effect };
+            release.resolve();
+        }
+        const result = await pending;
         expect(result).toMatchObject({ kind: 'accepted', binding: effect === 'keep' ? { kind: 'kept' } : { kind: 'bound',
             binding: { source: { kind: 'run', source: { kind: 'workflow_run', runId } } } } });
         expect(h.rows.size).toBe(0);
+        if (changesToKeep) expect(h.retentionRequests).toEqual([{ homeId: 'home', managedId: 'paid',
+            expectedIntentRevision: baseMachine.intentRevision, creationScopeRetention: null }]);
         expect(h.machine.creationScopeRetention?.effect).toBe(effect === 'keep' ? undefined : effect);
     });
 
@@ -1403,7 +1436,7 @@ describe('ordinary managed creation continuation', () => {
     });
 
     it.each(['stop', 'delete'] as const)('reads the admitted %s choice without a FIN workflow', async effect => {
-        const boundary = bindingTransport({ retainedEffect: effect });
+        const boundary = bindingTransport({ retainedRule: { effect, source: { kind: 'session', sessionId: 'created-session' } } });
         const result = await bindNewManagedMachineCreationScope({ draft: { ...draft, archiveEffect: effect }, machine: boundary.machine,
             source: { kind: 'session', sessionId: 'created-session' }, scope: { serverId: 'server', accountId: 'account' },
             signal: new AbortController().signal, isCurrent: () => true, executeAction: boundary.executeAction });
@@ -1412,16 +1445,16 @@ describe('ordinary managed creation continuation', () => {
         expect(boundary.confirmations).toEqual([]);
     });
 
-    it('Keep writes no rule, and a retired creation cannot write a selected rule', async () => {
+    it('Keep with no admitted rule and a retired creation both make no requests', async () => {
         const boundary = bindingTransport();
         const input = { draft, machine: boundary.machine, source: { kind: 'session' as const, sessionId: 'created-session' },
             scope: { serverId: 'server', accountId: 'account' }, signal: new AbortController().signal,
             isCurrent: () => true, executeAction: boundary.executeAction };
         expect(await bindNewManagedMachineCreationScope(input)).toEqual({ kind: 'kept' });
-        expect(boundary.rows.size).toBe(0);
         expect(await bindNewManagedMachineCreationScope({ ...input, draft: { ...draft, archiveEffect: 'stop' }, isCurrent: () => false }))
             .toEqual({ kind: 'incomplete', code: 'continuation_retired' });
-        expect(boundary.rows.size).toBe(0);
+        expect(boundary.managedReads()).toBe(0);
+        expect(boundary.retentionRequests).toEqual([]);
     });
 
     it('rejoins the same selected binding and Keep clears it without a power effect', async () => {
@@ -1434,17 +1467,22 @@ describe('ordinary managed creation continuation', () => {
         if (bound.kind !== 'bound') throw new Error('Expected selected binding');
         expect(await bindNewManagedMachineCreationScope(input)).toEqual(bound);
         expect(boundary.rows.size).toBe(0);
+        const staleMachine = boundary.machine;
         expect(await bindNewManagedMachineCreationScope({ ...input, draft, existingBinding: bound.binding })).toEqual({ kind: 'kept' });
+        const completedRequests = [...boundary.retentionRequests];
+        expect(await bindNewManagedMachineCreationScope({ ...input, draft, machine: staleMachine })).toEqual({ kind: 'kept' });
+        expect(boundary.retentionRequests).toEqual(completedRequests);
         expect([...boundary.rows.values()].flatMap(row => row.triggers)).toEqual([]);
     });
 
-    it('keeps a failed retention edit visibly incomplete', async () => {
-        const boundary = bindingTransport({ beforeWrite: async () => { throw Object.assign(new Error('Unknown transport delivery'), { code: 'outcome_unknown' }); } });
-        const result = await bindNewManagedMachineCreationScope({ draft: { ...draft, archiveEffect: 'stop' }, machine: boundary.machine,
+    it.each([false, true])('clears admitted Stop on Keep or reports an incomplete edit if delivery fails (%s)', async fail => {
+        const boundary = bindingTransport({ retainedRule: { effect: 'stop', source: { kind: 'session', sessionId: 'created-session' } },
+            beforeWrite: async () => { if (fail) throw Object.assign(new Error('Unknown transport delivery'), { code: 'outcome_unknown' }); } });
+        const result = await bindNewManagedMachineCreationScope({ draft, machine: boundary.machine,
             source: { kind: 'session', sessionId: 'created-session' }, scope: { serverId: 'server', accountId: 'account' },
             signal: new AbortController().signal, isCurrent: () => true, executeAction: boundary.executeAction });
-        expect(result).toMatchObject({ kind: 'incomplete' });
-        expect(boundary.rows.size).toBe(0);
+        expect(result).toEqual(fail ? { kind: 'incomplete', code: 'outcome_unknown' } : { kind: 'kept' });
+        expect(boundary.machine.creationScopeRetention?.effect).toBe(fail ? 'stop' : undefined);
     });
 
     it('changes the Home choice and keeps FIN empty', async () => {

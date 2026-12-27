@@ -31,7 +31,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { HandleCreateSessionOptions, useCreateNewSession } from './useCreateNewSession';
 import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/index';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { managedMachineActionEndpointPathV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
 import type { NewSessionLaunchAttempt } from '../modules/newSessionLaunchAttempt';
@@ -3169,18 +3169,22 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         }
     });
 
-    it('keeps the admitted machine continuation current when only the archive choice changes during install', async () => {
-        const selection = await createManagedDraft();
+    it('clears admitted Delete when the Session creator switches to Keep during install', async () => {
+        const selection = await createManagedDraft('delete');
+        let currentSelection = selection;
         managedMachine = {
             id: 'paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
             launch: selection.receipt.launch, controller: selection.receipt.controller,
             allocation: 'bound', resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'same-native' } },
             creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            creationScopeRetention: { effect: 'delete' },
         };
+        const managedRetentionRequests: unknown[] = [];
         const waiting = createDeferred<void>();
         managedOperationWait = waiting.promise;
         managedOperationSettled = true;
+        const completed: string[] = [];
         let hook: Awaited<ReturnType<typeof mount>>;
         hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection,
@@ -3188,13 +3192,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             selectedMachineId: null, selectedMachine: null,
             onManagedMachineAcquisitionChange: () => {},
             onManagedMachineEnrolled: async machineId => {
-                await hook.rerender({ ...hook.params, managedMachineSelection: { ...selection, archiveEffect: 'stop' },
+                await hook.rerender({ ...hook.params,
+                    managedMachineSelection: currentSelection,
                     selectedMachineId: machineId, selectedMachine: createMachineFixture({ id: machineId }) });
             },
         });
         let send: Promise<void> | undefined;
         try {
-            await act(async () => { send = startCreation(hook, { initialMessage: 'skip' }); });
+            await act(async () => { send = startCreation(hook, { initialMessage: 'skip',
+                afterCreated: async created => { completed.push(created.sessionId); } }); });
             await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress.kind).toBe('acquiring'));
             const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
             await act(async () => {
@@ -3209,12 +3215,38 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({
                 kind: 'acquiring', operationObservation: 'unavailable',
             });
-            await hook.rerender({ ...hook.params, managedMachineSelection: { ...selection, archiveEffect: 'stop' } });
+            currentSelection = { ...selection, archiveEffect: 'keep' };
+            await hook.rerender({ ...hook.params, managedMachineSelection: currentSelection });
             waiting.resolve();
-            // Session start reaches its real transport after the same native install settles.
-            // A rejected start creates no archive trigger regardless of the chosen effect.
             await vi.waitFor(() => expect(spawnRequests).toHaveLength(1));
             expect(spawnRequests[0]?.executionTarget).toEqual({ serverId: runtime.serverId, machineId: 'm1' });
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            await act(async () => { storage.getState().applySessions([createSessionFixture({ id: 'created-session', serverId: runtime.serverId,
+                metadata: { machineId: 'm1', path: '/tmp', host: 'test' } })]); });
+            // Return the birth source and a newer revision on Home's fresh read.
+            if (!managedMachine) throw new Error('Expected the acquired Machine');
+            managedMachine = { ...managedMachine, intentRevision: 2,
+                creationScopeRetention: { effect: 'delete', source: { kind: 'session', sessionId: 'created-session' } } };
+            const retention = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+                serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+                installationId: 'installation', actionId: 'machines.managed.retention.update', tokenEpoch: 0, requesterInvocation: 'none',
+                execute: input => {
+                    const policy = ManagedMachineActionInputSchemasV1['machines.managed.retention.update'].parse(input);
+                    managedRetentionRequests.push(policy);
+                    if (!managedMachine || policy.expectedIntentRevision !== managedMachine.intentRevision) throw new Error('Expected the current revision');
+                    expect(policy).toHaveProperty('creationScopeRetention', null);
+                    managedMachine = { ...managedMachine, creationScopeRetention: undefined, intentRevision: managedMachine.intentRevision + 1 };
+                    return managedMachine;
+                } });
+            managedConsentHttp = (path, init) => retention.handle(new URL(path, 'https://session-pane.test'), init);
+            spawnResult.resolve({ type: 'success', disposition: 'created', sessionId: 'created-session',
+                executionTarget: { serverId: runtime.serverId, machineId: 'm1' },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } });
+            await act(async () => { await send; });
+            expect(completed, JSON.stringify(hook.getCurrent().managedMachineCreationProgress)).toEqual(['created-session']);
+            expect(managedRetentionRequests).toEqual([{ homeId: runtime.serverIdentityId, managedId: 'paid',
+                expectedIntentRevision: 2, creationScopeRetention: null }]);
+            expect(managedMachine?.creationScopeRetention).toBeUndefined();
         } finally {
             waiting.resolve();
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });

@@ -20,15 +20,17 @@ import {
     defineMachineProvisionerSchemas,
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import type { ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMetadataControlAdmissionOutputV1Schema, type ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent } from './managedMutations';
 import { classifyLayout1SessionCreateThrow } from '@/app/session/create/createFreshBoundLayout1Session';
-import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerSessionLeavingRoutes } from '@/app/api/routes/session/registerSessionLeavingRoutes';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
+import { registerManagedMachineRoutes } from './managedRoutes';
+import { storeOpaquePresetLaunch } from './managedMachineProjection';
 
 describe('creation scope retention at the real archive owner', () => {
     let harness: LightSqliteHarness;
@@ -238,6 +240,59 @@ describe('creation scope retention at the real archive owner', () => {
             creationScopeRetention: { effect: 'delete', source, endedAt: ended.finishedAt!.getTime() },
         });
         expect(await db.automation.count({ where: { accountId: creator.id } })).toBe(0);
+    });
+
+    it.each(['session', 'run'] as const)('leaves the Machine on Keep after the %s ends', async kind => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const sourceId = randomUUID();
+        const source = kind === 'session' ? { kind, sessionId: sourceId }
+            : { kind, source: { kind: 'workflow_run', runId: sourceId } };
+        const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: 'Kept guest' } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: owner.id, name: 'Kept guest', launch } });
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id, enrolledMachineId: guest.id,
+            presetId: preset.id, presetRevision: 1, launch, admittedActionRequestId: randomUUID(),
+            admittedInput: { enrollmentAccountId: owner.id, creationScopeRetention: { effect: 'delete', source } },
+            allocation: 'bound', creationState: 'active', desired: 'stop', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        if (kind === 'session') {
+            await db.session.create({ data: { id: sourceId, tag: sourceId, accountId: owner.id, managedCreationId: row.id,
+                encryptionMode: 'plain', metadata: '{}' } });
+        } else {
+            await db.automationRun.create({ data: { id: sourceId, accountId: owner.id, managedCreationId: row.id, originKind: 'direct', causeKind: null,
+                state: 'queued', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+                workflowAcceptedSnapshotEnvelope: 'unopened retained accepted program', assignments: { create: { machineId: guest.id, priority: 0 } } } });
+        }
+        expect(projectManagedMachine(row).creationScopeRetention).toEqual({ effect: 'delete', source });
+
+        await withAuthenticatedTestApp(app => {
+            registerManagedMachineRoutes(app);
+            registerSessionArchiveRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const cleared = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control', headers,
+                payload: { action: 'machines.managed.retention.update', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                    expectedIntentRevision: row.intentRevision, creationScopeRetention: null } } });
+            expect(cleared.statusCode, cleared.body).toBe(200);
+            const { machine } = ManagedMetadataControlAdmissionOutputV1Schema.parse(cleared.json());
+            expect(machine.intentRevision).toBe(row.intentRevision + 1);
+            expect(machine.creationScopeRetention).toBeUndefined();
+
+            if (kind === 'session') {
+                const archived = await app.inject({ method: 'POST', url: `/v2/sessions/${sourceId}/archive`, headers });
+                expect(archived.statusCode, archived.body).toBe(200);
+                expect((await db.session.findUniqueOrThrow({ where: { id: sourceId } })).archivedAt).not.toBeNull();
+            } else {
+                const result = await cancelWorkflowRun({ accountId: owner.id, runId: sourceId, expectedRevision: 0 });
+                expect(result.run.state).toBe('cancelled');
+                expect((await db.automationRun.findUniqueOrThrow({ where: { id: sourceId } })).finishedAt).not.toBeNull();
+            }
+        });
+
+        const settled = projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+        expect(settled).toMatchObject({ allocation: 'bound', desired: 'stop', retention: { kind: 'until-delete' } });
+        expect(settled.creationScopeRetention).toBeUndefined();
+        expect(settled.submittedNativeEffect).toBeUndefined();
     });
 
     it.each([0, 12345])('consumes only the admitted shared-controller birth into idle Delete after %s ms', async afterMs => {

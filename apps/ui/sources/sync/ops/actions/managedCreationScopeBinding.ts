@@ -83,7 +83,8 @@ export async function bindNewManagedMachineCreationScope(input: Readonly<{
     const current = () => input.isCurrent() && !input.signal.aborted;
     const incomplete = (code: string): ManagedCreationScopeBindingResult => ({ kind: 'incomplete', code });
     if (!current()) return incomplete('continuation_retired');
-    if (input.draft.archiveEffect === 'keep' && !input.existingBinding) return { kind: 'kept' };
+    const effect = input.draft.archiveEffect;
+    if (effect === 'keep' && !input.machine.creationScopeRetention && !input.existingBinding) return { kind: 'kept' };
     const execute = input.executeAction ?? createFrontDoorActionExecute();
     const context = { surface: 'ui' as const, authority: 'present_user' as const,
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId, signal: input.signal };
@@ -95,7 +96,7 @@ export async function bindNewManagedMachineCreationScope(input: Readonly<{
         if (machine.homeId !== input.draft.selection.homeId || machine.id !== input.machine.id || machine.creationState !== 'active'
             || machine.allocation !== 'bound' || !machine.enrolledMachineId
             || !sameStrictJsonValue(machine.controller, input.machine.controller)) return incomplete('managed_target_scope_changed');
-        const effect = input.draft.archiveEffect;
+        if (effect === 'keep' && !machine.creationScopeRetention) return { kind: 'kept' };
         const selected = readManagedCreationScopeRule(machine, input.source);
         if (selected?.effect === effect) return { kind: 'bound', binding: selected.binding };
         const actionId = 'machines.managed.retention.update';
