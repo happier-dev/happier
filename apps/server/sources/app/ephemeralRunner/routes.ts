@@ -52,6 +52,7 @@ import { readRunnerCreatorRecipient } from './activationCurrentness';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { getMachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { createTeamCredentialPoolSourceEligibilityReader } from '@/app/teams/credentials/poolSourceEligibility';
+import { projectTeamCredentialSourceCatalogQuery } from '@/app/teams/credentials/providerModelProjection';
 import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { log } from '@/utils/logging/log';
 
@@ -337,6 +338,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
             }),
             readPoolSourceEligibility: createTeamCredentialPoolSourceEligibilityReader(app.forwardRpcForUser),
             readProviderProjection: async ({ custodianAccountId, brokerMachineId, source, request: selectionRequest }) => {
+                const sourceQuery = projectTeamCredentialSourceCatalogQuery(source);
                 const result = await app.forwardRpcForUser({
                     userId: custodianAccountId,
                     method: `${brokerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,
@@ -344,12 +346,8 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
                         machineId: brokerMachineId,
                         agentTargetKey: selectionRequest.application.agentTargetKey,
                         application: selectionRequest.application,
-                        ...(source.kind === 'provider_connection'
-                            ? { providerConnection: {
-                                connectionId: source.connectionId,
-                                expectedConnectionSecurityFingerprint: source.connectionSecurityFingerprint,
-                            } }
-                            : { connectedAccountTarget: source.target }),
+                        sourceCatalog: true,
+                        ...sourceQuery,
                     },
                 });
                 if (!result.ok) throw new Error('runner_provider_projection_unavailable');

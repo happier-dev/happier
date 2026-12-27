@@ -50,6 +50,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import type { ForwardRpcForUser } from '@/app/api/socket/serverRpcForwarder';
 import { auth } from '@/app/auth/auth';
+import { initEncrypt } from '@/modules/encrypt';
 import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createAutomation } from '@/app/automations/automationCrudService';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -137,8 +138,9 @@ describe('Runner activation and draft lifecycle', () => {
             initDbPostgres();
             await db.$connect();
             await auth.init();
+            await initEncrypt();
         } else {
-            harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-activation-service-', initAuth: true, env });
+            harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-activation-service-', initAuth: true, initEncrypt: true, env });
         }
     }, 120_000);
     afterAll(async () => {
@@ -370,7 +372,7 @@ describe('Runner activation and draft lifecycle', () => {
             import('../../../../cli/src/providers/modelManagement/runtimeServices'),
             import('../../../../cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner'),
             import('../../../../cli/src/providers/probe/agentCatalogObservation'),
-            import('../../../../cli/src/providers/probe/httpClient'),
+            import('../../../../cli/src/providers/probe/client'),
             import('../../../../cli/src/providers/probe/scheduler'),
             import('../../../../cli/src/providers/spawn/redaction'),
         ]);
@@ -430,7 +432,7 @@ describe('Runner activation and draft lifecycle', () => {
                     account, credentialRevision, failingAccessTokenFingerprint: `sha256:${'a'.repeat(64)}`,
                 } }), refreshAfterAuthFailure: outsideCatalog,
             },
-            createRedactionLease: createProviderRedactionLease,
+            createRedactionLease: () => createProviderRedactionLease({ values: [] }),
             scheduler: createProviderProbeScheduler(),
             client: createProviderProbeHttpClient({
                 resolveAddresses: async () => ['93.184.216.34'],
