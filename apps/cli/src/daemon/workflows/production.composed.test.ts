@@ -36,6 +36,7 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionInputWorkflowV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -1289,7 +1290,7 @@ describe('production workflow coordinator', () => {
     }
   });
 
-  it.each(['first', 'check', 'pause', 'restart', 'refusal', 'policy-refusal', 'agent'] as const)('runs a saved configured-Sandbox Code step (%s)', async event => {
+  it.each(['first', 'check', 'pause', 'restart', 'refusal', 'policy-refusal', 'holder-refusal', 'agent'] as const)('runs a saved configured-Sandbox Code step (%s)', async event => {
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const { spawn } = await import('node:child_process');
     const { mkdtemp, rm } = await import('node:fs/promises');
@@ -1360,6 +1361,9 @@ describe('production workflow coordinator', () => {
             if (!request.managedCreationId) {
               installations.push(request.runId);
               if (event === 'refusal') throw new ManagedMachineControllerError('native_provider_refused');
+              if (event === 'holder-refusal') {
+                throw new PluginError({ code: 'session_holder_unavailable', retryable: false, message: 'No Session holder' });
+              }
               if (event === 'policy-refusal') {
                 const { resolveSessionSpawnIsolation } = await import('@/session/creation/resolveSessionSpawnManagedDefaults');
                 resolveSessionSpawnIsolation({}, {}, undefined, {
@@ -1405,8 +1409,9 @@ describe('production workflow coordinator', () => {
         });
       const first = createCoordinator();
       const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness, acceptedEnvelope };
-      if (event === 'refusal' || event === 'policy-refusal') {
-        const reason = event === 'refusal' ? 'native_provider_refused' : 'machine_isolation_sandbox_unavailable';
+      const reason = { refusal: 'native_provider_refused', 'policy-refusal': 'machine_isolation_sandbox_unavailable',
+        'holder-refusal': 'session_holder_unavailable' }[event as string];
+      if (reason) {
         await expect(first(claim)).resolves.toMatchObject({ state: 'failed', reason });
         expect(boundary.calls).toContainEqual(expect.objectContaining({
           operation: 'transition', state: 'failed', errorCode: reason,

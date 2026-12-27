@@ -84,6 +84,7 @@ import type { CliReviewServices } from '@/session/actions/createCliActionExecuto
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { createWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
 import { runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { readWorkflowRunStorageFailure } from './workflowRunStorageClient';
@@ -3548,7 +3549,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       } catch (error) {
         signal.throwIfAborted();
-        if (error instanceof ManagedMachineControllerError) {
+        // Claiming the Run again can't change a refusal its owner marks as final.
+        if (error instanceof ManagedMachineControllerError || (isPluginError(error) && !error.retryable)) {
           return await settleCoordinatorResult({ state: 'failed', reason: error.code });
         }
         const failure = parseActionExecuteFailure(error)
