@@ -791,7 +791,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   };
   const standaloneQuotaRead = createQuotaReader();
   let historyPort = input.usageHistoryPort;
-  const openPrivateLabel = createCliPrivateLabelActionOpener(credentials);
+  const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
   const resolveAccountArtifactCustody = async (context: ActionExecutorContext) => {
     const authorization = context.externalActionExecutionAuthorization;
     if (!authorization) return { ok: true as const, credentials, accountId: readAccountIdFromToken(credentials.token),
