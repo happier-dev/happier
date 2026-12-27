@@ -5,7 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import {
@@ -72,7 +74,12 @@ describe('local voice engine TTS behavior', () => {
         };
     }
 
-    it('keeps unsent Voice text when Home refuses the offline computer', async () => {
+    it.each([
+        ['target_unavailable', true, true, 'settingsProviders.errors.machineOfflineTitle'],
+        ['target_unavailable', false, true, 'settingsProviders.errors.machineOfflineTitle'],
+        ['session_input_target_update_required', false, true, 'settingsProviders.errors.machineOfflineTitle'],
+        ['session_input_target_update_required', false, false, 'settingsVoice.local.machineErrors.provider_error'],
+    ] as const)('keeps unsent Voice text on %s (diagnostic: %s, offline: %s)', async (code, diagnostic, offline, messageKey) => {
         const takeMachineOffline = await configureLocalSpeech('device');
         const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -90,17 +97,19 @@ describe('local voice engine TTS behavior', () => {
         try {
             await lifecycle.toggle(target);
             expect(lifecycle.getSnapshot(), JSON.stringify(lifecycle.getSnapshot())).toMatchObject({ status: 'connected', sessionId: 's1' });
-            takeMachineOffline();
-            setLocalVoiceHttpResponder(request => {
+            if (offline) takeMachineOffline();
+            if (code === 'session_input_target_update_required') {
+                localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code }, { status: 409 }));
+            } else setLocalVoiceHttpResponder(request => {
                 if (request.path !== `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}/execution-authorization`) return;
-                const refusal = projectExternalActionHttpError('target_unavailable', undefined, undefined, undefined,
-                    undefined, { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+                const refusal = projectExternalActionHttpError(code, undefined, undefined, undefined,
+                    undefined, diagnostic ? { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } : undefined);
                 return Response.json(refusal.payload, { status: refusal.statusCode });
             });
             const result = await submitVoiceComposerText({ text: 'Keep my draft', accountScope: account.scope, isCurrent: account.isCurrent });
             expect(result, readLocalVoiceHttpRequests().map(request => request.path).join(', '))
-                .toEqual({ status: 'rejected', errorCode: 'target_unavailable', message: t('settingsProviders.errors.machineOfflineTitle') });
-            expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+                .toEqual({ status: 'rejected', errorCode: code, message: t(messageKey) });
+            if (code === 'target_unavailable') expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
         } finally {
             unsubscribe();
             await lifecycle.dispose();
@@ -109,6 +118,8 @@ describe('local voice engine TTS behavior', () => {
 
     it.each([
         ['computer disconnected', 'settingsProviders.errors.machineOfflineTitle'],
+        ['computer disconnect was reported after the RPC failed', 'settingsProviders.errors.machineOfflineTitle'],
+        ['computer disconnect was reported after the wrapped RPC failure', 'settingsProviders.errors.machineOfflineTitle'],
         ['Home disconnected', 'sidebarFooter.homeUnreachableTitle'],
         ['connection broke with the computer still online', 'settingsVoice.local.machineErrors.tts_failed'],
         ['speech provider failed', 'settingsVoice.local.machineErrors.tts_failed'],
@@ -138,7 +149,11 @@ describe('local voice engine TTS behavior', () => {
             nextSegmentRequested.resolve();
             await finishNextSegment.promise;
             if (failure === 'speech provider failed') return { ok: false, errorCode: 'internal_error' };
-            throw new Error('socket has been disconnected');
+            if (failure === 'computer disconnect was reported after the wrapped RPC failure') {
+                return { ok: false, errorCode: 'internal_error', error: 'daemon_voice_inference_internal_error',
+                    failureCause: projectActionFailureCauseV1(new RpcError('socket disconnected', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'voice.runtime') };
+            }
+            throw new RpcError('socket has been disconnected', RPC_ERROR_CODES.OUTCOME_UNKNOWN);
         });
         localVoicePendingEnqueue.mockImplementationOnce(async request => {
             await publishLocalVoiceSubmittedUserMessage(request);
@@ -156,12 +171,20 @@ describe('local voice engine TTS behavior', () => {
             })]);
             expect(localVoiceEngine.getLocalVoiceState().status).toBe('speaking');
             await Promise.race([nextSegmentRequested.promise, sending.then(() => { throw new Error('Reply finished before requesting the next segment'); })]);
-            if (failure !== 'connection broke with the computer still online') takeMachineOffline();
+            const latePresence = failure === 'computer disconnect was reported after the RPC failed'
+                || failure === 'computer disconnect was reported after the wrapped RPC failure';
+            if (!latePresence && failure !== 'connection broke with the computer still online') takeMachineOffline();
             if (failure === 'Home disconnected') (await getStorage()).__setState({ endpointStatus: 'offline' });
             finishNextSegment.resolve();
             playback();
             await sending;
-            const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+            const readSnapshot = () => deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+            if (latePresence) {
+                expect(readSnapshot()).toMatchObject({ errorCode: 'tts_failed' });
+                expect(readSnapshot().errorMessage).not.toBe('machine_offline');
+                takeMachineOffline();
+            }
+            const snapshot = readSnapshot();
             const presentation = projectVoiceAttemptPresentation({
                 ...snapshot, attemptId: 'interrupted-reply', ended: false,
                 control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false, canStop: snapshot.canStop,

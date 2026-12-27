@@ -766,7 +766,11 @@ async function createLocalVoiceAccountHarness() {
                         }) }),
                     } });
                     if (!response.ok) {
-                        return SessionMessageSendResultV1Schema.parse({ status: 'rejected', code: 'session_input_invalid' });
+                        const refusal = SessionMessageSendResultV1Schema.safeParse({
+                            status: 'rejected', ...await response.json().catch(() => ({})),
+                        });
+                        return refusal.success ? refusal.data
+                            : SessionMessageSendResultV1Schema.parse({ status: 'rejected', code: 'session_input_invalid' });
                     }
                     const receipt: { pending?: { localId?: string } } = await response.json();
                     return SessionMessageSendResultV1Schema.parse(receipt.pending?.localId === localId

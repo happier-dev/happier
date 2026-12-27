@@ -1,6 +1,7 @@
 import type { VoiceAdapterId } from '@/voice/session/types';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 
@@ -23,12 +24,19 @@ export type VoiceMachineErrorPresentation =
     | 'error'
     | 'interrupted';
 
+export type VoiceSpeechFailureTarget = Readonly<{
+    machineId: string;
+    account: ServerAccountScopeLifetime;
+}>;
+
 export type VoiceMachineError = Readonly<{
     kind: VoiceMachineErrorKind;
     reason: string;
     /** Producer-authored operation diagnosis, distinct from the presentation policy phase. */
     failureCause?: import('@/voice/runtime/voiceRuntimeFailureCode').VoiceRuntimeFailureCause;
     effectAttempted?: boolean;
+    /** Exact speech target whose current reachability explains an ambiguous RPC failure. */
+    speechFailureTarget?: VoiceSpeechFailureTarget;
     /** Sanitized provider prose admitted by the shared error-copy owner. */
     providerMessage?: string;
     providerError?: import('@happier-dev/protocol/providers/errors').ProviderErrorV1;
@@ -86,5 +94,7 @@ export type VoiceConversationRuntimeSnapshot = Readonly<{
     /** When the person stopped speaking, while nothing was said since. */
     silentSince?: number;
     agentRuntime?: VoiceAgentRuntimeProjection;
+    /** Current presence of the Machine named by the retained speech failure. */
+    speechFailureMachineOffline?: true;
     error: VoiceMachineError | null;
 }>;

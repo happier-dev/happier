@@ -98,7 +98,7 @@ function projectMachinePresenceSummaryRow(
         ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, presenceOnline };
 }
 
-function createMachinePresenceSummarySource(
+export function createMachinePresenceSummarySource(
     store: ReturnType<typeof getStorage>,
     targetServerId: string | null,
     machineId: string,

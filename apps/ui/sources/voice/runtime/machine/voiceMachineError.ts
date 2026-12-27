@@ -21,6 +21,7 @@ import type {
     VoiceMachineErrorPresentation,
     VoiceMachineRecoveryAction,
     VoiceMachineRetryPolicy,
+    VoiceSpeechFailureTarget,
 } from './voiceConversationRuntimeTypes';
 import { isAbortError } from '@/sync/http/abortError';
 
@@ -28,7 +29,12 @@ export type { VoiceMachineError, VoiceMachineErrorKind };
 
 /** Carries a failure's typed identity from its producer to the lifecycle owner. */
 export class VoiceMachineFailure extends Error {
-    constructor(readonly kind: VoiceMachineErrorKind, readonly code: string, cause: unknown) {
+    constructor(
+        readonly kind: VoiceMachineErrorKind,
+        readonly code: string,
+        cause: unknown,
+        readonly speechFailureTarget?: VoiceSpeechFailureTarget,
+    ) {
         super(code, { cause });
     }
 }
@@ -150,6 +156,9 @@ export function createVoiceMachineError(params: Readonly<{
         kind: params.kind,
         reason: providerError?.code ?? uxDiagnostic?.code ?? params.reason,
         ...readSafeVoiceRuntimeFailureFacts(params.cause),
+        ...(cause instanceof VoiceMachineFailure && cause.speechFailureTarget
+            ? { speechFailureTarget: cause.speechFailureTarget }
+            : {}),
         ...(providerMessage ? { providerMessage } : {}),
         ...(quota?.success && (quota.data.usageLimitRecovery !== undefined || quota.data.usageLimitResetAtMs !== undefined)
             ? { usageLimit: { usageLimitRecovery: quota.data.usageLimitRecovery,

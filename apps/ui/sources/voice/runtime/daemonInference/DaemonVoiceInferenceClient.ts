@@ -36,10 +36,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { decodeBase64 } from '@/encryption/base64';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { storage } from '@/sync/domains/state/storage';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
@@ -56,9 +53,9 @@ import {
 import {
     resolveVoiceDiagnosticsCaptureContext,
 } from '@/voice/diagnostics/capturePolicy';
-import { VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
+import { classifyVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import { isVoiceHomeUnreachableFailure } from '@/voice/runtime/voiceHomeUnreachableFailure';
-import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 
 import {
     createDaemonSpeechStreamRpcCompatibilityCarrierAdapter,
@@ -399,28 +396,31 @@ export class DaemonVoiceInferenceClient {
         const cleanupRpc = this.captureCleanupRpc();
         const account = captureActiveServerAccountScopeLifetime();
         const machineTarget = await this.resolveMachineTarget();
-        const callTts = async (request: Omit<Parameters<typeof machineRpcWithServerScope>[0], 'machineId'>) => {
+        const presentTtsFailure = (error: unknown) => {
+            const code = readSafeVoiceRuntimeFailureCode(error);
+            if (isVoiceHomeUnreachableFailure(error)) {
+                return new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
+            }
+            if (code === 'machine_offline') return new VoiceMachineFailure('tts_failed', code, error);
+            if (!account?.isCurrent() || (code !== RPC_ERROR_CODES.OUTCOME_UNKNOWN
+                && readSafeVoiceRuntimeFailureFacts(error).failureCause?.errorCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN)) return error;
+            if (isHomeKnownUnreachable(account.scope.serverId)) {
+                return new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
+            }
+            const reason = code === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? 'tts_failed'
+                : classifyVoiceMachineError(error, { kind: 'tts_failed', reason: 'tts_failed' }).reason;
+            return new VoiceMachineFailure('tts_failed', reason, error, { account, machineId: machineTarget.machineId });
+        };
+        const callTts = async <T extends Readonly<{ ok: boolean }>>(
+            schema: Readonly<{ parse: (input: unknown) => T }>,
+            request: Omit<Parameters<typeof machineRpcWithServerScope>[0], 'machineId'>,
+        ) => {
             try {
-                return await this.deps.machineRpcWithServerScope({ ...request, machineId: machineTarget.machineId });
+                const response = parseSchema(schema, await this.deps.machineRpcWithServerScope({ ...request, machineId: machineTarget.machineId }));
+                throwIfErrorResponse(response);
+                return response;
             } catch (error) {
-                const code = readSafeVoiceRuntimeFailureCode(error);
-                if (isVoiceHomeUnreachableFailure(error)) {
-                    throw new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
-                }
-                if (code === 'machine_offline') throw new VoiceMachineFailure('tts_failed', code, error);
-                if (code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) {
-                    const scope = account?.isCurrent() ? account.scope : null;
-                    if (scope && isHomeKnownUnreachable(scope.serverId)) {
-                        throw new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
-                    }
-                    if (scope) {
-                        const machine = resolveServerScopedMachine(storage.getState(), scope.serverId, machineTarget.machineId);
-                        if (machine && resolveMachineReachability(scope, machine) === 'unreachable') {
-                            throw new VoiceMachineFailure('tts_failed', 'machine_offline', error);
-                        }
-                    }
-                }
-                throw error;
+                throw presentTtsFailure(error);
             }
         };
         const requestId = this.deps.createRequestId();
@@ -434,9 +434,9 @@ export class DaemonVoiceInferenceClient {
         if (daemonSpeechStreamDiagnostics.isLatencyObserved()) {
             daemonSpeechStreamDiagnostics.recordLatency({ phase: 'tts_request_sent', requestId, sessionId: params.sessionId ?? null });
         }
-        const started = parseSchema(
+        const started = await callTts(
             DaemonVoiceInferenceTtsStreamStartResponseSchema,
-            await callTts({
+            {
                 method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START,
                 payload: {
                     requestId,
@@ -449,9 +449,8 @@ export class DaemonVoiceInferenceClient {
                     ...(diagnostics ? { diagnostics } : {}),
                 },
                 ...(rpcSignal ? { signal: rpcSignal } : {}),
-            }),
+            },
         );
-        throwIfErrorResponse(started);
 
         let abortListener: (() => void) | null = null;
         let streamClosed = false;
@@ -498,19 +497,21 @@ export class DaemonVoiceInferenceClient {
             generation: started.generation,
             segmentCount: started.segmentCount,
             next: async () => {
-                const response = parseSchema(
+                const response = await callTts(
                     DaemonVoiceInferenceTtsStreamNextResponseSchema,
-                    await callTts({
+                    {
                         method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT,
                         payload: {
                             streamId: started.streamId,
                             generation: started.generation,
                         },
                         ...(rpcSignal ? { signal: rpcSignal } : {}),
-                    }),
+                    },
                 );
-                throwIfErrorResponse(response);
                 const event = response.event;
+                if (event.type === 'error' && event.failureCause?.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN) {
+                    throw presentTtsFailure(createDaemonVoiceInferenceClientError(event.errorCode, event.error, event.failureCause));
+                }
                 if (event.type === 'done') {
                     streamClosed = true;
                     detachAbortListener();
@@ -532,9 +533,9 @@ export class DaemonVoiceInferenceClient {
                 };
             },
             ackSegment: async (segment) => {
-                const response = parseSchema(
+                const response = await callTts(
                     DaemonVoiceInferenceTtsStreamAckResponseSchema,
-                    await callTts({
+                    {
                         method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK,
                         ...(rpcSignal ? { signal: rpcSignal } : {}),
                         payload: {
@@ -543,9 +544,8 @@ export class DaemonVoiceInferenceClient {
                             segmentId: segment.segmentId,
                             segmentIndex: segment.segmentIndex,
                         },
-                    }),
+                    },
                 );
-                throwIfErrorResponse(response);
                 if (response.complete) {
                     streamClosed = true;
                     detachAbortListener();

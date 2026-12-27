@@ -19,7 +19,7 @@ import {
     getGlobalVoiceVisualAttemptId, getLocalVoiceVisualSessionAddress, getRegisteredVoiceVisualFeature, getVoiceSessionPresentedAttemptId,
     getVoiceSessionPresentedBinding, recordVoiceSessionFirstSuccessInput,
 } from '@/voice/session/voiceSessionStore';
-import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { prepareMountedVoiceVisualTurn, type MountedVoiceVisualTurn, type VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
@@ -295,7 +295,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
 }>): Promise<
     | DurableVoiceTextTurnResult
     | { ok: false; reason: 'not_voice_session' | 'adapter_unavailable'; message?: string }
-    | { ok: false; reason: 'direct_turn_refused'; errorCode?: string; details?: unknown }
+    | { ok: false; reason: 'direct_turn_refused'; target: SessionAddress; errorCode?: string; details?: unknown }
     | { ok: false; reason: 'visual_turn_refused'; errorCode: Extract<VoiceVisualMediaResult<never>, { status: 'refused' }>['code'] }
 > {
     const conversationSessionId = params.conversationSessionId
@@ -314,13 +314,14 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
                 if (submission.localId && submission.persistence !== 'none') {
                     resolve({ ok: true, localId: submission.localId, disposition: 'settled' });
                 } else {
-                    resolve({ ok: false, reason: 'direct_turn_refused', errorCode: submission.errorCode, details: submission.details });
+                    resolve({ ok: false, reason: 'direct_turn_refused', target, errorCode: submission.errorCode, details: submission.details });
                 }
             } }).then(
-                () => resolve({ ok: false, reason: 'direct_turn_refused' }),
+                () => resolve({ ok: false, reason: 'direct_turn_refused', target }),
                 error => resolve({
                     ok: false,
                     reason: 'direct_turn_refused',
+                    target,
                     errorCode: readSafeVoiceRuntimeFailureCode(error) ?? undefined,
                     details: error && typeof error === 'object' && 'details' in error ? error.details : undefined,
                 }),
