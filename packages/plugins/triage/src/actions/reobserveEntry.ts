@@ -46,7 +46,7 @@ export type TriageReobserveEntryInputV1 = Readonly<{
 }>;
 
 export type TriageReobserveEntryResultV1 =
-  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource }>
+  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; instance: TriageConfiguredSourceInstanceV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource }>
   | Readonly<{ kind: 'unavailable'; failure?: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'rejected'; reason: CorpusQualificationRejectionV1 }>;
 
@@ -131,7 +131,7 @@ export async function reobserveTriageEntry(
       requestedEntryRef: input.entryRef,
     });
     return qualified.status === 'qualified'
-      ? { kind: 'observed', observation: qualified.observation,
+      ? { kind: 'observed', observation: qualified.observation, instance: configured,
           ...(input.includeTaskFields === true && observed.kind === 'present' && observed.taskFields !== undefined
             ? { taskFields: observed.taskFields } : {}),
           ...(input.includeTaskFieldChoices === true && observed.kind === 'present' && observed.taskFieldChoices !== undefined
@@ -192,6 +192,7 @@ export function createTriageReobserveEntryActionHandler(): TriageDataActionHandl
     if (result.kind === 'observed') {
       const { entryRef, ...observation } = result.observation;
       return { kind: 'observed', entryRef, observation: toTriageWireObservation(observation),
+        ...(input.forSessionPullRequest ? { instance: result.instance } : {}),
         ...(result.taskFields === undefined ? {} : { taskFields: result.taskFields }),
         ...(result.taskFieldChoices === undefined ? {} : { taskFieldChoices: result.taskFieldChoices }),
         ...(result.investigationDefaults === undefined ? {} : { investigationDefaults: result.investigationDefaults }),

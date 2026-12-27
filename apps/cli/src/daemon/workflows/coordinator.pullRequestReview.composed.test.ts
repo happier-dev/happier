@@ -690,9 +690,12 @@ describe('PR review automation through the workflow coordinator', () => {
   ])('reviews $reference through the provider locator (Agent Session default: $inSession)', async ({ inSession, reference }) => {
     const h = await createPrWorkflow({ manual: true });
     const accepted = await h.manual('manual-pr-review', reference, inSession);
-    expect(accepted.materializedLeaves.map(leaf => leaf.blockId)).toEqual(['resolve-pr', 'read-pr-source', 'observe-pr', 'quick-prepare', 'quick-review']);
+    expect(accepted.materializedLeaves.map(leaf => leaf.blockId)).toEqual(['resolve-pr', 'observe-pr', 'quick-prepare', 'quick-review']);
     expect(await h.coordinator.run(accepted)).toMatchObject({ state: 'succeeded' });
-    expect(h.source.prepareInputs).toHaveLength(1);
+    expect(h.source.prepareInputs).toEqual([expect.objectContaining({
+      instance: expect.objectContaining(h.source.savedInput.request.instance),
+      observed: expect.objectContaining({ headSha: TESTKIT_OBSERVED_REVISION.headSha }),
+    })]);
     expect(h.reviews).toEqual([expect.objectContaining({ sessionId: h.source.savedInput.sessionId })]);
   });
 

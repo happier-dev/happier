@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
+  TriageConfiguredSourceInstanceV1Schema,
   TriageEntryLocatorV1Schema,
   TriageEntryRefV1Schema,
   TriageSourceInstanceIdV1Schema,
@@ -46,6 +47,8 @@ export const TriageReobserveEntryResultV1Schema = defineProtocolUnion([
     kind: defineProtocolLiteral('observed'),
     entryRef: TriageEntryRefV1Schema,
     observation: TriageProjectedObservationV1Schema,
+    /** The instance admitted for the manual Session PR Review. */
+    instance: TriageConfiguredSourceInstanceV1Schema.optional(),
     taskFields: TriageTaskFieldsV1Schema.optional(),
     taskFieldChoices: TriageTaskFieldChoicesV1Schema.optional(),
     investigationDefaults: TriageInvestigationDefaultsV1Schema.optional(),

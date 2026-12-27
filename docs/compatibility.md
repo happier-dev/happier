@@ -17065,6 +17065,14 @@ format, authority, identity or wire epoch changes. Embedded targeted input keeps
 strict JSON and role validation; the 8 KiB `openSurface` navigation bound remains
 on navigation and no longer constrains embedded typed presentation.
 
+Manual PR Review uses the configured instance admitted by
+`entries/reobserve-v1` for its existing `forSessionPullRequest` request.
+The result declares this optional field with the existing closed instance
+schema. Matching 0.3 Triage and Workflow readers load together. Saved
+Workflows can still invoke the Detail Action. Other reobserve requests keep
+their existing result shape. The wire epoch, authority and persisted formats
+stay the same.
+
 Unreleased 0.3 Discussion ownership transfer requires the `e2ee` member on
 the existing Discussion owner HTTP request. Plaintext transfers supply `null`.
 Encrypted transfers supply an outgoing-owner recipient envelope and the opened
