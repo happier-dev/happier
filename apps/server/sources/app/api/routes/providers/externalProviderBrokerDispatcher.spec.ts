@@ -86,7 +86,6 @@ describe('external Provider broker dispatcher', () => {
     });
 
     it.each([
-        [{ enabled: false }, 'feature', 'disabled'],
         [{ env: {} }, 'signing', 'missing_key_id'],
         [{ relaySocketId: '' }, 'relay_authorization', 'invalid_scope'],
         [{ closeOnOpen: true }, 'request_write', 'write_failed'],

@@ -681,7 +681,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         let admitted = false;
         let receive: ((envelope: PeerTcpTunnelRelayEnvelope) => void) | undefined;
         app.forwardTeamCredentialBrokerResourceTest = createTeamCredentialResourceTestBrokerDispatcher({
-            env: signing, enabled: () => true,
+            env: signing,
             createRelayTransport: () => ({
                 relaySocketId, close() {},
                 subscribe(handler) { receive = handler; return () => { receive = undefined; }; },

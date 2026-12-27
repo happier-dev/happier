@@ -8,7 +8,7 @@ import { createExternalProviderBrokerDispatcher } from './externalProviderBroker
 
 /** Relay transport boundary; keep the actual carrier and HTTP decoder real. */
 export async function dispatchWithUpstreamResponse(response: Uint8Array, options: Readonly<{
-    enabled?: boolean; env?: NodeJS.ProcessEnv; relaySocketId?: string; closeOnOpen?: boolean;
+    env?: NodeJS.ProcessEnv; relaySocketId?: string; closeOnOpen?: boolean;
     denyOnOpen?: boolean; cancellation?: AbortController;
 }> = {}) {
     let receive: ((envelope: PeerTcpTunnelRelayEnvelope) => void) | undefined;
@@ -18,7 +18,6 @@ export async function dispatchWithUpstreamResponse(response: Uint8Array, options
     const accountId = 'custodian-account-1';
     let transportCloseCount = 0;
     const dispatch = createExternalProviderBrokerDispatcher({
-        enabled: () => options.enabled ?? true,
         env: options.env ?? {
             HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'test-key',
             HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.alloc(32, 7).toString('base64url'),

@@ -23,7 +23,6 @@ import {
 import type { ExternalProviderBrokerDispatch } from './registerExternalProviderApiRoutes';
 import { inTx } from '@/storage/inTx';
 import { admitTeamCredentialBrokerMachineForResourceInTx } from '@/app/teams/credentials/brokerPlacementResolver';
-import { authorizeTeamCredentialResourceTestActorInTx } from '@/app/teams/credentials/resourceTest';
 import { logger } from '@/utils/logging/log';
 
 const UTF8_ENCODER = new TextEncoder();
@@ -86,6 +85,7 @@ export function mapProviderBrokerApplicationFailure(
     return { error: 'upstream_unavailable' };
 }
 
+/** The Test route has already admitted the person; only the share's revision and its computer are checked here. */
 export type TeamCredentialResourceTestBrokerDispatch = (input: Readonly<{
     actorAccountId: string;
     resourceId: string;
@@ -98,26 +98,15 @@ export type TeamCredentialResourceTestBrokerDispatch = (input: Readonly<{
     signal: AbortSignal;
 }>) => Promise<ProviderBrokerCarrierDispatchResult>;
 
-/**
- * `enabled` is asked on every dispatch: the relay's feature decision reads the Home-effective
- * configuration at the time of the request, not the configuration the process started with.
- */
-type ProviderBrokerRelayEnabled = () => boolean | Promise<boolean>;
-
+/** The routes decide whether the feature is on; a request they admitted is carried to its end. */
 function createProviderBrokerCarrierDispatch(input: Readonly<{
     env: NodeJS.ProcessEnv;
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
-    enabled: ProviderBrokerRelayEnabled;
 }>): ProviderBrokerCarrierDispatch {
     return async ({ request: rawRequest, binding, target, signal }) => {
         const request = TeamCredentialProviderBrokerApplicationCarrierRequestV1Schema.parse(rawRequest);
         const config = readMachineTunnelFeatureEnv(input.env);
         const signing = resolvePeerMediationGrantSigningConfig(input.env);
-        const enabled = await input.enabled() === true;
-        if (!enabled) {
-            logger.warn({ module: 'provider-broker-carrier', stage: 'feature', code: 'disabled' });
-            return { ok: false, error: 'broker_unavailable', failureDetail: { code: 'broker_unavailable', stage: 'feature' } };
-        }
         if (!signing.ok) {
             logger.warn({ module: 'provider-broker-carrier', stage: 'signing', code: signing.reasonCode });
             return { ok: false, error: 'broker_unavailable', failureDetail: { code: 'broker_unavailable', stage: 'signing' } };
@@ -132,7 +121,7 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
             tunnelId,
             nowMs: Date.now(),
             ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.serverRelayedTcpTunnel,
-            serverGateEnabled: enabled,
+            serverGateEnabled: true,
             serverCaps: {
                 maxFrameBytes: config.serverRoutedMaxFrameBytes,
             },
@@ -327,7 +316,6 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
 export function createExternalProviderBrokerDispatcher(input: Readonly<{
     env: NodeJS.ProcessEnv;
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
-    enabled: ProviderBrokerRelayEnabled;
 }>): (input: Parameters<ExternalProviderBrokerDispatch>[0]) => Promise<ProviderBrokerCarrierDispatchResult> {
     const dispatch = createProviderBrokerCarrierDispatch(input);
     return async ({ request: rawRequest, target, signal }) => {
@@ -355,7 +343,6 @@ export function createExternalProviderBrokerDispatcher(input: Readonly<{
 export function createTeamCredentialResourceTestBrokerDispatcher(input: Readonly<{
     env: NodeJS.ProcessEnv;
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
-    enabled: ProviderBrokerRelayEnabled;
 }>): TeamCredentialResourceTestBrokerDispatch {
     const dispatch = createProviderBrokerCarrierDispatch(input);
     return async ({ actorAccountId, resourceId, expectedResourceRevision, brokerMachineId, application, source, verifiedCredentialEvidence, request: rawRequest, signal }) => {
@@ -370,23 +357,12 @@ export function createTeamCredentialResourceTestBrokerDispatcher(input: Readonly
             });
             if (!resource || resource.revision !== expectedResourceRevision
                 || request.data.teamId !== resource.teamId) return null;
-            const actorAuthorization = await authorizeTeamCredentialResourceTestActorInTx(tx, {
-                teamId: resource.teamId,
-                custodianAccountId: resource.custodianAccountId,
-                actorAccountId,
-                authentication: {
-                    authenticationAuthority: 'account_automation',
-                    authenticationEvidence: verifiedCredentialEvidence,
-                },
-            });
-            if (!actorAuthorization.ok) return null;
             const broker = await admitTeamCredentialBrokerMachineForResourceInTx(tx, { resource, brokerMachineId });
             if (!broker.ok) return null;
             return {
                 teamId: resource.teamId,
                 custodianAccountId: resource.custodianAccountId,
                 brokerMachineId,
-                verifiedCredentialEvidence: actorAuthorization.verifiedCredentialEvidence,
             };
         });
         if (!target) return { ok: false, error: 'policy_denied' };
@@ -404,8 +380,8 @@ export function createTeamCredentialResourceTestBrokerDispatcher(input: Readonly
                 expectedResourceRevision,
                 application,
                 source,
-                ...(target.verifiedCredentialEvidence && target.verifiedCredentialEvidence.length > 0
-                    ? { verifiedCredentialEvidence: { v: 1 as const, evidence: [...target.verifiedCredentialEvidence] } }
+                ...(verifiedCredentialEvidence && verifiedCredentialEvidence.length > 0
+                    ? { verifiedCredentialEvidence: { v: 1 as const, evidence: [...verifiedCredentialEvidence] } }
                     : {}),
             },
         });

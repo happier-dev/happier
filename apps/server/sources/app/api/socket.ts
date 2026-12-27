@@ -108,7 +108,7 @@ import { forwardRpcCall } from './socket/rpc/forwardRpcCall';
 import { optimizeLocalClusterAdapterFetchSockets, readSocketAdapterRuntimeConfigFromEnv } from "@/config/socketAdapter";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { readSharedQaSchemaMismatchDiagnostic } from '@/storage/prismaErrors';
-import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readMachineLiveStreamFeatureEnv, readMachineTunnelFeatureEnv, readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isMachineScopedSocketAdmissionCurrent, reconfirmMachineScopedSocketAdmissions } from './socket/machinePublication';
 import { confirmSessionScopedMachineAccess, readSessionScopedSocketBinding, reconfirmSessionScopedMachineAccess,
@@ -538,21 +538,13 @@ export function startSocket(app: Fastify, options: Readonly<{
             },
         };
     };
-    // The provider broker relay is `teams.credentialResources`, a live feature: decided per dispatch
-    // on the Home-effective configuration (the tunnel relay's startup capture above stays the
-    // transport ceiling for frames of flows these dispatchers already authorized).
-    const providerBrokerRelayEnabled = () => isServerFeatureEnabledForHome(
-        resolvePeerRouteFeatureId({ flowKind: 'provider_broker', routeKind: 'server_relay' }),
-    );
     app.forwardExternalProviderBrokerRequest = createExternalProviderBrokerDispatcher({
         env: process.env,
         createRelayTransport: app.createPeerTcpTunnelRelayTransport,
-        enabled: providerBrokerRelayEnabled,
     });
     app.forwardTeamCredentialBrokerResourceTest = createTeamCredentialResourceTestBrokerDispatcher({
         env: process.env,
         createRelayTransport: app.createPeerTcpTunnelRelayTransport,
-        enabled: providerBrokerRelayEnabled,
     });
 
     io.use(async (socket, next) => {

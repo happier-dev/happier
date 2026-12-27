@@ -301,7 +301,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
             } },
         });
         app.forwardTeamCredentialBrokerResourceTest = createTeamCredentialResourceTestBrokerDispatcher({
-            env: signing, enabled: () => true,
+            env: signing,
             createRelayTransport: () => {
                 // Only time is substituted. The deadline is the authorization
                 // actually minted by the production dispatcher, not a test cap.

@@ -23,7 +23,7 @@ type TeamCredentialResourceTestAuthorization = Readonly<{
     verifiedCredentialEvidence: TeamOperationAuthenticationContext["authenticationEvidence"];
 }>;
 
-/** One authority decision shared by route, relay minting, and Home admission. */
+/** Who may test a shared credential. The Test route asks once; dispatch and Home admission carry its answer. */
 export async function authorizeTeamCredentialResourceTestActorInTx(
     tx: Tx,
     input: Readonly<{

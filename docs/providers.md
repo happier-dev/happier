@@ -4543,7 +4543,7 @@ Muse through the Team broker, select the custodian's Muse Connected Account
 Saved-resource Test connection failures also leave content-free `stage` and
 `code` records in the server logger: `team-credential-resource-test` identifies
 placement, candidate, dispatch and response-body failures; `provider-broker-carrier`
-identifies feature, signing, authorization, initial write, incomplete or invalid
+identifies signing, authorization, initial write, incomplete or invalid
 response headers and application refusals. Application-response records include
 the HTTP status and only a schema-admitted broker code; unknown headers become a
 constant diagnostic. The daemon logs source-open/currentness and application
