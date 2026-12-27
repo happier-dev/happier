@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import * as canonicalDigest from '../../crypto/canonicalDigest.js';
@@ -203,17 +204,31 @@ it.each([
     reads: ['root', 'child'], hasChild: true, addsNativeAction: false },
   { scenario: 'renews consenting root and child revisions together after unchanged steps', revision: 2, childRevision: 2,
     reads: ['root', 'child'], hasChild: true, addsNativeAction: false },
+  { scenario: 'asks again after instructions change in an Agent step that runs at the end', revision: 2, childRevision: 1,
+    reads: ['root'], hasChild: false, addsNativeAction: false, changesEndAgent: true },
+  { scenario: 'asks again after the Role of an Agent step changes in an unchanged Workflow', revision: 1, childRevision: 1,
+    reads: ['root'], hasChild: false, addsNativeAction: false, changesRole: true },
+  { scenario: 'asks again after the Role of a later repeated item changes in an unchanged Workflow', revision: 1, childRevision: 1,
+    reads: ['root'], hasChild: false, addsNativeAction: false, changesRole: true, repeatsAgents: true },
   { scenario: 'renews consent only after reconfirming an Action whose child block identity changed', revision: 2, childRevision: 2,
     reads: ['root', 'child'], hasChild: true, addsNativeAction: false, changesChildActionIdentity: true },
-])('$scenario', async ({ revision, childRevision, reads, hasChild, addsNativeAction, changesChildActionIdentity }) => {
+])('$scenario', async ({ revision, childRevision, reads, hasChild, addsNativeAction, changesChildActionIdentity, changesEndAgent, changesRole, repeatsAgents }) => {
   const rootRef = '33333333-3333-4333-8333-333333333333';
   const childRef = '22222222-2222-4222-8222-222222222222';
+  const reviewStep = { kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] },
+    ...(repeatsAgents ? { execution: { engine: { kind: 'item', field: 'value' } } }
+      : changesRole ? { execution: { roleId: 'quota_review' } } : {}) };
   const child = WorkflowDefinitionV1Schema.parse({ version: 1,
     defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-    blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] } },
+    blocks: [repeatsAgents ? { kind: 'loop', id: 'each', repetition: { kind: 'items', items: { kind: 'literal', value: [
+      { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }, { role: 'quota_review' },
+    ] }, execution: 'sequential', failurePolicy: 'fail_stop' }, body: [reviewStep] } : reviewStep,
       ...(changesChildActionIdentity ? [{ kind: 'action', id: 'check', actionId: 'machines.command.run',
         input: { command: { kind: 'literal', value: 'printf check' } } }] : []),
-    ] });
+    ],
+    ...(changesEndAgent ? { alwaysAtEnd: [{ kind: 'step', id: 'end-review',
+      document: { text: 'Write the summary', references: [], attachments: [] } }] } : {}),
+  });
   const root = hasChild ? WorkflowDefinitionV1Schema.parse({ version: 1,
     blocks: [{ kind: 'workflow', id: 'child', workflowRef: childRef }] }) : child;
   const revisions = new Map([[rootRef, 1], [childRef, 1]]);
@@ -226,6 +241,7 @@ it.each([
       return ids.map(id => revisions.get(id));
     },
   };
+  let roleInstructions = 'Review the summary';
   let materializationCalls = 0;
   const reconciledRevisions: number[] = [];
   let retained: AutomationDefinitionDetail | null = null;
@@ -244,7 +260,12 @@ it.each([
       workflow: { t: 'plain', v: context }, triggerEvidence: null, managedTarget: null, visibleTeamId: null }),
     resolveMaterializer: async () => {
       materializationCalls += 1;
-      return { effects: { readActionContract: async () => null } };
+      return { effects: { readActionContract: async () => null },
+        ...(changesRole ? { roleSelection: { settingsRoles: { quota_review: {
+          roleId: 'quota_review', name: 'Summary reviewer', instructions: roleInstructionsFromTextV1(roleInstructions),
+          runsAs: { kind: 'background_run' as const, intent: 'delegate' as const },
+          engine: { agentTargetKey: 'agent:happier.agent.claude/claude' }, enabled: true, secondOpinion: 'off' as const,
+        } } } } : {}) };
     },
     automations: {
       get: readRetained,
@@ -287,8 +308,16 @@ it.each([
     consentFor: { automationId: 'source', triggerId: 'source-trigger' }, consentedWorkflowRevision: 1 };
   const saved = await actions.saveActorConsent({ workflow: rootRef, workflowRevision: 1, matching, project, consentTrigger,
     decisionInput: { artifactId: 'approval', decision: 'approve', triggerConsent: { automationId: 'source', triggerId: 'source-trigger', decision: 'allow' } } }, caller);
+  if (changesEndAgent) {
+    expect(retained).toMatchObject({ executionRecipe: { workflow: { t: 'plain', v: {
+      actorConsent: { agentSteps: expect.arrayContaining([expect.objectContaining({
+        sourceKey: '$root', blockId: 'end-review', document: { text: 'Write the summary', references: [], attachments: [] },
+      })]) },
+    } } } });
+  }
   workflowReads.length = 0;
   materializationCalls = 0;
+  if (changesRole) roleInstructions = 'Send the summary';
   revisions.set(rootRef, revision);
   revisions.set(childRef, childRevision);
   if (childRevision !== 1) {
@@ -301,6 +330,10 @@ it.each([
     definitions.set(rootRef, WorkflowDefinitionV1Schema.parse({ ...root, blocks: [...root.blocks, {
       kind: 'action', id: 'write-marker', actionId: 'machines.command.run',
       input: { command: { kind: 'literal', value: 'printf edited' } },
+    }] }));
+  } else if (changesEndAgent) {
+    definitions.set(rootRef, WorkflowDefinitionV1Schema.parse({ ...root, alwaysAtEnd: [{
+      kind: 'step', id: 'end-review', document: { text: 'Send the summary', references: [], attachments: [] },
     }] }));
   } else if (revision !== saved.workflowRevision) {
     definitions.set(rootRef, WorkflowDefinitionV1Schema.parse({ ...root,
@@ -320,7 +353,9 @@ it.each([
     subjects: [{ role: 'operand' as const, subject }], resolveConsent };
   const observed = createApprovalAutomaticChecksV1(await port.select(args), false).consents;
   const changedStep = addsNativeAction ? { sourceKey: '$root', blockId: 'write-marker' }
-    : changesChildActionIdentity ? { sourceKey: childRef, blockId: 'new-check' } : undefined;
+    : changesChildActionIdentity ? { sourceKey: childRef, blockId: 'new-check' }
+      : changesEndAgent ? { sourceKey: '$root', blockId: 'end-review' }
+        : changesRole ? { sourceKey: '$root', blockId: 'review' } : undefined;
   expect(observed).toEqual([expect.objectContaining({
     automationId: source.automationId, triggerId: source.triggerId,
     ...(changedStep ? { decision: 'pending', review: { reason: 'steps', changedSteps: [changedStep] } }
@@ -328,7 +363,7 @@ it.each([
   })]);
   expect(workflowReads).toEqual(reads.map(ref => ref === 'child' ? childRef : rootRef));
   expect(headerReads).toEqual(hasChild && revision === saved.workflowRevision ? [[childRef]] : []);
-  const needsCompare = revision !== saved.workflowRevision || childRevision !== 1;
+  const needsCompare = revision !== saved.workflowRevision || childRevision !== 1 || changesRole === true;
   expect(materializationCalls).toBe(needsCompare ? 1 : 0);
   expect(reconciledRevisions).toEqual(needsCompare && !changedStep ? [revision] : []);
   if (!changedStep && needsCompare) {

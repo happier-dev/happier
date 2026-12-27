@@ -272,6 +272,28 @@ it('schedules a Role step only when the Role or this Machine names an Agent for 
   expect(reads).toBe(0);
 });
 
+it.each(['Role', 'child Workflow'] as const)('refuses to save an enabled schedule with an unresolved %s at the end', async (kind) => {
+  const roleStep = { ...definition.blocks[0], id: 'scout-end', execution: { roleId: 'scout' } };
+  const childRef = '22222222-2222-4222-8222-222222222222';
+  const source = WorkflowDefinitionV1Schema.parse({ ...definition, alwaysAtEnd: kind === 'Role' ? [roleStep]
+    : [{ kind: 'workflow', id: 'child-end', workflowRef: childRef }] });
+  const { deps, rows } = fixture(source);
+  const child = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [roleStep] });
+  const actions = createWorkflowTriggerActions({ ...deps,
+    resolveWorkflow: async (...args) => {
+      const resolved = await deps.resolveWorkflow(workflow, args[1]);
+      return args[0] === childRef ? { ...resolved, definition: child } : resolved;
+    },
+    resolveMaterializer: async () => ({ effects: { readScheduledRoleAgentInventory: async () => [] } }),
+  });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner' } as const;
+  const save = (enabled: boolean) => actions.add({ workflow, project, trigger: { ...trigger, enabled } }, caller);
+  await expect(save(true)).rejects.toMatchObject({ code: 'target_unavailable',
+    details: { reason: 'engine_unavailable', roleId: 'scout', blockId: 'scout-end' } });
+  expect(rows.size).toBe(0);
+  expect((await save(false)).set.triggers).toMatchObject([{ enabled: false }]);
+});
+
 it.each([
   { kind: 'pool' as const, homeId: 'home-one', poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f', projectFiles: { kind: 'none' as const } },
   { kind: 'preset' as const, homeId: 'home-one', presetId: 'preset-one', projectFiles: { kind: 'none' as const } },
@@ -4070,14 +4092,13 @@ describe('Account source watcher assignment', () => {
 });
 
 describe('person-saved deployment trigger consent', () => {
-  it('freezes a contributed Event Action using its admitted contract', async () => {
+  it.each(['blocks', 'onRunFailure'] as const)('freezes a contributed Event Action in %s using its admitted contract', async (list) => {
     const actionId = 'example.fixture/actions/check';
     const event = deploymentEventTrigger.eventRef;
-    const source = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{
-      kind: 'action', id: 'check', actionId, input: {
-        deploymentId: { kind: 'trigger_event', event, path: ['deploymentId'] },
-      },
-    }] });
+    const check = { kind: 'action', id: 'check', actionId, input: {
+      deploymentId: { kind: 'trigger_event', event, path: ['deploymentId'] },
+    } };
+    const source = WorkflowDefinitionV1Schema.parse({ ...definition, [list]: [check] });
     const f = fixture(source);
     const actions = createWorkflowTriggerActions({ ...f.deps,
       nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true },

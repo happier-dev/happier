@@ -63,9 +63,10 @@ it('says which choice wins when the workflow or all of its triggers chose a prof
     expect((await lineFor({ definition: NOTHING_CHOSEN, triggerSet: restrictedSet }, null)).text).not.toContain(`${COPY}.applies.`);
 });
 
-it('explains how the trigger profile applies to an existing Session', async () => {
+it.each(['blocks', 'onRunFailure'] as const)('explains how a trigger profile applies to an existing Session reached from %s', async (list) => {
     const block = { kind: 'step' as const, id: 'deliver', document: { text: 'Look', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
-    const host = { definition: { blocks: [block], defaults: { conversation: { kind: 'origin_session' as const } } } };
+    const host = { definition: { blocks: [{ ...block, id: 'start', execution: { conversation: { kind: 'fresh' as const } } }],
+        defaults: { conversation: { kind: 'origin_session' as const } }, [list]: [block] } };
     expect((await lineFor(host, 'custom:careful')).text).toContain(`${COPY}.applies.triggerKeepsSession`);
     expect((await lineFor(host, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).text).toContain(`${COPY}.applies.triggerAsksExistingSession`);
 });

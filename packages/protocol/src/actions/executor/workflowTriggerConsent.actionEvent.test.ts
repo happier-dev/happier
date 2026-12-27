@@ -7,8 +7,36 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '../../deployments/deploymentActi
 import { WorkflowApprovedOperationStepV1Schema, type WorkflowApprovedOperationStepV1 } from '../approvedOperationV1.js';
 import type { WorkflowMaterializedLeafV1 } from '../../workflows/workflowDefinitionV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
+import { REVIEW_START_ACTION_ID_V1 } from '../actionIds.js';
 
 describe('Automatic Action-event consent', () => {
+  it.each(['blocks', 'alwaysAtEnd'] as const)('preserves the implicit Start consent scope for %s', async list => {
+    const instructions = { kind: 'result', producer: { blockId: 'instructions', scope: { kind: 'current' } }, path: ['stdout'] };
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [
+      { kind: 'action', id: 'start', actionId: 'workflow.starters.list', input: {} },
+    ], [list]: [
+      { kind: 'action', id: 'instructions', actionId: 'machines.command.run', input: {
+        command: { kind: 'literal', value: 'printf review' },
+      } },
+      { kind: 'action', id: 'review', actionId: REVIEW_START_ACTION_ID_V1, input: { instructions,
+        target: { kind: 'literal', value: { kind: 'detached' } },
+        reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'paid-review' }] },
+      } },
+    ] });
+    // The accepted Run stores fixed inputs and an unresolved placeholder for the producer result.
+    const leaf: WorkflowMaterializedLeafV1 = { kind: 'action', sourceKey: '$root', blockId: 'review', selection: {},
+      authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' }, actionId: REVIEW_START_ACTION_ID_V1,
+      actionInput: { instructions: { kind: 'unresolved' }, target: { kind: 'detached' },
+        reviewers: [{ kind: 'engine', engineId: 'paid-review' }] },
+      actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } };
+    const steps = consent.projectWorkflowTriggerConsentSteps({ definition, children: {},
+      materializedLeaves: [leaf], deployment: false, unreviewedValues: true });
+    const review = steps.find(step => step.actionId === REVIEW_START_ACTION_ID_V1);
+    expect(review).toBeDefined();
+    if (list === 'blocks') expect(review?.binding).toMatchObject({ kind: 'producer_result', references: { instructions } });
+    else expect(review?.binding).toBeUndefined();
+  });
+
   it('uses the trigger’s owning Workflow when the schedule step omits its target', async () => {
     const workflow = 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98';
     const project = { machineId: 'machine', directory: '/repo' };

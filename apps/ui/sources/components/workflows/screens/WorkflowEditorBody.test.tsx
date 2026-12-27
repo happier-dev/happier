@@ -617,6 +617,29 @@ it('says on a step that its approval profile depends on how the Workflow starts,
     expect(unread).not.toContain(`${COPY}.applies.`);
 });
 
+it.each(['existing_session', 'fresh'] as const)('shows which approval settings an end-handler continuation uses after a %s producer', async (kind) => {
+    const harness = await loadHarness();
+    const draft = buildDraft(harness);
+    const step = draft.blocks[0]!;
+    if (step.kind !== 'step') throw new Error('Expected an Agent step');
+    const screen = await renderBody(harness, {
+        approvals: { profiles: [], machineDefaultName: null, starts: [{}] },
+        selectedBlockId: 'finish',
+        draft: { ...draft, alwaysAtEnd: [
+            { ...step, id: 'prepare', execution: { conversation: kind === 'existing_session'
+                ? { kind, sessionId: 'existing', machineId: 'machine-1' } : { kind } } },
+            { ...step, id: 'finish', execution: { conversation: {
+                kind: 'from_step', producer: { blockId: 'prepare', scope: { kind: 'current' } },
+            } } },
+        ] },
+    });
+    const text = screen.findByTestId('workflow-editor-step-finish')?.findAll(node =>
+        typeof node.props.children === 'string').map(node => node.props.children) ?? [];
+    const key = 'workflows.triggers.guided.profile.applies';
+    expect(text).toContain(kind === 'existing_session' ? `${key}.followsSession` : `${key}.yourSettings`);
+    await screen.unmount();
+});
+
 /** A phone's step card: its press target, with the words a reader hears and sees. */
 function phoneStepCard(screen: Awaited<ReturnType<typeof renderScreen>>, rowId: string) {
     const card = screen.findByTestId(`workflow-editor-${rowId}-open`);

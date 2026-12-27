@@ -205,12 +205,12 @@ export function readWorkflowApprovalProfileId(draft: Pick<WorkflowDefinitionV1, 
   return draft?.defaults.approvalProfileId;
 }
 
-type WorkflowStepLineageSource = Readonly<{ blocks: readonly WorkflowBlock[]; defaults: WorkflowDefinitionV1['defaults'] }>;
+type WorkflowStepLineageSource = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>;
 
 /** Whether any step writes into a Session that exists before the Run. That Session keeps its own approval settings. */
 export function workflowWritesIntoExistingSession(definition: WorkflowStepLineageSource): boolean {
   const writes = readWorkflowStepLineage(definition);
-  return walkWorkflowBlocks(definition.blocks).some((block) => block.kind === 'step' && writes(block));
+  return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).some((block) => block.kind === 'step' && writes(block));
 }
 
 /** The Protocol's Session lineage for one step: a step continuing another writes wherever that one does. */
@@ -219,7 +219,8 @@ export function workflowStepWritesIntoExistingSession(definition: WorkflowStepLi
 }
 
 function readWorkflowStepLineage(definition: WorkflowStepLineageSource): (step: WorkflowStep) => boolean {
-  const steps = new Map(walkWorkflowBlocks(definition.blocks).flatMap((block) => block.kind === 'step' ? [[block.id, block] as const] : []));
+  const steps = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+    .flatMap((block) => block.kind === 'step' ? [[block.id, block] as const] : []));
   const known = new Map<string, boolean>();
   const writes = (step: WorkflowStep): boolean => {
     const settled = known.get(step.id);

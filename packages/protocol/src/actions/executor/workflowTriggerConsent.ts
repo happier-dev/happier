@@ -1,10 +1,10 @@
 import type { WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
-import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowTriggerContextV1 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1,
   type WorkflowWorkspaceSelection } from '../../workflows/workflowWorkspaceV1.js';
 import { collectConditionalStepIds, hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { readWorkflowEngineChoiceV1 } from '../../workflows/workflowStepSelectionV1.js';
+import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionTargetV1 } from '../../workflows/workflowDefinitionV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -54,8 +54,9 @@ export function projectWorkflowTriggerConsentAgentSteps(input: Readonly<{
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
 }>): NonNullable<WorkflowTriggerContextV1['actorConsent']>['agentSteps'] {
   const sources = new Map(([['$root', input.definition] as const, ...Object.entries(input.children)])
-    .map(([key, definition]) => [key, new Map(walkWorkflowBlocks(definition.blocks).map(block => [block.id, block]))] as const));
-  return input.materializedLeaves.flatMap(leaf => {
+    .map(([key, definition]) => [key, new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(block => [block.id, block]))] as const));
+  // A repeated step can run each of its items with another Agent or Role.
+  return input.materializedLeaves.flatMap(leaf => leaf.unavailableEngine ? [leaf] : listWorkflowAcceptedLeafSelectionsV1(leaf)).flatMap(leaf => {
     if (leaf.kind !== 'step') return [];
     const authored = sources.get(leaf.sourceKey)?.get(leaf.blockId);
     if (authored?.kind !== 'step') throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
@@ -152,8 +153,8 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
   readMaterializer(): Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
   useScheduledRoleAgentDefaults?: boolean;
 }>) {
-  const { defaults, blocks } = input.definition;
-  if (!walkWorkflowBlocks(blocks).some(block => {
+  const { defaults } = input.definition;
+  if (!walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(input.definition)).some(block => {
     if (block.kind === 'workflow') return true;
     if (block.kind !== 'step') return false;
     const engine = readWorkflowEngineChoiceV1(defaults, block.execution);
@@ -222,8 +223,11 @@ export function projectWorkflowProducerResultApprovalStep(
 function projectWorkflowTriggerConsentActionSteps(input: Parameters<typeof projectWorkflowTriggerConsentSteps>[0]):
 ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; step: WorkflowApprovedOperationV1['steps'][number] }>> {
   const sources = new Map(([['$root', input.definition] as const, ...Object.entries(input.children)])
-    .map(([key, definition]) => [key, { definition,
-      blocks: new Map(walkWorkflowBlocks(definition.blocks).map(block => [block.id, block])) }] as const));
+    .map(([key, definition]) => {
+      // Implicit Start consent keeps its existing scope. Trigger consent can review end handlers explicitly.
+      const invocationBlocks = input.unreviewedValues ? definition.blocks : workflowDefinitionInvocationBlocksV1(definition);
+      return [key, { definition, blocks: new Map(walkWorkflowBlocks(invocationBlocks).map(block => [block.id, block])) }] as const;
+    }));
   return input.materializedLeaves.flatMap(leaf => {
     if (leaf.kind !== 'action' || !leaf.actionId || !leaf.actionInput) return [];
     const source = sources.get(leaf.sourceKey);

@@ -1815,7 +1815,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const rootMatches = 'consentedWorkflowRevision' in trigger && trigger.consentedWorkflowRevision === input.workflowRevision;
       const currentReference = { current: true as const, automationId: row.id, triggerId: trigger.id,
         triggerRevision: trigger.revision, workflowRevision: input.workflowRevision };
-      if (rootMatches && childRevisions !== undefined) {
+      // A Role changes on its own, also through another member of its Team, so its steps are compared below.
+      if (rootMatches && childRevisions !== undefined && !agentSteps.some(step => step.role !== undefined)) {
         if (childRevisions.length === 0) return currentReference;
         // Independently editable children need fresh authorized revisions even when the root matches.
         const revisions = await deps.readWorkflowChildBodyVersions?.(childRevisions.map(child => child.sourceKey), caller.signal);
