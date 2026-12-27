@@ -82,7 +82,10 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
         ...(goalItem.goalCapabilities ? { goalCapabilities: StrippedWorkflowSessionContextGoalCapabilitiesSchema.parse(goalItem.goalCapabilities) } : {}),
       }) : undefined;
       const [usage, projection] = await Promise.all([
-        includeUsage ? readUsage(params, target.sessionId, goal?.startedAt ?? goal?.createdAt) : Promise.resolve({ kind: 'unavailable' as const }),
+        includeUsage ? readUsage(params, target.sessionId, goal?.startedAt ?? goal?.createdAt).catch(error => {
+          if (params.signal?.aborted) throw error;
+          return { kind: 'unavailable' as const };
+        }) : Promise.resolve({ kind: 'unavailable' as const }),
         recentTurns > 0
           ? fetchSessionTurnsProjection({ token: params.credentials.token, sessionId: target.sessionId,
               recentCommittedTurns: recentTurns,

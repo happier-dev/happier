@@ -17,8 +17,8 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
         stopWhen: { kind: 'any', conditions: [
           { kind: 'compare', operator: 'eq', left: result('check', ['verdict']), right: literal('done') },
           { kind: 'all', conditions: [
-            { kind: 'exists', value: { kind: 'session_context_field', field: 'usage.tokensUsed' } },
             { kind: 'exists', value: { kind: 'session_context_field', field: 'goal.tokenBudget' } },
+            { kind: 'exists', value: { kind: 'session_context_field', field: 'usage.tokensUsed' } },
             { kind: 'compare', operator: 'gte', left: { kind: 'session_context_field', field: 'usage.tokensUsed' },
               right: { kind: 'session_context_field', field: 'goal.tokenBudget' } },
           ] },

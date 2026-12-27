@@ -61,6 +61,7 @@ import { materializeWorkflowSessionReview } from './reviewSessionStep';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecutorDispatcher } from './executionRunStepExecutor';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, verifyWorkflowWorkspaceCurrentness } from './resolveWorkflowWorkspace';
 import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
 import { ExecutionRunResultContractV1Schema } from '@happier-dev/protocol/execution/runs/resultContractV1';
@@ -180,6 +181,7 @@ type Fixtures = {
   sessionUserActionAnswer?: ActionExecutorDeps['sessionUserActionAnswer'];
   opinion?: 'agree' | 'disagree' | 'uncertain';
   recentSessionTurn?: string;
+  sessionContext?: ReturnType<typeof createProductionWorkflowSessionContextReader>;
   usage?: number; budget?: number;
   session?: (id: string, input: Parameters<WorkflowStepExecutor>[0]['input']) => JsonValue | Promise<JsonValue>;
   reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1;
@@ -633,7 +635,7 @@ function harness(fixtures: Fixtures = {}) {
         inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
       }),
     } }),
-    sessionContext: {
+    sessionContext: fixtures.sessionContext ?? {
       resolveSessionContext: async (recentTurns) => ({
         usage: { kind: 'unavailable' },
         turns: recentTurns > 0 && fixtures.recentSessionTurn
@@ -2468,6 +2470,43 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 },
     });
     expect(h.events).toContain('second-opinion');
+    expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
+  });
+  it.each([undefined, 50])('handles an HTTP 500 from usage accounting with token budget %s', async (tokenBudget) => {
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+          contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId: 'origin', updatedAt: 4, turns: [] } };
+      if (!url.endsWith('/v2/sessions/origin')) throw new Error(`Unexpected Session read: ${url}`);
+      return { status: 200, data: { session: createSessionRecordFixture({ id: 'origin', encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId: workspace.machineId, path: workspace.directory, sessionWorkStateV1: {
+          v: 1, backendId: 'test', updatedAt: 10, primaryItemId: 'goal',
+          items: [{ id: 'goal', kind: 'goal', origin: 'happier', title: 'Ship', status: 'active', updatedAt: 10,
+            startedAt: 5, ...(tokenBudget === undefined ? {} : { tokenBudget }) }],
+        } }) }) } };
+    });
+    const usage = vi.spyOn(axios, 'post').mockResolvedValue({ status: 500, data: {} });
+    onTestFinished(() => { get.mockRestore(); usage.mockRestore(); });
+    const h = harness({ checks: [{ verdict: 'progress' }, { verdict: 'done' }],
+      sessionContext: createProductionWorkflowSessionContextReader({ credentials, machineId: workspace.machineId, originSessionId: 'origin' }) });
+    const run = h.run(builtin('keep-going'), { secondOpinion: true });
+    if (tokenBudget !== undefined) {
+      await expect(run).rejects.toThrow('workflow_session_context_unavailable');
+      expect(h.events).toEqual(['check']);
+      expect(usage).toHaveBeenCalledTimes(2);
+      expect(h.goals).toEqual([]);
+      return;
+    }
+    await expect(run).resolves.toMatchObject({ state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 } });
+    expect(h.events).toEqual(['check', 'continue', 'check', 'second-opinion']);
+    const completedSteps = h.store.list().filter(row => h.events.includes(row.blockId) && row.lifecycle === 'completed');
+    expect(completedSteps).toHaveLength(4);
+    for (const step of completedSteps) {
+      expect(step.input?.input).toContainEqual(expect.objectContaining({ usage: { kind: 'unavailable' } }));
+    }
+    expect(usage).toHaveBeenCalledTimes(completedSteps.length);
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
   });
   it.each(['disagree', 'uncertain'] as const)('notifies without completing or parking on second-opinion %s', async (opinion) => {

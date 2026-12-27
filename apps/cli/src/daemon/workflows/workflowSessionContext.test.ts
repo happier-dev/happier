@@ -282,7 +282,7 @@ describe('production workflow session context', () => {
       .resolveSessionContext(2)).rejects.toMatchObject({ code: 'workflow_session_context_unavailable' });
   });
 
-  it('distinguishes no usage and missing goal times from a failed usage read', async () => {
+  it('keeps usage failures strict for demanded fields and reports unavailable usage in step context', async () => {
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { v: 1, totals: { eventCount: 0, tokens: { ...tokens, total: 0 }, cost } } });
     await expect(reader.resolveSessionContext(0)).resolves.toMatchObject({ usage: { kind: 'unavailable' }, turns: [] });
@@ -292,7 +292,10 @@ describe('production workflow session context', () => {
     delete goal.createdAt;
     await expect(reader.resolveSessionContextField('usage.tokensUsed')).rejects.toMatchObject({ code: 'missing_reference' });
     goal.createdAt = 1;
-    vi.mocked(axios.post).mockRejectedValueOnce(new Error('transport offline'));
-    await expect(reader.resolveSessionContext(0)).rejects.toMatchObject({ code: 'workflow_session_context_unavailable' });
+    vi.mocked(axios.post).mockRejectedValue(new Error('transport offline'));
+    await expect(reader.resolveSessionContextField('usage.tokensUsed')).rejects.toMatchObject({ code: 'workflow_session_context_unavailable' });
+    await expect(reader.resolveSessionContext(0)).resolves.toMatchObject({
+      goal: { title: 'Ship' }, usage: { kind: 'unavailable' }, turns: [],
+    });
   });
 });
