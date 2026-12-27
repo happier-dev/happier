@@ -54,7 +54,7 @@ describe('operator cost sources on SQLite', () => {
         expect(charge.grossCents).toBe(6900);
     });
 
-    it('seeds version one only once and materializes measured Voice cost off the request path', async () => {
+    it('seeds version one only once and materializes estimated Voice cost off the request path', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         await db.voiceConversation.create({ data: {
             accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
@@ -79,7 +79,7 @@ describe('operator cost sources on SQLite', () => {
         expect(await materializeDailyAccountCosts(cloudEnv, dayKey)).toBe(1);
         const rollup = await db.accountDailyCostRollup.findUniqueOrThrow({ where: { accountId_dayKey: { accountId: account.id, dayKey } } });
         expect(rollup).toMatchObject({ voiceCents: 315, totalCents: 315 });
-        expect(rollup.measuredMask & 1).toBe(1);
+        expect(rollup.measuredMask & measuredVoice).toBe(0);
         expect(await db.operatorCostRateVersion.count()).toBe(1);
         const late = await db.voiceConversation.create({ data: {
             accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
@@ -108,15 +108,17 @@ describe('operator cost sources on SQLite', () => {
     it('does not re-read settled prior-day Voice payloads or re-seed persisted rates at idle', async () => {
         const priorDay = '2026-03-04';
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
-        const settleVoice = () => db.voiceConversation.create({ data: {
+        const settleVoice = (interruptedOutputTokens = 0) => db.voiceConversation.create({ data: {
             accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
             createdAt: new Date(`${priorDay}T12:00:00.000Z`), providerUsage: {
-                inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0,
+                inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0, interruptedOutputTokens,
                 sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false,
             },
         } });
         await settleVoice();
         expect(await refreshPriorDayVoiceCosts(cloudEnv, priorDay)).toBe(1);
+        expect((await readOperatorEconomicsPeriod(priorDay, '2026-03-05', account.id)).costs)
+            .toMatchObject([{ voiceCents: 200, measuredMask: measuredVoice }]);
         const requests: string[] = [];
         const stop = observeSqliteRequests({ before: ({ model, action, rawSql }) => {
             if (model === 'VoiceConversation' || rawSql?.includes('"providerUsage"')) requests.push('voicePayload');
@@ -125,12 +127,14 @@ describe('operator cost sources on SQLite', () => {
         try {
             expect(await refreshPriorDayVoiceCosts(cloudEnv, priorDay)).toBe(0);
         } finally { stop(); }
-        await settleVoice();
+        await settleVoice(250_000);
+        expect((await readOperatorEconomicsPeriod(priorDay, '2026-03-05', account.id)).costs)
+            .toMatchObject([{ voiceCents: 600, measuredMask: 0 }]);
         expect(await refreshPriorDayVoiceCosts(cloudEnv, priorDay)).toBe(1);
         const rollup = await db.accountDailyCostRollup.findUniqueOrThrow({
             where: { accountId_dayKey: { accountId: account.id, dayKey: priorDay } },
         });
-        expect(rollup).toMatchObject({ voiceCents: 400, voiceConversationCount: 2 });
+        expect(rollup).toMatchObject({ voiceCents: 600, voiceConversationCount: 2, measuredMask: 0 });
         expect(requests).toEqual([]);
     });
 

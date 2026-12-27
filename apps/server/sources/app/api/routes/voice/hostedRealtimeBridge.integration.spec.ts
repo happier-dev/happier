@@ -13,7 +13,7 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
-import { materializeDailyAccountCosts, measuredVoice, seedOperatorCostRateV1 } from "@/app/economics/operatorCosts";
+import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, measuredVoice, seedOperatorCostRateV1 } from "@/app/economics/operatorCosts";
 import { readOperatorEconomicsPeriod } from "@/app/economics/operatorEconomicsRead";
 import { applyUsageGrantInTx } from "@/app/plans/usageGrants";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
@@ -1315,10 +1315,15 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
             expect(costs).toHaveLength(1);
             expect(costs[0]!.measuredMask & measuredVoice).toBe(measured ? measuredVoice : 0);
             if (!interrupted) expect(costs[0]!.voiceCents).toBe(17);
+            return costs[0]!.voiceCents;
         };
-        await expectEconomics(false);
+        const voiceCents = await expectEconomics(false);
         await materializeDailyAccountCosts(operatorEnv, day);
-        await expectEconomics(true);
+        expect(await expectEconomics(!interrupted)).toBe(voiceCents);
+        await inTx(tx => anonymizeAccountDailyCostsInTx(tx, account.id));
+        const erased = await db.accountDailyCostRollup.findFirstOrThrow({ where: { accountId: { startsWith: "erased:" }, dayKey: day } });
+        expect(erased.voiceCents).toBe(voiceCents);
+        expect(erased.measuredMask & measuredVoice).toBe(interrupted ? 0 : measuredVoice);
     } finally {
         vi.useRealTimers();
         socket?.close();

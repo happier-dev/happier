@@ -4,7 +4,7 @@ import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/ho
 import type { Tx } from '@/storage/inTx';
 import { storedDateTimestamp } from '@/storage/storageSql';
 
-import { dayBounds, rateCardEffectiveAt, type CostRateVersion } from './operatorCosts';
+import { dayBounds, isOperatorVoiceCostMeasured, rateCardEffectiveAt, type CostRateVersion } from './operatorCosts';
 import { readUncoveredVoiceDays, voiceSql, type VoiceDay } from './operatorVoiceSettlementCoverage';
 
 type VoiceDayCorrection = VoiceDay & { dollars: number | null; incomplete: boolean };
@@ -60,7 +60,7 @@ export async function readVoiceDayCorrections(
                 cursor = { id: row.id, createdAt: observedAt };
                 const correction = byDay.get(`${row.accountId}\0${row.dayKey}`)!;
                 const usage = parseStoredUsage(row.providerUsage);
-                if (!usage.success || usage.data.llmUsageIncomplete) correction.incomplete = true;
+                if (!usage.success || !isOperatorVoiceCostMeasured(usage.data)) correction.incomplete = true;
                 if (!usage.success) continue;
                 const rates = rateCardEffectiveAt(versions, observedAt)!;
                 correction.dollars = (correction.dollars ?? 0) + calculateHostedVoiceProviderCost(usage.data, rates.voice);

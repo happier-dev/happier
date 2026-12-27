@@ -3,7 +3,7 @@ import { HomeEconomicsRateCardV1Schema, measuredArtifactBytes, measuredStorageCo
     type HomeEconomicsRatesApplyInputV1, type HomeEconomicsRatesV1 } from '@happier-dev/protocol/home/economics';
 import { usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/hostedVoiceCost';
-import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/hostedVoice';
+import { hostedVoiceProviderUsageSchema, type HostedVoiceProviderUsage } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { readArtifactBytesByAccountInTx } from '@/app/artifacts/artifactStorageService';
 import { openBackupVaultB2, readBackupVaultB2Config } from '@/app/backupVault/b2';
@@ -141,6 +141,12 @@ export function isErasedEconomicsAccountId(accountId: string): boolean {
 export { measuredStorageCost, measuredVaultBytes, measuredVoice, normalizeCostMeasurementMask } from '@happier-dev/protocol/home/economics';
 const storageMeasurementMask = measuredArtifactBytes | measuredVaultBytes | measuredStorageCost;
 
+export function isOperatorVoiceCostMeasured(usage: HostedVoiceProviderUsage): boolean {
+    return !usage.llmUsageIncomplete
+        && (usage.interruptedInputTokens ?? 0) === 0
+        && (usage.interruptedOutputTokens ?? 0) === 0;
+}
+
 const scanPageSize = 900; // Beneath SQLite's 999 bind-parameter limit for follow-up keyed writes.
 
 /** An hourly/background caller materializes the day's known costs; no request path writes a rollup. */
@@ -200,7 +206,7 @@ async function materializeAccountCosts(
                 incompleteVoiceAccounts.add(conversation.accountId);
                 continue;
             }
-            if (usage.data.llmUsageIncomplete) incompleteVoiceAccounts.add(conversation.accountId);
+            if (!isOperatorVoiceCostMeasured(usage.data)) incompleteVoiceAccounts.add(conversation.accountId);
             const rates = rateCardEffectiveAt(versions, conversation.createdAt)!;
             voiceByAccount.set(conversation.accountId,
                 (voiceByAccount.get(conversation.accountId) ?? 0)
@@ -497,7 +503,7 @@ export async function anonymizeAccountDailyCostsInTx(tx: Tx, accountId: string):
                     incompleteVoiceDays.add(dayKey);
                     continue;
                 }
-                if (usage.data.llmUsageIncomplete) incompleteVoiceDays.add(dayKey);
+                if (!isOperatorVoiceCostMeasured(usage.data)) incompleteVoiceDays.add(dayKey);
                 const rates = rateCardEffectiveAt(versions, conversation.createdAt)!;
                 voiceByDay.set(dayKey, (voiceByDay.get(dayKey) ?? 0)
                     + calculateHostedVoiceProviderCost(usage.data, rates.voice));

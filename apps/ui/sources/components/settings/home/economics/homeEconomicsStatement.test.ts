@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
+import { measuredArtifactBytes, measuredStorageCost, measuredVoice, type HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
 import {
   buildHomeEconomicsStatement,
@@ -207,7 +207,11 @@ describe('Economics statement', () => {
     expect(line(statement, 'operating-profit')).toMatchObject({ amount: '—', weight: 'total' });
   });
 
-  it.each([1, 3, 8])('marks costs and profit as estimated for partial measurement mask %i', measuredMask => {
+  it.each([
+    [measuredVoice, false],
+    [measuredVoice | measuredArtifactBytes, false],
+    [measuredStorageCost, true],
+  ])('marks costs and profit as estimated for partial measurement mask %i', (measuredMask, voiceEstimated) => {
     const statement = buildHomeEconomicsStatement({
       revenue: [{ currency: 'usd', grossCents: 2_000, feeCents: 100, netCents: 1_900, feeEstimated: false }],
       costs: cost({ voiceCents: 300, measuredMask }),
@@ -218,6 +222,9 @@ describe('Economics statement', () => {
     expect(line(statement, 'cost-of-service')).toMatchObject({ estimated: true, amountSub: expect.any(String) });
     expect(line(statement, 'gross-profit')).toMatchObject({ estimated: true });
     expect(line(statement, 'operating-profit')).toMatchObject({ estimated: true });
+    const voice = statement.costLines.find(entry => entry.id === 'cost-voiceCents');
+    expect(voice).toBeDefined();
+    expect(voice?.estimated ?? false).toBe(voiceEstimated);
   });
 
   it('carries estimated payment fees into the profit lines that subtract them', () => {

@@ -1,4 +1,4 @@
-import { hasCompleteCostMeasurement, type HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
+import { hasCompleteCostMeasurement, measuredVoice, type HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { t } from '@/text';
@@ -332,6 +332,7 @@ export function buildHomeEconomicsStatement(
     ),
   );
 
+  const voiceMeasured = ((period.costs?.measuredMask ?? 0) & measuredVoice) !== 0;
   const costLines: HomeEconomicsLine[] = COST_PARTS.map((entry) => ({
     ...entry,
     cents: period.costs?.[entry.part] ?? 0,
@@ -343,7 +344,7 @@ export function buildHomeEconomicsStatement(
       label: entry.label(),
       amount: money(entry.cents),
       aux: pct(entry.cents, costTotal),
-      ...(entry.estimated
+      ...(entry.estimated || (entry.part === 'voiceCents' && !voiceMeasured)
         ? { estimated: true, amountSub: t('homeGovernance.economics.estimate') }
         : {}),
     }));
