@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
-import { createSessionAgentActivityRowForTest, installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
+import { createSessionAgentActivityRowForTest, createUnloadedRunHelperForTest, installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -27,6 +27,35 @@ const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { SessionSubagentRow } = await import('./SessionSubagentRow');
 
 describe('SessionSubagentRow', () => {
+    it('opens the parent Run from the unloaded helper and its menu', async () => {
+        const openRun = vi.fn();
+        const openHelper = vi.fn();
+        const row = createUnloadedRunHelperForTest();
+        const screen = await renderScreen(<SessionSubagentRow sessionId="s1" row={row}
+            onPress={openHelper} onOpenFull={openHelper} onOpenAdvanced={null}
+            readParentRunPress={runId => runId === 'run_parent' ? openRun : undefined} />);
+
+        await screen.pressByTestIdAsync('session-subagent-row:subagent:helper');
+        expect(openRun).toHaveBeenCalledTimes(1);
+
+        const menu = screen.findByTestId('session-subagent-actions:subagent:helper');
+        expect(menu?.props.items.map((item: { id: string }) => item.id)).toEqual(['open-full']);
+        await act(async () => { menu?.props.onSelect('open-full'); });
+        expect(openRun).toHaveBeenCalledTimes(2);
+        expect(openHelper).not.toHaveBeenCalled();
+    });
+
+    it('shows an unloaded helper as a summary when the parent Run is gone', async () => {
+        const screen = await renderScreen(<SessionSubagentRow sessionId="s1" row={createUnloadedRunHelperForTest()}
+            onPress={vi.fn()} onOpenFull={vi.fn()} onOpenAdvanced={null} />);
+        const row = screen.findByTestId('session-subagent-row:subagent:helper');
+        expect(row).toBeTruthy();
+        expect(row?.props.role).not.toBe('button');
+        expect(row?.props.onPress).toBeUndefined();
+        expect(screen.findByTestId('session-subagent-summary:subagent:helper')).toBeTruthy();
+        expect(screen.findByTestId('session-subagent-actions:subagent:helper')).toBeNull();
+    });
+
     it('announces a selectable disclosure through the shared button row', async () => {
         const onOpenPreview = vi.fn();
 

@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { SessionAgentNeedsYouItem } from './SessionAgentNeedsYouItem';
-import { SessionSubagentRow } from './SessionSubagentRow';
+import { SessionSubagentRow, type ReadParentRunPress } from './SessionSubagentRow';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -60,6 +60,7 @@ type SessionSubagentGroupProps = Readonly<{
     /** Where each row came from ("from Relay retry plan"), keyed by subagent id. */
     originLabelById?: ReadonlyMap<string, string>;
     onOpenPreview: (subagent: SessionSubagent) => void;
+    readParentRunPress?: ReadParentRunPress;
     onOpenFull: (subagent: SessionSubagent) => void;
     onOpenAdvanced: (subagent: SessionSubagent) => void;
     onLaunchTeammate?: ((teamId: string) => void) | null;
@@ -71,7 +72,7 @@ type SessionSubagentGroupProps = Readonly<{
 
 /** Bind actions at the row, so updating a sibling never replaces this row's callbacks. */
 const BoundSubagentRow = React.memo(function BoundSubagentRow(props: Pick<SessionSubagentGroupProps,
-    'sessionId' | 'serverId' | 'session' | 'sessionAgentId' | 'onOpenPreview' | 'onOpenFull' | 'onOpenAdvanced' | 'onToggleExpanded'> & Readonly<{
+    'sessionId' | 'serverId' | 'session' | 'sessionAgentId' | 'onOpenPreview' | 'onOpenFull' | 'onOpenAdvanced' | 'onToggleExpanded' | 'readParentRunPress'> & Readonly<{
         row: SessionAgentActivityRow; activityPreview: string | null; originLabel: string | null; expandable: boolean; expanded: boolean;
     }>) {
     const { subagent } = props.row;
@@ -82,9 +83,9 @@ const BoundSubagentRow = React.memo(function BoundSubagentRow(props: Pick<Sessio
     const shared = { sessionId: props.sessionId, serverId: props.serverId, row: props.row, activityPreview: props.activityPreview,
         originLabel: props.originLabel, sessionAgentId: props.sessionAgentId,
         onOpenFull: openFull, onOpenAdvanced: subagent.capabilities.canOpenAdvancedRun ? openAdvanced : null };
-    return props.expandable && props.onToggleExpanded
+    return props.expandable && props.onToggleExpanded && props.row.entry.detailState !== 'unloaded'
         ? <SessionAgentNeedsYouItem {...shared} session={props.session ?? null} expanded={props.expanded} onToggle={props.onToggleExpanded} onOpen={onOpenPreview} />
-        : <SessionSubagentRow {...shared} onPress={openPreview} />;
+        : <SessionSubagentRow {...shared} onPress={openPreview} readParentRunPress={props.readParentRunPress} />;
 }, (a, b) => {
     const { row: rowA, ...restA } = a;
     const { row: rowB, ...restB } = b;
@@ -154,6 +155,7 @@ export const SessionSubagentGroup = React.memo((props: SessionSubagentGroupProps
             sessionId={props.sessionId} serverId={props.serverId} session={props.session}
             row={row} activityPreview={props.activityPreviewById.get(subagent.id) ?? null}
             originLabel={props.originLabelById?.get(subagent.id) ?? null} sessionAgentId={props.sessionAgentId ?? null}
+            readParentRunPress={row.entry.detailState === 'unloaded' ? props.readParentRunPress : undefined}
             onOpenPreview={props.onOpenPreview} onOpenFull={props.onOpenFull} onOpenAdvanced={props.onOpenAdvanced}
             expandable={props.expandable === true} expanded={props.expandedId === subagent.id} onToggleExpanded={props.onToggleExpanded}
         />;

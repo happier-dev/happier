@@ -135,7 +135,7 @@ export type WorkOpenTarget =
     | Readonly<{ kind: 'session'; sessionId: string }>
     | Readonly<{ kind: 'workflow_run'; runId: string }>
     | Readonly<{ kind: 'action_operation'; serverId: string; operationId: string }>
-    | Readonly<{ kind: 'agent_activity'; entryId: string; subagentId: string | null; runId: string | null }>;
+    | Readonly<{ kind: 'agent_activity'; entryId: string; subagentId: string | null; runId: string | null; parentRunId?: string }>;
 
 export type WorkItem = Readonly<{
     /** Stable across refreshes; an operation key includes its exact Home as well as operation id. */
@@ -494,7 +494,10 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             level: 0,
             status,
             progress: null,
-            open: { kind: 'agent_activity', entryId: entry.id, subagentId: entry.subagentId, runId },
+            open: {
+                kind: 'agent_activity', entryId: entry.id, subagentId: entry.subagentId, runId,
+                ...(entry.kind === 'subagent' && entry.detailState === 'unloaded' && runId ? { parentRunId: runId } : {}),
+            },
         };
         if (item.kind === 'background_run') backgroundRuns.push(item);
         else agents.push(item);

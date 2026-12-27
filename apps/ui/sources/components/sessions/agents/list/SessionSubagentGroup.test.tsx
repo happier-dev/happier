@@ -2,7 +2,7 @@ import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createSessionAgentActivityRowForTest, installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
+import { createSessionAgentActivityRowForTest, createUnloadedRunHelperForTest, installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { renderScreen } from '@/dev/testkit';
 
@@ -27,11 +27,21 @@ installSessionSubagentCommonModuleMocks({
     },
 });
 
-vi.mock('@/components/sessions/agents/list/SessionSubagentRow', () => ({
-    SessionSubagentRow: (props: { row: { subagent: SessionSubagent } }) => React.createElement('SessionSubagentRow', { testID: `row:${props.row.subagent.id}` }),
-}));
-
 describe('SessionSubagentGroup', () => {
+    it('opens the Run for an unloaded helper in the list', async () => {
+        const { SessionSubagentGroup } = await import('./SessionSubagentGroup');
+        const openRun = vi.fn();
+        const openHelper = vi.fn();
+        const screen = await renderScreen(<SessionSubagentGroup
+            sessionId="s1" label={null} rows={[createUnloadedRunHelperForTest()]} activityPreviewById={new Map()}
+            onOpenPreview={openHelper} onOpenFull={openHelper} onOpenAdvanced={openHelper}
+            readParentRunPress={runId => runId === 'run_parent' ? openRun : undefined} />);
+
+        await screen.pressByTestIdAsync('session-subagent-row:subagent:helper');
+        expect(openRun).toHaveBeenCalledTimes(1);
+        expect(openHelper).not.toHaveBeenCalled();
+    });
+
     it('withholds team shutdown without an exact Home', async () => {
         const { SessionSubagentGroup } = await import('./SessionSubagentGroup');
 

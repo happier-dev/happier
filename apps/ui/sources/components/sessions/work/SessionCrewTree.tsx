@@ -8,7 +8,7 @@ import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
-import { SessionSubagentRow } from '@/components/sessions/agents/list/SessionSubagentRow';
+import { SessionSubagentRow, type ReadParentRunPress } from '@/components/sessions/agents/list/SessionSubagentRow';
 import { useSessionSubagentMenu } from '@/components/sessions/agents/actions/useSessionSubagentMenu';
 import { SessionCrewRowMark } from '@/components/sessions/agents/launch/SessionCrewRowMark';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
@@ -68,6 +68,7 @@ export type CrewTreeRun = Readonly<{
     /** What it is doing now, in place of its job while it works. */
     activityPreview?: string;
     onPress: () => void;
+    readParentRunPress?: ReadParentRunPress;
     onOpenFull: () => void;
     onOpenAdvanced: (() => void) | null;
 }>;
@@ -237,6 +238,7 @@ function CrewStart(props: CrewTreeControls & Readonly<{
                 return child ? <SessionSubagentRow key={helper.key}
                     sessionId={props.sessionId} serverId={props.serverId} sessionAgentId={props.leadAgentId}
                     level={props.place.depth + 1} row={child.row} activityPreview={child.activityPreview}
+                    readParentRunPress={child.readParentRunPress}
                     onPress={child.onPress} onOpenFull={child.onOpenFull} onOpenAdvanced={child.onOpenAdvanced} /> : null;
             })}
         </>;

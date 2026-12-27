@@ -8,6 +8,7 @@ import { SessionAgentActivitySummary } from '@/components/sessions/agents/presen
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
 import { useWorkTheme } from '@/components/work/workTheme';
+import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -31,6 +32,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+export type ReadParentRunPress = (runId: string) => (() => void) | undefined;
+
 export const SessionSubagentRow = React.memo((props: Readonly<{
     sessionId: string;
     serverId?: string | null;
@@ -43,6 +46,7 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     sessionAgentId?: string | null;
     /** What pressing the row does: open the work, or (needs-you rows) open it in place. */
     onPress: () => void;
+    readParentRunPress?: ReadParentRunPress;
     /** Set on a row that opens in place; announced as a disclosure. */
     expanded?: boolean;
     selected?: boolean;
@@ -58,16 +62,19 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         () => resolveSessionAgentActivityPresentation({ entry, subagent, originLabel, sessionAgentId }),
         [entry, originLabel, sessionAgentId, subagent],
     );
+    const unloaded = entry.detailState === 'unloaded';
+    const onPress = unloaded
+        ? entry.runId === null ? undefined : props.readParentRunPress?.(entry.runId)
+        : props.onPress;
+    const level = props.level ?? (entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null ? 1 : 0);
+    const testID = `session-subagent-row:${subagent.id}`;
     const { anchorRef, gestures, menu } = useSessionSubagentMenu({
         sessionId: props.sessionId,
         serverId: props.serverId,
         subagent,
-        onOpenFull: entry.detailState === 'unloaded' ? null : props.onOpenFull,
+        onOpenFull: unloaded ? onPress ?? null : props.onOpenFull,
         onOpenAdvanced: props.onOpenAdvanced,
     });
-    const handlePress = () => {
-        if (entry.detailState !== 'unloaded') props.onPress();
-    };
 
     const body = (
         <>
@@ -88,16 +95,19 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         </>
     );
 
+    // A summary may outlive its Run's roster entry.
+    if (!onPress) return <Item testID={testID} title={body} density="compact" treeIndentPx={level * 24} />;
+
     return (<>
         <HappierWorkRowShell
             // The shared pressable publishes its actual RN View through the portable focus boundary.
             controlRef={(instance) => { anchorRef.current = instance as View | null; }}
-            testID={`session-subagent-row:${subagent.id}`}
+            testID={testID}
             accessibilityLabel={presentation.accessibilityLabel}
-            selected={props.selected ?? props.expanded}
-            expanded={props.expanded}
-            level={props.level ?? (entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null ? 1 : undefined)}
-            onPress={handlePress}
+            selected={unloaded ? undefined : props.selected ?? props.expanded}
+            expanded={unloaded ? undefined : props.expanded}
+            level={level}
+            onPress={onPress}
             {...gestures}
             theme={workTheme}
         >

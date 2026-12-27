@@ -51,9 +51,10 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
     showFacts: boolean;
     testIDPrefix: string;
     onOpenItem: (item: WorkItem) => void;
+    canOpenItem?: (item: WorkItem) => boolean;
 }>) => {
     const styles = stylesheet;
-    const { map, projection, onOpenItem, showFacts } = props;
+    const { map, projection, onOpenItem, canOpenItem, showFacts } = props;
     const itemByKey = React.useMemo(() => {
         const byKey = new Map<string, WorkItem>();
         for (const item of [...projection.sessions, ...projection.workflows, ...projection.backgroundRuns, ...projection.agents, ...projection.projectCommands]) {
@@ -89,7 +90,10 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
         const item = itemByKey.get(node.nodeId);
         if (item) onOpenItem(item);
     }, [itemByKey, onOpenItem]);
-    const isNodeDisabled = React.useCallback((node: SessionWorkMapNode) => node.kind === 'lead', []);
+    const isNodeDisabled = React.useCallback((node: SessionWorkMapNode) => {
+        const item = itemByKey.get(node.nodeId);
+        return !item || canOpenItem?.(item) === false;
+    }, [canOpenItem, itemByKey]);
     // The lead's reports sit side by side under it (lab `session-A2`); a report's own reports stack
     // under it. Each node carries its own tone, and the shared treatment decides what that draws; the
     // lead has no state, so it is never tinted for what its reports need (S-6).

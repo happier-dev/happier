@@ -12,6 +12,8 @@ import { t } from '@/text';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { subscribeRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
+import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
+
 import { projectSessionCrewTree } from './projectSessionCrewTree';
 import { SessionCrewTree } from './SessionCrewTree';
 import type { WorkItem } from './workProjection';
@@ -53,6 +55,40 @@ const crewRows: SessionCrewRowV1[] = [
     { rowId: 'deckhand', as: 'session', label: 'Deckhand', job: 'Do the work' },
     { rowId: 'scribe', as: 'subagent', label: 'Scribe', job: 'Write it down', parentRowId: 'deckhand' },
 ];
+
+it('opens the Run when a Crew helper has no transcript detail', async () => {
+    const helper: SessionAgentActivityRow = {
+        entry: { id: 'subagent:helper', kind: 'subagent', detailState: 'unloaded', provenance: 'headline',
+            status: 'running', title: 'Find examples', metaDetail: null, startedAtMs: null, endedAtMs: null,
+            parentId: 'execution_run:run_parent', runId: 'run_parent', sidechainId: null, subagentId: null, attentionKinds: [] },
+        subagent: { id: 'subagent:helper', kind: 'subagent_sidechain', status: 'running', display: { title: 'Find examples' },
+            transcript: {}, recipient: null, timestamps: {},
+            capabilities: { canOpen: false, canSend: false, canStop: false, canLaunchChild: false, canDelete: false, canOpenAdvancedRun: false } },
+    };
+    const run: WorkItem = {
+        ...session('agent:execution_run:run_parent'), kind: 'background_run',
+        open: { kind: 'agent_activity', entryId: 'execution_run:run_parent', subagentId: null, runId: 'run_parent' },
+    };
+    const child: WorkItem = {
+        ...session('agent:subagent:helper'), kind: 'agent', parentKey: run.key,
+        open: { kind: 'agent_activity', entryId: helper.entry.id, subagentId: null, runId: 'run_parent' },
+    };
+    const rows: SessionCrewRowV1[] = [{ rowId: 'scribe', as: 'subagent', label: 'Scribe', job: 'Write it down' }];
+    const tree = projectSessionCrewTree({ rows, rowIdByItemKey: new Map([[run.key, 'scribe']]),
+        groups: { ...NO_WORK, working: [run, child] } });
+    const openRun = vi.fn();
+    const openHelper = vi.fn();
+    const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={tree.groups} title="Ship 3.0"
+        sessionId="lead" serverId="home" presented reportsRead
+        roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
+        onOpenItem={openRun} renderArchivedAction={() => null}
+        readRun={item => item === child ? { row: helper, onPress: openHelper, onOpenFull: openHelper, onOpenAdvanced: null,
+            readParentRunPress: runId => runId === 'run_parent' ? openRun : undefined } : null} />);
+
+    await screen.pressByTestIdAsync('session-subagent-row:subagent:helper');
+    expect(openRun).toHaveBeenCalledTimes(1);
+    expect(openHelper).not.toHaveBeenCalled();
+});
 
 it('calls only the Session that leads the crew its lead', async () => {
     const qualifier = async (branchRowId?: string) => {

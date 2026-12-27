@@ -134,3 +134,16 @@ export function createSessionAgentActivityRowForTest(
         },
     };
 }
+
+export function createUnloadedRunHelperForTest() {
+    return createSessionAgentActivityRowForTest({
+        id: 'subagent:helper',
+        kind: 'subagent_sidechain',
+        status: 'running',
+        display: { title: 'Find examples' },
+        transcript: {},
+        recipient: null,
+        capabilities: { canOpen: false, canSend: false, canStop: false, canLaunchChild: false, canDelete: false, canOpenAdvancedRun: false },
+        timestamps: {},
+    }, { kind: 'subagent', detailState: 'unloaded', subagentId: null, runId: 'run_parent', parentId: 'execution_run:run_parent' });
+}

@@ -48,11 +48,12 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const projection = sources && sources.sessionId === props.sessionId ? sources.projection : null;
     const presented = useLayoutPresentationActive();
     useWorkReportContentDemand(projection?.sessions, props.serverId, presented);
-    const { map, openItem } = useSessionWorkMap({
+    const { map, openItem, canOpenItem } = useSessionWorkMap({
         sessionId: props.sessionId,
         serverId: props.serverId,
         scopeId: props.scopeId,
         subagents: sources?.agentActivity.subagents ?? [],
+        agentActivity: sources?.agentActivity,
         session,
         projection,
     });
@@ -65,7 +66,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     }
     return (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-            <SessionWorkMapView map={map} projection={projection} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} />
+            <SessionWorkMapView map={map} projection={projection} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
         </ScrollView>
     );
 });

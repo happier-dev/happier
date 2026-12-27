@@ -8,6 +8,7 @@ import { resolveSessionSubagentFullRoute } from '@/components/sessions/agents/na
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
+import type { SessionAgentActivityState } from '@/hooks/session/useSessionAgentActivity';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 
@@ -29,6 +30,7 @@ export function useSessionWorkOpeners(params: Readonly<{
     serverId: string | null;
     scopeId: string;
     subagents: readonly SessionSubagent[];
+    agentActivity?: SessionAgentActivityState | null;
 }>) {
     const router = useRouter();
     const deviceType = useDeviceType();
@@ -50,6 +52,19 @@ export function useSessionWorkOpeners(params: Readonly<{
         const route = resolveSessionSubagentAdvancedRoute({ sessionId, serverId, subagent });
         if (route) router.push(route as never);
     }, [router, serverId, sessionId]);
+
+    const { agentActivity } = params;
+    const readParentRun = React.useCallback((runId: string) => {
+        const run = agentActivity?.readExecutionRunEntry(runId);
+        return run ? agentActivity.readSubagentForEntry(run.id) : null;
+    }, [agentActivity]);
+    const readParentRunPress = React.useCallback((runId: string) => {
+        const run = readParentRun(runId);
+        return run ? () => openSubagentPreview(run) : undefined;
+    }, [openSubagentPreview, readParentRun]);
+    const canOpenItem = React.useCallback((item: WorkItem) => (
+        item.open.kind !== 'agent_activity' || !item.open.parentRunId || readParentRun(item.open.parentRunId) !== null
+    ), [readParentRun]);
 
     const openItem = React.useCallback((item: WorkItem) => {
         const target = item.open;
@@ -82,17 +97,21 @@ export function useSessionWorkOpeners(params: Readonly<{
                 openActionOperationDetail(target);
                 return;
             case 'agent_activity': {
+                if (target.parentRunId) {
+                    readParentRunPress(target.parentRunId)?.();
+                    return;
+                }
                 const subagentId = target.subagentId;
                 const subagent = subagentId ? subagents.find((candidate) => candidate.id === subagentId) ?? null : null;
                 if (subagent) openSubagentPreview(subagent);
                 return;
             }
         }
-    }, [deviceType, openDetailsTab, openSubagentPreview, router, serverId, subagents]);
+    }, [deviceType, openDetailsTab, openSubagentPreview, readParentRunPress, router, serverId, subagents]);
 
     const showItemInTranscript = React.useCallback((item: WorkItem) => {
         const origin = resolveWorkItemContextActions(item).transcript;
         if (origin) router.push(buildScopedSessionRouteHref(origin) as never);
     }, [router]);
-    return { openItem, showItemInTranscript, openSubagentPreview, openSubagentFull, openSubagentAdvanced };
+    return { openItem, canOpenItem, readParentRunPress, showItemInTranscript, openSubagentPreview, openSubagentFull, openSubagentAdvanced };
 }

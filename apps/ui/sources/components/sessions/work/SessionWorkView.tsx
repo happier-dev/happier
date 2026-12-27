@@ -306,11 +306,15 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // Details borrows Map; closing or unmounting that tab reveals the untouched local preference.
     const view = expandedMapTab ? 'list' : preferredView;
     const [recentExpanded, setRecentExpanded] = React.useState(false);
-    const { map: workMap, openItem, showItemInTranscript, openSubagentPreview, openSubagentFull, openSubagentAdvanced } = useSessionWorkMap({
+    const {
+        map: workMap, openItem, canOpenItem, readParentRunPress, showItemInTranscript,
+        openSubagentPreview, openSubagentFull, openSubagentAdvanced,
+    } = useSessionWorkMap({
         sessionId: props.sessionId,
         serverId: sessionServerId,
         scopeId: props.scopeId,
         subagents,
+        agentActivity,
         session,
         projection,
         active: view === 'map',
@@ -651,12 +655,13 @@ export const SessionWorkView = React.memo((props: Readonly<{
         activityPreviewById,
         originLabelById,
         onOpenPreview: openSubagentPreview,
+        readParentRunPress,
         onOpenFull: openSubagentFull,
         onOpenAdvanced: openSubagentAdvanced,
         onLaunchTeammate,
     }), [
         activityPreviewById, onLaunchTeammate, openSubagentAdvanced, openSubagentFull,
-        openSubagentPreview, originLabelById, session, sessionAgentId, stableRoster,
+        openSubagentPreview, originLabelById, readParentRunPress, session, sessionAgentId, stableRoster,
     ]);
 
     const readCrewRun = React.useCallback((item: WorkItem): CrewTreeRun | null => {
@@ -667,10 +672,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
             row,
             activityPreview: item.status.bucket === 'working' ? activityPreviewById.get(subagent.id) : undefined,
             onPress: () => openSubagentPreview(subagent),
+            readParentRunPress,
             onOpenFull: () => openSubagentFull(subagent),
             onOpenAdvanced: subagent.capabilities.canOpenAdvancedRun ? () => openSubagentAdvanced(subagent) : null,
         };
-    }, [activityPreviewById, agentRowByEntryId, openSubagentAdvanced, openSubagentFull, openSubagentPreview]);
+    }, [activityPreviewById, agentRowByEntryId, openSubagentAdvanced, openSubagentFull, openSubagentPreview, readParentRunPress]);
     const renderCrewArchivedAction = React.useCallback((item: WorkItem) => item.open.kind === 'session' ? (
         <WorkRowUnarchive sessionId={item.open.sessionId} serverId={sessionServerId} title={item.title} />
     ) : null, [sessionServerId]);
@@ -832,7 +838,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         </View>
                         </HappierSurfaceStateFit.Provider>
                     ) : view === 'map' && workMap && projection ? (
-                        <SessionWorkMapView map={workMap} projection={projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} />
+                        <SessionWorkMapView map={workMap} projection={projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (
                         WORK_STATE_SECTIONS.slice(1).map((section) => (
                             <WorkStateSection
@@ -956,6 +962,7 @@ export type WorkRoster = Readonly<{
     onOpenItem: (item: WorkItem) => void;
     onShowItemInTranscript: (item: WorkItem) => void;
     onOpenPreview: (subagent: SessionSubagent) => void;
+    readParentRunPress?: ReturnType<typeof useSessionWorkMap>['readParentRunPress'];
     onOpenFull: (subagent: SessionSubagent) => void;
     onOpenAdvanced: (subagent: SessionSubagent) => void;
     onLaunchTeammate: ((teamId: string) => void) | null;
@@ -1075,6 +1082,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
                         activityPreviewById={roster.activityPreviewById}
                         originLabelById={roster.originLabelById}
                         onOpenPreview={roster.onOpenPreview}
+                        readParentRunPress={roster.readParentRunPress}
                         onOpenFull={roster.onOpenFull}
                         onOpenAdvanced={roster.onOpenAdvanced}
                         onLaunchTeammate={roster.onLaunchTeammate}

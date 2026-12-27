@@ -5,6 +5,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import type { SessionAgentActivityState } from '@/hooks/session/useSessionAgentActivity';
 import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
 
 import { useSessionWorkOpeners } from './useSessionWorkOpeners';
@@ -19,6 +20,7 @@ export function useSessionWorkMap(params: Readonly<{
     session: Session | null | undefined;
     projection: WorkProjection | null;
     subagents: readonly SessionSubagent[];
+    agentActivity?: SessionAgentActivityState | null;
     /** A list-only Work tab keeps its openers without building unseen map nodes. */
     active?: boolean;
 }>) {
