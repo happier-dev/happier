@@ -10,6 +10,7 @@ import {
     getDeviceDefaultServerId,
     getServerProfileById,
     getTabActiveServerId,
+    releaseAdmittedWebServerEntry,
     resolveServerProfileScopeId,
 } from './serverProfiles';
 import type { ServerProfileSource } from './serverProfiles';
@@ -128,6 +129,7 @@ async function stageActiveServerAndSwitch(
 ): Promise<void> {
     const previousDeviceServerId = getDeviceDefaultServerId();
     const previousTabServerId = getTabActiveServerId();
+    releaseAdmittedWebServerEntry();
     const targetServerId = await stage();
     const stagingFailure = areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, targetServerId)
         ? null : new Error('Active server selection did not retain the requested Home.');

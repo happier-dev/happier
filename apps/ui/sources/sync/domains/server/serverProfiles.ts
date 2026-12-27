@@ -3187,6 +3187,16 @@ export function readWebServerEntry(): Readonly<{ serverUrl: string; isAdmitted: 
     return serverUrl ? { serverUrl, isAdmitted: true } : null;
 }
 
+/** Release the current Home's admitted launch hint so that it cannot veto the next focus. */
+export function releaseAdmittedWebServerEntry(): void {
+    const supplied = readWebServerUrlOverrideFromLocation();
+    if (!supplied) return;
+    const profile = getServerProfileById(getActiveServerSnapshot().serverId);
+    if (profile && readWebServerEntryAddress(profile, supplied)) {
+        consumeWebServerUrlOverrideFromLocation({ serverUrl: supplied.serverUrl, retainSelection: true });
+    }
+}
+
 /** Consume an admitted or dismissed URL intent and publish the resulting Home selection. */
 export function consumeWebServerUrlOverrideFromLocation(params: Readonly<{
     serverUrl: string;

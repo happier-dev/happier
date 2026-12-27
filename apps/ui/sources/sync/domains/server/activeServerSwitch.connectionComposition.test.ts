@@ -34,6 +34,45 @@ describe('active focus transaction with the production connection manager and Sy
         vi.restoreAllMocks();
     });
 
+    it.each(['choosing it', 'adding its address'] as const)('opens the second Home by %s while the browser still carries the unreachable entry Home', async (entryPoint) => {
+        vi.resetModules();
+        const homeUrl = 'https://entry.example.test';
+        const appUrl = new URL('https://app.example.test');
+        appUrl.searchParams.set('server', homeUrl);
+        appUrl.searchParams.set('view', 'my-work');
+        appUrl.hash = 'entry-fragment';
+        browser = await installBrowserRuntimeForTests({ url: appUrl.href });
+        network = await installSessionOpsNetworkBoundary();
+        const entry = await network.addHome(homeUrl, 'entry-account');
+        const target = await network.addHome('https://other.example.test', 'other-account');
+        const profiles = await import('./serverProfiles');
+        await profiles.setActiveServerId(entry.id, { scope: 'device' });
+        await loadSyncSingletonForTests();
+        runtimeLoaded = true;
+        const connection = await import('@/sync/runtime/orchestration/connectionManager');
+        await connection.restoreConnectionToActiveServer({ token: entry.token });
+        const { resolveWebServerUrlOverrideAction } = await import('./url/resolveAuthenticatedWebServerUrlOverrideAction');
+        expect(resolveWebServerUrlOverrideAction({
+            bootstrappedServerUrl: entry.serverUrl, bootstrappedAuthenticated: true,
+        })).toEqual({ kind: 'none' });
+        network.setHttpResponder(async input => {
+            if (new URL(String(input)).origin === homeUrl) throw new TypeError('Failed to fetch');
+            return null;
+        });
+
+        const { setActiveServerAndSwitch, upsertActivateAndSwitchServer } = await import('./activeServerSwitch');
+        await expect(entryPoint === 'choosing it'
+            ? setActiveServerAndSwitch({ serverId: target.id, scope: 'tab' })
+            : upsertActivateAndSwitchServer({ serverUrl: target.serverUrl, source: 'manual', scope: 'tab' })).resolves.toBe('switched');
+        expect(connection.getAppliedActiveServerId()).toBe(target.id);
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+        await expect(connection.switchConnectionToActiveServer()).resolves.toEqual({ token: target.token });
+        const openedUrl = new URL(browser.window.location.href);
+        expect(openedUrl.searchParams.has('server')).toBe(false);
+        expect(openedUrl.searchParams.get('view')).toBe('my-work');
+        expect(openedUrl.hash).toBe('#entry-fragment');
+    });
+
     it.each(['terminal Retry', 'Home switcher'] as const)('opens a recovered Home on the next try from %s', async (entryPoint) => {
         vi.resetModules();
         browser = await installBrowserRuntimeForTests({ url: 'http://app.example.test' });
