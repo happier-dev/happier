@@ -51,6 +51,7 @@ export type TrashRollbackPrepared = (input: Readonly<{
 export type TrashOwnerAdapter = Readonly<{
     rollbackPrepared?: TrashRollbackPrepared;
     requiresIdle?: boolean;
+    hasOwnerRecord?: () => Promise<boolean>;
     retire?(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
     reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
         assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
@@ -208,6 +209,19 @@ export function createTrashStore(deps: TrashStoreDeps) {
         if (record.manifest.payloadIdentityLeaf && await present(record.payloadPath)) await rmdir(record.payloadPath);
         await unlink(join(record.directory, 'entry.json'));
         await rmdir(record.directory);
+    }
+    async function resolveOwnerAdapter(record: Record): Promise<TrashOwnerAdapter | undefined> {
+        const { entry, ownerData } = record.manifest;
+        if (ownerData === undefined) return undefined;
+        if (!deps.resolveOwnerAdapter) throw Object.assign(new Error('Trash owner adapter unavailable'), { code: 'owner_unavailable' });
+        return deps.resolveOwnerAdapter(entry.categoryId, ownerData);
+    }
+    async function finishOwnerRemovedEntry(record: Record, adapter: TrashOwnerAdapter | undefined, beforeEffect?: () => Promise<void>): Promise<boolean> {
+        if (record.manifest.phase !== 'moved' || !adapter?.hasOwnerRecord || await present(record.payloadPath) || await adapter.hasOwnerRecord()) {
+            return false;
+        }
+        await cleanup(record, beforeEffect);
+        return true;
     }
     function payloadIdentityPath(record: Record): string {
         const leaf = record.manifest.payloadIdentityLeaf;
@@ -435,17 +449,20 @@ export function createTrashStore(deps: TrashStoreDeps) {
                     try {
                         await input.assertEntryAuthority?.(entry, record.manifest.ownerData);
                         await input.assertCurrentAuthority?.();
-                        const adapter = record.manifest.ownerData !== undefined ? await (() => {
-                            if (!deps.resolveOwnerAdapter) throw Object.assign(new Error('Trash owner adapter unavailable'), { code: 'owner_unavailable' });
-                            return deps.resolveOwnerAdapter(entry.categoryId, record.manifest.ownerData!);
-                        })() : undefined;
+                        const adapter = await resolveOwnerAdapter(record);
                         const assertEligible = async () => {
                             if (adapter?.requiresIdle && input.canRunOwnerOperation && !await input.canRunOwnerOperation()) {
                                 throw Object.assign(new Error('Trash owner is busy'), { code: 'in_use' });
                             }
                         };
                         await assertEligible();
-                        await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
+                        try { await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity); }
+                        catch (error) {
+                            if (!missing(error) || !await finishOwnerRemovedEntry(record, adapter, input.assertCurrentAuthority)) throw error;
+                            changed = true;
+                            outcomes.push({ entryId: entry.entryId, status: 'deleted' });
+                            continue;
+                        }
                         const bytes = await measure(record, input.scheduled);
                         record.manifest.phase = 'emptying'; record.manifest.emptyAttribution = deps.attributionFor(input.actorAccountId); await save(record);
                         const beforeEffect = async () => {
@@ -535,8 +552,19 @@ export function createTrashStore(deps: TrashStoreDeps) {
                                 await beforeEffect();
                             }
                             await receipt(record, 'trash_emptied', record.manifest.entry.size.freesBytes, input.beforeEffect);
+                        } else if (record.manifest.phase === 'moved') {
+                            try {
+                                if (!await finishOwnerRemovedEntry(record, await resolveOwnerAdapter(record), input.beforeEffect)) {
+                                    throw new Error('Trash payload unexpectedly missing');
+                                }
+                                changed = true;
+                            } catch (error) {
+                                logger.warnLocalFile('[storage/trash] Retaining moved entry with a missing payload', {
+                                    entryId: record.manifest.entry.entryId, reason: failure(error).reason,
+                                });
+                            }
+                            continue;
                         }
-                        else if (record.manifest.phase === 'moved') throw new Error('Trash payload unexpectedly missing');
                         await cleanup(record, input.beforeEffect); changed = true; continue;
                     }
                     await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);

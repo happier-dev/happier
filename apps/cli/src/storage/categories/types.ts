@@ -85,7 +85,7 @@ export type StorageCategoryCatalogDeps = Readonly<{
     readAcpCatalog?: () => AcpCatalogSnapshotV1 | undefined;
     acpAccountId?: string;
     isAcpDefinitionInUse?: (definitionId: string) => boolean | Promise<boolean>;
-    managedSessionDirectories?: Pick<ReturnType<typeof createManagedSessionDirectories>, 'listRecords'> & Partial<Pick<ReturnType<typeof createManagedSessionDirectories>, 'retireToTrash' | 'reinstateFromTrash' | 'discardFromTrash' | 'removeAllocation'>>;
+    managedSessionDirectories?: Pick<ReturnType<typeof createManagedSessionDirectories>, 'listRecords'> & Partial<Pick<ReturnType<typeof createManagedSessionDirectories>, 'retireToTrash' | 'reinstateFromTrash' | 'discardFromTrash' | 'removeAllocation' | 'hasRecord'>>;
     modelPackRuntime?: Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'>;
     recordingRuntime?: Pick<BrowserRecordingDaemonService, 'discardStorageRecording'>;
     readModelPackRuntime?: () => Promise<Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'> | null>;
@@ -110,6 +110,8 @@ export type StorageCategoryAdapter = Readonly<{
     payloadIdentityLeaf?: string;
     /** Git-touching maintenance waits for the daemon's existing idle boundary. */
     requiresIdle?: boolean;
+    /** Targeted ownership check for an entry whose Trash payload disappeared. */
+    hasOwnerRecord?: () => Promise<boolean>;
     /** Return payload already moved during an interrupted retirement. */
     rollbackPrepared?: import('../trash/trashStore').TrashRollbackPrepared;
     retire(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;

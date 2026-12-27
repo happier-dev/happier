@@ -21,7 +21,9 @@ async function allocationAdapter(data: JsonValue, deps: StorageCategoryCatalogDe
     }
     const { allocationId } = parsed.data;
     const record = (await owner.listRecords({ includeTrashed: true })).find(record => record.allocationId === allocationId);
+    const hasRecord = owner.hasRecord;
     return { ownerData: parsed.data, restorable: Boolean(record),
+        ...(hasRecord ? { hasOwnerRecord: () => hasRecord(allocationId) } : {}),
         ...(record?.sessionId ? { sessionId: record.sessionId } : {}),
         retire: async input => {
             if (!record) throw new StorageCategoryAdapterError('owner_unavailable');

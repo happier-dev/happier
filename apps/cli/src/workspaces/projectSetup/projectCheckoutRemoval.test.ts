@@ -1,6 +1,7 @@
 import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { MachineStoragePolicyV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, type WorktreeRemovedEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
@@ -27,6 +28,13 @@ import { createManagedSessionDirectories } from '@/session/creation/managedSessi
 import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
 import { readAgentIsolationMemberRequesterForWorkspacePath } from '@/daemon/agentIsolation/memberBindings';
 import { sessionFolders } from '@/storage/categories/sessionFolders';
+import { createActivityLog } from '@/daemon/guard/activityLog';
+import { createBrowserRecordingDaemonService } from '@/daemon/browser/recording/service';
+import { createBrowserRecordingSessionMediaWriter } from '@/daemon/recording/sessionMediaWriter';
+import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
+import { createLogRetentionOwner } from '@/utils/logs/logRetention';
+import { createStorageMaintenance } from '@/storage/maintenance/storageMaintenance';
+import { createTrashStore, resolveTrashOsUserId } from '@/storage/trash/trashStore';
 
 const isolated = vi.hoisted(() => {
     const { mkdtempSync } = require('node:fs') as typeof import('node:fs');
@@ -44,8 +52,10 @@ afterAll(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot(); });
 
-it.skipIf(process.platform !== 'linux').each(['storage-delete', 'storage-trash', 'session-delete'] as const)(
-    'removes only the shared-Agent allocation through %s',
+it.skipIf(process.platform !== 'linux').each([
+    'storage-delete', 'storage-trash', 'session-delete', 'maintain-own-trash', 'maintain-shared-trash', 'empty-session-trash',
+] as const)(
+    'settles only the selected Session allocations and Trash entries through %s',
     async entry => {
         const disposeNative = await createProcessCustodyFixture();
         const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -73,7 +83,10 @@ it.skipIf(process.platform !== 'linux').each(['storage-delete', 'storage-trash',
                 resolveWorkspaceExecutionConfig: async () => null, nativeIo: { resolveTool: async () => null }, environmentIo, terminalSessions,
             };
             mockProjectAccountRowsHttpBoundary([]);
-            const owner = createManagedSessionDirectories({ activeServerDir, payloadPlacement: { root: workspace, agentUid: process.getuid!() },
+            const ownFolder = entry === 'maintain-own-trash' || entry === 'empty-session-trash';
+            const throughTrash = ownFolder || entry === 'maintain-shared-trash';
+            const owner = createManagedSessionDirectories({ activeServerDir,
+                ...(ownFolder ? {} : { payloadPlacement: { root: workspace, agentUid: process.getuid!() } }),
                 resolveProjectRuntime: async () => runtime, nativeOperationRuntime });
             const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: entry });
             await owner.bind({ allocationId: allocation.allocationId, sessionId: entry });
@@ -83,7 +96,28 @@ it.skipIf(process.platform !== 'linux').each(['storage-delete', 'storage-trash',
             const signal = new AbortController().signal;
             const ingress = { signal };
             const payloadPath = join(isolated.home, 'shared-trash');
-            if (entry === 'session-delete') {
+            const categoryDeps = { happyHomeDir: isolated.home, activeServerDir, managedSessionDirectories: owner };
+            const trashHome = throughTrash ? await mkdtemp(join(isolated.home, 'session-trash-')) : isolated.home;
+            const policy = MachineStoragePolicyV1Schema.parse({ trashEmptyAfterDays: 1 });
+            let now = Date.now();
+            const activityLog = await createActivityLog({ activeServerDir: trashHome, resourceSummary: { reportAutomaticAction() {} } });
+            const trash = createTrashStore({ happyHomeDir: trashHome, osUserId: await resolveTrashOsUserId(),
+                target: { machineId: scope.machineId }, readVolumes: () => [{ id: 'volume', mount: isolated.home }],
+                activityLog, attributionFor: accountId => ({ serverId: 'home', machineId: scope.machineId, installationId: 'installation', accountId }),
+                classifyRestorePath: async () => null, readEmptyAfterDays: () => policy.trashEmptyAfterDays, nowMs: () => now,
+                resolveOwnerAdapter: (_category, ownerData) => sessionFolders.adapterForEntry!(ownerData, categoryDeps),
+            });
+            const size = { allocatedBytes: 0, freesBytes: 0, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false };
+            const movedBy = { accountId: scope.accountId, kind: 'person' } as const;
+            const moveAllocation = async (target: typeof allocation) => {
+                const adapter = await sessionFolders.adapterForEntry!({ kind: 'allocation', allocationId: target.allocationId }, categoryDeps);
+                const prepared = await trash.prepare({ path: target.directory, batchId: entry, title: 'Session folder',
+                    categoryId: 'sessionFolders', ownerData: adapter.ownerData, size, movedBy });
+                await prepared.commit(({ payloadPath, beforeEffect }) => adapter.retire({ payloadPath, beforeEffect }));
+                return prepared;
+            };
+            const trashed = throughTrash ? await moveAllocation(allocation) : undefined;
+            if (entry === 'session-delete' || trashed) {
                 const deleteSession = createNativeSessionDeleteAction({ machineId: scope.machineId, ingress,
                     resolveRuntime: async () => runtime, nativeOperationRuntime,
                     isSessionActive: async () => false, retireRequesterCustody: async () => true });
@@ -114,6 +148,47 @@ it.skipIf(process.platform !== 'linux').each(['storage-delete', 'storage-trash',
             if (entry === 'storage-trash') await expect(access(payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
             expect((await owner.listRecords({ includeTrashed: true })).some(record => record.allocationId === allocation.allocationId)).toBe(false);
             expect(await readFile(join(workspace, 'keep'), 'utf8')).toBe('other bytes');
+            if (!trashed) return;
+            await expect(access(trashed.payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            if (entry === 'empty-session-trash') {
+                await expect(trash.empty({ entryIds: [trashed.entry.entryId] }, { actorAccountId: scope.accountId,
+                    custodianAccountId: scope.accountId })).resolves.toEqual({
+                    outcomes: [{ entryId: trashed.entry.entryId, status: 'deleted' }], freedBytes: 0,
+                });
+                await expect(trash.read(trashed.entry.entryId)).resolves.toBeNull();
+                return;
+            }
+            const retained = await owner.materializeForFreshSpawn({ sessionCreationTag: `${entry}-broken` });
+            const broken = await moveAllocation(retained);
+            await rm(broken.payloadPath, { recursive: true });
+            const otherPath = join(trashHome, 'other-account-file');
+            await writeFile(otherPath, 'other account bytes');
+            const other = await trash.prepare({ path: otherPath, batchId: entry, title: 'Other account file', size,
+                movedBy: { ...movedBy, accountId: 'other-account' } });
+            await other.commit();
+            now += 86_400_000;
+            const errors: unknown[] = [];
+            const subscribe = () => () => {};
+            const maintenance = createStorageMaintenance({ readPolicy: () => policy, subscribePolicy: subscribe,
+                subscribeVolumes: subscribe, subscribeIdle: subscribe, subscribePower: subscribe,
+                isIdle: () => true, isOnPower: () => true, getTrashStore: async () => trash, activityLog,
+                logs: createLogRetentionOwner({ happyHomeDir: trashHome, currentLogPaths: () => [], onError: error => errors.push(error) }),
+                recordings: createBrowserRecordingDaemonService({ captureAdapters: [], mediaWriter: createBrowserRecordingSessionMediaWriter({
+                    workingDirectory: trashHome, pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+                    resolveSessionMediaTarget: () => { throw new Error('Unexpected recording'); },
+                }) }),
+                runScheduledScan: async () => false, actorAccountId: scope.accountId, onError: error => errors.push(error), nowMs: () => now,
+            });
+            try {
+                await maintenance.start();
+                await expect(trash.read(trashed.entry.entryId)).resolves.toBeNull();
+                await expect(access(other.payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+                await expect(trash.read(other.entry.entryId)).resolves.toBeNull();
+                await expect(trash.read(broken.entry.entryId)).resolves.toMatchObject({ entryId: broken.entry.entryId });
+                expect((await owner.listRecords({ includeTrashed: true })).some(record => record.allocationId === retained.allocationId)).toBe(true);
+                expect(errors).toContainEqual(expect.objectContaining({ outcome: { entryId: broken.entry.entryId,
+                    status: 'failed', reason: { code: 'operation_failed', detail: { cause: 'ENOENT' } } } }));
+            } finally { maintenance.stop(); }
         } finally {
             await terminalSessions.dispose();
             await plugin.dispose();

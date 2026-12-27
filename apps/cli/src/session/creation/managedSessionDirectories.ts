@@ -662,6 +662,7 @@ export function createManagedSessionDirectories(input: Readonly<{
   };
   return { prepareForCreation, materializeForFreshSpawn, prepareSeed, bind, listRecords, resolveForSession, removeForSession, prepareForSessionDeletion, removeAllocation,
     retireToTrash, reinstateFromTrash, discardFromTrash,
+    hasRecord: async (allocationId: string) => (await readRecord(allocationId)) !== null,
     allocateForHandoff, commitHandoff, abortHandoff, rollbackFreshSpawn, prepareForSpawn };
 }
 export type ManagedSessionDirectories = ReturnType<typeof createManagedSessionDirectories>;
