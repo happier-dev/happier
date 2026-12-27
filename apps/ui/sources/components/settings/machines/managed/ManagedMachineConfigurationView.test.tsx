@@ -4494,6 +4494,25 @@ describe('mounted managed configurator', () => {
       });
     } finally { await screen.unmount(); }
   });
+  it('says why the machine could not be created before its technical details', async () => {
+    const screen = await mountAddRoute('acquire-without-install-files');
+    const { t } = await import('@/text');
+    harness.answer(route.params.serverId!, 'POST /v1/actions/machines.managed.acquire', { select: value => {
+      const { envelope: request } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
+      return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: request.requestId,
+        execution: { ok: false, errorCode: 'guest_payload_missing', error: 'guest_payload_missing',
+          failureCause: { phase: 'machines.managed.acquire', errorClass: 'ManagedMachineControllerError',
+            errorCode: 'guest_payload_missing', httpStatus: null } } } };
+    } });
+    try {
+      await waitForHomeGovernance(() => expect(createDisabled(screen)).toBe(false));
+      await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
+      const card = screen.tree.findAll(node => node.props.testID === 'managed-config.error' && node.props.title !== undefined)[0];
+      expect(card?.props.title).toBe(t('managedMachines.creation.homeFilesMissing'));
+      expect(card?.props.diagnosticCode).toBe('guest_payload_missing');
+    } finally { await screen.unmount(); }
+  });
   it('offers the same provider repair from a refused acquire', async () => {
     const screen = await mountAddRoute('native-acquire-repair');
     const serverId = route.params.serverId!;

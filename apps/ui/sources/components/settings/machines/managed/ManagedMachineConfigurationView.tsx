@@ -7,7 +7,7 @@ import { presentMachineAddSheet } from '@/components/machines/add/presentMachine
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
+import { describeManagedCreationFailureCode } from './managedCreationPresentation';
 import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetUnopened } from './managedNativeFailurePresentation';
 import { randomUUID } from '@/platform/randomUUID';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
@@ -1490,7 +1490,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The operation that failed, in its own words; the owner's typed cause, when it gives one, says why.
     const errorOperation = error ? error.code === 'conflict' ? t('machinePresets.conflict')
         : error.code === 'machine_setup_conflict' ? t('machinePresets.setup.itemConflict')
-        : error.during === 'create' ? resolveSystemTaskFailureMessage({ code: error.code, message: null }) ?? t('managedMachines.options.createFailed')
+        : error.during === 'create' ? describeManagedCreationFailureCode({ code: error.code }) ?? t('managedMachines.options.createFailed')
         : error.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedMachines.options.error') : '';
     const errorContent = error && !(poolUnavailableAtReview && error.during === 'read') ? <>
         {/* A read retries its read; a refused Create or Save is retried from the receipt's own action, which stays in view.
