@@ -4,6 +4,7 @@
  * written as its size. The Action specs keep their technical descriptions for agents and forms.
  */
 
+import { isPosixAbsoluteWorkspacePathV1 } from '../../workspaces/readWorkspacePathSpellingV1.js';
 import { phrase } from './approvalPhrase.js';
 import type { ApprovalPresentationContext } from './definition.js';
 
@@ -20,15 +21,15 @@ function displayPath(path: string): string {
   return /\s|["\u0000-\u001f\u007f]/u.test(path) ? JSON.stringify(path) : path;
 }
 
-function trimTrailingSeparators(path: string): string {
-  return path.replace(/[\\/]+$/u, '');
+/** A backslash separates folders, except under a POSIX root, where it belongs to a name. */
+function withSlashes(path: string, rootPath: string): string {
+  return isPosixAbsoluteWorkspacePathV1(rootPath) ? path : path.replace(/\\/gu, '/');
 }
 
 /** The checkout's own name: the last segment of its root. */
 export function checkoutName(rootPath: string | null): string | null {
   if (!rootPath) return null;
-  const segments = trimTrailingSeparators(rootPath).split(/[\\/]/u).filter(Boolean);
-  const name = segments.at(-1);
+  const name = withSlashes(rootPath, rootPath).split('/').filter(Boolean).at(-1);
   return name ? displayPath(name) : null;
 }
 
@@ -36,9 +37,8 @@ export function checkoutName(rootPath: string | null): string | null {
 export function describeWorkspaceRelativePath(rootPath: string | null, path: string | null): string | null {
   if (!path) return null;
   if (!rootPath) return displayPath(path);
-  const root = trimTrailingSeparators(rootPath);
-  const normalized = path.replace(/\\/gu, '/');
-  const rootNormalized = root.replace(/\\/gu, '/');
+  const normalized = withSlashes(path, rootPath);
+  const rootNormalized = withSlashes(rootPath, rootPath).replace(/\/+$/u, '');
   if (normalized === rootNormalized) return '.';
   return displayPath(normalized.startsWith(`${rootNormalized}/`) ? normalized.slice(rootNormalized.length + 1) : path);
 }

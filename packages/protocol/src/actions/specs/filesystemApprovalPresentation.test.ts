@@ -24,6 +24,15 @@ describe('filesystem approval literal operands', () => {
     expect(describeWorkspaceRelativePath('/repo', '/repo2/file ')).toBe('"/repo2/file "');
   });
 
+  it('shows a backslash in a POSIX name instead of a folder that is not touched', () => {
+    const summary = (path: string) => describeDeleteApprovalSummary({ rootPath: '/work/my\\repo', path: `/work/my\\repo/${path}` });
+    expect(summary('docs\\a.txt')).toBe('Delete docs\\a.txt from my\\repo');
+    expect(summary('docs/a.txt')).toBe('Delete docs/a.txt from my\\repo');
+    expect(projectWriteFileApprovalInput({ rootPath: '/repo', path: '/repo/docs\\a.txt', content: '' })).toMatchObject({ path: 'docs\\a.txt' });
+    expect(describeWorkspaceRelativePath('/repo', '/repo\\a.txt')).toBe('/repo\\a.txt');
+    expect(describeDeleteApprovalSummary({ rootPath: 'C:\\repo\\', path: 'C:\\repo\\docs\\a.txt' })).toBe('Delete docs/a.txt from repo');
+  });
+
   it('keeps ordinary names readable and rejects empty operands', () => {
     expect(describeWorkspaceRelativePath('/repo', '/repo/readme.md')).toBe('readme.md');
     expect(describeWorkspaceRelativePath('/repo', '/repo')).toBe('.');
