@@ -168,6 +168,8 @@ export const ScmDiffSummarySavedResultItemSchema = lazyZodSchema(() => z.strictO
   revision: z.number().check(z.int(), z.nonnegative()), comparisonId: z.string().check(z.minLength(1)),
   title: z.optional(z.string()), source: ScmDiffSummarySourceSchema, bytes: z.number().check(z.int(), z.nonnegative()),
   updatedAtMs: z.number().check(z.int(), z.nonnegative()),
+  /** Personal marks belong to the detected repository root, which can lie above `cwd`. */
+  reviewScopeId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ScmDiffSummarySavedResultItem = z.infer<typeof ScmDiffSummarySavedResultItemSchema>;
 export const ScmDiffSummarySevenDayCostSchema = lazyZodSchema(() => z.strictObject({

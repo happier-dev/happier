@@ -10,6 +10,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryOutputKindSchema, normalizeScmDiffSummaryModelOutput, ScmReviewExplanationTargetsSchema, ScmReviewExplanationRequesterSchema, ScmDiffSummaryModelOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { ScmDiffSummaryResultSchema, ScmDiffSummaryResultEditSchema, ScmWalkthroughProvenanceSchema, ScmDiffSummarySavedResultItemSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { scmComparisonSourceMatches, scmComparisonSourceSupportsCommitPlan } from '@happier-dev/protocol/scm/comparison';
+import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import type { ScmDiffSummaryResultListInput } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { ScmCommitPlanAcceptanceSchema, ScmCommitPlanApplicationSchema, isScmCommitPlanApplicationLocked } from '@happier-dev/protocol/scm/diffSummaryCommitPlan';
 import type { ScmDiffSummaryGenerateOutput, ScmDiffSummaryModelOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs, ScmDiffSummaryResult, ScmDiffSummaryResultEdit, ScmDiffSummaryResultResponse, ScmDiffSummaryResultFailure, ScmDiffSummaryResultDeleteResponse, ScmDiffSummaryGeneratorSelection, ScmDiffSummarySavedResultItem, ScmCommitPlanAcceptance, ScmCommitPlanApplication } from '@happier-dev/protocol';
@@ -165,7 +166,8 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
     return { item: { cwd: stored.cwd, ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
       resultId: result.resultId, revision: result.revision, comparisonId: comparison.id,
       ...(result.output.outputs?.walkthrough?.value ? { title: result.output.outputs.walkthrough.value.title } : {}),
-      source: comparison.source, bytes: Buffer.byteLength(raw, 'utf8'), updatedAtMs },
+      source: comparison.source, bytes: Buffer.byteLength(raw, 'utf8'), updatedAtMs,
+      reviewScopeId: buildScmReviewScopeId({ repositoryRootPath: comparison.repository.rootPath, source: comparison.source }) },
       outputs: (['summary', 'walkthrough', 'commitPlan'] as const).flatMap(kind => {
         const output = result.output.outputs?.[kind];
         return output ? [{ kind, state: output.state, hasValue: Boolean(output.value) }] : [];
@@ -176,7 +178,8 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
   async function inventory(): Promise<Selection[]> {
     const retained = await readSelection();
     const files = new Set((await readdir(directory)).filter(entry => /^[a-f0-9-]{36}\.json$/.test(entry)));
-    const entries = retained.filter(entry => files.has(`${entry.item.resultId}.json`));
+    // A row written before it carried its review scope is projected again from the saved result.
+    const entries = retained.filter(entry => entry.item.reviewScopeId && files.has(`${entry.item.resultId}.json`));
     const known = new Set(entries.map(entry => `${entry.item.resultId}.json`));
     const unindexedFiles = [...files].filter(file => !known.has(file));
     if (unindexedFiles.length > 0) {

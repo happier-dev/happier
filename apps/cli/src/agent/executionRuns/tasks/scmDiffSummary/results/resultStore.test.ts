@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ScmComparisonSchema, ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryGenerateSuccessSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { ScmDiffSummaryResultEditSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { applyScmReviewedMarkIntent, createScmReviewedMarksRecordPort, executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { createScmDiffSummaryResultStore, scmDiffSummaryResultStore } from './resultStore';
 import { presentReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
 import { configuration } from '@/configuration';
@@ -827,6 +828,47 @@ describe('saved SCM result owner', () => {
     expect(await reopened.delete({ ...request, expectedRevision: 0 })).toMatchObject({ success: false, errorCode: 'revision_conflict' });
     expect(await reopened.delete({ ...request, expectedRevision: 1 })).toMatchObject({ success: true });
     expect((await reopened.list()).results.map(item => item.resultId)).toEqual([another.resultId]);
+  });
+  it('keeps the marks of a review scope while another result saved from a subdirectory still uses it', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-scm-results-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const create = createScmDiffSummaryResultStore({ directory });
+    const saveIn = (directoryInRepository: string, id: string) => create.create({ cwd: directoryInRepository,
+      output: { ...output, sourceKey: id, comparison: { ...comparison, id }, metadata: { source: comparison.source, sourceKey: id } } });
+    const selected = await saveIn('/repo/packages/app', 'comparison-1');
+    const refused = await saveIn('/repo/packages/app', 'comparison-2');
+    const unselected = await saveIn('/repo/docs', 'comparison-3');
+    // An index written before rows carried their review scope is repaired from the saved results.
+    const indexPath = join(directory, 'selection.json');
+    const index = JSON.parse(await readFile(indexPath, 'utf8')) as { entries: { item: Record<string, unknown> }[] };
+    for (const entry of index.entries) delete entry.item.reviewScopeId;
+    await writeFile(indexPath, JSON.stringify(index));
+
+    const store = createScmDiffSummaryResultStore({ directory });
+    let marks: unknown = applyScmReviewedMarkIntent(comparison, null, ['change-1'], true);
+    let version = 1;
+    const clear = (results: readonly { cwd: string; resultId: string; expectedRevision: number; comparisonId: string }[]) =>
+      executeScmDiffSummaryClear({ input: { results: [...results] }, assertCurrent: () => {},
+        list: async () => ({ success: true, ...await store.list() }),
+        read: reference => store.read(reference), delete: reference => store.delete(reference),
+        clearReviewedMarks: captured => createScmReviewedMarksRecordPort({ comparison: captured, transport: {
+          read: async () => ({ value: marks, version }),
+          compareAndSet: async value => { marks = value; return { success: true, version: ++version }; },
+        } }).clear(),
+      });
+    const before = structuredClone(marks);
+    expect(await clear([
+      { cwd: '/repo/packages/app', resultId: selected.resultId, expectedRevision: 0, comparisonId: 'comparison-1' },
+      { cwd: '/repo/packages/app', resultId: refused.resultId, expectedRevision: 7, comparisonId: 'comparison-2' },
+    ])).toMatchObject({ success: true, deleted: [{ resultId: selected.resultId }],
+      failures: [{ resultId: refused.resultId, errorCode: 'revision_conflict' }] });
+    expect(marks).toEqual(before);
+    expect(await clear([{ cwd: '/repo/packages/app', resultId: refused.resultId, expectedRevision: 0, comparisonId: 'comparison-2' }]))
+      .toMatchObject({ success: true, deleted: [{ resultId: refused.resultId }], failures: [] });
+    expect(marks).toEqual(before);
+    expect(await clear([{ cwd: '/repo/docs', resultId: unselected.resultId, expectedRevision: 0, comparisonId: 'comparison-3' }]))
+      .toMatchObject({ success: true, deleted: [{ resultId: unselected.resultId }], failures: [] });
+    expect(marks).toMatchObject({ reviewedChangeKeys: [] });
   });
   it('moves exact commit selections to new groups, left out and existing groups without changing other outputs', async () => {
     const { store, request } = await setup();

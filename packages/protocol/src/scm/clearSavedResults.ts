@@ -31,7 +31,8 @@ export async function executeScmDiffSummaryClear(params: Readonly<{
     params.assertCurrent();
     if (!inventory.success) return inventory;
     for (const item of inventory.results) {
-      const scope = buildScmReviewScopeId({ repositoryRootPath: item.cwd, source: item.source });
+      // Only a Machine that predates the field omits it.
+      const scope = item.reviewScopeId ?? buildScmReviewScopeId({ repositoryRootPath: item.cwd, source: item.source });
       remaining.set(item.resultId, scope);
       scopeCounts.set(scope, (scopeCounts.get(scope) ?? 0) + 1);
     }
