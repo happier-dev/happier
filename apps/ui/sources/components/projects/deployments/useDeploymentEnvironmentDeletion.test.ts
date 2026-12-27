@@ -107,6 +107,46 @@ describe('Environment deletion client over the Action owner', () => {
             machines: [{ machineId: 'replacement-machine', installationId: 'replacement-installation' }] })]);
     });
 
+    it('relinks both deployed fleet members when only one installation changed', async () => {
+        const f = await setup();
+        const previous = f.detail.targetLinks.find(row => row.targetLink.id === f.detail.environment.runtimeTargetLinkId)!;
+        const old = previous.targetLink.members[0]!;
+        const healthy = { machineId: 'healthy-machine', installationId: 'healthy-installation', state: 'active' as const };
+        const targetLink = { ...previous.targetLink, state: 'deployed' as const, machines: [old.machineId, healthy.machineId],
+            members: [old, healthy] };
+        const detail = { ...f.detail, targetLinks: [{ ...previous, targetLink }] };
+        const currentInstallationId = 'new-installation';
+        const successor = 'replacement-link';
+        const requests: unknown[] = [];
+        const linkedRevision = detail.environment.revision + 1;
+        const controller = { machineId: detail.environment.controllerMachineId!, installationId: 'installation-controller', tokenEpoch: 0 };
+        await answerExternalActionAccountForHome(homes, f.serverId, { ...controller, actionId: 'deployments.targets.link',
+            execute: input => {
+                requests.push(input);
+                homes.answer(f.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
+                    ok: true, environment: { ...detail.environment, revision: linkedRevision, runtimeTargetLinkId: successor },
+                    targetLinks: [{ ...targetLink, id: successor }],
+                } });
+                return { ok: true, environmentId: detail.environment.id, revision: linkedRevision,
+                    targetLinkId: successor, targetLinkRevision: 1 };
+            } });
+        await answerExternalActionAccountForHome(homes, f.serverId, { ...controller, actionId: 'deployments.bindings.set',
+            execute: () => ({ ok: true, environmentId: detail.environment.id, revision: linkedRevision + 1 }) });
+        const hook = await renderHook(() => useDeploymentEnvironmentDeletion({ environmentId: detail.environment.id,
+            lifetime: f.lifetime, snapshot: { status: 'ready', value: detail, failure: null }, actions: f.actions,
+            controller: null, demand: shown }));
+        let outcome: unknown;
+        await act(async () => {
+            outcome = await hook.getCurrent().reinstall([{
+                machineId: old.machineId, retiredInstallationId: old.installationId, currentInstallationId,
+            }], { confirmed: true });
+        });
+        expect(requests).toEqual([expect.objectContaining({ replacesLinkId: targetLink.id, expectedTargetLinkRevision: targetLink.revision,
+            machines: [{ machineId: old.machineId, installationId: currentInstallationId },
+                { machineId: healthy.machineId, installationId: healthy.installationId }] })]);
+        expect(outcome).toEqual({ kind: 'reinstalled', targetLinkId: successor, replacedTargetLinkId: targetLink.id });
+    });
+
     it('deletes a never-deployed Compose Environment through its confirmed signed requester without interactive review', async () => {
         const f = await setup();
         delete f.detail.targetLinks[0]!.targetLink.activeDeploymentId;

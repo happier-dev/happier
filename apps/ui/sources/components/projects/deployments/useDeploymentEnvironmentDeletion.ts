@@ -158,9 +158,12 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
         return run(async (actions, value, invoked) => {
             const previous = value.targetLinks.find(item => item.targetLink.id === value.environment.runtimeTargetLinkId)?.targetLink;
             if (!previous || previous.source.kind !== 'host') return { kind: 'refused', reason: 'other', code: 'deployment_unavailable' };
+            const replacementInstallations = new Map(machines.map(machine => [machine.machineId, machine.currentInstallationId]));
             const linked = await actions.link({ environmentId: value.environment.id, expectedRevision: value.environment.revision,
                 targetId: previous.source.id, role: 'runtime',
-                machines: machines.map(machine => ({ machineId: machine.machineId, installationId: machine.currentInstallationId })),
+                machines: previous.members.map(({ machineId, installationId }) => ({
+                    machineId, installationId: replacementInstallations.get(machineId) ?? installationId,
+                })),
                 replacesLinkId: previous.id, expectedTargetLinkRevision: previous.revision,
                 requestKey: operation?.actionRequestId ?? randomUUID() }, invoked);
             if (!linked.ok) return readDeploymentActionResult(linked);
