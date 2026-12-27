@@ -164,7 +164,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
     const dispatchTarget = { runs: args.runs, runId, backend: backendCtrl.backend };
 
-    async function sendTurnPrompt(input: AgentSessionInput, context?: ExecutionRunNativeInputContext): Promise<void> {
+    async function sendTurnPrompt(input: AgentSessionInput, context?: ExecutionRunNativeInputContext) {
       beginExecutionRunTurn(backendCtrl, context?.resultContract ?? params.resultContract);
       const result = await dispatchExecutionRunInput({
         ...dispatchTarget,
@@ -173,22 +173,28 @@ export async function executeBoundedBackendRun(args: Readonly<{
         input: { ...input, ...(outputSchema ? { outputSchema } : {}) },
         context,
       });
-      if (result.status !== 'admitted') {
-        throw createExecutionRunDiagnosticError(result.diagnostic, args.getNowMs());
-      }
-      resolveInitialInputAdmission();
+      if (result.status === 'admitted') resolveInitialInputAdmission();
+      return result;
     }
 
-    async function waitForTurnComplete(sendPromptPromise: Promise<void>, replacement?: ExecutionRunLiveIntervention): Promise<void> {
+    async function waitForTurnAdmission<T>(send: Promise<T>, replacement?: ExecutionRunLiveIntervention): Promise<T> {
+      const admission = raceExecutionRunControllerFailure(backendCtrl, send);
+      return replacement
+        ? Promise.race([admission, backendCtrl.terminalPromise.then(() => {
+            throw terminalFailure ?? createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running');
+          })])
+        : admission;
+    }
+
+    async function waitForTurnComplete(
+      send?: ReturnType<typeof sendTurnPrompt>,
+      replacement?: ExecutionRunLiveIntervention,
+    ): Promise<void> {
       let sendError: unknown;
       try {
-        const admission = raceExecutionRunControllerFailure(backendCtrl, sendPromptPromise);
-        if (replacement) {
-          await Promise.race([admission, backendCtrl.terminalPromise.then(() => {
-            throw terminalFailure ?? createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running');
-          })]);
-        } else {
-          await admission;
+        const outcome = await waitForTurnAdmission(send ?? Promise.resolve(), replacement);
+        if (outcome && outcome.status !== 'admitted') {
+          throw createExecutionRunDiagnosticError(outcome.diagnostic, args.getNowMs());
         }
       } catch (error) {
         sendError = error;
@@ -328,11 +334,15 @@ export async function executeBoundedBackendRun(args: Readonly<{
       args.onPublicStateUpdated?.(runId);
     }
 
-    async function prepareNextTurn(input: AgentSessionInput, interrupted: boolean): Promise<AgentSessionInput> {
+    async function prepareNextTurn(
+      input: AgentSessionInput,
+      interrupted: boolean,
+      keepAnswerUntilAdmission = false,
+    ): Promise<AgentSessionInput> {
       if (!interrupted) {
         await flushEndedTurn();
         await replyToEndedTurn();
-        dropFinishedAnswer();
+        if (!keepAnswerUntilAdmission) dropFinishedAnswer();
         return { ...input, text: profile.buildFollowUpPrompt?.(input.text) ?? input.text, ...(outputSchema ? { outputSchema } : {}) };
       }
 
@@ -454,7 +464,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           if (backendCtrl.cancelled) return;
           if (backendCtrl.turnEpoch !== turnEpoch) {
             turnEpoch = backendCtrl.turnEpoch;
-            completionPromise = waitForTurnComplete(Promise.resolve());
+            completionPromise = waitForTurnComplete();
             continue;
           }
         }
@@ -523,13 +533,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
               },
               context: inputContext,
             });
-            // Refused for now: it asks for a turn of its own, where a lasting refusal is shown.
-            if (delivery !== 'steer' && result.status !== 'admitted') {
+            // The Agent can refuse a steer for this turn. Host preparation would refuse the same input again.
+            if (delivery !== 'steer' && result.status !== 'admitted' && !result.inputResolutionFailed) {
               waitForNextTurn();
             } else if (result.status !== 'admitted') {
               const error = projectExecutionRunError(createExecutionRunDiagnosticError(
                 result.diagnostic, args.getNowMs(), args.runs?.get(runId)?.backendId,
-              ), { runId });
+              ), { runId, ...(result.inputResolutionFailed && delivery !== 'steer' ? { inputRejected: true } : {}) });
               next.reject(Object.assign(createExecutionRunCodedError(error.code, error.message), error));
             } else {
               next.resolve();
@@ -560,18 +570,41 @@ export async function executeBoundedBackendRun(args: Readonly<{
               continue;
             }
           }
+          const keepAnswerUntilAdmission = completed && !drainSessionInput && delivery !== 'steer' && backendCtrl.finishedAnswer !== undefined;
           const prepared = await prepareNextTurn({
             text: next.message,
             ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
-          }, !completed);
+          }, !completed, keepAnswerUntilAdmission);
           if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
             next.reject(createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running'));
             return;
           }
 
-          const updatedSendPromise = sendTurnPrompt(prepared, inputContext);
+          if (keepAnswerUntilAdmission) {
+            // The Agent can start emitting before admission returns. Stage the new turn and keep the
+            // completed one until there is a definite outcome for this input.
+            const {
+              buffer, sidechainStreamBuffer, sidechainStreamKey, turnCount,
+              turnEpoch: finishedEpoch, turnInFlight, turnResultContract,
+            } = backendCtrl;
+            const result = await waitForTurnAdmission(sendTurnPrompt(prepared, inputContext), next);
+            if (result.status !== 'admitted') {
+              Object.assign(backendCtrl, {
+                buffer, sidechainStreamBuffer, sidechainStreamKey, turnCount,
+                turnEpoch: finishedEpoch, turnInFlight, turnResultContract,
+              });
+              const error = projectExecutionRunError(createExecutionRunDiagnosticError(
+                result.diagnostic, args.getNowMs(), args.runs?.get(runId)?.backendId,
+              ), { runId, inputRejected: true });
+              next.reject(Object.assign(createExecutionRunCodedError(error.code, error.message), error));
+              continue;
+            }
+            dropFinishedAnswer();
+            completionPromise = waitForTurnComplete(undefined, next);
+          } else {
+            completionPromise = waitForTurnComplete(sendTurnPrompt(prepared, inputContext), next);
+          }
           turnEpoch = backendCtrl.turnEpoch;
-          completionPromise = waitForTurnComplete(updatedSendPromise, next);
         } catch (error) {
           next.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
           throw error;

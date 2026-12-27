@@ -7,9 +7,9 @@ import { resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import type { AgentSessionInput, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import type { ExecutionRunHostRuntime, ExecutionRunNativeInputContext } from './executionRunHostRuntime';
+import type { ExecutionRunHostInputResult, ExecutionRunHostRuntime, ExecutionRunNativeInputContext } from './executionRunHostRuntime';
 import type { ExecutionRunRequestedBy, ExecutionRunState } from './executionRunTypes';
 
 /**
@@ -60,7 +60,7 @@ export async function dispatchExecutionRunInput(params: Readonly<{
   operation: 'deliverInput' | 'steerInput';
   input: AgentSessionInput;
   context?: ExecutionRunNativeInputContext;
-}>): Promise<AgentSessionSendResult> {
+}>): Promise<ExecutionRunHostInputResult> {
   const { backend, runtimeId, input } = params;
   const { senderLimits, ...admittedContext } = params.context ?? {};
   const context = params.context && admittedContext;

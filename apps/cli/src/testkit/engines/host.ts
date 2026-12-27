@@ -790,8 +790,8 @@ export async function startRun(
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
     readAppRun: () => app.executionRunGet(appScope, { runId }, appOptions),
     takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
-    sendAppRun: (message: string, resume?: true) =>
-      app.detachedExecutionRunSend!(appScope, { runId, message, localInputId: nextInput(), ...(resume ? { resume } : {}) }, appOptions),
+    sendAppRun: (message: string, resume?: true, busy?: Pick<Parameters<ExecutionRunHostBridge['send']>[1], 'delivery' | 'structuredInput'>) =>
+      app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) }, appOptions),
     stopAppResponse: (input: { runId: string; occurrenceId: string; turnId: string }) =>
       app.executionRunCancelTurn!(appScope, input, appOptions),
     stopAppRun: () => app.executionRunStop!(appScope, { runId }, appOptions),

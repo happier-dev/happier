@@ -85,6 +85,27 @@ async function withPicture(engine: SimulatedEngine, text: string, recordRejectio
   return { ...engine, runtime: { ...engine.runtime, sessions: { ...sessions, open } } };
 }
 
+it('keeps the answer to a one-task Run when OpenCode rejects a waiting picture before accepting it', () => withOpenCodeEngine(async engine => {
+  const followUp = 'Look at this picture';
+  const run = await startRun(await withPicture(engine, followUp, () => undefined), 'First message', { bounded: true });
+  const { vendor } = engine;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    vendor.refuseFiles('server');
+    const sending = run.sendAppRun(followUp, undefined, { delivery: 'prompt' });
+    const answer = 'The first message is answered.';
+    await vendor.say(answer);
+    await vendor.finishTurn();
+    await expect(sending).resolves.toMatchObject({ ok: false, errorCode: 'opencode_input_rejected' });
+    await run.waitForRunTerminal();
+    expect(await run.readRunResponse()).toMatchObject({ run: { status: 'succeeded' }, latestToolResult: answer });
+    expect(vendor.refusedFiles).toBe(1);
+    expect(vendor.prompts).toHaveLength(1);
+  } finally {
+    await run.dispose();
+  }
+}));
+
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('OpenCode as a %s', (surface, start) => {
   it.each(['attached', 'managed'] as const)('answers the first message with %s dual-surface OpenCode 1.19.6', mode => withOpenCodeEngine(async engine => {
     const conversation = await start(engine, 'First message');

@@ -967,6 +967,7 @@ function rejectStructuredInputBeforeProviderEffect(error: unknown) {
         : null;
     return Object.freeze({
         status: 'rejected' as const,
+        inputResolutionFailed: true as const,
         diagnostic: Object.freeze({
             code: typeof candidate?.code === 'string'
                 ? candidate.code

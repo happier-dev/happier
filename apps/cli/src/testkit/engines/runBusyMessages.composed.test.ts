@@ -3,6 +3,35 @@ import { expect, it, vi } from 'vitest';
 import { withClaudeEngine } from './claude';
 import { startRun, withRefusedSteers } from './host';
 
+it.each(['prompt', 'steer_if_supported'] as const)(
+  'keeps the answer to a one-task Run when a %s follow-up refers to unavailable media', delivery =>
+    withClaudeEngine(async engine => {
+      const { vendor } = engine;
+      const run = await startRun(engine, 'Repair the build', { bounded: true });
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        const answer = 'The build is repaired';
+        const refused = vi.fn();
+        const sending = run.sendAppRun('Use this attachment too', undefined, {
+          delivery,
+          structuredInput: { v: 1, composerAttachments: [{
+            v: 1, instanceId: 'original-attachment', attachment: { pluginId: 'acme.review-comments', localId: 'review-comment' },
+            key: 'comment-1', value: { reviewId: 'review-1' }, presentation: { label: 'Review comment', typeLabel: 'Review comment' },
+            content: { kind: 'sessionMedia', mediaId: 'original-session-media' },
+          }] },
+        }).then(result => { refused(result); return result; });
+        if (delivery === 'steer_if_supported') await vi.waitFor(() => expect(refused).toHaveBeenCalledWith(
+          expect.objectContaining({ ok: false, errorCode: 'session_media_scope_unavailable' }),
+        ));
+        await vendor.say(answer);
+        await vendor.finishTurn();
+        await expect(sending).resolves.toMatchObject({ ok: false, errorCode: 'session_media_scope_unavailable' });
+        await run.waitForRunTerminal();
+        expect(await run.readRunResponse()).toMatchObject({ run: { status: 'succeeded' }, latestToolResult: answer });
+        expect(vendor.prompts).toHaveLength(1);
+      } finally { await run.dispose(); }
+    }), 20_000);
+
 // The background shapes; boundedRunMessages.composed.test.ts has the two that belong to a Session.
 it.each([['one task', { bounded: true }], ['a kept Run', {}]] as const)(
   'sends "Stop and send" past an added message the Agent cannot take while it waits for a permission (%s)', (_shape, options) =>

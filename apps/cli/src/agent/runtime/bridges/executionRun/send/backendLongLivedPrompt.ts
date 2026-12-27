@@ -228,8 +228,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
           return { ok: true };
         }
-        // Refused for now: unless asked for this very turn, it waits for its own, where a lasting refusal is shown.
-        if (delivery === 'steer' || !completion) {
+        // The Agent can refuse a steer for this turn. Host preparation would refuse the same input again.
+        if (delivery === 'steer' || result.inputResolutionFailed || !completion) {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
             result.diagnostic, args.getNowMs(), run.backendId,
           ), { ...failureContext, inputRejected: true });

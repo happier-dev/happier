@@ -27,6 +27,11 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
     managedChildJobWake?: true;
 }>;
 
+export type ExecutionRunHostInputResult = AgentSessionSendResult & Readonly<{
+    /** Host input preparation refused before reaching the Agent. */
+    inputResolutionFailed?: true;
+}>;
+
 export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => void;
 
 /** Host-only recovery progress and scope-neutral detached evidence extend the SDK events. */
@@ -114,12 +119,12 @@ export type ExecutionRunHostRuntime = Readonly<{
         runtimeId: string,
         input: AgentSessionInput,
         context?: ExecutionRunNativeInputContext,
-    ) => Promise<AgentSessionSendResult>;
+    ) => Promise<ExecutionRunHostInputResult>;
     steerInput?: (
         runtimeId: string,
         input: AgentSessionInput,
         context?: ExecutionRunNativeInputContext,
-    ) => Promise<AgentSessionSendResult>;
+    ) => Promise<ExecutionRunHostInputResult>;
     getRuntimeLifetimeSignal: () => AbortSignal;
     /** Exact native custody evidence, independent of the send command's admission acknowledgement. */
     subscribeProviderInputOutcomes?: (handler: (outcome: SessionProviderInputOutcome) => void) => () => void;
