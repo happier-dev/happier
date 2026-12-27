@@ -4,6 +4,7 @@ import type { PluginProcessHandle, PluginProcessOutput, PluginProcessResult } fr
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { PLUGIN_MANIFEST as CODEX } from '../../../../../packages/plugins/codex/src/manifest';
+import { CURSOR_CLOUD_ACCOUNT_SERVICE } from '../../../../../packages/plugins/cursor/src/agent/cloudIdentity';
 import { createCursorAgentRuntime } from '../../../../../packages/plugins/cursor/src/agent/runtime/engine';
 import { PLUGIN_MANIFEST as CURSOR } from '../../../../../packages/plugins/cursor/src/manifest';
 import { createDevinCloudRuntime } from '../../../../../packages/plugins/devin/src/agent/cloud/runtime';
@@ -132,7 +133,7 @@ function devin(): CloudVendor {
 const cursorId = 'bc-00000000-0000-0000-0000-000000000022';
 // Cursor Cloud runs API and SSE. A 409 from cancel after the run ends is the audit recording.
 function cursor(): CloudVendor {
-  const services = pluginServices();
+  const services = pluginServices(CURSOR_CLOUD_ACCOUNT_SERVICE);
   const submissions: string[] = [];
   const reads: string[] = [];
   const runs = new Map<string, { id: string; agentId: string; status: string; result?: string }>();
