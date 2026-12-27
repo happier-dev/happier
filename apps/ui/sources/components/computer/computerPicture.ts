@@ -5,7 +5,7 @@ import {
     type ComputerNativeGeometryV1,
 } from '@happier-dev/protocol/computer/v1';
 import { decodeBase64, decodeCanonicalPaddedBase64 } from '@happier-dev/protocol/crypto/base64';
-import type { VoiceVisualComputerBinding, VoiceVisualComputerFrame } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { VoiceVisualComputerBinding, VoiceVisualComputerFrameSubscription } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import { decodeImageRgba } from '@/utils/image/decodeImageRgba';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
@@ -32,8 +32,8 @@ export function startComputerRegionWatch(
 }
 
 /** Decode one frame at a time; the latest waiting frame replaces the previous one. */
-function subscribeComputerWatchFrames(stream: ComputerWatchStream) {
-    return (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => {
+function subscribeComputerWatchFrames(stream: ComputerWatchStream): VoiceVisualComputerFrameSubscription {
+    return (receive, signal, selectRegion) => {
         let last: string | undefined;
         let waiting: string | undefined;
         let decoding = false;
@@ -46,7 +46,7 @@ function subscribeComputerWatchFrames(stream: ComputerWatchStream) {
                 const header = FRAME_DATA_URL.exec(url);
                 if (!header) { end('computer_frame_unreadable'); break; }
                 try {
-                    const { width, height, rgba } = await decodeImageRgba(decodeBase64(url.slice(header[0].length)), header[1]!);
+                    const { width, height, rgba } = await decodeImageRgba(decodeBase64(url.slice(header[0].length)), header[1]!, selectRegion);
                     if (!signal.aborted) receive({ status: 'frame', width, height, rgba });
                 } catch (cause) {
                     end('computer_frame_unreadable', cause);

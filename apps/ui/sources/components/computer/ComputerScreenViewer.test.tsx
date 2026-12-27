@@ -28,6 +28,7 @@ import {
 vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
 );
+vi.mock('expo-asset', () => ({ Asset: { fromModule: () => ({ localUri: 'file:///inter.ttf' }) } }));
 vi.mock('react-native', async () => {
   const React = await import('react');
   const { createReactNativeWebMock } =
@@ -67,13 +68,14 @@ it.each([
   ['on the page that is shown', true],
   // The desktop workspace shows its own tabs and hides the page tree that holds the call's runtimes.
   ['while the page tree around the call is hidden', false],
-])('reports one region change %s, after the Computer viewer closes, and releases its relay on Stop', async (_where, presented) => {
+])('reads only the marked region %s across resize, Stop and remount', async (_where, presented) => {
   const { ActiveComputerWatch } = await import('./ComputerWatchRuntime');
   const { startComputerRegionWatch } = await import('./computerPicture');
   const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
   const { getStorage } = await import('@/sync/domains/state/storage');
   const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
-  const raster = await installVoicePictureCanvas();
+  const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+  await installVoicePictureCanvas();
   const attempt = new AbortController();
   const scope = { serverId: 'home', accountId: 'requester' };
   const accountLifetime = { scope, isCurrent: () => !attempt.signal.aborted, onRetire: () => ({ dispose() {} }) };
@@ -85,9 +87,40 @@ it.each([
     sourceId: 'screen', signal: attempt.signal, accountLifetime,
   }).share();
   if (!('marks' in binding)) throw new Error('Expected the Computer selection');
-  const frame = { id: 'held', image: { width: 3, height: 3, scale: 1 }, uri: raster.uri };
+  async function picture(size: number, lit: readonly (readonly [number, number])[] = []) {
+    const canvas = new OffscreenCanvas(size, size);
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#0000ff';
+    context.fillRect(0, 0, size, size);
+    context.fillStyle = '#00ff00';
+    for (const [x, y] of lit) context.fillRect(x, y, 1, 1);
+    const blob = await canvas.convertToBlob();
+    return `data:image/png;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`;
+  }
+  const frame = { id: 'held', image: { width: 4, height: 4, scale: 1 }, uri: await picture(4) };
   binding.marks.present(frame);
-  binding.marks.update(frame, 'person', [{ id: 'marked', kind: 'rectangle', color: 'red', size: 's', rect: { x: 1, y: 1, width: 1, height: 1 } }]);
+  binding.marks.update(frame, 'person', [{ id: 'marked', kind: 'rectangle', color: 'red', size: 's', rect: { x: 1, y: 1, width: 2, height: 2 } }]);
+
+  const corners = [[1, 1], [4, 1], [1, 4], [4, 4]] as const;
+  const baseline = await picture(6);
+  const cornerFrames = await Promise.all(corners.map((_, index) => picture(6, corners.slice(0, index + 1))));
+  const outside = await picture(6, [...corners, [0, 1], [5, 4]]);
+  const outsideAgain = await picture(6, [...corners, [2, 0], [3, 5]]);
+  const resized = await picture(10);
+  const Canvas = OffscreenCanvas;
+  const readbacks: number[] = [];
+  vi.stubGlobal('OffscreenCanvas', class extends Canvas {
+    constructor(width: number, height: number) {
+      super(width, height);
+      const context = this.getContext('2d')!;
+      const readPixels = context.getImageData.bind(context);
+      context.getImageData = (...rect) => {
+        const pixels = readPixels(...rect);
+        readbacks.push(pixels.data.byteLength);
+        return pixels;
+      };
+    }
+  });
 
   const deliveries = new Set<(envelope: MachineLiveStreamRelayEnvelopeV1) => void>();
   const admissions: string[] = [];
@@ -123,29 +156,72 @@ it.each([
     await vi.waitFor(() => expect(admissions).toHaveLength(2));
     const activeStream = admissions[1]!;
     expect(deliveries.size).toBe(1);
-    async function relay(sequence: number, uri: string) {
+    async function relay(sequence: number, uri: string, streamId = activeStream) {
       const base64 = uri.split(',')[1]!;
       await act(async () => {
         for (const listener of deliveries) listener({ v: 1, sourceMachineId: source.machineId, targetMachineId: source.machineId, viewerSocketId: 'viewer',
-          message: { kind: 'frame', frame: { v: 1, streamId: activeStream, sequence, timestampMs: sequence,
+          message: { kind: 'frame', frame: { v: 1, streamId, sequence, timestampMs: sequence,
             payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64', payloadBase64: base64, payloadSizeBytes: Buffer.from(base64, 'base64').length } },
         });
       });
     }
+    const decodeBitmap = createImageBitmap;
     const decode = vi.spyOn(globalThis, 'createImageBitmap');
-    await relay(1, raster.uri);
-    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce());
+    function holdNextDecode() {
+      const gate = createDeferred<void>();
+      const started = createDeferred<void>();
+      const finished = createDeferred<void>();
+      decode.mockImplementationOnce(async (...args) => {
+        const bitmap = await decodeBitmap(...args);
+        started.resolve();
+        await gate.promise;
+        finished.resolve();
+        return bitmap;
+      });
+      return { gate, started, finished };
+    }
+    await relay(1, baseline);
+    await vi.waitFor(() => expect(readbacks).toEqual([4 * 4 * 4]));
     await act(async () => screen.update(<App viewer={false} />));
-    const changed = raster.picture('#00ff00');
-    await relay(2, changed);
-    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 }));
-    await relay(3, changed);
-    expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+    for (const [index, changed] of cornerFrames.entries()) {
+      await relay(index + 2, changed);
+      await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: index + 1 }));
+    }
+    await relay(6, outside);
+    await vi.waitFor(() => expect(readbacks).toEqual(Array(6).fill(64)));
+    expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 4 });
     expect(admissions).toHaveLength(2);
+
+    const resizing = holdNextDecode();
+    await relay(7, outsideAgain);
+    await resizing.started.promise;
+    await relay(8, resized);
+    resizing.gate.resolve();
+    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'unavailable', code: 'region_geometry_changed' }));
+    expect(readbacks.slice(-2)).toEqual([4 * 4 * 4, 6 * 6 * 4]);
+
+    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await vi.waitFor(() => expect(admissions).toHaveLength(3));
+    const cancelling = holdNextDecode();
+    await relay(1, baseline, admissions[2]);
+    await cancelling.started.promise;
     await act(async () => feature.stopWatching(binding));
+    cancelling.gate.resolve();
+    await act(async () => cancelling.finished.promise);
     expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'stopped' });
     expect(deliveries.size).toBe(0);
-    expect(sent).toContainEqual(expect.objectContaining({ message: { kind: 'control', control: expect.objectContaining({ kind: 'stop', streamId: activeStream }) } }));
+    expect(sent).toContainEqual(expect.objectContaining({ message: { kind: 'control', control: expect.objectContaining({ kind: 'stop', streamId: admissions[2] }) } }));
+
+    await act(async () => screen.update(<></>));
+    await act(async () => screen.update(<App viewer={false} />));
+    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await vi.waitFor(() => expect(admissions).toHaveLength(4));
+    const previousReadbacks = readbacks.length;
+    await relay(1, cornerFrames[0]!, admissions.at(-1));
+    await vi.waitFor(() => expect(readbacks.slice(previousReadbacks)).toEqual([64]));
+    expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+    await relay(2, cornerFrames[1]!, admissions.at(-1));
+    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 }));
   } finally {
     attempt.abort();
     await screen.unmount();

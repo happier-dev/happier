@@ -47,7 +47,7 @@ import type {
     MountedVoiceVisualTurnPorts,
     VoiceVisualSelection,
     VoiceVisualBrowserCondition,
-    VoiceVisualComputerFrame,
+    VoiceVisualComputerFrameSubscription,
     VoiceVisualRunWatchResult,
     VoiceVisualWatchState,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
@@ -131,7 +131,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         readStream(binding?: VoiceVisualComputerBinding): ComputerWatchStream | null;
         subscribe(listener: () => void): () => void;
         start(binding: VoiceVisualComputerBinding,
-            frames: (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => () => void,
+            frames: VoiceVisualComputerFrameSubscription,
             stream?: ComputerWatchStream, continuing?: boolean): void;
         /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;

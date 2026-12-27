@@ -7,7 +7,7 @@ import type { BrowserCommandV1, DaemonBrowserViewListRequestV1 } from '../browse
 import type { BrowserPlatformV1 } from '../browser/view/v1.js';
 import type { ComputerCaptureGeometryV1, ComputerProviderIdV1, ComputerTargetV1 } from '../computer/v1.js';
 import type { ExecutionRunTerminalStatus } from '../execution/runs/waitForTerminal.js';
-import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '../sessions/media/imageMarksV1.js';
+import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1, ImageRectV1 } from '../sessions/media/imageMarksV1.js';
 
 /** Host ports for optional Voice visual assistance, shared by the host and feature implementation. */
 type AccountScope = Readonly<{ serverId: string; accountId: string }>;
@@ -250,8 +250,13 @@ export type VoiceVisualWatchState = Readonly<{ kind: VoiceVisualWatchKind }> & (
     | Exclude<VoiceWatchEvent<VoiceVisualWatchKind>, { status: 'observing' }>
     | Readonly<{ status: 'watching' | 'stopped' }>
 );
-/** One decoded live frame of a shared Computer source: row-major RGBA, `width * height * 4` bytes. */
+/** The selected area of a decoded Computer frame: row-major RGBA, `width * height * 4` bytes. */
 export type VoiceVisualComputerFrame = VoiceVisualWatchUnavailable | Readonly<{ status: 'frame'; width: number; height: number; rgba: Uint8Array }>;
+export type VoiceVisualComputerFrameSubscription = (
+    receive: (frame: VoiceVisualComputerFrame) => void,
+    signal: AbortSignal,
+    selectRegion: (size: Readonly<{ width: number; height: number }>) => Readonly<ImageRectV1>,
+) => () => void;
 export type VoiceVisualBrowserCondition = WatchMatch['browser'] | VoiceVisualWatchUnavailable;
 export type VoiceVisualRunWatchResult = WatchMatch['run'] | VoiceVisualWatchUnavailable;
 
@@ -366,7 +371,7 @@ export type VoiceVisualFeatureModule = Readonly<{
     /** The person's marked region of the held Computer picture, or the whole picture without one, compared across the share's live frames; null once the share ended. */
     createComputerRegionWatchSource(
         binding: VoiceVisualComputerBinding,
-        subscribeFrames: (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => () => void,
+        subscribeFrames: VoiceVisualComputerFrameSubscription,
         continueOnChange?: boolean,
     ): VoiceVisualWatchSource<'region'> | null;
     createBrowserWatchSource(

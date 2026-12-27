@@ -2,7 +2,7 @@ import type { ImageMarksDocumentV1, ImageMarksImageV1, ImageRectV1 } from '@happ
 import type {
     VoiceVisualBrowserCondition as BrowserConditionResult,
     VoiceVisualComputerBinding,
-    VoiceVisualComputerFrame as ComputerFrame,
+    VoiceVisualComputerFrameSubscription,
     VoiceVisualRunWatchResult,
     VoiceVisualSelection,
     VoiceVisualWatchKind as WatchKind,
@@ -13,15 +13,7 @@ import type {
 
 export type { VoiceWatchEvent, VoiceWatchSource } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
-type RegionPixels = Readonly<{
-    pixels: Uint8Array;
-    offset: number;
-    stride: number;
-    rowBytes: number;
-    rows: number;
-}>;
-
-type Region = Readonly<{ x: number; y: number; width: number; height: number }>;
+type Region = Readonly<ImageRectV1>;
 
 function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Readonly<{ x: number; y: number }>[] {
     switch (mark.kind) {
@@ -53,9 +45,10 @@ export function readHeldRegion(document: ImageMarksDocumentV1): Region {
     return clamp({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
 }
 
-/** Address the region in the live frame without copying its pixels; without a held picture that is the whole frame. */
-function frameRegion(frame: Extract<ComputerFrame, { status: 'frame' }>, held: Readonly<{ image: ImageMarksImageV1; region: Region }> | null): RegionPixels {
-    const { image, region } = held ?? { image: frame, region: { x: 0, y: 0, width: frame.width, height: frame.height } };
+/** Select pixels in the decoded frame's own dimensions. Without a held picture, watch the whole frame. */
+function frameRegion(frame: Readonly<{ width: number; height: number }>, held: Readonly<{ image: ImageMarksImageV1; region: Region }> | null): Region {
+    if (!held) return { x: 0, y: 0, width: frame.width, height: frame.height };
+    const { image, region } = held;
     const scaleX = frame.width / image.width;
     const scaleY = frame.height / image.height;
     const x0 = Math.max(0, Math.floor(region.x * scaleX));
@@ -63,11 +56,7 @@ function frameRegion(frame: Extract<ComputerFrame, { status: 'frame' }>, held: R
     const x1 = Math.min(frame.width, Math.ceil((region.x + region.width) * scaleX));
     const y1 = Math.min(frame.height, Math.ceil((region.y + region.height) * scaleY));
     return {
-        pixels: frame.rgba,
-        offset: (y0 * frame.width + x0) * 4,
-        stride: frame.width * 4,
-        rowBytes: Math.max(0, x1 - x0) * 4,
-        rows: Math.max(0, y1 - y0),
+        x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0),
     };
 }
 
@@ -77,7 +66,7 @@ function frameRegion(frame: Extract<ComputerFrame, { status: 'frame' }>, held: R
  */
 export function createComputerRegionWatchSource(
     binding: VoiceVisualComputerBinding,
-    subscribeFrames: (receive: (frame: ComputerFrame) => void, signal: AbortSignal) => () => void,
+    subscribeFrames: VoiceVisualComputerFrameSubscription,
     continueOnChange = false,
 ): WatchSource<'region'> | null {
     if (binding.signal.aborted) return null;
@@ -89,46 +78,38 @@ export function createComputerRegionWatchSource(
         continueOnChange,
         subscribe(receive, operation) {
             let baseline: Uint8Array | undefined;
-            let rowBytes = 0;
-            let rows = 0;
+            let width = 0;
+            let height = 0;
             return subscribeFrames(frame => {
                 if (operation.aborted) return;
                 if (frame.status === 'unavailable') {
                     receive(frame);
                     return;
                 }
-                const sample = frameRegion(frame, held);
                 const current = baseline;
-                if (current && (rowBytes !== sample.rowBytes || rows !== sample.rows)) {
+                if (current && (width !== frame.width || height !== frame.height)) {
                     receive({ status: 'unavailable', code: 'region_geometry_changed' });
                     return;
                 }
-                rowBytes = sample.rowBytes;
-                rows = sample.rows;
+                width = frame.width;
+                height = frame.height;
                 let changed = false;
                 if (current) {
-                    for (let row = 0; row < rows && !changed; row += 1) {
-                        const start = sample.offset + row * sample.stride;
-                        const baselineStart = row * rowBytes;
-                        for (let column = 0; column < rowBytes; column += 1) {
-                            if (sample.pixels[start + column] !== current[baselineStart + column]) {
-                                changed = true;
-                                break;
-                            }
+                    for (let byte = 0; byte < frame.rgba.length; byte += 1) {
+                        if (frame.rgba[byte] !== current[byte]) {
+                            changed = true;
+                            break;
                         }
                     }
                     if (!changed) return;
                 }
                 // Copy only the seed or the next baseline of a continuing watch.
                 if (!current || continueOnChange) {
-                    baseline = current ?? new Uint8Array(rowBytes * rows);
-                    for (let row = 0; row < rows; row += 1) {
-                        const start = sample.offset + row * sample.stride;
-                        baseline.set(sample.pixels.subarray(start, start + rowBytes), row * rowBytes);
-                    }
+                    baseline = current ?? new Uint8Array(frame.rgba.length);
+                    baseline.set(frame.rgba);
                 }
                 if (changed) receive({ status: 'changed' });
-            }, operation);
+            }, operation, frame => frameRegion(frame, held));
         },
     };
 }

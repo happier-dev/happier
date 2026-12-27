@@ -732,7 +732,14 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
 
         let deliver!: (frame: ReturnType<typeof pixel>) => void;
         const release = vi.fn();
-        const frames = vi.fn((receive: typeof deliver) => { deliver = receive; return release; });
+        const frames = vi.fn<Parameters<typeof feature.regionWatch.start>[1]>((receive, _signal, selectRegion) => {
+            deliver = frame => {
+                const { x, width, height } = selectRegion(frame);
+                // These test pictures have one row. The decoder returns only the selected pixels in that row.
+                receive({ status: 'frame', width, height, rgba: frame.rgba.subarray(x * 4, (x + width) * 4) });
+            };
+            return release;
+        });
         const watch = feature.regionWatch;
         watch.start(binding, frames);
         expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
