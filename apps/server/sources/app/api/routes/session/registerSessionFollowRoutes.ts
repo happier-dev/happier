@@ -8,6 +8,7 @@ import {
     DeliveryMuteErrorResponseV1Schema,
     ListDeliveryMutesResponseV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1, SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { z } from "zod/mini";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
@@ -270,15 +271,17 @@ export function registerSessionFollowRoutes(app: Fastify) {
         const result = await removeAccountSessionFollow({ accountId: request.userId, sessionId: request.params.sessionId, authentication: readSessionAccessAuthenticationFromRequest(request) });
         return result.ok ? reply.send(result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
     });
-    app.get("/v2/account/session-follow-preferences", { preHandler: [app.authenticate, requireFeature],
-        config: { allowApiToken: true, apiTokenSessionAction: 'follow.preferences.get' },
+    app.get(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, { preHandler: [app.authenticate, requireFeature],
+        config: { allowApiToken: true, apiTokenSessionAction: SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1,
+            allowAdmittedRemoteMcpAction: SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1 },
         schema: { response: { 200: SessionAutoFollowPreferencesV1Schema, 304: z.undefined(), ...errorResponses } },
     }, async (request, reply) => {
         const result = await getSessionAutoFollowPreferences({ accountId: request.userId });
         return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
     });
-    app.put("/v2/account/session-follow-preferences", { preHandler: [app.authenticate, requireFeature],
-        config: { allowApiToken: true, apiTokenSessionAction: 'follow.preferences.set' },
+    app.put(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, { preHandler: [app.authenticate, requireFeature],
+        config: { allowApiToken: true, apiTokenSessionAction: SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1,
+            allowAdmittedRemoteMcpAction: SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1 },
         schema: { response: { 200: SessionAutoFollowPreferencesV1Schema, ...errorResponses } },
     }, async (request, reply) => {
         const body = SessionAutoFollowPreferencesV1Schema.safeParse(request.body);

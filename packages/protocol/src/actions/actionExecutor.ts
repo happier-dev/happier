@@ -8350,7 +8350,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (dispatchProjectsDispatch3Result !== null) return dispatchProjectsDispatch3Result;
       }
 
-      if (isHomeDomainActionIdV1(actionId)) {
+      // A host with its own Follow transport keeps it for the Follow preferences.
+      if (isHomeDomainActionIdV1(actionId) && !(isSessionFollowActionIdV1(actionId) && deps.sessionFollowAction)) {
         if (!deps.homeDomainAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }

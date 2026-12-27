@@ -37,6 +37,7 @@ import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerS
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
+import { registerSessionFollowRoutes } from "@/app/api/routes/session/registerSessionFollowRoutes";
 import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSessionDeleteRoute";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
@@ -196,6 +197,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         let app: AppFastify;
         let token: string;
         let io: Server;
+        let dispatch: ReturnType<typeof vi.fn<ExternalActionDaemonDispatcher>>;
         let accountId: string;
 
         beforeEach(async () => {
@@ -208,9 +210,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
             token = pat.token;
             io = new Server();
-            app = createTestApp(createExternalActionDaemonDispatcher({ io }));
+            dispatch = vi.fn(createExternalActionDaemonDispatcher({ io }));
+            app = createTestApp(dispatch);
             io.attach(app.server);
             registerSessionDeleteRoute(app);
+            registerSessionFollowRoutes(app);
             registerSessionListingRoutes(app);
             registerDiscussionRoutes(app);
             artifactsRoutes(app);
@@ -320,6 +324,20 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(await call("discussion.list", {})).toMatchObject({
                     isError: true, value: { errorCode: "discussions_unavailable" },
                 });
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
+
+        it("reads and changes Follow defaults on the admitted Account with no Machine", async () => {
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED", "1");
+            try {
+                const defaults = { assigned: true, direct: false, team: false, group: false };
+                const updated = { ...defaults, direct: true };
+                expect(await call("follow.preferences.get", {})).toMatchObject({ isError: undefined, value: defaults });
+                expect(await call("follow.preferences.set", updated)).toMatchObject({ isError: undefined, value: updated });
+                expect(await call("follow.preferences.get", {})).toMatchObject({ isError: undefined, value: updated });
+                expect(dispatch).not.toHaveBeenCalled();
             } finally {
                 vi.unstubAllEnvs();
             }

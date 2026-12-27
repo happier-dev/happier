@@ -49,6 +49,8 @@ export const GITHUB_STAR_ACTION_ID_V1 = 'github.star' as const;
 export const CONVERSATION_SEARCH_ACTION_ID_V1 = 'search.conversations' as const;
 export const APP_ICON_LIST_ACTION_ID_V1 = 'app.icon.list' as const;
 export const APP_ICON_SET_ACTION_ID_V1 = 'app.icon.set' as const;
+export const SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1 = 'follow.preferences.get' as const;
+export const SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1 = 'follow.preferences.set' as const;
 export const SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 = 'session.retention.leaving.dismiss' as const;
 export const SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1 = 'session.retention.leaving.keep' as const;
 export const SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1 = 'session.retention.copy.delete' as const;
@@ -1133,8 +1135,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'follow.remove',
     'follow.list',
     'follow.preview',
-    'follow.preferences.get',
-    'follow.preferences.set',
+    SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1,
+    SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1,
     'session.delivery.mute.set',
     'session.delivery.mute.remove',
     'session.delivery.mute.list',
