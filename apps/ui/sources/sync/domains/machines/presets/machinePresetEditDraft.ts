@@ -19,6 +19,8 @@ export type MachinePresetEditDraft = Readonly<Pick<ManagedMachinePresetContentV1
     creation?: MachinePresetCreationDraft;
 }>;
 
+export type SavedMachinePresetReference = Readonly<{ serverId: string; id: string; name: string }>;
+
 export type MachinePresetEditContinuationItem = MachinePresetItemV1 | Readonly<{ toolchain: NonNullable<MachineSetupV1['toolchain']> }>;
 
 /**
@@ -30,7 +32,7 @@ export type MachinePresetEditContinuation = Readonly<{
     item: MachinePresetEditContinuationItem;
     draft: MachinePresetEditDraft;
     preset?: Readonly<{ id: string; revision: number }>;
-    onReturn: () => void;
+    onReturn: (saved?: SavedMachinePresetReference) => void;
 }>;
 
 /** Resume local editing without mutating the caller's draft or restoring an omitted creation part. */

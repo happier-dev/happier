@@ -38,7 +38,8 @@ import { t } from '@/text';
 
 import { catalogText, showStoreAppPreparation } from './StoreAppPreparation';
 import { useStoreListingPaneTitle } from './storeListingPaneTitle';
-import { StoreAddToPresetButton, StorePresetEditorHandoff, type StorePresetChoice } from './presets/StoreAddToPreset';
+import type { SavedMachinePresetReference } from '@/sync/domains/machines/presets/machinePresetEditDraft';
+import { StoreAddToPresetButton, StorePresetEditorHandoff, StorePresetSavedAction, type StorePresetChoice } from './presets/StoreAddToPreset';
 import { storeAppPresetItem, type StorePresetDoorItem } from './presets/storePresetDoor';
 import {
   useStoreAppListing,
@@ -146,10 +147,12 @@ export function StoreAppListing(
     (): StorePresetDoorItem | null => templateRef ? storeAppPresetItem(name, templateRef, appMappingCorrection) : null,
     [templateRef, name, appMappingCorrection],
   );
-  const [presetHandoff, setPresetHandoff] = React.useState<StorePresetChoice | null>(null);
-  const returnFromPreset = React.useCallback(() => setPresetHandoff(null), []);
+  const [presetHandoff, setPresetHandoff] = React.useState<StorePresetChoice | SavedMachinePresetReference | null>(null);
+  const savedPreset = presetHandoff && 'id' in presetHandoff ? presetHandoff : null;
+  const choice = presetHandoff && 'preset' in presetHandoff ? presetHandoff : null;
+  const returnFromPreset = React.useCallback((saved?: SavedMachinePresetReference) => setPresetHandoff(saved ?? null), []);
   // The App's header carries its kind in the kicker, so the pane or phone bar around it stays bare (S10 fix 7).
-  useStoreListingPaneTitle(presetHandoff ? null : '');
+  useStoreListingPaneTitle(choice ? null : '');
   // The listing that asked owns its install sheet: once it stops being presented (a route change, Back, a
   // closed pane) the sheet is withdrawn with it, never left open over another page.
   const focused = useIsFocused();
@@ -183,7 +186,8 @@ export function StoreAppListing(
               disabledReason: t('capabilities.store.appPage.needsReviewHint'),
             }),
       },
-      ...(presetItem ? { secondary: (
+      ...(savedPreset ? { secondary: <StorePresetSavedAction testID="store.app.listing.addToPreset" preset={savedPreset} /> }
+        : presetItem ? { secondary: (
         <StoreAddToPresetButton
           testID="store.app.listing.addToPreset"
           serverId={lifetime.scope.serverId}
@@ -200,8 +204,8 @@ export function StoreAppListing(
     }),
     renderDetail: () => <StoreAppListingBody state={state} scope={lifetime.scope} />,
   };
-  if (presetHandoff && presetItem) {
-    return <StorePresetEditorHandoff choice={presetHandoff} item={presetItem} onReturn={returnFromPreset} />;
+  if (choice && presetItem) {
+    return <StorePresetEditorHandoff choice={choice} item={presetItem} onReturn={returnFromPreset} />;
   }
   return (
     <CapabilityListingDetail

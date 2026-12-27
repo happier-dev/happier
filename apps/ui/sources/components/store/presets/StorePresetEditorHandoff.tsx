@@ -25,7 +25,7 @@ export function StorePresetEditorHandoff(
   props: Readonly<{
     choice: StorePresetChoice;
     item: StorePresetDoorItem;
-    onReturn: () => void;
+    onReturn: MachinePresetEditContinuation['onReturn'];
   }>,
 ) {
   const { preset, serverId } = props.choice;
@@ -39,7 +39,7 @@ function StoreSavedPresetHandoff(
     serverId: string;
     preset: OpenedManagedMachinePresetV1;
     item: StorePresetDoorItem;
-    onReturn: () => void;
+    onReturn: MachinePresetEditContinuation['onReturn'];
   }>,
 ) {
   const { preset, serverId, onReturn } = props;
@@ -78,7 +78,7 @@ function StoreNewPresetHandoff(
     serverId: string;
     item: StorePresetDoorItem;
     itemName?: string;
-    onReturn: () => void;
+    onReturn: MachinePresetEditContinuation['onReturn'];
   }>,
 ) {
   const { item, onReturn } = props;
@@ -104,7 +104,7 @@ function StoreNewPresetHandoff(
               size="normal"
               display="secondary"
               title={t('common.cancel')}
-              onPress={onReturn}
+              onPress={() => onReturn()}
             />
           }
         />

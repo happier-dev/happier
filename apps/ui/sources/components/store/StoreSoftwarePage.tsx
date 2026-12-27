@@ -59,7 +59,8 @@ import {
   type SoftwareInputDraft,
 } from './StoreSoftwareInputs';
 import { showStoreSoftwareReview } from './StoreSoftwareReview';
-import { StoreAddToPresetButton, StorePresetEditorHandoff, type StorePresetChoice } from './presets/StoreAddToPreset';
+import type { SavedMachinePresetReference } from '@/sync/domains/machines/presets/machinePresetEditDraft';
+import { StoreAddToPresetButton, StorePresetEditorHandoff, StorePresetSavedAction, type StorePresetChoice } from './presets/StoreAddToPreset';
 import { StorePresetsShelf } from './presets/StorePresetsShelf';
 import type { StorePresetDoorItem } from './presets/storePresetDoor';
 import { describeMachineSetupPlanFailure } from '@/components/settings/machines/managed/MachineSetupPlanReview';
@@ -402,8 +403,10 @@ function SoftwareListingBody(
       onSelect={entry => setChosen(previous => new Map(previous).set(entry.machine.machineId, entry.target))}
     />
   ) : null;
-  const [presetHandoff, setPresetHandoff] = React.useState<StorePresetChoice | null>(null);
-  const returnFromPreset = React.useCallback(() => setPresetHandoff(null), []);
+  const [presetHandoff, setPresetHandoff] = React.useState<StorePresetChoice | SavedMachinePresetReference | null>(null);
+  const savedPreset = presetHandoff && 'id' in presetHandoff ? presetHandoff : null;
+  const choice = presetHandoff && 'preset' in presetHandoff ? presetHandoff : null;
+  const returnFromPreset = React.useCallback((saved?: SavedMachinePresetReference) => setPresetHandoff(saved ?? null), []);
   const key = actionInputOptionValueKey(item.value);
   const config_: CapabilityListingConfig<StoreSoftwareItem> = {
     testID: 'store.software.listing',
@@ -414,7 +417,8 @@ function SoftwareListingBody(
         onPress: review,
         ...(disabledReason ? { disabledReason } : {}),
       },
-      ...(presetItem ? { secondary: (
+      ...(savedPreset ? { secondary: <StorePresetSavedAction testID="store.software.listing.addToPreset" preset={savedPreset} /> }
+        : presetItem ? { secondary: (
         <StoreAddToPresetButton
           testID="store.software.listing.addToPreset"
           serverId={props.target.scope?.serverId ?? null}
@@ -614,8 +618,8 @@ function SoftwareListingBody(
       </View>
     ),
   };
-  if (presetHandoff && presetItem) {
-    return <StorePresetEditorHandoff choice={presetHandoff} item={presetItem} onReturn={returnFromPreset} />;
+  if (choice && presetItem) {
+    return <StorePresetEditorHandoff choice={choice} item={presetItem} onReturn={returnFromPreset} />;
   }
   return (
     <CapabilityListingDetail

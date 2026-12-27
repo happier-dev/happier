@@ -819,16 +819,31 @@ it.each([true, false])('saves, reopens and uses the Store App with a reviewed ma
     const templateRef = listing.templateRef;
     const menu = () => screen.tree.findAll(node => node.props.testID === 'store.app.listing.addToPreset.menu'
       && typeof node.props.onSelect === 'function')[0];
-    await act(async () => menu()?.props.onOpenChange(true));
-    await waitForHomeGovernance(() => expect(menu()?.props.items).toContainEqual(expect.objectContaining({ id: preset.id })));
-    await act(async () => menu()?.props.onSelect(preset.id));
-    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
+    const choosePreset = async () => {
+      await act(async () => menu()?.props.onOpenChange(true));
+      await waitForHomeGovernance(() => expect(menu()?.props.items).toContainEqual(expect.objectContaining({ id: preset.id })));
+      await act(async () => menu()?.props.onSelect(preset.id));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
+    };
+    const savedAction = 'store.app.listing.addToPreset.open';
+    await choosePreset();
+    await screen.pressByTestIdAsync('managed-config.continuation-cancel');
+    await waitForHomeGovernance(() => expect(menu()).toBeDefined());
+    expect(screen.getTextContent()).not.toContain('Added to Apps');
+    expect(screen.findByTestId(savedAction)).toBeNull();
+    expect(homes.requestsFor('/v1/machines/presets/update')).toHaveLength(0);
+    await choosePreset();
     await screen.pressByTestIdAsync('managed-config.create');
     await waitForHomeGovernance(() => expect(saved.revision, JSON.stringify({
       paths: homes.requests.map(request => request.path).filter(path => /preset|approval|action|encryption/.test(path)),
       error: screen.findByTestId('managed-config.error')?.props.diagnosticCode,
       screen: screen.getTextContent(),
     })).toBe(2));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Added to Apps'));
+    routerPush.mockClear();
+    await screen.pressByTestIdAsync(savedAction);
+    const { machinePresetCollectionHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
+    expect(routerPush).toHaveBeenCalledWith(machinePresetCollectionHref({ serverId: scope.serverId, presetId: preset.id }));
 
     const reopened = await createMachinePresetCollectionClient(scope, homeId)
       .read('machines.presets.get', { homeId, id: preset.id });

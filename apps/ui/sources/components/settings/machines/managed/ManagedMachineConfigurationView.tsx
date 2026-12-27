@@ -13,7 +13,7 @@ import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surf
 import type { OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 type PresetMutationResultV1 = OpenedMachinePresetActionOutputV1<'machines.presets.update'>;
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { machinePresetCopyDraft, machinePresetEditContinuationDraft, type MachinePresetEditContinuation, type MachinePresetEditDraft } from './machinePresetEditDraft';
+import { machinePresetCopyDraft, machinePresetEditContinuationDraft, type MachinePresetEditContinuation, type MachinePresetEditDraft, type SavedMachinePresetReference } from './machinePresetEditDraft';
 import { createManagedCredentialSelectionV1, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ManagedCredentialSelectionV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedConfigurationCost, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ExternalActionManagedAdmissionReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -188,7 +188,7 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
     /** Add-to-Preset hand-off: the editor starts from this draft plus the item, and returns after its own Save or Cancel. */
     presetContinuation?: MachinePresetEditContinuation;
     /** A host that embeds new-preset authoring (Machine Isolation's add flow) keeps the saved preset instead of opening its page. */
-    onPresetSaved?: (preset: Readonly<{ serverId: string; id: string; name: string }>) => void;
+    onPresetSaved?: (preset: SavedMachinePresetReference) => void;
 }>;
 /** A flow field held until its account is connected says when it opens (lab o-2none). */
 const awaitsAccountReading = () => ({ reading: t('managedOneOff.afterYouConnect') });
@@ -373,7 +373,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             : code === null ? null : { code, during, reason, diagnosticDetail, repairAccount, optionsRefusal, repairTarget, openUrl });
     }, []);
     const [readRevision, bumpReadRevision] = React.useReducer((value: number) => value + 1, 0);
-    const [saved, setSaved] = React.useState<Readonly<{ id: string; name: string; serverId: string }> | null>(null);
+    const [saved, setSaved] = React.useState<SavedMachinePresetReference | null>(null);
     const continuation = props.presetContinuation;
     // The item joins the hand-off draft through the canonical union; a differing copy of it already there is a conflict.
     const continuationSetup = React.useMemo(() => continuation
@@ -1052,8 +1052,17 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const completedSave = (value: PresetMutationResultV1) => {
         if (!activeBinding?.isCurrent()) return;
         setBusy(false);
-        if (value.kind === 'saved' && continuation) { setError(null); continuation.onReturn(); }
-        else if (value.kind === 'saved') { setSaved({ id: value.preset.id, name: value.preset.name, serverId: activeBinding.serverId }); setError(null); if (props.presetOnly && props.onPresetSaved) props.onPresetSaved({ serverId: activeBinding.serverId, id: value.preset.id, name: value.preset.name }); else if (props.presetOnly) router.replace(`/settings/machines/presets/${encodeURIComponent(value.preset.id)}?serverId=${encodeURIComponent(activeBinding.serverId)}${wantsImage ? '&buildImage=1' : ''}` as never); }
+        if (value.kind === 'saved') {
+            const savedPreset = { id: value.preset.id, name: value.preset.name, serverId: activeBinding.serverId };
+            setError(null);
+            if (continuation) {
+                continuation.onReturn(savedPreset);
+                return;
+            }
+            setSaved(savedPreset);
+            if (props.presetOnly && props.onPresetSaved) props.onPresetSaved(savedPreset);
+            else if (props.presetOnly) router.replace(`/settings/machines/presets/${encodeURIComponent(value.preset.id)}?serverId=${encodeURIComponent(activeBinding.serverId)}${wantsImage ? '&buildImage=1' : ''}` as never);
+        }
         else if (value.kind === 'refused' && props.presetId && isMachinePresetAccessLost(value.code)) presetQuery.withdraw(value.code);
         else failed(value.kind === 'conflict' ? 'conflict' : value.code, 'save');
     };
@@ -1294,7 +1303,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             : t('managedOneOff.accountBillingNote', { provider: title })
         : null;
     // A hand-off into the editor goes back the way it came; leaving writes nothing.
-    const cancelContinuation = continuation?.onReturn ?? props.onCancel;
+    const cancelContinuation = continuation ? () => continuation.onReturn() : props.onCancel;
     const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t(props.flowHeading ? 'common.back' : 'common.cancel'), onPress: cancelContinuation,
         disabled: busy, testID: 'managed-config.continuation-cancel', tone: 'text' }] : undefined;
     // Somebody else's Preset runs their setup in this person's name: the receipt's Create opens one review of it, and that

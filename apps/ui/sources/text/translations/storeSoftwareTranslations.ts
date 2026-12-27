@@ -75,6 +75,7 @@ export type StoreSoftwareTranslation = Readonly<{
   addToPreset: string;
   addToPresetTitle: (params: Name) => string;
   presetAddsItem: (params: Name) => string;
+  addedToPreset: (params: Name) => string;
   alreadyInPreset: string;
 }>;
 
@@ -151,6 +152,7 @@ const en: StoreSoftwareTranslation = {
   addToPreset: 'Add to a preset…',
   addToPresetTitle: ({ name }) => `Add ${name} to`,
   presetAddsItem: ({ name }) => `Adds ${name} to this preset’s Setup.`,
+  addedToPreset: ({ name }) => `Added to ${name}`,
   alreadyInPreset: 'Already in it',
 };
 
@@ -221,6 +223,7 @@ const ca: StoreSoftwareTranslation = {
   addToPreset: 'Afegeix a un preajust…',
   addToPresetTitle: ({ name }) => `Afegeix ${name} a`,
   presetAddsItem: ({ name }) => `Afegeix ${name} a la configuració d’aquest preajust.`,
+  addedToPreset: ({ name }) => `S’ha afegit a ${name}`,
   alreadyInPreset: 'Ja hi és',
 };
 
@@ -291,6 +294,7 @@ const de: StoreSoftwareTranslation = {
   addToPreset: 'Zu einer Vorlage hinzufügen…',
   addToPresetTitle: ({ name }) => `${name} hinzufügen zu`,
   presetAddsItem: ({ name }) => `Fügt ${name} zur Einrichtung dieser Vorlage hinzu.`,
+  addedToPreset: ({ name }) => `Zu ${name} hinzugefügt`,
   alreadyInPreset: 'Bereits enthalten',
 };
 
@@ -361,6 +365,7 @@ const es: StoreSoftwareTranslation = {
   addToPreset: 'Añadir a un preajuste…',
   addToPresetTitle: ({ name }) => `Añadir ${name} a`,
   presetAddsItem: ({ name }) => `Añade ${name} a la configuración de este preajuste.`,
+  addedToPreset: ({ name }) => `Añadido a ${name}`,
   alreadyInPreset: 'Ya está incluido',
 };
 
@@ -431,6 +436,7 @@ const fr: StoreSoftwareTranslation = {
   addToPreset: 'Ajouter à un préréglage…',
   addToPresetTitle: ({ name }) => `Ajouter ${name} à`,
   presetAddsItem: ({ name }) => `Ajoute ${name} à la configuration de ce préréglage.`,
+  addedToPreset: ({ name }) => `Ajouté à ${name}`,
   alreadyInPreset: 'Déjà inclus',
 };
 
@@ -501,6 +507,7 @@ const it: StoreSoftwareTranslation = {
   addToPreset: 'Aggiungi a un preset…',
   addToPresetTitle: ({ name }) => `Aggiungi ${name} a`,
   presetAddsItem: ({ name }) => `Aggiunge ${name} alla configurazione di questo preset.`,
+  addedToPreset: ({ name }) => `Aggiunto a ${name}`,
   alreadyInPreset: 'Già incluso',
 };
 
@@ -571,6 +578,7 @@ const ja: StoreSoftwareTranslation = {
   addToPreset: 'プリセットに追加…',
   addToPresetTitle: ({ name }) => `${name} の追加先`,
   presetAddsItem: ({ name }) => `${name} をこのプリセットのセットアップに追加します。`,
+  addedToPreset: ({ name }) => `${name} に追加しました`,
   alreadyInPreset: '追加済み',
 };
 
@@ -641,6 +649,7 @@ const pl: StoreSoftwareTranslation = {
   addToPreset: 'Dodaj do presetu…',
   addToPresetTitle: ({ name }) => `Dodaj ${name} do`,
   presetAddsItem: ({ name }) => `Dodaje ${name} do konfiguracji tego presetu.`,
+  addedToPreset: ({ name }) => `Dodano do ${name}`,
   alreadyInPreset: 'Już jest w nim',
 };
 
@@ -711,6 +720,7 @@ const pt: StoreSoftwareTranslation = {
   addToPreset: 'Adicionar a uma predefinição…',
   addToPresetTitle: ({ name }) => `Adicionar ${name} a`,
   presetAddsItem: ({ name }) => `Adiciona ${name} à configuração desta predefinição.`,
+  addedToPreset: ({ name }) => `Adicionado a ${name}`,
   alreadyInPreset: 'Já incluído',
 };
 
@@ -781,6 +791,7 @@ const ru: StoreSoftwareTranslation = {
   addToPreset: 'Добавить в пресет…',
   addToPresetTitle: ({ name }) => `Добавить ${name} в`,
   presetAddsItem: ({ name }) => `Добавляет ${name} в настройку этого пресета.`,
+  addedToPreset: ({ name }) => `Добавлено в «${name}»`,
   alreadyInPreset: 'Уже в нём',
 };
 
@@ -851,6 +862,7 @@ const zhHans: StoreSoftwareTranslation = {
   addToPreset: '添加到预设…',
   addToPresetTitle: ({ name }) => `将 ${name} 添加到`,
   presetAddsItem: ({ name }) => `将 ${name} 添加到此预设的设置。`,
+  addedToPreset: ({ name }) => `已添加到 ${name}`,
   alreadyInPreset: '已包含',
 };
 
@@ -921,6 +933,7 @@ const zhHant: StoreSoftwareTranslation = {
   addToPreset: '加入預設…',
   addToPresetTitle: ({ name }) => `將 ${name} 加入`,
   presetAddsItem: ({ name }) => `將 ${name} 加入此預設的設定。`,
+  addedToPreset: ({ name }) => `已加入 ${name}`,
   alreadyInPreset: '已包含',
 };
 

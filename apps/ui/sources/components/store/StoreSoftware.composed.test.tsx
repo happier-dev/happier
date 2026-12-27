@@ -1271,6 +1271,8 @@ it('saves exact Node.js configuration to a new preset and keeps a conflicting to
     expect(section()?.toolchain).toEqual(otherToolchain);
     expect(homes.requestsFor('/v1/machines/presets/update')).toHaveLength(0);
     await screen.pressByTestIdAsync('managed-config.continuation-cancel');
+    await waitForHomeGovernance(() => expect(menu()).toBeDefined());
+    expect(screen.findByTestId(prefix + '.open')).toBeNull();
     await open('store.preset.new');
     await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.setup-only')).not.toBeNull());
     await screen.pressByTestIdAsync('managed-picker.setup-only');
@@ -1285,6 +1287,8 @@ it('saves exact Node.js configuration to a new preset and keeps a conflicting to
     await screen.pressByTestIdAsync('managed-config.create');
     await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/machines/presets/create')).toHaveLength(1));
     expect(saved.content).toMatchObject({ t: 'plain', v: { name: 'Node build', setup: { toolchain } } });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Added to Node build'));
+    expect(screen.findByTestId(prefix + '.open')).not.toBeNull();
     const reopened = await createMachinePresetCollectionClient(scope, identity)
         .read('machines.presets.get', { homeId: identity, id: saved.id });
     expect(reopened).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: { setup: { toolchain } } } });

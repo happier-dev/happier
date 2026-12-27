@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import type { MachinePresetEditContinuation, SavedMachinePresetReference } from '@/sync/domains/machines/presets/machinePresetEditDraft';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -237,6 +240,23 @@ export function StoreAddToPresetButton(
   );
 }
 
+export function StorePresetSavedAction({ testID, preset }: Readonly<{ testID: string; preset: SavedMachinePresetReference }>) {
+  const router = useRouter();
+  return (
+    <SurfaceStateCard
+      testID={`${testID}.saved`}
+      size="line"
+      kind="success"
+      title={t('capabilities.store.softwarePage.addedToPreset', { name: preset.name })}
+      action={{
+        testID: `${testID}.open`,
+        label: t('machinePresets.openPreset'),
+        onPress: () => router.push(machinePresetCollectionHref({ serverId: preset.serverId, presetId: preset.id })),
+      }}
+    />
+  );
+}
+
 /**
  * The hand-off into the one preset editor (P20): the chosen preset's saved draft plus this item. Entering or
  * cancelling writes nothing; the editor's own Save stores it and returns here. Loaded on demand so
@@ -246,7 +266,7 @@ export function StorePresetEditorHandoff(
   props: Readonly<{
     choice: StorePresetChoice;
     item: StorePresetDoorItem;
-    onReturn: () => void;
+    onReturn: MachinePresetEditContinuation['onReturn'];
   }>,
 ) {
   return (
