@@ -1895,8 +1895,12 @@ describe('MachineStorageTab', () => {
                             reason: worktree.reason, loses: worktree.loses, size: size(2 * GB), absorbs: [] };
                     }),
                     staying: [], countedOnceBytes: 0, totalFreesBytes: 4 * GB, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
-                case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE: return { batchId: 'batch-1', mode: 'trash', inTrashBytes: 2 * GB, freedBytes: 0,
-                    outcomes: (input.items as Array<{ ref: { itemId: string } }>).map(entry => ({ itemId: entry.ref.itemId, status: 'moved' })) };
+                case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE: {
+                    const movedIds = new Set((input.items as Array<{ ref: { itemId: string } }>).map(entry => entry.ref.itemId));
+                    pile = pile.filter(entry => !movedIds.has(entry.itemId as string));
+                    return { batchId: 'batch-1', mode: 'trash', inTrashBytes: 2 * GB, freedBytes: 0,
+                        outcomes: [...movedIds].map(itemId => ({ itemId, status: 'moved' })) };
+                }
                 default: return undefined;
             }
         }, true);
@@ -1952,10 +1956,18 @@ describe('MachineStorageTab', () => {
         expect(moved[0]!.payload).toMatchObject({ items: [{ ref: { itemId: 'wt-a' }, expect: 'expect-wt-a', claimedVerdict: 'safe' }] });
         expect((moved[0]!.payload!.items as unknown[]).length).toBe(1);
 
-        // The pile bar becomes the result in place: in Trash (never "freed"), with Undo.
-        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull()); });
-        expect(screen.getTextContent()).toContain('1 item in Trash');
-        expect(screen.getTextContent()).not.toContain('freed');
+        // The next collection can be reviewed while the first move stays in Trash.
+        await sheet.unmount();
+        await act(async () => { screen.pressByTestId('machine-storage-worktree-wt-caution-collect'); });
+        await vi.waitFor(() => expect(pileSets().at(-1)?.payload?.add).toEqual([{ itemId: 'wt-caution', path: ITEMS[4]!.path }]));
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull()); });
+        await act(async () => { screen.pressByTestId('machine-storage-pile-review'); });
+        const next = modal.current!.spies.show.mock.calls.at(-1)?.[0] as typeof shown;
+        const NextSheet = next.component;
+        const nextSheet = await renderScreen(<NextSheet {...next.props} onClose={close} />);
+        await vi.waitFor(() => expect(nextSheet.findByTestId('machine-storage-review-row-wt-caution')).not.toBeNull());
+        expect(nextSheet.findByTestId('machine-storage-review-row-wt-a')).toBeNull();
+        await nextSheet.unmount();
 
         // On the Trash page the page is the Trash: one Empty now in the page's own action spot, the last move's Undo
         // beside it, and a dock that keeps only the pile (what is still collected), never the Trash again.

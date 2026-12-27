@@ -219,7 +219,8 @@ export function describeStoragePileBar(
   }>,
 ): StoragePileBar {
   if (input.checking) return { kind: 'checking', ...input.checking };
-  const { receipt } = input;
+  const { pile, receipt } = input;
+  if (pile && pile.count > 0) return { kind: 'ready', count: pile.count, freesBytes: input.measuring ? null : pile.freesBytes };
   if (receipt?.kind === 'emptied')
     return {
       kind: 'freed',
@@ -244,16 +245,8 @@ export function describeStoragePileBar(
       ...(receipt.trash ? { trash: receipt.trash } : {}),
     };
   }
-  if (!input.pile) return { kind: 'hidden' };
-  if (input.pile.count === 0) {
-    const dropped = input.pile.droppedSinceLastView.length;
-    return dropped > 0 ? { kind: 'dropped', count: dropped } : { kind: 'hidden' };
-  }
-  return {
-    kind: 'ready',
-    count: input.pile.count,
-    freesBytes: input.measuring ? null : input.pile.freesBytes,
-  };
+  const dropped = pile?.droppedSinceLastView.length ?? 0;
+  return dropped > 0 ? { kind: 'dropped', count: dropped } : { kind: 'hidden' };
 }
 
 /**

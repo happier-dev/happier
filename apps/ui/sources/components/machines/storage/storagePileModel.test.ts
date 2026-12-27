@@ -271,7 +271,7 @@ describe('the pile bar states (lab rs PM)', () => {
         receipt: { kind: 'emptied', count: 2, freedBytes: 300 },
         checking: null,
       }),
-    ).toEqual({ kind: 'freed', count: 2, freedBytes: 300 });
+    ).toEqual({ kind: 'ready', count: 2, freesBytes: 9 });
   });
 
   it('after a partial Empty says what is left and why, and never repeats the original Trash total', () => {
