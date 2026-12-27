@@ -32,6 +32,8 @@ export type ScmCommitMessageContext =
   | { ok: false; errorCode: string; error: string };
 
 const COMMIT_MESSAGE_DIFF_BATCH_CONCURRENCY = 4;
+const MAX_DIFF_EXCERPTS = 10;
+const MAX_DIFF_EXCERPT_CHARS = 12_000;
 
 type ScmCommitMessageRouteResponse = Readonly<{
   success: boolean;
@@ -112,8 +114,10 @@ export async function loadScmCommitMessageContext(
 
       // Reuse the single resolved backend/context and fetch diffs in bounded-concurrency waves
       // while applying slices strictly in candidatePaths order.
-      for (let offset = 0; offset < candidatePaths.length && remaining > 0; offset += COMMIT_MESSAGE_DIFF_BATCH_CONCURRENCY) {
-        const batch = candidatePaths.slice(offset, offset + COMMIT_MESSAGE_DIFF_BATCH_CONCURRENCY);
+      for (let offset = 0; offset < candidatePaths.length && remaining > 0 && diffsByPath.length < MAX_DIFF_EXCERPTS;) {
+        const batchSize = Math.min(COMMIT_MESSAGE_DIFF_BATCH_CONCURRENCY, MAX_DIFF_EXCERPTS - diffsByPath.length);
+        const batch = candidatePaths.slice(offset, offset + batchSize);
+        offset += batch.length;
         const batchResults = await Promise.all(
           batch.map((path) =>
             selection.backend.diffFile({ context, request: { path, area: 'both' } }).catch(() => null),
@@ -128,9 +132,10 @@ export async function loadScmCommitMessageContext(
           const diff = parsedDiff.data.diff ?? '';
           if (!diff) continue;
 
-          const slice = diff.length > remaining ? diff.slice(0, remaining) : diff;
-          remaining -= slice.length;
-          diffsByPath.push({ path: batch[i]!, diff: slice });
+          const maxChars = Math.min(remaining, MAX_DIFF_EXCERPT_CHARS);
+          const excerpt = diff.length > maxChars ? diff.slice(0, maxChars - 1) + '…' : diff;
+          remaining -= excerpt.length;
+          diffsByPath.push({ path: batch[i]!, diff: excerpt });
         }
       }
 
