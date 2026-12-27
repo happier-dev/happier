@@ -2782,6 +2782,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         consumed = rows.length;
         return deriveSubAgentSidechainSubagents({ messages: [...published.values()] })[0];
       }
+      function readChildTool() {
+        const toolMessage = [...published.values()].find(message => message.kind === 'tool-call' && message.tool.id === childToolId);
+        return toolMessage?.kind === 'tool-call' ? toolMessage : undefined;
+      }
       try {
         operations.beginProviderTurn('child-model-turn');
         await operations.sendProviderTurnPrompt('Run a native child');
@@ -2819,15 +2823,26 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
             type: 'assistant', uuid: 'child-tool-row', session_id: nativeSessionId,
             parent_tool_use_id: childToolId,
             message: { id: 'child-turn', role: 'assistant', model,
-              content: [{ type: 'tool_use', id: 'toolu_child_read', name: 'Read', input: { file_path: 'probe.txt' } }] },
+              content: [
+                { type: 'text', text: 'I am checking the source.' },
+                { type: 'tool_use', id: 'toolu_child_read', name: 'Read', input: { file_path: 'probe.txt' } },
+              ] },
           });
           expect(await readChild()).toMatchObject({ status: 'running', display: { subtitle: model } });
+          expect(readChildTool()?.tool).toMatchObject({ state: 'running', completedAt: null });
+          expect(JSON.stringify(readChildTool()?.tool.result ?? null)).not.toContain('Async agent launched');
+          expect(readChildTool()?.children).toContainEqual(expect.objectContaining({ kind: 'agent-text', text: 'I am checking the source.' }));
         }
         await exec.emit({ type: 'system', subtype: 'task_notification', status: 'completed', task_id: nativeChildId,
           tool_use_id: childToolId, summary: 'Child result.', uuid: 'child-complete', session_id: nativeSessionId });
         await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: model } }));
-        expect(deriveSubAgentSidechainSubagents({ messages: reducer(createReducer(), [...stored.values()]).messages })[0])
+        expect(readChildTool()?.tool).toMatchObject({ state: 'completed', result: 'Child result.' });
+        const reopened = reducer(createReducer(), [...stored.values()]).messages;
+        expect(deriveSubAgentSidechainSubagents({ messages: reopened })[0])
           .toMatchObject({ status: 'succeeded', display: { subtitle: model } });
+        expect(reopened).toContainEqual(expect.objectContaining({
+          kind: 'tool-call', tool: expect.objectContaining({ id: childToolId, state: 'completed', result: 'Child result.' }),
+        }));
       } finally {
         subscription.dispose();
         await runtime.dispose();

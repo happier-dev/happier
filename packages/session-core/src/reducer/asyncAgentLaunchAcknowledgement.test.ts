@@ -3,21 +3,6 @@ import { describe, expect, it } from 'vitest';
 import type { NormalizedMessage } from "../raw/index.js";
 import { createReducer, reducer } from "./reducer.js";
 
-/**
- * An asynchronously launched sub-agent's launch acknowledgement is a provisional completion.
- *
- * OBSERVED (live session d85429b7, 2026-08-17): the `Agent` tool result returns ~3ms after the
- * launch carrying `{ isAsync: true, status: 'async_launched', agentId, outputFile }`; the agent then
- * runs for hours and its real outcome arrives as a `<task-notification>`, which the agent runtime's
- * transcript scanner rewrites into a second `tool_result` for the SAME tool-use id. The reducer
- * refuses any result for a tool that is no longer `running`, so that second result was dropped and
- * the card stayed frozen on "Async agent launched successfully" forever.
- *
- * This is the same shape as the approved-permission placeholder already excepted here: a completion
- * that was never the tool's answer. The existing `isRuntimeTerminalResult` exception does NOT cover
- * it — that one requires `meta.source === 'runtime'`, and the rewritten notification arrives on the
- * transcript channel with no runtime meta at all.
- */
 const AGENT_TOOL_USE_ID = 'toolu_01HuJR8jRr2sKnGNb1T4ReD4';
 
 function agentToolCall(): NormalizedMessage {
@@ -73,7 +58,7 @@ function readAgentTool(state: ReturnType<typeof createReducer>) {
 }
 
 describe('transcript reducer — async agent launch acknowledgement', () => {
-  it('lets the agent\'s real result supersede the launch acknowledgement', () => {
+  it('keeps the agent running until its actual result', () => {
     const state = createReducer();
 
     reducer(state, [agentToolCall()]);
@@ -82,7 +67,7 @@ describe('transcript reducer — async agent launch acknowledgement', () => {
       createdAt: 1_003,
       content: ASYNC_LAUNCH_ACKNOWLEDGEMENT,
     })]);
-    expect(readAgentTool(state)?.state).toBe('completed');
+    expect(readAgentTool(state)).toMatchObject({ state: 'running', completedAt: null });
 
     const update = reducer(state, [toolResult({
       id: 'msg-task-notification',
@@ -96,9 +81,7 @@ describe('transcript reducer — async agent launch acknowledgement', () => {
     expect(update.messages.some((message) => message.kind === 'tool-call')).toBe(true);
   });
 
-  it('does not let a replayed acknowledgement reopen or re-stamp the same launch', () => {
-    // The raw transcript channel is not key-deduplicated, so one acknowledgement row can be
-    // observed twice. A second acknowledgement is not new evidence and must not move the clock.
+  it('does not let a late runtime acknowledgement replace the actual result', () => {
     const state = createReducer();
 
     reducer(state, [agentToolCall()]);
@@ -108,13 +91,22 @@ describe('transcript reducer — async agent launch acknowledgement', () => {
       content: ASYNC_LAUNCH_ACKNOWLEDGEMENT,
     })]);
     reducer(state, [toolResult({
-      id: 'msg-async-launch-replay',
-      createdAt: 9_999,
-      content: ASYNC_LAUNCH_ACKNOWLEDGEMENT,
+      id: 'msg-task-notification',
+      createdAt: 5_000,
+      content: 'Findings from the agent.',
     })]);
+    reducer(state, [{
+      ...toolResult({
+        id: 'msg-async-launch-replay',
+        createdAt: 9_999,
+        content: ASYNC_LAUNCH_ACKNOWLEDGEMENT,
+      }),
+      meta: { source: 'runtime', runtimeEventKind: 'tool-result' },
+    }]);
 
-    expect(readAgentTool(state)?.completedAt).toBe(1_003);
-    expect(readAgentTool(state)?.result).toBe(ASYNC_LAUNCH_ACKNOWLEDGEMENT);
+    expect(readAgentTool(state)).toMatchObject({
+      state: 'completed', completedAt: 5_000, result: 'Findings from the agent.',
+    });
   });
 
 });

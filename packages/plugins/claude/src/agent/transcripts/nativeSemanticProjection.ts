@@ -1,4 +1,5 @@
 import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
+import { isAsyncSubagentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
 import { isClaudeNativeAssistantApiError } from '../auth/services/runtime/failure.js';
@@ -270,6 +271,9 @@ export function withClaudeNativeToolResultMetadata(content: unknown, row: unknow
     : content;
   if (!isRecord(row)) return projectedContent;
   const metadata = row.toolUseResult ?? row.tool_use_result;
+  // The tool-result text is Claude's internal launch notice. Carry the structured
+  // acknowledgement for correlation and control until a task notification delivers the answer.
+  if (isAsyncSubagentLaunchToolResult(metadata)) return { tool_use_result: metadata };
   let projectedMetadata = metadata;
   if (isRecord(metadata) && metadata.type === 'image' && isRecord(metadata.file)) {
     const { base64: _imageBytes, ...file } = metadata.file;

@@ -1,5 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 import type { MessageMeta } from "../../messages/messageMetaTypes.js";
 import type { ReducerMessage } from "../reducer.js";
@@ -52,23 +52,15 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   const isRuntimeTerminalResult =
     meta?.source === 'runtime' &&
     meta.runtimeEventKind === 'tool-result';
-  // A second provisional completion: the generic sub-agent tool answers an ASYNCHRONOUS launch
-  // within milliseconds with an acknowledgement, then delivers the agent's real result — rewritten
-  // from its `<task-notification>` — against the same tool-use id hours later. That rewrite arrives
-  // on the transcript channel, so `isRuntimeTerminalResult` never sees it; without this the second
-  // result was dropped and the card stayed frozen on "Async agent launched successfully" forever.
-  // A replay of the acknowledgement itself is not new evidence, so the incoming result must be a
-  // different kind of answer for the exception to apply.
-  const supersedesAsyncAgentLaunch =
-    message.tool.state === 'completed' &&
-    isAsyncSubAgentLaunchToolResult(message.tool.result) &&
-    !isAsyncSubAgentLaunchToolResult(toolResult.content);
+  // The provider can acknowledge an asynchronous launch before the child has an answer.
+  const isAsyncLaunch = !toolResult.is_error && isGenericSubAgentToolName(message.tool.name)
+    && isAsyncSubAgentLaunchToolResult(toolResult.content);
+  if (isAsyncLaunch && message.tool.state !== 'running' && !isApprovedPlaceholder) return;
 
   if (
     message.tool.state !== 'running' &&
     !isApprovedPlaceholder &&
     !isRuntimeTerminalResult &&
-    !supersedesAsyncAgentLaunch &&
     !correctsDetachedResult &&
     !expired
   ) {
@@ -81,10 +73,13 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
     message.tool.result = undefined;
   }
 
-  if (supersedesAsyncAgentLaunch) {
-    // The acknowledgement is not partial output to merge with — it is a different answer to a
-    // different question, so the agent's real result replaces it outright.
-    message.tool.result = undefined;
+  if (isAsyncLaunch) {
+    // Keep launch metadata (such as native Stop) while waiting for the actual result.
+    if (!sameStrictJsonValue(message.tool.result, toolResult.content)) {
+      message.tool.result = toolResult.content;
+      changed.add(messageId);
+    }
+    return;
   }
 
   const streamChunk = coerceStreamingToolResultChunk(toolResult.content);

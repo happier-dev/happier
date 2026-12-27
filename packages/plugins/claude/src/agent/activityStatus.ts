@@ -80,33 +80,4 @@ export function isTerminalClaudeAgentSdkProviderTaskStatus(status: unknown): boo
   }
 }
 
-const CLAUDE_AGENT_LAUNCH_ACKNOWLEDGEMENT_STATUSES = new Set(['async_launched', 'remote_launched']);
-
-function readClaudeToolResultRecord(value: unknown): Record<string, unknown> | null {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed.length === 0) return null;
-    const first = trimmed[0];
-    if (first !== '{' && first !== '[') return null;
-    try {
-      return readClaudeToolResultRecord(JSON.parse(trimmed) as unknown);
-    } catch {
-      return null;
-    }
-  }
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-/** Async launch acknowledgements describe live work, including serialized/wrapped results. */
-export function isClaudeAsyncAgentLaunchToolResult(value: unknown): boolean {
-  const record = readClaudeToolResultRecord(value);
-  if (!record) return false;
-
-  const status = normalizeClaudeAgentSdkProviderTaskStatus(record.status);
-  if (status !== null && CLAUDE_AGENT_LAUNCH_ACKNOWLEDGEMENT_STATUSES.has(status)) return true;
-
-  return isClaudeAsyncAgentLaunchToolResult(record.tool_use_result)
-    || isClaudeAsyncAgentLaunchToolResult(record.toolUseResult);
-}
+export { isAsyncSubagentLaunchToolResult as isClaudeAsyncAgentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';
