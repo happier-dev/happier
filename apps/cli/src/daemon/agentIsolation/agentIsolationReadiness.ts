@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import { readTailscaleLocalApiContainment } from '@happier-dev/cli-common/tailscale';
 import type { MachineAgentIsolationOwnStatusV1, MachineAgentIsolationStatusV1,
@@ -21,8 +22,7 @@ import { isAgentIsolationMemberCliCurrent, resolveAgentIsolationSharedLaunchCli,
 import { readAgentIsolationNativeIdentity, type AgentIsolationMemberNativeIdentity } from './agentIsolationNativeIdentity';
 import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 
-/** Every launch may qualify a new daemon's unknown readiness, with one user for everybody or one per
- * person. This only checks: it sets nobody up, and a checked refusal stays a refusal. */
+/** A launch may qualify unknown readiness or repeat a failed native check. It never sets anyone up. */
 export function createAgentIsolationNativeReadinessQualification(input: Readonly<{
   read: HostAgentIsolationLaunchContext['read'];
   effects: AgentIsolationEffectDependencies;
@@ -33,11 +33,31 @@ export function createAgentIsolationNativeReadinessQualification(input: Readonly
     const effects = input.effects;
     if (!requesterIdentity || requesterIdentity.kind === 'unknown' || !snapshot
       || resolveMachineAgentExecutionPlacementV1({ policy: snapshot, platform: effects.platform }) === 'daemon') return;
-    const qualified = await observeUnqualifiedAgentIsolationNativeReadiness({ snapshot, effects, signal });
+    const retryable = canRetryNativeReadiness(snapshot.status);
+    const version = retryable ? effects.readStatusVersion?.() : undefined;
+    const retry = retryable ? async (status: MachineAgentIsolationStatusV1) => {
+      if (isDeepStrictEqual(status, snapshot.status)) return;
+      try {
+        await effects.publishStatus(status, heldStatus => {
+          const current = input.read();
+          return !!current && current.enabled === snapshot.enabled && current.memberProvisioning === snapshot.memberProvisioning
+            && effects.readStatusVersion?.() === version && isDeepStrictEqual(heldStatus, snapshot.status);
+        });
+      } catch {
+        // Admission reads the owner's unavailable status when publication fails.
+        logger.warnLocalFile('[agentIsolation] Failed to publish retried native readiness');
+      }
+    } : undefined;
+    const qualified = await observeUnqualifiedAgentIsolationNativeReadiness({ snapshot, effects, signal, retry });
     // Another start that shared this check may have published it, or an Apply taken over since.
-    if (!qualified || !isUnqualifiedSharedAgentIsolationStatus(input.read()?.status)) return;
+    if (retry || !qualified || !isUnqualifiedSharedAgentIsolationStatus(input.read()?.status)) return;
     await effects.publishStatus(qualified);
   };
+}
+
+function canRetryNativeReadiness(status: MachineAgentIsolationStatusV1): boolean {
+  return status.kind === 'unavailable' && !status.setup && !status.prerequisite
+    && (status.code === 'launch_probe_failed' || status.code === 'mcp_socket_access_unavailable' || status.code === 'workspace_not_ready');
 }
 
 /** Whether the check at daemon start can take place yet: it needs the read policy and the folder list. */
@@ -49,7 +69,7 @@ export function canObserveAgentIsolationNativeReadiness(
 }
 
 /** Starts that need the answer at the same moment share one native check. */
-const runningChecks = new WeakMap<AgentIsolationEffectDependencies, Promise<MachineAgentIsolationStatusV1>>();
+const runningChecks = new WeakMap<AgentIsolationEffectDependencies, Promise<MachineAgentIsolationStatusV1 | undefined>>();
 
 /** Startup restores only the incumbent native proof. It never changes policy,
  * provisions a member, reapplies setup, or retires a predecessor Session. */
@@ -57,20 +77,27 @@ export async function observeUnqualifiedAgentIsolationNativeReadiness(input: Rea
   snapshot: Pick<NonNullable<ReturnType<HostAgentIsolationLaunchContext['read']>>, 'enabled' | 'status'> | undefined;
   effects: AgentIsolationEffectDependencies;
   signal?: AbortSignal;
+  retry?: (status: MachineAgentIsolationStatusV1) => Promise<void>;
 }>): Promise<MachineAgentIsolationStatusV1 | undefined> {
-  const { snapshot, effects, signal } = input;
-  if (!snapshot?.enabled || !isUnqualifiedSharedAgentIsolationStatus(snapshot.status) || !effects.nativeReadiness) return;
+  const { snapshot, effects, signal, retry } = input;
+  if (!snapshot?.enabled || (!retry && !isUnqualifiedSharedAgentIsolationStatus(snapshot.status)) || !effects.nativeReadiness) return;
   const { nativeReadiness } = effects;
   const roots = readSharedAgentWorkspaceRoots(effects);
   if (!roots) return;
   signal?.throwIfAborted();
   let check = runningChecks.get(effects);
   if (!check) {
-    check = (async (): Promise<MachineAgentIsolationStatusV1> => {
-      if (effects.sharedCliRuntime && !await isAgentIsolationMemberCliCurrent(effects.sharedCliRuntime))
-        return { kind: 'unavailable', code: 'payload_not_accessible' };
-      return await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
-        roots: roots.map(root => root.path), privateRoots: nativeReadiness.privateRoots, system: nativeReadiness.system });
+    check = (async () => {
+      const status: MachineAgentIsolationStatusV1 = effects.sharedCliRuntime && !await isAgentIsolationMemberCliCurrent(effects.sharedCliRuntime)
+        ? { kind: 'unavailable', code: 'payload_not_accessible' }
+        : await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
+          roots: roots.map(root => root.path), privateRoots: nativeReadiness.privateRoots, system: nativeReadiness.system });
+      if (retry) {
+        // All waiters share publication. Startup or retirement cannot publish this result on a different basis.
+        await retry(status);
+        return undefined;
+      }
+      return status;
     })().finally(() => runningChecks.delete(effects));
     runningChecks.set(effects, check);
   }

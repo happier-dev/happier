@@ -146,6 +146,7 @@ vi.mock('@/ui/logger', () => ({
     info: loggerInfoMock,
     infoFile: () => undefined,
     warn: loggerWarnMock,
+    warnLocalFile: vi.fn(),
     debugLargeJson: () => undefined,
   },
 }));
@@ -481,6 +482,7 @@ describe('ApiMachineClient connect ordering', () => {
 
   it.skipIf(process.platform !== 'linux').each(([undefined, 'linuxUsersV1'] as const).flatMap(memberProvisioning =>
     (['list arrives late', 'list never arrives by itself', 'one folder is gone', 'check refuses',
+      'check recovers on retry', 'Apply supersedes a pending retry', 'retry publication fails',
       'review fails before the check', 'review fails after the check'] as const)
       .map(situation => ({ memberProvisioning, situation }))))(
     'starts an Agent server at the first try after a restart: $situation ($memberProvisioning)', async ({ memberProvisioning, situation }) => {
@@ -488,8 +490,10 @@ describe('ApiMachineClient connect ordering', () => {
     await withTempDir('isolation-after-restart-', async directory => {
       const metadata = { host: 'worker', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
         happyHomeDir: '/home/happier/.happier', agentIsolation: { enabled: true, ...(memberProvisioning ? { memberProvisioning } : {}) } };
+      let rejectPublication = false;
       const socket = createApiSessionSocketStub({ emitWithAck: (event, payload) => {
         if (event === 'machine-update-state') {
+          if (rejectPublication) throw new Error('Daemon state publication failed');
           const write = payload as { daemonState: string; expectedVersion: number }; // Socket boundary.
           return { result: 'success', version: write.expectedVersion + 1, daemonState: write.daemonState };
         }
@@ -502,12 +506,21 @@ describe('ApiMachineClient connect ordering', () => {
           agentIsolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }, daemonStateVersion: 3 },
       { runtimeId: 'successor' });
       let probes = 0;
+      const retryStarted = createDeferred<void>();
+      const releaseRetry = createDeferred<void>();
       const run: AgentIsolationReadinessSystem['run'] = async (command, args, options) => {
         if (command === 'getent') return { stdout: args.includes('group') ? args.at(-1) === 'happier-agent' ? 'happier-agent:x:988:\n'
           : 'happier-workspace:x:1001:happier,happier-agent\n'
           : 'happier-agent:x:999:988::/var/lib/happier-agent:/usr/sbin/nologin\n', stderr: '' };
         probes++;
         if (situation === 'check refuses') throw Object.assign(new Error('Agent user can use sudo'), { code: 81 });
+        if (situation === 'check recovers on retry' && probes <= 2) throw Object.assign(new Error('Readiness command was not started'), { code: 'ENOENT' });
+        if (situation === 'retry publication fails' && probes === 1) throw Object.assign(new Error('Readiness command was not started'), { code: 'ENOENT' });
+        if (situation === 'Apply supersedes a pending retry') {
+          if (probes === 1) throw Object.assign(new Error('Readiness command was not started'), { code: 'ENOENT' });
+          retryStarted.resolve();
+          await releaseRetry.promise;
+        }
         const frame = await readAgentLaunchFrame(Readable.from([options!.inputBytes!], { objectMode: false }));
         const authorization = Buffer.from(frame.selectedMaterials.find(file => file.relativePath === 'files/headers')!.contentBase64,
           'base64').toString('utf8').trim().slice('Authorization: '.length);
@@ -595,6 +608,38 @@ describe('ApiMachineClient connect ordering', () => {
           expect(probes).toBe(isLate ? 0 : 1);
           roots = list;
         }
+        if (situation === 'check recovers on retry') {
+          expect(client.getAgentIsolationSnapshot().status).toMatchObject({ kind: 'unavailable', code: 'launch_probe_failed' });
+          expect(probes).toBe(1);
+          await expect(start()).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'launch_probe_failed' } });
+          expect(probes).toBe(2);
+          await expect(Promise.all([start(), start()])).resolves.toEqual([undefined, undefined]);
+          expect(client.getAgentIsolationSnapshot().status.kind).toBe('effective');
+          await expect(start()).resolves.toBeUndefined();
+          expect(probes).toBe(3);
+          return;
+        }
+        if (situation === 'Apply supersedes a pending retry') {
+          const failure = client.getAgentIsolationSnapshot().status;
+          const result = Promise.allSettled([start()]);
+          await retryStarted.promise;
+          await client.publishAgentIsolationStatus({ kind: 'applying', phase: 'account' });
+          await client.publishAgentIsolationStatus(failure);
+          releaseRetry.resolve();
+          expect(await result).toEqual([expect.objectContaining({ status: 'rejected',
+            reason: expect.objectContaining({ code: 'agent_isolation_unavailable', details: expect.objectContaining({ reason: 'launch_probe_failed' }) }) })]);
+          expect(client.getAgentIsolationSnapshot().status).toEqual(failure);
+          expect(probes).toBe(2);
+          return;
+        }
+        if (situation === 'retry publication fails') {
+          expect(client.getAgentIsolationSnapshot().status).toMatchObject({ kind: 'unavailable', code: 'launch_probe_failed' });
+          rejectPublication = true;
+          await expect(start()).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'provisioning_unavailable' } });
+          expect(client.getAgentIsolationSnapshot().status).toMatchObject({ kind: 'unavailable' });
+          expect(probes).toBe(2);
+          return;
+        }
         const starts = await Promise.allSettled([start(), start()]);
         if (situation === 'check refuses') {
           for (const result of starts) expect(result).toMatchObject({ status: 'rejected',
@@ -603,9 +648,9 @@ describe('ApiMachineClient connect ordering', () => {
           expect(starts).toEqual([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
           expect(client.getAgentIsolationSnapshot().status.kind).toBe('effective');
         }
-        // One real check answers both starts. A refusal isn't asked again.
+        // One real check answers both starts. A security refusal needs review.
         expect(probes).toBe(1);
-      } finally { await host.dispose(); await client.shutdown(); }
+      } finally { releaseRetry.resolve(); await host.dispose(); await client.shutdown(); }
       expect(rootListeners.size).toBe(0);
     });
   });

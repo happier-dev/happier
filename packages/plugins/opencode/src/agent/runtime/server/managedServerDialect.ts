@@ -6,6 +6,7 @@ import {
   type OpenCodeServerDialect,
 } from './dialect.js';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   OPEN_CODE_SYSTEM_TOOL_ID,
   OPEN_CODE_STABLE_SYSTEM_TOOL_ID,
@@ -63,7 +64,8 @@ async function statLocalOpenCodeBinary(executablePath: string | undefined): Prom
  *
  * A resolution failure is not fatal here — the supervise call is about to fail
  * on the same missing executable, with the resolver's own message — so this
- * keeps the proven legacy route and says so when a logger is available.
+ * keeps the proven legacy route and says so when a logger is available. The
+ * host's isolation refusal ends this start before it can request supervision.
  */
 export async function resolveOpenCodeManagedServerDialect(params: Readonly<{
   exec: Readonly<{ systemTools: OpenCodeSystemToolResolver; run?: ExecService['run'] }>;
@@ -76,6 +78,8 @@ export async function resolveOpenCodeManagedServerDialect(params: Readonly<{
   requireKnownGeneration?: boolean;
   systemToolId: OpenCodeSystemToolId;
 }>): Promise<Readonly<{ dialect: OpenCodeServerDialect; healthPath: string }>> {
+  const mustPropagate = (error: unknown) => params.requireKnownGeneration
+    || (isPluginError(error) && error.code === 'agent_isolation_unavailable');
   try {
     const resolved = await params.exec.systemTools.resolve({
       toolId: params.systemToolId,
@@ -127,7 +131,7 @@ export async function resolveOpenCodeManagedServerDialect(params: Readonly<{
           });
         }
       } catch (error) {
-        if (params.requireKnownGeneration) throw error;
+        if (mustPropagate(error)) throw error;
         // An unknown executable keeps the established V1 route; the managed
         // service reports its own startup failure if the command is unusable.
         params.logger?.warn('[OpenCodeServer] version probe failed; keeping the legacy readiness route', {
@@ -147,7 +151,7 @@ export async function resolveOpenCodeManagedServerDialect(params: Readonly<{
     });
     return { dialect, healthPath };
   } catch (error) {
-    if (params.requireKnownGeneration) throw error;
+    if (mustPropagate(error)) throw error;
     params.logger?.warn(
       '[OpenCodeServer] could not resolve the OpenCode executable; keeping the legacy readiness route',
       { dialect: 'v1', healthPath: openCodeServerHealthPath('v1'), error },

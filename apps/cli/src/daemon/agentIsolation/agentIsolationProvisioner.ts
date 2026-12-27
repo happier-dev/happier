@@ -45,7 +45,9 @@ export type AgentIsolationEffectDependencies = Readonly<{
   elevation: Omit<MachineElevationDependencies, 'verifyCurrent'>;
   /** Incumbent observer's held fact for read-only status qualification. */
   readDaemonObservation?(): AgentIsolationDaemonObservation | null;
-  publishStatus(status: MachineAgentIsolationStatusV1): Promise<void>;
+  readStatusVersion?(): number | undefined;
+  publishStatus(status: MachineAgentIsolationStatusV1,
+    shouldPublish?: (heldStatus: MachineAgentIsolationStatusV1 | undefined) => boolean): Promise<void>;
 }>;
 export type PreparedAgentIsolationEffects = Readonly<{
   preview: Extract<MachineAgentIsolationPreviewResultV1, { kind: 'ready' }>;

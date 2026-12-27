@@ -16,7 +16,8 @@ const UNCHECKED = { kind: 'unavailable', code: 'provisioning_unavailable' } as c
 
 /** The daemon's exact-Machine metadata and Workspace census remain authorities. */
 export function createDaemonAgentIsolationEffects(input: Readonly<{
-  getMachineClient(): Pick<ApiMachineClient, 'getMachineMetadataSnapshot' | 'compareAndSwapMachineMetadata' | 'publishAgentIsolationStatus' | 'getAgentIsolationSnapshot'> | null;
+  getMachineClient(): Pick<ApiMachineClient, 'getMachineMetadataSnapshot' | 'compareAndSwapMachineMetadata' | 'publishAgentIsolationStatus'
+    | 'getAgentIsolationSnapshot' | 'getAgentIsolationPublicationVersion'> | null;
   adminAccess: Pick<DaemonMachineAdminAccessRoutes, 'target' | 'observer'>;
   readRoots: AgentIsolationEffectDependencies['readRoots'];
   subscribeRoots?: AgentIsolationEffectDependencies['subscribeRoots'];
@@ -86,10 +87,11 @@ export function createDaemonAgentIsolationEffects(input: Readonly<{
       },
       observe: async () => input.adminAccess.observer.read() ?? (await input.adminAccess.observer.inspect()).observation,
     },
-    publishStatus: async status => {
+    readStatusVersion: () => input.getMachineClient()?.getAgentIsolationPublicationVersion(),
+    publishStatus: async (status, shouldPublish) => {
       const client = input.getMachineClient();
       if (!client) throw new Error('machine_agent_isolation_publication_unavailable');
-      await client.publishAgentIsolationStatus(status);
+      await client.publishAgentIsolationStatus(status, shouldPublish && (state => shouldPublish(state.agentIsolation)));
     },
   };
   return effects;

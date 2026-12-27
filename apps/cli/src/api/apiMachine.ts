@@ -6871,6 +6871,10 @@ export class ApiMachineClient {
             publicationFailed: this.agentIsolationPublicationFailed });
     }
 
+    getAgentIsolationPublicationVersion(): number {
+        return this.machine.daemonStateVersion;
+    }
+
     async publishAgentIsolationStatus(
         status: AgentIsolationSnapshot['status'],
         shouldPublish?: (state: DaemonState) => boolean,

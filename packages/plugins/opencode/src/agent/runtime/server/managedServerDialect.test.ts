@@ -1,9 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { resolveOpenCodeManagedServerDialect } from './managedServerDialect.js';
 import { buildOpenCodeManagedServerSpawnSpec } from './spawnSpec.js';
 
 describe('resolveOpenCodeManagedServerDialect', () => {
+  it('passes through a native readiness refusal before attempting managed supervision', async () => {
+    const refusal = new PluginError({ code: 'agent_isolation_unavailable', message: 'Readiness check failed',
+      details: { reason: 'launch_probe_failed' } });
+    await expect(resolveOpenCodeManagedServerDialect({
+      exec: {
+        systemTools: { resolve: async () => ({ executablePath: '/fixture/opencode', executable: { kind: 'systemTool', id: 'opencode-cli' } }) },
+        run: async () => { throw refusal; },
+      },
+      systemToolId: 'opencode-cli',
+    })).rejects.toBe(refusal);
+  });
+
   it('recognizes released OpenCode 2 from the resolved opencode executable without guessing from its name', async () => {
     const run = vi.fn(async () => ({
       termination: { observed: { kind: 'exit', exitCode: 0 } },
