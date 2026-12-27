@@ -718,6 +718,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
                 publishedSettingsVersion = result.status === 'outcomeUnknown' ? result.lastKnownVersion : null;
               } else {
                 published = true;
+                publishedRelationship = resolveWorkspaceSyncEndpointPairV1(result.snapshot.relationships, relationship) ?? publishedRelationship;
                 publishedSettingsVersion = result.version;
               }
             }
@@ -725,8 +726,6 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
               await options.waitForProjectReconciliation(publishedSettingsVersion, input.signal);
               reconciliationComplete = true;
             }
-            const committedSettings = await options.readProjectSnapshot();
-            publishedRelationship = resolveWorkspaceSyncEndpointPairV1(parseRelationships(committedSettings), relationship) ?? publishedRelationship;
             if (setAside) throw setAside;
             return publishedRelationship;
           } catch (error) {
