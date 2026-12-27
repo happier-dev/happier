@@ -66,6 +66,11 @@ export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
     | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;
 
+export function isServerFeaturesAccessRefused(snapshot: ServerFeaturesSnapshot | null | undefined): boolean {
+    return snapshot?.status === 'error' && snapshot.reason === 'response_status'
+        && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403);
+}
+
 async function readRefusedFeatures(response: Response): Promise<ServerFeaturesSnapshot> {
     return {
         status: 'error', reason: 'response_status', httpStatus: response.status,
@@ -226,9 +231,7 @@ function reconcileServerRequirements(serverUrl: string | null, snapshot: ServerF
     // support, and neither does a refused sign-in: it describes the credential,
     // not the server. Conclusive replacement still withdraws incompatible/absent
     // requirements before subscribers can admit another stored-content read.
-    if (!serverUrl || isServerFeaturesProbeRetryable(snapshot)) return;
-    if (snapshot.status === 'error' && snapshot.reason === 'response_status'
-        && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403)) return;
+    if (!serverUrl || isServerFeaturesProbeRetryable(snapshot) || isServerFeaturesAccessRefused(snapshot)) return;
     recordAccountStoredContentServerRequirements({
         serverUrl,
         requirements: snapshot.status === 'ready'

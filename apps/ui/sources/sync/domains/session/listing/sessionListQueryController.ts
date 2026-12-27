@@ -97,14 +97,19 @@ export function projectUnmountedSessionListQueryHome(requestedQueryKey: string):
     return { ...EMPTY_QUERY_HOME_STATE, requestedQueryKey, phase: 'not_selected' };
 }
 
-export function projectSessionListQueryIdentityRefusal(requestedQueryKey: string): SessionListQueryHomeState {
+export type SessionListQueryDiscoveryRefusal = 'identity_conflict' | 'access_denied';
+
+export function projectSessionListQueryDiscoveryRefusal(
+    requestedQueryKey: string,
+    refusal: SessionListQueryDiscoveryRefusal,
+): SessionListQueryHomeState {
     return {
         ...EMPTY_QUERY_HOME_STATE,
         requestedQueryKey,
         phase: 'error',
         homeObservation: { phase: 'error', lastSuccessAt: null },
-        failureReason: 'identity_conflict',
-        failureCode: 'identity_conflict',
+        failureReason: refusal,
+        failureCode: refusal,
     };
 }
 
@@ -205,7 +210,7 @@ type ControllerInput = Readonly<{
     deferRead?: boolean;
     /** `null` means the selected Home's transport ownership is being transferred. */
     online: boolean | null;
-    supported?: boolean | null | 'identity_conflict';
+    supported?: boolean | null | SessionListQueryDiscoveryRefusal;
     /**
      * Secondary consumers may retain the strict query's exact membership in
      * this controller while sharing only hydrated rows with the store. That
@@ -767,7 +772,8 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, nextInput.deferRead ? 'idle' : 'not_selected');
                 return;
             }
-            if (nextInput.online === false && nextInput.supported !== 'identity_conflict') {
+            const discoveryRefusal = typeof nextInput.supported === 'string' ? nextInput.supported : null;
+            if (nextInput.online === false && !discoveryRefusal) {
                 const previousPlan = resolvePageRequestPlan(previousInput);
                 if (previousPlan) {
                     offlineHold = inFlight === null && !refreshQueued && state.phase === 'ready'
@@ -788,15 +794,14 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, 'offline');
                 return;
             }
-            if (nextInput.supported === 'identity_conflict' || nextInput.supported == null) {
-                const conflict = nextInput.supported === 'identity_conflict';
-                if (conflict) coveredCorpus = null;
+            if (discoveryRefusal || nextInput.supported == null) {
+                if (discoveryRefusal) coveredCorpus = null;
                 revision += 1;
                 activeAbortController?.abort('session-list-query-support-loading');
                 activeAbortController = null;
                 inFlight = null;
                 refreshQueued = false;
-                if (conflict) publishPhase(nextQueryKey, 'error', 'identity_conflict', 'identity_conflict');
+                if (discoveryRefusal) publishPhase(nextQueryKey, 'error', discoveryRefusal, discoveryRefusal);
                 else publishPhase(nextQueryKey, 'idle');
                 return;
             }

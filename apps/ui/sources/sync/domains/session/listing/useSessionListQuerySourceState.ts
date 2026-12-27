@@ -1,4 +1,4 @@
-import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { isServerFeaturesAccessRefused, retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import * as React from 'react';
 import { useSessionListAgentTargetDemand } from './useSessionListAgentTargetDemand';
@@ -39,10 +39,11 @@ import {
 
 import {
     createSessionListQueryHomeController,
-    projectSessionListQueryIdentityRefusal,
+    projectSessionListQueryDiscoveryRefusal,
     projectUnmountedSessionListQueryHome,
     type SessionListOrdinaryPageAdapter,
     type SessionListPageSelection,
+    type SessionListQueryDiscoveryRefusal,
     type SessionListQueryHomeController,
     type SessionListQueryHomeState,
     type SessionListQueryMembership,
@@ -179,7 +180,7 @@ export function resolveSessionListFeatureHomeSupport(
     return decision.state === 'unknown' ? null : false;
 }
 
-export type SessionListQueryHomeSupport = boolean | null | 'identity_conflict';
+export type SessionListQueryHomeSupport = boolean | null | SessionListQueryDiscoveryRefusal;
 
 export function resolveSessionListQueryHomeSupport(
     featureSnapshots: ServerFeaturesMainSelectionSnapshot,
@@ -197,6 +198,7 @@ export function resolveSessionListQueryHomeSupport(
         enabled,
         settings,
     );
+    if (enabled && endpoint === null && isServerFeaturesAccessRefused(snapshot)) return 'access_denied';
     const projectSelected = Boolean(query?.projectKeys?.include.length || query?.projectKeys?.exclude.length);
     if (endpoint !== true || (!query?.membership && !projectSelected)) return endpoint;
     if (snapshot?.status !== 'ready') return false;
@@ -215,7 +217,7 @@ export function resolveSessionListQueryHomeAdmissionSupport(
     filteredListingSupport: SessionListQueryHomeSupport | undefined,
     scopeFeatureSupport: boolean | null | undefined,
 ): SessionListQueryHomeSupport {
-    if (filteredListingSupport === 'identity_conflict') return filteredListingSupport;
+    if (typeof filteredListingSupport === 'string') return filteredListingSupport;
     if (filteredListingSupport === false || scopeFeatureSupport === false) return false;
     if (filteredListingSupport !== true) return null;
     if (scopeFeatureSupport === undefined) return true;
@@ -393,7 +395,7 @@ type SessionListQueryInput = Readonly<{
     emptySelectionComplete?: boolean;
 }>;
 
-type SessionListQueryHomeStatus = 'ready' | 'unsupported' | 'identity_conflict' | 'pending';
+type SessionListQueryHomeStatus = 'ready' | 'unsupported' | 'error' | 'pending';
 
 /**
  * What a Home renders. `current` is the applied page; `retained` is the last-known
@@ -494,12 +496,13 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const homeServerIds = React.useMemo(() => homes.map((home) => home.serverId), [homes]);
     const queriesByServerId = React.useMemo(() => new Map(homes.map(home => [home.serverId, home.query])), [homes]);
     const supportByServerId = useSessionListQueryHomeSupportByServerId(homeServerIds, input.enabled, queriesByServerId);
-    // Signed discovery can refuse before an Account binding can create a page controller.
-    const identityRefusals = React.useMemo(() => new Map(homes.flatMap(home => (
-        supportByServerId[home.serverId] === 'identity_conflict'
-            ? [[home.serverId, projectSessionListQueryIdentityRefusal(home.queryKey)] as const]
-            : []
-    ))), [homes, supportByServerId]);
+    // Discovery can refuse before an Account binding can create a page controller.
+    const discoveryRefusals = React.useMemo(() => new Map(homes.flatMap(home => {
+        const support = supportByServerId[home.serverId];
+        return typeof support === 'string'
+            ? [[home.serverId, projectSessionListQueryDiscoveryRefusal(home.queryKey, support)] as const]
+            : [];
+    })), [homes, supportByServerId]);
     const followingHomeServerIds = React.useMemo(
         () => homes.filter((home) => home.query.scope === 'following').map((home) => home.serverId),
         [homes],
@@ -699,8 +702,8 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     }, [parkOrDisposeController]);
 
     const readHomeState = React.useCallback((home: NormalizedQueryHome): SessionListQueryHomeState | undefined => {
-        const identityRefusal = identityRefusals.get(home.serverId);
-        if (identityRefusal) return identityRefusal;
+        const discoveryRefusal = discoveryRefusals.get(home.serverId);
+        if (discoveryRefusal) return discoveryRefusal;
         if (!managedOrdinaryHomes.has(home.serverId)) {
             const controller = controllersRef.current.get(home.serverId);
             if (controller) return controller.getSnapshot();
@@ -713,7 +716,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             requestedQueryKey: home.queryKey,
             online: availability === 'pending' ? null : availability === 'online',
         });
-    }, [accountScopesByServerId, identityRefusals, managedOrdinaryHomes]);
+    }, [accountScopesByServerId, discoveryRefusals, managedOrdinaryHomes]);
     const canContinueHome = React.useCallback((home: NormalizedQueryHome, state: SessionListQueryHomeState | undefined) => (
         input.enabled && !home.deferRead
         && state?.phase === 'ready'
@@ -746,7 +749,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         // An admitted continuation failure keeps its cursor and retries directly; reconnecting
         // a still-online Home could replace that request with a first-page read.
         await Promise.all(attempts.map(async ({ home, state }) => {
-            if (state?.failureReason === 'identity_conflict') {
+            if (discoveryRefusals.has(home.serverId)) {
                 await retryServerFeaturesSnapshot({ serverId: home.serverId });
                 return;
             }
@@ -761,7 +764,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                     : controllersRef.current.get(home.serverId)?.refresh();
         }));
         return readFailure(attempts.map(({ home }) => home));
-    }, [readableHomes, readFailure, readHomeState, managedOrdinaryHomes]);
+    }, [discoveryRefusals, readableHomes, readFailure, readHomeState, managedOrdinaryHomes]);
     const refresh = React.useCallback(() => recover(false), [recover]);
     const retry = React.useCallback(() => recover(true), [recover]);
 
@@ -794,8 +797,8 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         for (const home of homes) {
             const state = readHomeState(home);
             nextStates[home.serverId] = state;
-            if (state?.failureReason === 'identity_conflict') {
-                statusByServerId[home.serverId] = state.failureReason;
+            if (discoveryRefusals.has(home.serverId)) {
+                statusByServerId[home.serverId] = 'error';
                 renderMembershipByServerId[home.serverId] = readRetainedRenderMembership(home, state);
                 coverageComplete = false;
                 continue;
@@ -865,6 +868,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     }, [
         canContinueHome,
         controllerRevision,
+        discoveryRefusals,
         homes,
         input.enabled,
         input.emptySelectionComplete,
@@ -991,7 +995,7 @@ export function useSessionListQuerySourceState(input: SessionListQueryInput & Re
                     }
                 }
                 if (!membership) {
-                    nextByServerId[home.serverId] = status === 'identity_conflict' ? [] : null;
+                    nextByServerId[home.serverId] = status === 'error' ? [] : null;
                     continue;
                 }
                 // Retained rows show only what this device still holds; a retained id with
