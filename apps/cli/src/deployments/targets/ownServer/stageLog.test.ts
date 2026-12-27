@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -28,7 +28,69 @@ vi.mock('node:fs', async importOriginal => {
     } };
 });
 
+const pauseLogDirectoryRead = vi.hoisted(() => ({ gate: undefined as (() => Promise<void>) | undefined }));
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, async lstat(...args: Parameters<typeof actual.lstat>) {
+        const gate = pauseLogDirectoryRead.gate;
+        pauseLogDirectoryRead.gate = undefined;
+        await gate?.();
+        return Reflect.apply(actual.lstat, actual, args);
+    } };
+});
+
 describe('operation-owned deployment stage file', () => {
+    it.each(['alias', 'whole-log read'] as const)('keeps live invalidations attached through %s', async mode => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-stage-identity-'));
+        const deploymentRoot = join(root, 'physical', 'deployments');
+        const placement = { deploymentRoot, environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment'),
+            deploymentId: 'deployment', machineId: 'runtime', installationId: 'installation' };
+        const releaseReader = Promise.withResolvers<void>();
+        const readerPaused = Promise.withResolvers<void>();
+        const lifetime = new AbortController();
+        let watch: { dispose(): Promise<void> } | undefined;
+        let reader: ReturnType<typeof readOwnServerDeploymentStageLogs> | undefined;
+        const file = await openOwnServerDeploymentStageLog(placement);
+        const distinct = await openOwnServerDeploymentStageLog({ ...placement, deploymentId: 'other' });
+        try {
+            await file.beginStep({ stepId: 'build' });
+            file.appendRedacted('stdout', Buffer.from('initial\n'));
+            const receipt = { deployment: { environmentId: 'environment', id: 'deployment' }, content: {
+                buildMachineId: 'runtime', machines: ['runtime'], ownServer: { stageLogs: [file.provenance] },
+            } };
+            const host = { deploymentRoot, serverId: 'home', machineId: 'runtime', installationId: 'installation' };
+            let watchRoot = deploymentRoot;
+            if (mode === 'alias') {
+                const alias = join(root, 'alias');
+                await symlink(join(root, 'physical'), alias, 'junction');
+                watchRoot = join(alias, 'deployments');
+            } else {
+                pauseLogDirectoryRead.gate = () => { readerPaused.resolve(); return releaseReader.promise; };
+                reader = readOwnServerDeploymentStageLogs(host, receipt);
+                await readerPaused.promise;
+            }
+            const invalidate = vi.fn();
+            expect(await readOwnServerDeploymentStageLogs({ ...host, deploymentRoot: watchRoot }, receipt, {
+                observation: { signal: lifetime.signal, invalidate, accept(value) { watch = value; } },
+            })).toMatchObject({ kind: 'page', page: { text: 'initial\n' } });
+            releaseReader.resolve();
+            if (reader) expect(await reader).toMatchObject({ kind: 'page', page: { text: 'initial\n' } });
+            distinct.appendRedacted('stdout', Buffer.from('other\n'));
+            expect(invalidate).not.toHaveBeenCalled();
+            file.appendRedacted('stdout', Buffer.from('next\n'));
+            expect(invalidate).toHaveBeenCalledOnce();
+        } finally {
+            pauseLogDirectoryRead.gate = undefined;
+            releaseReader.resolve();
+            await reader;
+            lifetime.abort();
+            await watch?.dispose();
+            await distinct.close();
+            await file.close();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('records a native stage-log write failure without rejecting diagnostic cleanup', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-write-failure-'));
         const logged = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
