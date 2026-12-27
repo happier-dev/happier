@@ -9,6 +9,8 @@ import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths'
 import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from '@/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
 import { createStablePluginUiResourceWatchOwner } from '@/plugins/runtime/invocation/services/uiResourceWatch';
 import { DaemonPluginUiResourceReadRequestSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { DeploymentStageLogsReadInputV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { createHash } from 'node:crypto';
 import { logger } from '@/ui/logger';
 
@@ -328,6 +330,47 @@ describe('operation-owned deployment stage file', () => {
             await reopened.close();
             expect(await readOwnServerDeploymentStageLogs(host, receipt, { ref: 'cleanup' }))
                 .toMatchObject({ kind: 'page', page: { text: 'cleanup only\nafter restart\n' } });
+        } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
+    });
+    it('saves a completed multipage step without rereading its end cursor', async () => {
+        const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-save-'));
+        const reference = { serverId: 'home', environmentId: 'environment', deploymentId: 'deployment',
+            targetLinkId: 'target', machineId: 'runtime', installationId: 'installation', kind: 'build', ref: 'build' } as const;
+        const { environmentId, deploymentId, targetLinkId, machineId, installationId } = reference;
+        const expected = Buffer.from(`\uFEFF${'a'.repeat(MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES - 4)}猫 [REDACTED]\n`);
+        try {
+            const file = await openOwnServerDeploymentStageLog({ deploymentRoot, deploymentId, machineId, installationId,
+                environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(reference.serverId, environmentId) });
+            try {
+                await file.beginStep({ stepId: 'build' });
+                file.appendRedacted('stdout', expected);
+                await file.beginStep({ stepId: 'cleanup' });
+                file.appendRedacted('stderr', Buffer.from('cleanup only\n'));
+                file.assertWritten();
+            } finally { await file.close(); }
+            const receipt = { deployment: { environmentId, id: deploymentId }, content: {
+                buildMachineId: machineId, ownServer: { stageLogs: [file.provenance] },
+            } };
+            let reads = 0;
+            const saved: Buffer[] = [];
+            const actions = createActionExecutor({
+                async deploymentAction(actionId, input) {
+                    expect(actionId).toBe('deployments.logs.read');
+                    // Fail deterministically if the export requests another page after the end read.
+                    expect(++reads).toBeLessThanOrEqual(3);
+                    const { cursor, ref, serverId } = DeploymentStageLogsReadInputV1Schema.parse(input);
+                    const logs = await readOwnServerDeploymentStageLogs({ deploymentRoot, serverId, machineId, installationId },
+                        receipt, { cursor, ref });
+                    return { ok: true, kind: 'build', environmentId, deploymentId, targetLinkId, machineId, installationId, logs };
+                },
+                async saveClientFile({ bytes }) { saved.push(Buffer.from(bytes)); return { status: 'saved' }; },
+            } as ActionExecutorDeps);
+            const result = await actions.execute('files.save', { fileName: 'build.log', source: { kind: 'deploymentLog', reference } },
+                { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: reference.serverId,
+                    actionCaller: { kind: 'host' } });
+            expect(reads).toBe(3);
+            expect(result).toEqual({ ok: true, result: { status: 'saved' } });
+            expect(saved).toEqual([expected]);
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });
     it('keeps raw stage-log bytes out of receipt provenance and serves them only from the access-controlled stage log', async () => {
