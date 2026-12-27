@@ -88,7 +88,7 @@ export default defineConfig({
         hookTimeout: 30_000,
         setupFiles: [resolve('../../scripts/testing/vitestAgentSetup.mjs'), resolve('./src/vitestSetup.composed.testkit.ts')],
         sequence: { setupFiles: 'list' },
-        include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts'],
+        include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'scripts/build-owned/**/*.test.mjs'],
         exclude: [
             ...configDefaults.exclude,
             '**/._*',

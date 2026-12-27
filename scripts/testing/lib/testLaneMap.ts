@@ -127,7 +127,7 @@ const SERVER_INTEGRATION_RE = /\.(?:integration\.(?:test|spec)|real\.integration
  * opens it.
  */
 const UI_VITEST_COVERED_RE = /^apps\/ui\/(?:sources|tools)\/.*\.(?:spec|test)\.tsx?$/;
-const CLI_VITEST_COVERED_RE = /^apps\/cli\/(?:src\/.*\.(?:test|spec)\.tsx?|scripts\/.*\.(?:test|spec)\.ts)$/;
+const CLI_VITEST_COVERED_RE = /^apps\/cli\/(?:src\/.*\.(?:test|spec)\.tsx?|scripts\/.*\.(?:test|spec)\.ts|scripts\/build-owned\/.*\.test\.mjs)$/;
 const SERVER_VITEST_COVERED_RE = /^apps\/server\/(?:sources|scripts)\/.*\.(?:test|spec)\.ts$/;
 const CLI_COMMON_VITEST_COVERED_RE = /^packages\/cli-common\/(?:src\/.*\.test\.ts|scripts\/.*\.test\.mjs)$/;
 const CLI_WORKSPACE_SYNC_REAL_TESTS = new Set([
@@ -384,8 +384,8 @@ export function classifyTestFile(context: TestLaneContext, relativePath: string)
       return 'cli:test:workspace-sync:real';
     }
     if (!CLI_VITEST_COVERED_RE.test(relativePath)) {
-      // The CLI vitest configs include `src/**/*.test.{ts,tsx}` plus `scripts/**/*.test.ts`; a
-      // `.mjs` script test matches none of them and runs only where the package `test` chain
+      // The CLI vitest configs include `src/**/*.test.{ts,tsx}` plus `scripts/**/*.test.ts` and
+      // `scripts/build-owned/**/*.test.mjs`; any other `.mjs` script test matches none of them and runs only where the package `test` chain
       // names it.
       return resolveExplicitlyNamedUnitLane(context, relativePath);
     }
