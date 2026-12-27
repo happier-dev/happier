@@ -20730,8 +20730,9 @@ remain readable with those fields omitted, and the next conditional read
 refreshes any previously cached Workflow version response.
 
 For Store Workflow bundles, private Prompt headers reuse Store copy lineage to
-record the accepted member content. Prompt keys survive reference ordering
-changes across publications. The closed `workflow.store.version` comparison
+record the accepted member content. Prompt and child Workflow keys survive
+reference ordering changes across publications. A child's accepted
+content includes its name. The closed `workflow.store.version` comparison
 can include Prompt differences, so App and host builds using that comparison
 need matching Protocol sources. The public bundle format and released 0.2
 contracts keep their shapes.

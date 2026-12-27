@@ -433,6 +433,91 @@ it('preserves a locally edited bundled Prompt until the recipient confirms repla
     expect(instructions((await reopen()).definition)).toEqual([prompts[1].markdown, added.markdown]);
 });
 
+it('compares and replaces each child Workflow with its own next version after the publisher reorders, adds and renames them', async () => {
+    const { fixture: publisher, answer: publisherAnswer } = await setup('workflow-children-publisher', 'workflow');
+    for (const path of ['/v3/automations', '/v3/automations/query']) {
+        publisherAnswer(path, { body: { automations: [], nextCursor: null } });
+    }
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { freezeArtifactForStore } = await import('./publish/freezeArtifactForStore');
+    const { isStoreArtifactPayload } = await import('./catalog/storePayloadPreview');
+    const step = (text: string) => ({ version: 1 as const, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait' as const, id: 'step', document: { text, references: [], attachments: [] } }] });
+    const children = {
+        links: { id: '6a0a2f0e-2d0b-4b0e-9a55-0d5a4f1f7c11', title: 'Check links', text: 'Open every link.' },
+        build: { id: '7b1b3f1e-3e1c-4c1f-8b66-1e6b5a2a8d22', title: 'Check build', text: 'Compare the build number.' },
+        notes: { id: '8c2c4a2e-4f2d-4d2a-9c77-2f7c6b3b9e33', title: 'Check notes', text: 'Read the release notes.' },
+    };
+    const authoredRoot = '9d3d5b3e-5a3e-4e3b-8d88-3a8d7c4c0f44';
+    const rootOf = (...names: (keyof typeof children)[]) => ({ version: 1 as const, inputs: [], defaults: {},
+        blocks: names.map(name => ({ kind: 'workflow' as const, id: name, workflowRef: children[name].id })) });
+    const authored = await (async () => {
+        const account = await captureLazyActionAccountContext(publisher.home.id);
+        try {
+            const { accountLifetime } = account;
+            const publish = async (version: string) => {
+                const frozen = await freezeArtifactForStore(accountLifetime.scope, authoredRoot, new AbortController().signal);
+                const content = frozen?.publication.payload;
+                if (!content || !isStoreArtifactPayload(content) || content.kind !== 'workflow' || !('format' in content)) {
+                    throw new Error('Expected the frozen Workflow');
+                }
+                return { ...content, version };
+            };
+            const metadata = { title: 'Release bundle' };
+            const links = await createWorkflowDefinition({ definitionId: children.links.id, accountLifetime,
+                metadata: { title: children.links.title }, definition: step(children.links.text) });
+            for (const child of [children.build, children.notes]) await createWorkflowDefinition({ definitionId: child.id,
+                accountLifetime, metadata: { title: child.title }, definition: step(child.text) });
+            const root = await createWorkflowDefinition({ definitionId: authoredRoot, accountLifetime, metadata,
+                definition: rootOf('links', 'build') });
+            const base = await publish('1');
+            await updateWorkflowDefinition({ definitionId: children.links.id, accountLifetime, expectedRevision: links.revision,
+                metadata: { title: 'Check every link' }, definition: step('Open every link twice.') });
+            await updateWorkflowDefinition({ definitionId: authoredRoot, accountLifetime, expectedRevision: root.revision,
+                metadata, definition: rootOf('notes', 'build', 'links') });
+            return { base, next: await publish('2') };
+        } finally { account.dispose(); }
+    })();
+    for (const { id } of Object.values(children)) expect(JSON.stringify(authored)).not.toContain(id);
+
+    const { answer, fixture, sourceId } = await setup('workflow-children-recipient', 'workflow');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { adoptStoreWorkflow } = await import('./community/adoptStoreItem');
+    const { applyStoreCopyWorkflowUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
+    const source = { sourceId, itemId: 'release-bundle', version: '1' };
+    for (const payload of [authored.base, authored.next]) answer(`/v1/community-index/listings/release-bundle/versions/${payload.version}`, {
+        body: { fetchedAt: 1, summary: { ...source, version: payload.version, kind: 'workflow', title: 'Release bundle' }, payload } });
+    const recipient = captureActiveServerAccountScopeLifetime();
+    if (!recipient) throw new Error('Expected the recipient Account');
+    const definitionId = await adoptStoreWorkflow(source, recipient);
+    const read = (id: string) => getWorkflowDefinition({ definitionId: id, accountLifetime: recipient });
+    const refs = (definition: Awaited<ReturnType<typeof read>>['definition']) => Object.fromEntries(definition.blocks.flatMap(block =>
+        block.kind === 'workflow' ? [[block.id, block.workflowRef]] : []));
+    const saved = await read(definitionId);
+    const held = refs(saved.definition);
+    const links = await read(held.links!);
+    const mine = step('Open only the links I changed.');
+    await updateWorkflowDefinition({ definitionId: links.definitionId, accountLifetime: recipient,
+        expectedRevision: links.revision, metadata: links.metadata, definition: mine });
+
+    const compared = await readStoreCopyWorkflowVersion({ definitionId, latestVersion: '2', recipient });
+    const pairs = compared.comparison!.members.map(member => [member.local?.title, member.current?.title]);
+    expect(pairs).toHaveLength(3);
+    expect(pairs).toEqual(expect.arrayContaining([['Check links', 'Check every link'], ['Check build', 'Check build'],
+        [undefined, 'Check notes']]));
+    expect(compared.comparison!.members.find(member => member.definitionId === held.links)).toMatchObject({
+        local: { definition: mine }, current: { definition: step('Open every link twice.') } });
+    expect(refs(compared.definition)).toMatchObject({ links: held.links, build: held.build });
+
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: saved.revision,
+        latestVersion: '2', mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
+    const replaced = await read(definitionId);
+    const titles = await Promise.all(Object.entries(refs(replaced.definition)).map(async ([name, id]) => [name, (await read(id)).metadata.title]));
+    expect(titles).toEqual([['notes', 'Check notes'], ['build', 'Check build'], ['links', 'Check every link']]);
+    expect((await read(held.links!)).definition).toEqual(mine);
+});
+
 it('opens a Store Bot copy against its exact Community source', async () => {
     const { answer, fixture, sourceId } = await setup('bot-template-source', 'botTemplate');
     const { BotTemplateArtifactV1Schema, BotTemplateArtifactHeaderV1Schema, BotTemplateContentV1Schema,
@@ -1003,6 +1088,22 @@ it('compares a description-only Workflow bundle member edit before replacing the
     expect(await check()).toMatchObject({ state: 'needs_choice', latestVersion: '2' });
     expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: root.revision,
         latestVersion: '2', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
+});
+
+it('asks before replacing a Workflow bundle whose member the person only renamed', async () => {
+    const { definitionId, root, lineage, member, recipient } = await adoptStoreBundleUpdateFixture('workflow-member-title', 'Original');
+    const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
+    const check = () => checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage, definition: root.definition, recipient });
+    expect(await check()).toMatchObject({ state: 'update_available', latestVersion: '2' });
+
+    await updateWorkflowDefinition({ definitionId: member.definitionId, expectedRevision: member.revision,
+        definition: member.definition, metadata: { ...member.metadata, title: 'My member' }, accountLifetime: recipient });
+    expect(await check()).toMatchObject({ state: 'needs_choice', latestVersion: '2' });
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: root.revision,
+        latestVersion: '2', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
+    expect((await readStoreCopyWorkflowVersion({ definitionId, latestVersion: '2', recipient })).comparison?.members)
+        .toMatchObject([{ local: { title: 'My member' }, current: { title: 'Member' } }]);
 });
 
 it('keeps bundled Workflow updates on the root instead of replacing an opened member with the root', async () => {

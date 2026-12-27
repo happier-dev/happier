@@ -296,16 +296,22 @@ export function materializeRegistryWorkflowV1(
   return { definition, members, automations: publication.automations };
 }
 
+/** The accepted content of one bundled child. Its name is part of it, so a rename counts as the person's own change. */
+export function hashStoreWorkflowMemberV1(member: Readonly<{ title: string; definition: WorkflowDefinitionV1 }>): string {
+  return hashRegistryCopyContentV1({ title: member.title, definition: member.definition });
+}
+
 /** What a saved copy remembers of the listing: which version it came from, its accepted content and its inert recipes. */
 export function buildStoreWorkflowCopyMetadataV1(input: Readonly<{
   source: RegistryItemPointerV1;
   definition: WorkflowDefinitionV1;
   automations: RegistryWorkflowPublicationV1['automations'];
-  memberKey?: string;
+  member?: Readonly<{ key: string; title: string }>;
 }>) {
-  const { source, definition, automations, memberKey } = input;
+  const { source, definition, automations, member } = input;
   return {
-    lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition), ...(memberKey === undefined ? {} : { memberKey }) },
-    automations: automations.filter(recipe => recipe.memberKey === memberKey).map(({ name, triggers }) => ({ name, triggers })),
+    lineage: member === undefined ? { source, baseContentHash: hashRegistryCopyContentV1(definition) }
+      : { source, baseContentHash: hashStoreWorkflowMemberV1({ title: member.title, definition }), memberKey: member.key },
+    automations: automations.filter(recipe => recipe.memberKey === member?.key).map(({ name, triggers }) => ({ name, triggers })),
   };
 }

@@ -37,6 +37,12 @@ function readOwnedWorkflow(artifact: DecryptedArtifact | null | undefined) {
   return { definition, metadata: header.metadata };
 }
 
+/** A child or Prompt keeps its public key when the Workflow's other references are added, removed, renamed or reordered. */
+function bundleKey(rootId: string, sourceRef: string): string {
+  const digest = hashRegistryCopyContentV1([rootId, sourceRef]);
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+}
+
 async function freezeWorkflow(account: LazyActionAccountContext, artifact: DecryptedArtifact, version: string, signal: AbortSignal) {
   const root = readOwnedWorkflow(artifact);
   if (!root) return null;
@@ -56,8 +62,7 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
       if (visited.has(ref.artifactId)) continue;
       const child = readOwnedWorkflow(await account.readArtifact(ref.artifactId, { fresh: true, ownerOnly: true, signal }));
       if (!child) return false;
-      // The public key is bundle-local. Traversal order keeps a retried freeze byte-identical.
-      const key = `00000000-0000-8000-8000-${visited.size.toString(16).padStart(12, '0')}`;
+      const key = bundleKey(artifact.id, ref.artifactId);
       if (!await visit(ref.artifactId, child, key)) return false;
       members.push({ sourceRef: ref.artifactId, key, title: child.metadata.title, definition: child.definition });
     }
@@ -83,10 +88,7 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
     if (prompt?.access !== 'owner' || prompt.rawHeader?.kind !== PROMPT_DOC_ARTIFACT_KIND_V2 || typeof prompt.body !== 'string') continue;
     const { title } = PromptDocArtifactHeaderV1Schema.parse(prompt.rawHeader);
     const { markdown } = PromptDocBodyV1Schema.parse(JSON.parse(prompt.body));
-    // A surviving Prompt keeps its public member key when another reference is added, removed, or reordered.
-    const digest = hashRegistryCopyContentV1([artifact.id, sourceRef]);
-    const key = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
-    prompts.push({ sourceRef, key, title, markdown });
+    prompts.push({ sourceRef, key: bundleKey(artifact.id, sourceRef), title, markdown });
   }
   return freezeRegistryWorkflowV1({ version, definition: root.definition, members, prompts, automations });
 }

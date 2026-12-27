@@ -1,7 +1,7 @@
 import type { WorkflowStoreUpdateCheckResultV1, WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
 import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, readStoreArtifactCopyLineageV1, storeCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
 import type { RegistryCopyLineageV1 } from '../../registries/registryCopyLineageV1.js';
-import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, readStoreWorkflowPromptCandidatesV1 } from '../../registries/registryWorkflowPublicationV1.js';
+import { buildStoreWorkflowCopyMetadataV1, hashStoreWorkflowMemberV1, materializeRegistryWorkflowV1, readStoreWorkflowPromptCandidatesV1 } from '../../registries/registryWorkflowPublicationV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
@@ -151,7 +151,8 @@ async function workflowBundleMemberContentChanged(input: Readonly<{
       const lineage = member.metadata.storeCopy?.lineage;
       // Adopted bundle members have no description. Adding one edits the saved copy even if its steps are unchanged.
       if (member.metadata.description || !lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
-          || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash) return true;
+          || lineage.source.version !== source.version
+          || hashStoreWorkflowMemberV1({ title: member.metadata.title, definition: member.definition }) !== lineage.baseContentHash) return true;
       if (await promptChanged(member.definition)) return true;
     }
     return false;
@@ -391,7 +392,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
           metadata: {
             title: member.title,
             storeCopy: buildStoreWorkflowCopyMetadataV1({ source: nextSource, definition: member.definition,
-              automations: bundle.automations, memberKey: member.key }),
+              automations: bundle.automations, member }),
           },
           ...(input.signal ? { signal: input.signal } : {}),
         }),
@@ -435,18 +436,18 @@ export async function adoptStoreWorkflow(
   if (!bundle) throw new Error('invalid_payload');
 
   return withStoreWorkflowCopyCleanup(ports, source, async (createMember, writeRoot, createPrompt) => {
-    const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, published: WorkflowDefinitionV1, memberKey?: string, definition = published) =>
+    const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, published: WorkflowDefinitionV1, member?: { key: string; title: string }, definition = published) =>
       create({
         definitionId, definition, intendedTriggers: [],
         metadata: {
           title,
-          storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: published, automations: bundle.automations, memberKey }),
+          storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: published, automations: bundle.automations, member }),
         },
       });
 
     await Promise.all([
       ...(publication.prompts ?? []).map(prompt => createPrompt(prompt, idsByPrompt.get(prompt.key)!)),
-      ...bundle.members.map(member => save(createMember, idsByMember.get(member.key)!, member.title, member.definition, member.key)),
+      ...bundle.members.map(member => save(createMember, idsByMember.get(member.key)!, member.title, member.definition, member)),
     ]);
     const { definitionId } = await writeRoot(() => save(ports.createWorkflowDefinition, ports.newId(), item.summary.title, bundle.definition,
       undefined, previous && keepRecipientAgent(bundle.definition, previous)));
