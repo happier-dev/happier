@@ -217,6 +217,7 @@ export type MachineStorageActionResultById = {
             absorbs: string[];
             title?: string | undefined;
             loses?: ActionDtoShape_366111b5d99225b4;
+            trashAvailable?: false | undefined;
         }[];
         staying: {
             item: {

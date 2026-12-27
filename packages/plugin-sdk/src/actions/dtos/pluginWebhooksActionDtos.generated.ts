@@ -278,7 +278,7 @@ export type PluginWebhooksActionResultById = {
         code: string;
     };
     readonly "plugin.webhook.delivery.replay": {
-        kind: 'replayLimit' | 'revisionConflict' | 'unavailable';
+        kind: 'endpointUnavailable' | 'replayLimit' | 'revisionConflict' | 'unavailable';
     } | {
         kind: 'requeued';
         revision: number;

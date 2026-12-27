@@ -476,9 +476,9 @@ export type WorkflowsActionInputById = {
         deploymentBackup: {
             machineId: string;
             serverId: string;
-            installationId: string;
-            targetLinkId: string;
             environmentId: string;
+            targetLinkId: string;
+            installationId: string;
             configRevision: number;
             deploymentId?: string | undefined;
         };

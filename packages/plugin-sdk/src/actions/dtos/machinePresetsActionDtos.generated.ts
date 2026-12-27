@@ -52,8 +52,8 @@ export type MachinePresetsActionInputById = {
         recipients: ActionDtoShape_a8ee82c47d6ac76f[];
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
-        configurationRevision?: number | undefined;
         lastUsedAt?: number | undefined;
+        configurationRevision?: number | undefined;
         controller?: ActionDtoShape_b1514a53343d4182;
         setupRevision?: number | undefined;
         controllerPoolId?: string | undefined;
