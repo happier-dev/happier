@@ -59,7 +59,7 @@ export async function readOwnMembershipInTx(tx: Tx, input: TeamUsageActor) {
     const qualified = await qualifyTeamOperationAuthenticationInTx(tx, { context, ...input.authentication });
     if (!qualified.ok) return qualified;
     const row = await tx.teamMembership.findUniqueOrThrow({ where: { id: context.membership.id }, select: { id: true, ...SHARING_SELECT } });
-    return { ok: true as const, id: row.id, sharing: projectSharing(row) };
+    return { ok: true as const, id: row.id, sharing: projectSharing(row), viewRoster: context.capabilities.viewRoster };
 }
 
 export async function readOwnTeamUsageSharingInTx(tx: Tx, input: TeamUsageActor): Promise<Readonly<{ ok: true; sharing: TeamOwnUsageSharingV1 }> | Denied> {

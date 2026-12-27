@@ -37,7 +37,8 @@ async function readManagerAccountIdsInTx(tx: Tx, teamId: string): Promise<string
 
 /** For the member who prepares a write; the write checks the same people again under the Team lock. */
 export async function readOwnTeamUsageNamesAudienceInTx(tx: Tx, input: TeamUsageActor): Promise<readonly string[] | null> {
-    return (await readOwnMembershipInTx(tx, input)).ok ? await readManagerAccountIdsInTx(tx, input.teamId) : null;
+    const own = await readOwnMembershipInTx(tx, input);
+    return own.ok && own.viewRoster ? await readManagerAccountIdsInTx(tx, input.teamId) : null;
 }
 
 function projectNames(serialized: string | null, recipientAccountId: string): PrivateLabelReadV1 | null {

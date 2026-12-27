@@ -271,7 +271,10 @@ describe('names of shared Team usage', () => {
         expect((await membership(teamId, member)).usageProjectNames).not.toContain(former.id);
         expect(await owed(member)).toEqual([]);
 
+        const audience = async () => (await request('POST', PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, member, { owner: { kind: 'team_managers', teamId } })).statusCode;
+        expect(await audience()).toBe(200);
         await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: member.id } }, data: { status: 'suspended' } });
+        expect(await audience()).toBe(403);
         expect((await readNames(owner, teamId)).members).toEqual([]);
         expect(await owed(member)).toEqual([]);
         // Suspended, they can still take everything back.
