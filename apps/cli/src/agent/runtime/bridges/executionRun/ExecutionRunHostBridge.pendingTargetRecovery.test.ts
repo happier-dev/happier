@@ -538,7 +538,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
   });
 
   it.each([
-    'service', 'bound_action', 'external_cli', 'external_cli_revoked', 'cli_entry',
+    'service', 'bound_action', 'external_cli', 'external_cli_revoked', 'cli_entry', 'encrypted_idle_exit',
     'attached_bounded_recovery', 'attached_bounded_launch_failure', 'attached_bounded_turn_failure',
     'attached_bounded_undecodable', 'attached_bounded_no_transcript', 'attached_bounded_streamed',
   ] as const)('settles a fresh input after Ensure through real materialization via %s', async entryPoint => {
@@ -553,6 +553,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const parentNotificationAbort = new AbortController();
     let secondCompletionWake: Promise<boolean> | undefined;
     const cliEntry = entryPoint === 'cli_entry';
+    const encryptedIdleExit = entryPoint === 'encrypted_idle_exit';
+    const encrypted = cliEntry || encryptedIdleExit;
     const external = entryPoint === 'external_cli' || entryPoint === 'external_cli_revoked' || cliEntry;
     let requesterCurrent = true;
     const sessionId = 'c123456789012345678901234';
@@ -564,7 +566,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     }
     const legacySecret = new Uint8Array(32).fill(27);
     const ctx = { encryptionKey: legacySecret, encryptionVariant: 'legacy' as const };
-    const mode = cliEntry ? 'e2ee' : 'plain';
+    const mode = encrypted ? 'e2ee' : 'plain';
     const recipient = { kind: 'execution_run' as const, runId: 'run-1' };
     let sidechainId = 'sidechain-1';
     let initialOccurrence = 'pre-ensure';
@@ -581,7 +583,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         machineId: 'machine-1', installationId: 'waiter-installation' } });
     const credentials = { token: 'fixture', encryption: null };
     const jwt = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const runtimeCredentials: StoredCredentials = cliEntry ? {
+    const runtimeCredentials: StoredCredentials = encrypted ? {
       token: `${jwt({ alg: 'none' })}.${jwt({ sub: 'account-1', tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } })}.signature`,
       encryption: { type: 'legacy', secret: legacySecret }, credentialProvenance: 'stored_session',
     } : credentials;
@@ -617,11 +619,11 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       inputAdmissionReceipt,
       onMaterialize: request => expect(request).toMatchObject({ recipient, sidechainId }),
       onRejected: code => boundaryFailures.push({ decision: 'reject', code }),
-      onEnqueued: (_runId, pendingVersion) => socket.trigger('update', { id: 'fresh-pending', seq: 1, createdAt: 1,
+      onEnqueued: (_runId, pendingVersion) => socket.trigger('update', { id: `pending-${pendingVersion}`, seq: pendingVersion, createdAt: 1,
         body: { t: 'pending-changed', sid: sessionId, recipient,
           pendingCount: 1, pendingBlockedCount: 0, pendingVersion } }),
       commit: input => {
-        const message = { id: 'committed-fresh-input', seq: rows.length + 1, localId: input.localId,
+        const message = { id: `committed-${input.localId}`, seq: rows.length + 1, localId: input.localId,
           content: input.content, ...(input.deliveryResolution ? { deliveryResolution: input.deliveryResolution } : {}), createdAt: 1, updatedAt: 1 };
         rows.push({ ...message, sidechainId: input.sidechainId });
         return message;
@@ -675,12 +677,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 0 }));
     app.get('/v1/account/profile', async () => ({ id: 'account-1' }));
     app.get('/v1/auth/ping', async () => ({}));
-    app.get('/v2/account/settings', async () => ({ content: cliEntry ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+    app.get('/v2/account/settings', async () => ({ content: encrypted ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings', material: { type: 'legacy', secret: legacySecret }, payload: {}, randomBytes: size => new Uint8Array(size).fill(7),
     }) } : { t: 'plain', v: {} }, version: 1 }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({ id: sessionId,
-      active: true, encryptionMode: mode, metadata: cliEntry ? encryptSessionPayload({ payload: metadata, ctx }) : JSON.stringify(metadata) }) }));
+      active: true, encryptionMode: mode, metadata: encrypted ? encryptSessionPayload({ payload: metadata, ctx }) : JSON.stringify(metadata) }) }));
     let runCliIngress: ((body: unknown) => Promise<unknown>) | undefined;
     app.post('/v1/actions/session.message.send', async request => {
       if (!runCliIngress) throw new Error('CLI ingress is not ready');
@@ -708,7 +710,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
     app.get(`/v2/sessions/${sessionId}/execution-runs/:runId/pending`, async () => ({ recipient,
-      pending: boundedRecovery && pendingHome.readPending(recipient.runId) ? [{ ...pendingHome.readPending(recipient.runId), status: 'queued', deliveryStatus: { status: 'queued' } }] : [] }));
+      pending: encryptedIdleExit ? pendingHome.readRows(recipient.runId)
+        : boundedRecovery && pendingHome.readPending(recipient.runId)
+          ? [{ ...pendingHome.readPending(recipient.runId), status: 'queued', deliveryStatus: { status: 'queued' } }] : [] }));
     app.get(`/v1/sessions/${sessionId}/messages`, async (request, reply) => {
       if (!requesterCurrent) return reply.code(403).send({ error: 'not_authenticated' });
       observedPaths.push(request.url);
@@ -780,9 +784,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       };
     });
     try {
-      const targetSubscriptions = boundedRecovery ? vi.spyOn(ApiSessionClient.prototype, 'subscribeExecutionRunPendingTarget') : null;
+      const targetSubscriptions = boundedRecovery || encryptedIdleExit ? vi.spyOn(ApiSessionClient.prototype, 'subscribeExecutionRunPendingTarget') : null;
       const nativeSession = createPlainSessionFixture({ id: sessionId, metadata });
-      session = new ApiSessionClient(runtimeCredentials.token, cliEntry ? { ...nativeSession,
+      session = new ApiSessionClient(runtimeCredentials.token, encrypted ? { ...nativeSession,
         encryptionMode: 'e2ee', encryptionKey: legacySecret, encryptionVariant: 'legacy',
       } : nativeSession, {
         ...(boundedRecovery ? { localMachineId: 'machine-1' } : {}),
@@ -803,7 +807,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         }
         rows.push({ id: `reply-${rows.length}`, seq: rows.length + 1, localId: options?.localId ?? null,
           sidechainId: body.sidechainId, createdAt: 2, updatedAt: 2,
-          content: cliEntry ? { t: 'encrypted', c: encryptSessionPayload({ payload: buildAcpAgentMessageEnvelope({ provider, body, meta: options?.meta }), ctx }) }
+          content: encrypted ? { t: 'encrypted', c: encryptSessionPayload({ payload: buildAcpAgentMessageEnvelope({ provider, body, meta: options?.meta }), ctx }) }
             : { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider, body, meta: options?.meta }) } });
         notify();
         return { persisted: true, delivered: true };
@@ -811,13 +815,15 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const parentPermissionHandler = boundedRecovery
         ? new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Recovery fixture]' }) : undefined;
       const recoveryBindings = boundedRecovery ? vi.spyOn(session, 'bindExecutionRunPendingInput') : null;
-      if (parentPermissionHandler) {
+      if (boundedRecovery || encryptedIdleExit) {
         // This in-process host has no daemon snapshot IPC. Retire the Session's
         // dormant default owner before constructing the fixture's single host.
         await session.disposeExecutionRuns();
         for (const result of targetSubscriptions?.mock.results ?? []) {
           if (result.type === 'return' && typeof result.value === 'function') result.value();
         }
+      }
+      if (parentPermissionHandler) {
         parentPermissionHandler.setPermissionMode('read-only');
         session.setSessionRuntimeControls({ readPermissionHandler: () => parentPermissionHandler,
           readAppliedChildSelection: async () => ({ status: 'applied',
@@ -841,6 +847,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           publication.bind(session);
           retireWorkerPublication = publication.dispose;
         }
+      }
+      if (boundedRecovery || encryptedIdleExit) {
         retirePendingTarget = session.subscribeExecutionRunPendingTarget(runId => harness.manager.reconcilePendingExecutionRunTarget(runId));
       }
       await sessionContractReady;
@@ -902,6 +910,36 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       }
       expect(manager.getPublic(recipient.runId)).toMatchObject({ lifecycle: { state: boundedRecovery ? 'recoverable_with_input' : 'recoverable' } });
       if (!boundedRecovery) expect(await manager.ensure(recipient.runId, { resume: true })).toEqual({ ok: true });
+      if (encryptedIdleExit) {
+        const queue = async (inputId: string, text: string) => {
+          const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending`,
+            payload: { v: 1, localId: inputId, targetMachineId: 'machine-1', requestedAction: { v: 1, kind: 'enqueue' },
+              content: { t: 'encrypted', c: encryptSessionPayload({ ctx,
+                payload: { role: 'user', content: { type: 'text', text } } }) } } });
+          expect(response.statusCode).toBe(200);
+          await vi.waitFor(() => expect(manager?.getPublic(recipient.runId)).toMatchObject({
+            status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed', inputIds: [inputId] } },
+          }));
+          expect(rows.find(row => row.localId === inputId)?.content.t).toBe('encrypted');
+        };
+        recoveryPhase = 'encrypted_answer_before_idle_exit';
+        await queue('initial-input', 'Complete before the idle exit.');
+        await vi.waitFor(() => expect(rows.some(row => row.localId === `${nativeTurnIds[0]}:task_complete`)).toBe(true));
+        recoveryPhase = 'encrypted_idle_exit';
+        emit!({ kind: 'runtime-ended', sessionId, sequence: ++nativeSequence, emittedAtMs: nativeSequence,
+          cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
+        await vi.waitFor(() => expect(harness.controllers.has(recipient.runId)).toBe(false));
+        expect(manager.getPublic(recipient.runId)).toMatchObject({ status: 'running', lifecycle: { state: 'recoverable' } });
+        expect(nativeOpen).toHaveBeenCalledOnce();
+
+        recoveryPhase = 'encrypted_answer_after_idle_exit';
+        await queue(localId, 'Answer in the same conversation.');
+        expect(nativeInputs).toEqual([['initial-input'], [localId]]);
+        expect(nativeOpen.mock.calls.map(([request]) => request)).toMatchObject(
+          Array.from({ length: 2 }, () => ({ kind: 'resume', providerSessionId: 'provider-session-1' })));
+        expect(pendingHome.readClaimCount(recipient.runId)).toBe(2);
+        return;
+      }
       const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId, cwd: directory },
         isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });

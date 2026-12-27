@@ -1156,17 +1156,27 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<void> {
     const isCurrent = () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers });
     if (!isCurrent() || this.runs.get(runId)?.status !== 'running') return;
-    let error = projectExecutionRunError(createExecutionRunDiagnosticError(
-      event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' }, event.emittedAtMs,
-      this.runs.get(runId)?.backendId,
-    ));
-    // A native completed turn can still be publishing. Preserve that result
-    // before closing the conversation; never replay its input to recover death.
+    let publicationFailure: ExecutionRunState['error'];
     try { await controller.pendingHostBarrier; }
-    catch (publicationError) { error = projectExecutionRunError(publicationError, { runId }); }
+    catch (error) { publicationFailure = projectExecutionRunError(error, { runId }); }
     const run = this.runs.get(runId);
     if (!run || run.status !== 'running' || !isCurrent()) return;
+    const canReopen = !publicationFailure && controller.lastInputTurn?.state === 'completed'
+      && !controller.currentInputTurn && !controller.turnInFlight
+      && !controller.heldChildJobs?.hasUnfinished() && !this.readRunAttention(run, controller)
+      && !this.waitsForProjectSetupAnswer(run, controller)
+      && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable';
     controller.cancelled = true;
+    if (canReopen) {
+      this.runs.set(runId, { ...run, inputTurns: this.projectInputTurns(run, controller) });
+      await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+      this.emitPublicStateUpdated(runId);
+      if (run.sessionId !== null) await this.reconcilePendingExecutionRunTarget(runId);
+      return;
+    }
+    const error = publicationFailure ?? projectExecutionRunError(createExecutionRunDiagnosticError(
+      event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' }, event.emittedAtMs, run.backendId,
+    ));
     if (controller.currentInputTurn) {
       controller.lastInputTurn = { ...controller.currentInputTurn, state: 'failed', error };
       controller.currentInputTurn = undefined;
@@ -4688,9 +4698,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       params,
       runs: this.runs,
       controllers: this.controllers,
-      ...(params.resume === true ? {
+      ...(params.resume === true || (!incumbent && run.status === 'running') ? {
         ensureForInput: () => this.ensureInRunSecretScope(runId, {
-          resume: true,
+          resume: params.resume === true ? true : 'if_running',
           inputFollowsResume: true,
           admittedRun: run,
           signal: params.signal,

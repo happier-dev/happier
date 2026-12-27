@@ -1367,7 +1367,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment.release(); }
     });
 
-    it.each(['idle process death', 'cancel and continue'] as const)('settles detached %s through the Run owner without a Session identity', async (scenario) => {
+    it.each(['exit before a host-owned input', 'cancel and continue'] as const)('handles detached %s through the Run owner without a Session identity', async (scenario) => {
         let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         const nativeTurnIds: string[] = [];
         const cancel = vi.fn(async (_input: { turnId: string; reason: string }) => ({ status: 'requested' as const }));
@@ -1484,7 +1484,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { acknowledge(); await attachment.release(); }
     });
 
-    it.each(['resumable', 'ephemeral'] as const)('settles an idle %s Run once when its native process exits, preserving its completed input', async retentionPolicy => {
+    it('settles an idle ephemeral Run once when its native process exits, preserving its completed input', async () => {
         let publish: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         let sequence = 0;
         const disposeNative = vi.fn(async () => undefined);
@@ -1514,9 +1514,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         await backend.readResumeSupport();
         const fixture = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend);
         const { manager, internals, attachment, transcriptPublications } = fixture;
-        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, retentionPolicy,
-            ...(retentionPolicy === 'resumable' ? { resumeHandle: { kind: 'provider_session.v1',
-                backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: TEST_BACKEND_ID }), providerSessionId: 'original-native-thread' } } : {}) });
+        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, retentionPolicy: 'ephemeral' });
         try {
             await backend.readResumeSupport();
             await backend.provisionRuntime();
@@ -1529,14 +1527,13 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 diagnostic: { code: 'native_process_exited', severity: 'error' } });
             await manager.waitForTerminal('run-1');
             expect(manager.getPublic('run-1')).toMatchObject({ status: 'failed',
-                error: { code: 'native_process_exited' }, lifecycle: { state: retentionPolicy === 'resumable' ? 'recoverable' : 'unavailable' },
+                error: { code: 'native_process_exited' }, lifecycle: { state: 'unavailable' },
                 inputTurns: { last: { state: 'completed', inputIds: ['completed-input'] } } });
             await vi.waitFor(() => expect(internals.controllers.has('run-1')).toBe(false));
             await vi.waitFor(() => expect(disposeNative).toHaveBeenCalledOnce());
             const terminalResults = transcriptPublications.filter(item => item.body.type === 'tool-result');
             expect(terminalResults).toHaveLength(1);
             await expect(manager.send('run-1', { message: 'Follow up.' })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
-            if (retentionPolicy === 'resumable') expect(manager.get('run-1')?.resumeHandle).toMatchObject({ providerSessionId: 'original-native-thread' });
         } finally { await attachment.release(); await backend.dispose(); }
     });
 

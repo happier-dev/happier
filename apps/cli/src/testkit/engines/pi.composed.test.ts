@@ -79,6 +79,29 @@ it('reports unconfirmed delivery once when Pi exits before replying to a kept Ru
   } finally { await conversation.dispose(); }
 }));
 
+it('reopens the same detached Pi conversation on ordinary input after an idle exit', () => withPiEngine(async engine => {
+  const conversation = await startRun(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    await engine.vendor.say('First answer.');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    engine.vendor.exitStdout();
+    await vi.waitFor(() => expect(conversation.readRun()).toMatchObject({
+      status: 'running', lifecycle: { state: 'recoverable' },
+    }));
+    expect(engine.vendor.running).toBe(0);
+
+    await expect(conversation.sendAppRun('Second message')).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    const first = engine.vendor.prompts[0]!;
+    expect(engine.vendor.prompts[1]).toMatchObject({ conversation: first.conversation, resumed: first.conversation });
+    await engine.vendor.say('Second answer.');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
+}));
+
 // What Pi 1.11.0 answers in RPC mode with an empty home: without a model, with a chosen one, and its text for no model.
 const LOGIN_HELP = 'Use /login to log into a provider via OAuth or API key. See:\n  /opt/pi/docs/providers.md\n  /opt/pi/docs/models.md';
 it.each([['Session', openSession], ['background Run', startRun]] as const)('tells a person who is not signed in to Pi so in a %s', async (_surface, start) => {

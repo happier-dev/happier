@@ -38,6 +38,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   const answers = new Map<string, (confirmed: boolean) => void>();
   const extensionUiResponses: JsonValue[] = [];
   let live: LiveProcess | null = null;
+  let conversationProcess: LiveProcess | null = null;
   let answer = '';
   const replies: { text: string; use: VendorUse }[] = [];
   const recordedSessions = new Set<string>();
@@ -122,6 +123,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed };
         if (answerLost) { answerLost = false; prompts.push(prompt); native.finish(exited({ kind: 'signal', signal: 'SIGKILL' })); return; }
         live = native;
+        conversationProcess = native;
         liveSessionId = sessionId;
         answer = '';
         if (prompt.text === extensionRecording.input) {
@@ -164,6 +166,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     void client.wait().then(() => {
       running -= 1;
       if (live === native) live = null;
+      if (conversationProcess === native) conversationProcess = null;
     });
     return client;
   };
@@ -185,7 +188,10 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         if (!emit) throw new Error('Pi fixture was opened without raw stdout');
         emit(line);
       },
-      exitStdout() { readLive().finish(exited({ kind: 'exit', exitCode: 0 })); },
+      exitStdout() {
+        if (!conversationProcess) throw new Error('Pi has no running conversation process');
+        conversationProcess.finish(exited({ kind: 'exit', exitCode: 0 }));
+      },
       reportUnreadEvents: unreadEvents.report,
       async replay(frames, onStop) {
         unreadEvents.start();

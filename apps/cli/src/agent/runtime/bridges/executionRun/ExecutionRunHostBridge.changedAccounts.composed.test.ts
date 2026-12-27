@@ -95,6 +95,28 @@ const answerFirst = async (native: ReturnType<typeof createNativeSessionBoundary
 };
 const handedOver = (native: ReturnType<typeof createNativeSessionBoundary>) => native.inputs.map(input => input.inputIds);
 
+it('reopens the same conversation for the next queued message after an idle exit', { timeout: 90_000 }, async () => {
+    await withIdleRun(createPool(), async ({ native, write, rows, read }) => {
+        await answerFirst(native, rows);
+        await vi.waitFor(async () => expect(await read()).toMatchObject({
+            turnInFlight: false,
+            inputTurns: { last: { state: 'completed', inputIds: ['before the change'] } },
+        }), { timeout: 10_000 });
+        native.end({ cause: 'processExited', retryable: true });
+        await native.whenDisposed();
+        const idle = await read();
+        expect(idle, JSON.stringify(idle.error)).toMatchObject({ status: 'running', lifecycle: { state: 'recoverable' } });
+        expect(native.opens).toHaveLength(1);
+
+        await write('after exit');
+        await native.waitForInputs(2);
+        expect(handedOver(native)).toEqual([['before the change'], ['after exit']]);
+        expect(native.opens).toMatchObject([1, 2].map(() => ({ kind: 'resume', providerSessionId: CONVERSATION })));
+        native.complete('Answer after exit');
+        await vi.waitFor(async () => expect(await rows()).toEqual([]));
+    });
+});
+
 it.each([
     ['an account was added to the pool', 'first account'],
     ['another Run moved the pool to its next account', 'second account'],
