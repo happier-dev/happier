@@ -1,8 +1,8 @@
-import { projectNativeComposeContainers, type NativeComposeActivatedServiceFacts } from './nativeComposeLifecycle';
+import { projectNativeComposeContainers, resolveNativeComposeCandidateProjectName, type NativeComposeActivatedServiceFacts } from './nativeComposeLifecycle';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 import { readNativeComposePorts } from './nativeComposePorts';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPrivateServiceContainerRelayHost } from '@/deployments/targets/ownServer/privateServiceContainerBridge';
 import { logger } from '@/ui/logger';
 import { readDeploymentSourceIdentityForHost } from '@/deployments/targets/ownServer/paths';
@@ -17,12 +17,11 @@ type NativeComposeLogTarget = Readonly<{
 /** Cold logs consume native routing labels, never source or control custody. */
 function readNativeComposeLogTargetForHost(rows: NonNullable<ReturnType<typeof projectNativeComposeContainers>>,
     input: Readonly<{ deploymentRoot: string; environmentId: string; environmentInstanceId: string;
-        composeService: string; deploymentId?: string }>): NativeComposeLogTarget | null {
+        composeService: string }>): NativeComposeLogTarget | null {
     const selected = rows.flatMap(row => {
         if (row.service !== input.composeService || !row.workingDirectory) return [];
         const identity = readDeploymentSourceIdentityForHost({ deploymentRoot: input.deploymentRoot, sourcePath: row.workingDirectory });
-        return identity?.environmentInstanceId === input.environmentInstanceId
-            && (input.deploymentId === undefined || identity.deploymentId === input.deploymentId) ? [{ row, identity, sourcePath: row.workingDirectory }] : [];
+        return identity?.environmentInstanceId === input.environmentInstanceId ? [{ row, identity, sourcePath: row.workingDirectory }] : [];
     });
     const first = selected[0];
     if (!first || selected.some(({ row, identity }) => row.composeProject !== first.row.composeProject
@@ -102,18 +101,38 @@ export async function readNativeComposeTelemetryRelayCandidates(
     }
 }
 
-/** Read-only discovery shared by cold logs and retained deployment observations.
- * Labels route native facts; the caller supplies retained definition/source custody. */
-export async function readColdNativeComposeTargetsForHost(input: Readonly<{
+type ColdTargetInput = Readonly<{
     deploymentRoot: string;
     environmentId: string;
     environmentInstanceId: string;
     projectName: string;
     composeServices: readonly string[];
-    deploymentId?: string;
     observeTelemetryRelay?: boolean;
     run(args: readonly string[]): Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
+}>;
+
+/** Read-only generation selection shared by cold logs and retained observations.
+ * The deployment identifies the allowed candidate project. Each native row
+ * identifies its own retained source, which can belong to an earlier release. */
+export async function readColdNativeComposeTargetsForHost(input: ColdTargetInput & Readonly<{
+    candidateForDeploymentId?: string;
 }>): Promise<readonly (ColdTarget | null)[] | null> {
+    let selected: readonly (ColdTarget | null)[] | undefined;
+    const projects = new Set([input.projectName]);
+    if (input.candidateForDeploymentId !== undefined)
+        projects.add(resolveNativeComposeCandidateProjectName(input.projectName, input.candidateForDeploymentId));
+    for (const projectName of projects) {
+        const targets = await readColdNativeComposeProjectTargets({ ...input, projectName });
+        if (!targets) return null;
+        if (!targets.some(Boolean)) continue;
+        if (selected) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict',
+            error: 'Native service generation is ambiguous' });
+        selected = targets;
+    }
+    return selected ?? input.composeServices.map(() => null);
+}
+
+async function readColdNativeComposeProjectTargets(input: ColdTargetInput): Promise<readonly (ColdTarget | null)[] | null> {
     const listed = await input.run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${input.projectName}`,
         ...(input.composeServices.length === 1 ? ['--filter', `label=com.docker.compose.service=${input.composeServices[0]}`] : []),
         '--format', '{{.ID}}']);

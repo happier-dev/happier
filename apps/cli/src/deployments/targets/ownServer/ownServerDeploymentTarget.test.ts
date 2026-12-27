@@ -5231,6 +5231,51 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(servingEnvironment.DEPLOY_PASSWORD === 'release-two-fixture',
                         'the newly serving release uses the rotated fixture value').toBe(true);
                 }
+                if (scenario === 'candidate_start_first') {
+                    const owner = mounted.registry.projectManagedServices;
+                    const service = owner.listProjectServices().find(handle => handle.kind === 'environment'
+                        && handle.deploymentId === receipt.deployment.id);
+                    if (service?.kind !== 'environment' || !service.identity) throw new Error('Expected the activated service');
+                    const serviceIdentity = service.identity;
+                    for (const handle of owner.listProjectServices()) {
+                        if (!incumbentServices.has(handle)) await handle.dispose();
+                    }
+                    expect(await owner.resolveMachineServiceTarget({ serverId: 'home', machineId: 'machine-a',
+                        serviceId: serviceIdentity.serviceId, logs: true })).toBeNull();
+                    receipt.deployment.state = 'succeeded';
+                    environment.targetLinks[0]!.targetLink.activeDeploymentId = receipt.deployment.id;
+                    const reads = createDaemonDeploymentActionDeps({ ...host, resolveRequesterIdentity });
+                    const readRuntimeLogs = () => reads.deploymentAction('deployments.logs.read', {
+                        serverId: 'home', environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
+                        targetLinkId: receipt.deployment.targetLinkId, machineId: 'machine-a', installationId: 'installation-a',
+                        service: serviceIdentity, kind: 'runtime',
+                    }, { surface: 'cli', authority: 'present_user' });
+                    const expectRuntimePage = async () => {
+                        const logs = await readRuntimeLogs();
+                        expect(logs, 'errorCode' in logs ? String(logs.errorCode) : undefined).toMatchObject({ ok: true, logs: { kind: 'page', page: {
+                            text: expect.stringContaining('deployment diagnostic'),
+                        } } });
+                    };
+                    await expectRuntimePage();
+
+                    // Change only native inventory at the Docker boundary.
+                    const incumbentUp = (await docker.readInvocations()).slice(0, before).find(call => call.args.includes('up'))!;
+                    const base = incumbentUp.args[incumbentUp.args.indexOf('--project-name') + 1]!;
+                    const candidate = up[0]!.args[up[0]!.args.indexOf('--project-name') + 1]!;
+                    const projectLabel = 'com.docker.compose.project';
+                    const stateFile = join(root, 'docker', 'docker-state.json');
+                    const state = JSON.parse(await readFile(stateFile, 'utf8')) as {
+                        containers: Array<{ Id: string; Config: { Labels: Record<string, string> } }>;
+                    };
+                    const servingRows = state.containers.filter(row => row.Config.Labels[projectLabel] === candidate);
+                    const baseRows = servingRows.map((row, index) => ({ ...row, Id: (index + 1).toString(16).padStart(64, '0'),
+                        Config: { ...row.Config, Labels: { ...row.Config.Labels, [projectLabel]: base } } }));
+                    await writeFile(stateFile, JSON.stringify({ ...state, containers: [...servingRows, ...baseRows] }));
+                    await expect(readRuntimeLogs()).resolves.toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+                    await writeFile(stateFile, JSON.stringify({ ...state, containers: baseRows }));
+                    await expectRuntimePage();
+                    return;
+                }
                 if (reverseStartFirst) {
                     if (scenario === 'candidate_start_first_restore_join_recovery') {
                         // A prior B reached native success, but its Environment

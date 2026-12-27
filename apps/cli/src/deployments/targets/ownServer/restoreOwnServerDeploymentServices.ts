@@ -7,7 +7,6 @@ import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost }
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
 import { readColdNativeComposeTargetsForHost, readNativeComposeTelemetryRelayCandidates } from '@/daemon/local/services/launch/nativeComposeDiscovery';
 import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/daemon/local/services/launch/nativeComposeEngine';
-import { resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { createOwnServerNativeRuntime } from './nativeRuntime';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerSourceCustodyReader } from './sourceProvenance';
@@ -168,26 +167,17 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                 await pending;
             }
         };
-        const generations = [];
-        for (const projectName of new Set([projection.physicalProjectName,
-            resolveNativeComposeCandidateProjectName(projection.physicalProjectName, receipt.deployment.id)])) {
-            // Compose can serve this receipt with a container retained from an
-            // earlier release. Native source identity comes from its working
-            // directory; custody below resolves that exact source receipt.
-            const targets = await readColdNativeComposeTargetsForHost({ ...identity, projectName,
-                composeServices: projection.services, run, observeTelemetryRelay: forward !== undefined });
-            if (!targets) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Native service inventory is unavailable' });
-            if (targets.some(Boolean)) generations.push({ projectName, targets });
-        }
-        if (generations.length > 1) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict', error: 'Native service generation is ambiguous' });
-        const generation = generations[0];
+        const targets = await readColdNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
+            candidateForDeploymentId: receipt.deployment.id, composeServices: projection.services, run,
+            observeTelemetryRelay: forward !== undefined });
+        if (!targets) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Native service inventory is unavailable' });
+        const projectName = targets.find(Boolean)?.project;
         // A removed generation has no native resources to observe. Retained
         // source alone never manufactures an executable service generation.
-        if (!generation) return [];
+        if (!projectName) return [];
         serviceReferences = await input.restoreServiceReferences?.({ engine,
             onFailure(failure) { referenceFailure = failure ?? undefined; for (const consumer of consumers) consumer.reportDependencyFailure?.(failure); },
             docker });
-        const { projectName, targets } = generation;
         const keys = [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName }] as const;
         // Compose may retain an unchanged service from an earlier source while
         // creating another service from the current one. Each source is proven

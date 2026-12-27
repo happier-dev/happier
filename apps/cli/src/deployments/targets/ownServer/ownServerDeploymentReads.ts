@@ -92,6 +92,7 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                 }
                 const result = await withMachineServiceLogTarget({ request: { serverId: input.serverId, machineId: input.machineId,
                     serviceId: input.service.serviceId }, serverId: host.serverId, machineId: host.machineId,
+                    deploymentId: deployment.id,
                     approvalScope: { kind: 'environment', environmentId: environment.id },
                     ...(context.signal ? { signal: context.signal } : {}), assertCurrent: async () => {
                         context.signal?.throwIfAborted();

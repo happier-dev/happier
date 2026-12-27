@@ -35,7 +35,9 @@ export function withMachineServiceTarget<T>(input: MachineServiceTargetInput,
   return withSelectedMachineServiceTarget(input, consume);
 }
 
-export async function withMachineServiceLogTarget<T>(input: MachineServiceTargetInput & MachineServiceDisclosureRequest,
+type MachineServiceLogTargetInput = MachineServiceTargetInput & Readonly<{ deploymentId?: string }>;
+
+export async function withMachineServiceLogTarget<T>(input: MachineServiceLogTargetInput & MachineServiceDisclosureRequest,
   consume: (handle: MachineServiceLogTargetHandle) => Promise<T>): Promise<T | ActionExecuteFailure> {
   try {
     return await withSelectedMachineServiceTarget(input, consume, undefined,
@@ -66,7 +68,7 @@ export async function withMachineServiceLogTarget<T>(input: MachineServiceTarget
   }
 }
 
-async function withColdNativeLogTarget<T>(input: MachineServiceTargetInput,
+async function withColdNativeLogTarget<T>(input: MachineServiceLogTargetInput,
   consume: (handle: MachineServiceLogTargetHandle) => Promise<T>,
   owner?: Pick<ReturnType<typeof createManagedServicesOwner>, 'readEnvironmentServiceLogRedactionLease'>): Promise<T | ActionExecuteFailure> {
   const refused = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
@@ -112,7 +114,8 @@ async function withColdNativeLogTarget<T>(input: MachineServiceTargetInput,
       command: tuple.command, args: [...tuple.args, ...args], cwd: tuple.cwd!, env,
       signal: readSignal ?? signal, ...capture,
     });
-    const targets = await readColdNativeComposeTargetsForHost({ ...identity, composeServices: [composeService], run });
+    const targets = await readColdNativeComposeTargetsForHost({ ...identity, candidateForDeploymentId: input.deploymentId,
+      composeServices: [composeService], run });
     const target = targets?.[0];
     if (!target) return refused('service_unavailable');
     const instanceId = JSON.stringify([...target.containerIds].sort());
