@@ -5,6 +5,7 @@ import type { DeploymentDomainTunnelOwnershipV1, DeploymentDomainTunnelDispositi
 import { readDeploymentDomainCloudflareConnectorV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { parseMachineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { readCloudflareNamedControllerSelection } from '@happier-dev/cli-common/relayAccess';
 import { getRelayAccessProviderDescriptor, type RelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -189,16 +190,21 @@ export async function disableCloudflareDomainForHost(content: DeploymentDomainCo
     const credentialRef = readCloudflareDomainAccount(selected.selection);
     if (!credentialRef) return refuse('connected_account_required');
     const action = { pluginId: credentialRef.service.pluginId, localId: 'cloudflare-named/disable' };
-    const recovered = context.hostReviewedChild.preparedChildren?.find(child => child.role === 'disable'
-        && typeof child.action !== 'string'
-        && child.action.pluginId === action.pluginId && child.action.localId === action.localId);
+    const { accountId, zoneId, tunnel } = selected.controller;
     const request: HostReviewedChildInvocationV1 | undefined = prepared ? {
         action, role: 'disable',
-        input: { credentialRef, accountId: selected.controller.accountId,
-            zoneId: selected.controller.zoneId, tunnelId: prepared.tunnelId,
+        input: { credentialRef, accountId, zoneId, tunnelId: prepared.tunnelId,
             ...(tunnelOwnership ? { tunnelOwnership } : {}), retireTunnel,
             owned: prepared.owned, dnsOwnership: prepared.dnsOwnership },
-    } : recovered;
+    } : context.hostReviewedChild.preparedChildren?.find(child => {
+        if (child.role !== 'disable' || typeof child.action === 'string'
+            || child.action.pluginId !== action.pluginId || child.action.localId !== action.localId) return false;
+        const input = child.input;
+        if (!isRecord(input) || input.accountId !== accountId || input.zoneId !== zoneId || input.tunnelName !== tunnel.name
+            || !Array.isArray(input.owned) || input.owned.length !== 1) return false;
+        const route: unknown = input.owned[0];
+        return isRecord(route) && route.hostname === content.hostname && route.path === (content.target.path || undefined);
+    });
     if (!request) return refuse('required_fact_unavailable', { requiredFact: 'reviewed_cloudflare_child' });
     const result = await context.hostReviewedChild.invoke(request);
     if (!result.ok) return refuseCloudflare(result.errorCode, 'retirement', { child: result });
