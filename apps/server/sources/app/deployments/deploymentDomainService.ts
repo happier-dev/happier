@@ -606,16 +606,21 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     const collectorRead = input.telemetryMachineId
         ? await readDeploymentDomainCollectorPlacementWithMachineInTx(tx, input.telemetryMachineId) : null;
     const collector = collectorRead?.placement ?? null;
-    const desiredMembers = input.telemetryMachineId
+    const allowedMembers = input.telemetryMachineId
         ? collector ? [collector] : []
         : membership?.members ?? link.machines;
-    if (input.telemetryMachineId && !desiredMembers.length) return deploymentFailure('deployment_conflict');
+    // Ordinary Add includes active members and may include joining installations found serving by the daemon.
+    const requiredMembers = input.telemetryMachineId || membership
+        ? allowedMembers : link.machines.filter(member => member.state === 'active');
+    const isWorkloadPlacement = (item: (typeof input.placements)[number]) => allowedMembers.some(member =>
+        member.machineId === item.machineId && member.installationId === item.installationId);
+    if (input.telemetryMachineId && !allowedMembers.length) return deploymentFailure('deployment_conflict');
     if (input.placements.some(item => item.telemetryCollectorDeploymentId !== undefined && (
         item.listener !== 'privateOrigin' || item.machineId !== collector?.machineId
         || item.installationId !== collector.installationId || item.telemetryCollectorDeploymentId !== collector.deploymentId)
-        || !desiredMembers.some(member => member.machineId === item.machineId && member.installationId === item.installationId)
-        && item.machineId !== loaded.row.edgeMachineId)
-        || desiredMembers.some(member => !input.placements.some(item => item.machineId === member.machineId && item.installationId === member.installationId))
+        || !isWorkloadPlacement(item) && item.machineId !== loaded.row.edgeMachineId)
+        || requiredMembers.some(member => !input.placements.some(item => item.machineId === member.machineId && item.installationId === member.installationId))
+        || !input.telemetryMachineId && !membership && !requiredMembers.length && !input.placements.some(isWorkloadPlacement)
         || loaded.row.edgeMachineId && !input.placements.some(item => item.machineId === loaded.row.edgeMachineId)) {
         return deploymentFailure('deployment_conflict');
     }

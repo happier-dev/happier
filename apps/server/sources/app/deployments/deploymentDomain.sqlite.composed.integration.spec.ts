@@ -985,6 +985,36 @@ describe('public Domain storage and native custody', () => {
         });
     });
 
+    it('adds a native Domain to serving installations while another installation joins', async () => {
+        const f = await fixture();
+        const [incumbent, joining] = await Promise.all([0, 1].map(() => db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: f.owner.id, metadata: '{}', installationId: crypto.randomUUID(),
+            installationPublicKey: new Uint8Array(f.key.publicKey),
+        } })));
+        const placement = (machine: typeof f.machine) => ({ machineId: machine.id, installationId: machine.installationId!,
+            nativeServer: 'private', listener: 'privateOrigin', dockerEngineId: 'domain-engine' });
+        await db.deploymentTargetLink.update({ where: { id: f.target.id }, data: { machines: { create:
+            [incumbent!, joining!].map((machine, index) => ({ machineId: machine.id, installationId: machine.installationId!,
+                position: index + 1, state: 'joining' })),
+        } } });
+        const reference = await f.content('deployment-domain.v1');
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const add = (placements: ReturnType<typeof placement>[]) => app.inject({ method: 'POST',
+                url: `/v1/deployments/environments/${f.environment.id}/domains`, headers: { 'x-test-user-id': f.owner.id },
+                payload: { serverId, domainId: crypto.randomUUID(), environmentId: f.environment.id, expectedRevision: 1,
+                    targetLinkId: f.target.id, expectedTargetLinkRevision: 1, requestKey: crypto.randomUUID(),
+                    actionOperationId: crypto.randomUUID(), requestId: crypto.randomUUID(), placements, ...reference } });
+            expect((await add([])).statusCode).toBe(400);
+            expect((await add([placement(incumbent!)])).json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+            const serving = [placement(f.machine), placement(incumbent!)];
+            const stale = { ...placement(incumbent!), installationId: crypto.randomUUID() };
+            expect((await add([placement(f.machine), stale])).json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+            expect((await add(serving)).json()).toMatchObject({ ok: true, domain: { placements: serving.map(item => ({
+                placement: { machineId: item.machineId, installationId: item.installationId },
+            })) } });
+        });
+    });
+
     it('reports a Domain ID already in use without exposing the other Account or Environment', async () => {
         const incumbent = await fixture();
         const caller = await fixture();
