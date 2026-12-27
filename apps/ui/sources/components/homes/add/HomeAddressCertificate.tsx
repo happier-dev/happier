@@ -20,7 +20,7 @@ import {
 import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
-import { describeHomeCertificateFailure } from './homeClientCertificatePresentation';
+import { describeHomeCertificateChangeFailure } from './homeClientCertificatePresentation';
 
 /**
  * Plan 1's certificate on the Home address step (lab home-client-certificates r2 "Certificate first"). Everything here
@@ -79,7 +79,7 @@ export function HomeAddressCertificatePanel(props: Readonly<{
                 title: t('welcome.serverUnavailableTitle'),
                 body: certificate.binding ? t('homesJourneys.certificate.chosenExpiredBody') : t('homesJourneys.homeUnreachable'),
             }
-            : failure ? describeHomeCertificateFailure(failure.code, certificate.locked) : null;
+            : failure ? describeHomeCertificateChangeFailure(failure, certificate.origin ?? '', certificate.locked) : null;
     const offerChoice = certificate.remedy?.action === 'choose_certificate' || certificate.remedy?.action === 'replace_certificate';
     const notice = copy ? (
         <HomeCertificateNotice {...copy} testID={`${testID}.failure`}

@@ -1,15 +1,15 @@
-import { useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
-import { canRetryHomeCertificateFailure, describeHomeCertificateProblem } from '@/components/homes/add/homeClientCertificatePresentation';
+import { canRetryHomeCertificateFailure, describeHomeCertificateChangeFailure, describeHomeCertificateProblem } from '@/components/homes/add/homeClientCertificatePresentation';
 import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import { useHomeClientCertificate } from '@/hooks/home/useHomeClientCertificate';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
-import { readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailureCode, type HomeCertificateChangeFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
 
 /** Offer repair only at the saved gateway that produced the current entry failure. */
@@ -40,46 +40,69 @@ export function useHomeCertificateProblem(
     const profileId = profile?.id;
     // In the applied Home, background probes describe the saved certificate. A trial speaks for the person’s choice.
     const targetReason = lifetime === 'reason' ? reason : undefined;
-    const [repair, setRepair] = useState(() => ({
-        target: { address, profileId, reason: targetReason },
-        failure: null as HomeClientCertificateFailure | null,
-    }));
-    const { target } = repair;
-    const sameTarget = target.address === address && target.profileId === profileId && target.reason === targetReason;
-    if (!sameTarget) setRepair({ target: { address, profileId, reason: targetReason }, failure: null });
-    const trialFailure = sameTarget ? repair.failure : null;
-    const failure = trialFailure ?? originalFailure;
+    const target = useMemo(() => ({ address, profileId, reason: targetReason }), [address, profileId, targetReason]);
+    const [repair, setRepair] = useState<{
+        target: typeof target;
+        checking: boolean;
+        failure: HomeCertificateChangeFailure | null;
+    } | null>(null);
+    const activeTarget = useRef<typeof target | null>(null);
+    const trialController = useRef<AbortController | null>(null);
+    useLayoutEffect(() => {
+        activeTarget.current = target;
+        return () => {
+            activeTarget.current = null;
+            trialController.current?.abort();
+            trialController.current = null;
+        };
+    }, [target]);
+    const trialFailure = repair?.target === target ? repair.failure : null;
+    const checking = repair?.target === target && repair.checking;
+    const failure = readHomeClientCertificateFailureCode(trialFailure?.code) ?? originalFailure;
     const repairAddress = failure ? address : '';
     const { availability, locked } = useHomeClientCertificate({
         address: repairAddress, mode: 'saved', enabled: repairAddress !== '', observeBinding: false,
     });
     const remedy = resolveHomeCertificateRemedy(failure, availability, locked);
     const problem = describeHomeCertificateProblem(remedy);
-    if (!failure || (!problem && remedy?.action !== 'choose_certificate')) return null;
+    const trialCopy = trialFailure ? describeHomeCertificateChangeFailure(trialFailure, profile?.name || address, locked) : null;
+    if (!failure || (!trialCopy && !problem && remedy?.action !== 'choose_certificate')) return null;
     return {
         hasTrialFailure: trialFailure !== null,
         retry() {
-            setRepair(current => ({ target: { ...current.target }, failure: null }));
+            trialController.current?.abort();
+            setRepair(null);
             onRepaired();
         },
         retryAlongsideRepair: canRetryHomeCertificateFailure(failure.code),
-        title: problem?.title ?? t('welcome.homeUnreachableTitle', { home: address }),
-        body: problem?.body ?? t('homesJourneys.homeUnreachable'),
+        title: checking ? t('homesJourneys.certificate.checking')
+            : trialCopy?.title ?? problem?.title ?? t('welcome.homeUnreachableTitle', { home: address }),
+        body: checking ? '' : trialCopy?.body ?? problem?.body ?? t('homesJourneys.homeUnreachable'),
         action: problem?.action === null ? undefined : createHomeCertificateRepairAction({
             address, failure,
             async retryWithCertificate(attempt) {
-                const choiceTarget = { ...target };
-                setRepair(current => current.target === target ? { target: choiceTarget, failure: null } : current);
-                let result: HomeClientCertificateFailure | null | undefined;
+                let controller: AbortController | undefined;
+                let result: HomeCertificateChangeFailure | null | undefined;
                 try {
+                    if (activeTarget.current !== target) return;
+                    trialController.current?.abort();
+                    controller = new AbortController();
+                    trialController.current = controller;
+                    setRepair({ target, checking: true, failure: null });
                     const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
-                    result = await executeSavedHomeCertificateChange({ address, operation: 'replace', attempt });
-                    setRepair(current => current.target === choiceTarget ? { target: choiceTarget, failure: result ?? null } : current);
+                    result = await executeSavedHomeCertificateChange({ address, operation: 'replace', attempt }, controller.signal);
+                } catch {
+                    if (!controller?.signal.aborted) {
+                        console.warn('[home-auth] Could not check the chosen certificate');
+                        result = { code: 'server_unreachable' };
+                    }
                 } finally {
                     if (result !== null) await cancelHomeClientCertificateAttempt(address, attempt).catch(() => {
                         console.warn('[home-auth] Could not release the rejected certificate choice');
                     });
                 }
+                if (!controller || controller.signal.aborted) return;
+                setRepair({ target, checking: false, failure: result ?? null });
                 if (result === null) onRepaired();
             },
         }, 'home-unreachable-certificate'),

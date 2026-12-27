@@ -14,7 +14,7 @@ import {
     type HomeCertificateAttempt,
     type HomeClientCertificateSelectionSnapshot,
 } from '@/sync/runtime/homeClientCertificates/selection';
-import type { HomeCertificatePasswordInput } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailureCode, type HomeCertificatePasswordInput } from '@/sync/runtime/homeClientCertificates/types';
 
 export { HomeClientCertificatePasswordInput } from '@/sync/runtime/homeClientCertificates/native';
 export type { HomeClientCertificateDisplay, HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
@@ -141,7 +141,11 @@ export function useHomeClientCertificate(input: Readonly<{
     const locked = state.binding?.locked === true || state.policyLocked
         || (origin !== null && isManagedHomeClientCertificateLocked(origin));
     const remedy = useMemo(
-        () => resolveHomeCertificateRemedy(state.failure, availability, locked),
+        () => resolveHomeCertificateRemedy(
+            state.failure && (readHomeClientCertificateFailureCode(state.failure.code) ?? { code: 'client_certificate_unavailable' }),
+            availability,
+            locked,
+        ),
         [state.failure, availability, locked],
     );
     const readCertificateAttempt = useCallback(() => selection?.getSnapshot().certificateAttempt ?? null, [selection]);

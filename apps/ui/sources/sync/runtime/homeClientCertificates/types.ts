@@ -34,6 +34,14 @@ export type HomeClientCertificateFailureCode = (typeof homeClientCertificateFail
 
 export type HomeClientCertificateFailure = Readonly<{ code: HomeClientCertificateFailureCode }>;
 
+export type HomeCertificateChangeFailure = HomeClientCertificateFailure
+    | Readonly<{ code: 'server_unreachable' | 'home_identity_mismatch' }>;
+
+export function readHomeCertificateChangeFailure(code: string | undefined): HomeCertificateChangeFailure | undefined {
+    if (code === 'server_unreachable' || code === 'home_identity_mismatch') return { code };
+    return readHomeClientCertificateFailureCode(code);
+}
+
 export type HomeClientCertificateRepair = Readonly<{ address: string; failure: HomeClientCertificateFailure }>;
 
 export class HomeClientCertificateTransportError extends Error implements HomeClientCertificateFailure {

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
+import { Pressable, Text } from 'react-native';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { ModalProvider } from '@/modal';
@@ -33,6 +34,7 @@ const nativePicker = vi.hoisted(() => {
         beforeListening: undefined as ((binding: string) => Promise<void>) | undefined,
         beforeChoice: undefined as (() => Promise<void>) | undefined,
         committed: [] as string[],
+        trialIds: null as string[] | null,
         // The device's file picker and its password sheet (iOS PKCS#12), scripted per test.
         choices: [] as unknown[],
         passwords: [] as unknown[],
@@ -54,18 +56,24 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
         async readBinding(origin: string) {
             return origin === nativePicker.savedOrigin ? nativePicker.savedBinding ?? nativePicker.selected.binding : null;
         },
-        async choose() {
+        async choose(_origin: string, attempt: string) {
+            nativePicker.trialIds?.push(attempt);
             await nativePicker.beforeChoice?.();
             return nativePicker.choices.shift() ?? nativePicker.selected;
         },
         async cancel(_origin: string, attempt: string) { nativePicker.cancelled.push(attempt); },
         async prepareBinding(origin: string, attempt: string | null) {
-            if (attempt) return { status: 'ready', bindingId: 'staged' };
+            if (attempt) {
+                const position = nativePicker.trialIds?.indexOf(attempt);
+                return { status: 'ready', bindingId: position == null ? 'staged' : 'staged-' + position };
+            }
             return origin === nativePicker.savedOrigin ? { status: 'ready', bindingId: 'saved' } : { status: 'unbound' };
         },
         async startEndpoint(_origin: string, bindingId: string) {
             if (nativePicker.direct) return { handle: bindingId, capability: bindingId, direct: true, port: 443 };
-            return { handle: bindingId, capability: 'local-only', port: bindingId === 'saved' ? nativePicker.savedPort : 49152 };
+            const port = bindingId === 'saved' ? nativePicker.savedPort
+                : bindingId === 'staged-1' ? 49154 : 49152;
+            return { handle: bindingId, capability: 'local-only', port };
         },
         async commitTrial(_origin: string, attempt: string) {
             nativePicker.committed.push(attempt);
@@ -100,6 +108,7 @@ afterEach(async () => {
     nativePicker.beforeListening = undefined;
     nativePicker.beforeChoice = undefined;
     nativePicker.committed.length = 0;
+    nativePicker.trialIds = null;
     nativePicker.choices.length = 0;
     nativePicker.passwords.length = 0;
     nativePicker.cancelled.length = 0;
@@ -460,6 +469,71 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
     }
 });
 
+it.each(['later choice', 'left page', 'wrong Home'] as const)(
+    'limits a saved certificate trial to its admitted Home and lifetime (%s)', async (scenario) => {
+        await account.restore({ machines: [], currentAccount: false });
+        const address = 'https://saved-trial-home.test';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const profile = await adoptHomeProfile({ descriptor: {
+            serverUrl: address, canonicalServerUrl: address, homeServerIdentityId: 'srv_saved_trial',
+        }, source: 'manual' });
+        const { useHomeCertificateProblem } = await import('@/components/navigation/connectionStatus/useHomeCertificateProblem');
+        let reachedGateway = false;
+        const releaseGateway = createDeferred<void>();
+        const trials: string[] = [];
+        nativePicker.trialIds = trials;
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.port !== '49152' && url.port !== '49154') return account.home.request(input, init);
+            if (url.pathname === '/health' && url.port === '49152') {
+                reachedGateway = true;
+                await releaseGateway.promise;
+            }
+            if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                server: { canonicalServerUrl: address },
+                serverIdentity: { serverIdentityId: scenario === 'wrong Home' ? 'srv_wrong_trial' : 'srv_saved_trial' },
+            } }));
+            return Response.json({ status: 'ok' });
+        });
+        const repaired = vi.fn();
+        function Trial() {
+            const problem = useHomeCertificateProblem(profile, 'client_certificate_rejected', repaired);
+            return <>
+                {problem ? <><Text>{problem.title}</Text><Text>{problem.body}</Text></> : null}
+                {problem?.action ? <Pressable testID={problem.action.testID} onPress={() => { void problem.action?.onPress(); }} /> : null}
+            </>;
+        }
+        const screen = await renderScreen(<ModalProvider><Trial /></ModalProvider>);
+        async function beginChoice() {
+            await screen.pressByTestIdAsync('home-unreachable-certificate');
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+            await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        }
+        try {
+            await beginChoice();
+            await vi.waitFor(() => expect(reachedGateway).toBe(true));
+            if (scenario === 'later choice') {
+                await beginChoice();
+                await vi.waitFor(() => expect(nativePicker.committed).toHaveLength(1));
+            } else if (scenario === 'left page') {
+                await screen.update(<ModalProvider>{null}</ModalProvider>);
+            }
+            await act(async () => { releaseGateway.resolve(); });
+            await vi.waitFor(() => expect([...nativePicker.committed, ...nativePicker.cancelled]).toContain(trials[0]));
+            if (scenario === 'wrong Home') {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.homeIdentityMismatch', { home: profile.name })));
+            }
+            expect(nativePicker.cancelled).toContain(trials[0]);
+            expect(nativePicker.committed).toEqual(scenario === 'later choice' ? [trials[1]] : []);
+            if (scenario !== 'left page') expect(screen.getTextContent()).not.toContain(t('homesJourneys.certificate.checking'));
+            expect(repaired).toHaveBeenCalledTimes(scenario === 'later choice' ? 1 : 0);
+        } finally {
+            releaseGateway.resolve();
+            await screen.unmount();
+        }
+    },
+);
+
 it.each(['line', 'pane'] as const)('keeps Blair’s bare 400 when saved Alex is refused again (%s)', async (variant) => {
     const { apiSocket } = await import('@/sync/api/session/apiSocket');
     const { createServerAccountConnectionProbeHttpResponse } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
@@ -699,4 +773,39 @@ it('abandons the pending Home when the address changes to another path at the sa
     expect(onHomeConnected).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync(connect);
     await vi.waitFor(() => expect(onHomeConnected.mock.calls.map(([, address]) => address)).toEqual([second]));
+});
+
+it('lets a saved Home without a certificate choose again after an unreachable check', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://unreachable-home.test:8443';
+    const home = await upsertServerProfile({ serverUrl: address, source: 'manual' });
+    const { HomeDeviceCertificateSection } = await import('@/components/settings/server/sections/HomeDeviceCertificateSection');
+    const { HomeAddressCertificateLink } = await import('@/components/homes/add/HomeAddressCertificate');
+    const chooseFile = vi.fn(async () => {});
+    nativePicker.beforeChoice = chooseFile;
+    setRuntimeFetch(async (input, init) => {
+        if (new URL(String(input)).origin === 'http://127.0.0.1:49152') throw new TypeError('Home is offline');
+        return account.home.request(input, init);
+    });
+
+    function FirstCertificateChoice() {
+        const certificate = useHomeClientCertificate({ address, mode: 'saved', enabled: true });
+        return <HomeAddressCertificateLink testID="first-choice" onPress={certificate.choose} />;
+    }
+    const screen = await renderScreen(<HomeClientCertificateSavedSelectionProvider>
+        <FirstCertificateChoice />
+        <HomeDeviceCertificateSection home={home} testID="home-certificate" />
+    </HomeClientCertificateSavedSelectionProvider>);
+    try {
+        expect(screen.findHostByTestId('home-certificate.card')).toBeNull();
+        await screen.pressByTestIdAsync('first-choice');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable')));
+        expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.chooseOtherCertificate'));
+        await screen.pressByTestIdAsync('home-certificate.choose-another');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable')));
+        expect(chooseFile).toHaveBeenCalledTimes(2);
+        expect(nativePicker.committed).toEqual([]);
+    } finally {
+        await screen.unmount();
+    }
 });

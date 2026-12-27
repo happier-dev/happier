@@ -1,6 +1,7 @@
 import type {
     HomeCertificatePasswordInput,
     HomeClientCertificateDisplay,
+    HomeCertificateChangeFailure,
     HomeClientCertificateFailure,
     HomeClientCertificateNative,
     NativeCertificateChoice,
@@ -23,14 +24,14 @@ export function readHomeCertificateAttempt(attempt: HomeCertificateAttempt | nul
 
 type Choice = 'selected' | 'cancelled' | 'failed';
 type Phase = 'idle' | 'choosing' | 'password_required' | 'checking';
-type ReplaceSaved = (attempt: HomeCertificateAttempt, signal: AbortSignal) => Promise<HomeClientCertificateFailure | null>;
+type ReplaceSaved = (attempt: HomeCertificateAttempt, signal: AbortSignal) => Promise<HomeCertificateChangeFailure | null>;
 type RemoveSaved = () => Promise<HomeClientCertificateFailure | null>;
 export type HomeClientCertificateSelectionSnapshot = Readonly<{
     binding: HomeClientCertificateDisplay | null;
     policyLocked: boolean;
     candidate: HomeClientCertificateDisplay | null;
     phase: Phase;
-    failure: HomeClientCertificateFailure | null;
+    failure: HomeCertificateChangeFailure | null;
     certificateAttempt: HomeCertificateAttempt | null;
 }>;
 
@@ -62,7 +63,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
     let snapshot = EMPTY_HOME_CERTIFICATE_SELECTION;
     let activeTrial: Trial | null = null;
     let reading: Promise<unknown> | undefined;
-    let bindingReadFailure: HomeClientCertificateFailure | null = null;
+    let bindingReadFailure: HomeCertificateChangeFailure | null = null;
     let observers = 0;
     let bindingSubscription: ReturnType<HomeClientCertificateNative['addListener']> | undefined;
     let stopObservingPolicy: (() => void) | undefined;
@@ -115,7 +116,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         cancelNativeTrial(id, settled);
     }
 
-    function end(trial: Trial, result: Choice, failure: HomeClientCertificateFailure | null = null): void {
+    function end(trial: Trial, result: Choice, failure: HomeCertificateChangeFailure | null = null): void {
         if (activeTrial !== trial) return;
         activeTrial = null;
         trial.abort.abort();
