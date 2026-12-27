@@ -276,6 +276,28 @@ it('Runtime marks post-reconnect settings unknown after a typed read failure and
     expect(desktop.starts.filter(kind => kind === 'relay.runtime.restart.v1')).toHaveLength(1);
 });
 
+it('clears the pending restart banner when an externally restarted Home reconnects', async () => {
+    const serverUrl = 'https://external-restart-home.test';
+    const serverId = await home.addHome({ name: 'External Restart Home', serverUrl, accountId: 'account' });
+    home.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture({ viewer: { accountId: 'account', homeRole: 'owner', status: 'active' } }) });
+    await restoreHomeAccount(serverId, serverUrl);
+    home.answer(serverId, SETTINGS_GET, { body: projection(true) });
+    const screen = await renderRuntime(serverId);
+    await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-runtime-pending-restart'));
+    expect(home.requestsFor(SETTINGS_GET)).toHaveLength(1);
+
+    // Applying a saved value by restarting outside the App emits no settings change row.
+    home.answer(serverId, SETTINGS_GET, { body: projection(false) });
+    const resolvedId = modules.profiles.resolveServerProfileScopeIdForIdentifier(serverId);
+    await act(async () => modules.wakes.publishHomeAccountChange(resolvedId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true }));
+    expect(home.requestsFor(SETTINGS_GET)).toHaveLength(1);
+    await act(async () => modules.wakes.publishHomeAccountChange(resolvedId, undefined, { source: 'connected', changesCatchUp: true }));
+
+    await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-runtime-pending-restart'));
+    expect(home.requestsFor(SETTINGS_GET)).toHaveLength(2);
+    expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-runtime-settings-unknown');
+});
+
 const SETTINGS_GET = '/v1/home/settings/get';
 function projection(pending: boolean) {
     return homeSettingsProjectionFixture({ revision: pending ? 3 : 4, entries: [homeSettingEntryFixture('METRICS_PORT', {

@@ -18,6 +18,8 @@ const targetFor = (scope: ServerAccountScope): Target => ({ key: serverAccountSc
 
 /** Registry reads share the existing exact-scope wake, single-flight and observer-gap lifecycle. */
 const loader = createScopedSnapshotLoader<Target>({
+    // Applied settings can change on an external Home restart without a feed row.
+    reconnect: 'refresh',
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     async load({ scope }, context) {
         const loading = beginHomeSettingsLoad(scope);

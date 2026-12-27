@@ -124,6 +124,8 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
     matchesWake?: (event: HomeAccountChangeEvent) => boolean;
     /** A domain may narrow the demanded rows, or discard an already received revision. */
     prepareWake?: (event: HomeAccountChangeEvent, target: TTarget) => boolean;
+    /** Refresh on reconnect when the snapshot can change outside the Account feed. */
+    reconnect?: 'refresh';
     /** Revalidate from the socket wake even while detailed catch-up is unavailable. */
     observeCatchUpPending?: boolean;
     /** This loader observes addressed personal Project rows. */
@@ -510,8 +512,10 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
     }
 
     function handleWake(event: HomeAccountChangeEvent): void {
-        // A socket gap changes no rows: on reconnect only a read that is not current retries.
-        const targets = targetsForServer(event.serverId).filter(target => (!isCaughtUpReconnect(event) || params.shouldLoadOnObserve(target))
+        // Catch-up maintains feed-backed projections. A snapshot with external
+        // changes needs its own read on reconnect.
+        const targets = targetsForServer(event.serverId).filter(target =>
+            (params.reconnect === 'refresh' || !isCaughtUpReconnect(event) || params.shouldLoadOnObserve(target))
             && params.prepareWake?.(event, target) !== false);
         if (targets.length === 0) return;
         // Mark the exact Home's rows stale first, so a surface can explain
@@ -529,9 +533,13 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
             unsubscribeWake = subscribeHomeAccountChange((event) => {
                 if (params.matchesWake && !params.matchesWake(event)) return;
                 handleWake(event);
-            }, { includeCatchUpPending: params.observeCatchUpPending ?? 'recovery', projectAccountRows: params.projectAccountRows, reconnect: {
-                readNotCurrent: () => [...observed.values()].some(({ target }) => params.shouldLoadOnObserve(target)),
-            } });
+            }, {
+                includeCatchUpPending: params.observeCatchUpPending ?? 'recovery',
+                projectAccountRows: params.projectAccountRows,
+                reconnect: params.reconnect ?? {
+                    readNotCurrent: () => [...observed.values()].some(({ target }) => params.shouldLoadOnObserve(target)),
+                },
+            });
         }
         if (params.onCredentialMutation && !unsubscribeCredentials) {
             unsubscribeCredentials = subscribeHomeCredentialChange((event) => {
