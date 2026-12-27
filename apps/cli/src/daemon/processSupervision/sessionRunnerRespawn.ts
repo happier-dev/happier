@@ -52,6 +52,8 @@ export type SessionRunnerRespawnManager = Readonly<{
     exit: DaemonChildExit,
     options?: Readonly<{
       forceRestart?: boolean;
+      /** Whoever uses this Session next starts it themselves. */
+      startsWithNextUse?: boolean;
       restartReason?: string;
       spawnOptionsOverride?: SpawnSessionOptions;
     }>,
@@ -762,6 +764,13 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       if (startsOnlyByItsPerson(trackedSession) && !forceRestart) {
         endRespawnCycle(sessionId);
         params.logDebug(`[DAEMON RUN] Session ${sessionId} starts again with its person's message`);
+        beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'no_restart' });
+        return 'terminal';
+      }
+
+      if (options?.startsWithNextUse && !forceRestart) {
+        endRespawnCycle(sessionId);
+        params.logDebug(`[DAEMON RUN] Session ${sessionId} starts again with its next use`);
         beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'no_restart' });
         return 'terminal';
       }

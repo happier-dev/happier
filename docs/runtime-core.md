@@ -2689,6 +2689,9 @@ still has queued input, instead of a generic queued message or a retained Guard 
 these presentation facts can clear a hold or admit a launch. A loaded-daemon
 replay remains separate from source validation.
 
+The hidden Session of a Voice conversation starts again automatically after its process or computer
+ended only while one of its Runs is marked running. Otherwise Voice's next Start or Retry resumes it.
+
 Only a person's explicit message send resumes a held Session (see
 [Pending delivery](pending-delivery.md)). The two send owners,
 `submitSessionUserMessage` and `sendSessionMessage` (with `explicitMessageSend`

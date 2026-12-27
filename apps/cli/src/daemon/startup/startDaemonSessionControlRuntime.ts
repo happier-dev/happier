@@ -249,6 +249,7 @@ import {
 import { admitCliReportedAccountMode, readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
 import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
+import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
 
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
@@ -8456,6 +8457,14 @@ export async function startDaemonSessionControlRuntime(
       });
     },
   });
+  /**
+   * Every Voice conversation has a hidden Session of its own, and Voice's Start and Retry start it when they need it.
+   * Without a running Run nobody uses it: after a computer restart each one would open an Agent for nothing.
+   */
+  const startsWithNextVoiceUse = async (tracked: TrackedSession): Promise<boolean> =>
+    isVoiceConversationCustodySessionMetadata(tracked.happySessionMetadataFromLocalWebhook)
+    && !(await listExecutionRunMarkersForRehydration())
+      .some(run => run.happySessionId === tracked.happySessionId && run.status === 'running');
   /** The respawn owner's entry for a runner that ended unexpectedly (its spared Agent rides along). */
   const handleRunnerUnexpectedExit = async (tracked: TrackedSession, exit: ChildExit): Promise<void> => {
     const transientSpawnOptions = tracked.happySessionId
@@ -8466,10 +8475,12 @@ export async function startDaemonSessionControlRuntime(
       : undefined;
     const plannedReason = tracked.plannedRestartReason;
     const restartReason = typeof plannedReason === 'object' ? plannedReason.reason : plannedReason;
+    const startsWithNextUse = await startsWithNextVoiceUse(tracked);
     const disposition = sessionRunnerRespawnManager.handleUnexpectedExit(
       tracked,
       exit,
       {
+        startsWithNextUse,
         forceRestart: params.connectedServicesRestartRequestedSessions.has(
           tracked.trackingKey,
         ),
