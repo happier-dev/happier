@@ -2664,6 +2664,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     modelId?: string;
     modelSelection?: PersonalSessionModelRef;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    connectedServices?: ExecutionRunRuntimeCreateOptions['connectedServices'];
     modelSelectionSource?: ResolvedExecutionRunChildSelection['modelSelectionSource'];
     accountSettings?: Readonly<Record<string, unknown>> | null;
     engineRegistry?: ResolvedCliEngineRegistry;
@@ -2672,6 +2673,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }>): ExecutionRunHostRuntime {
     const run = opts.runId ? this.runs.get(opts.runId) ?? null : null;
     const resumeOptions = resolveExecutionRunResumeBackendOptions({ run });
+    // The Voice manager supplies the admitted selection for this runtime's role.
+    const selection = run?.intent === 'voice_agent' ? opts : resumeOptions;
+    const modelId = opts.modelId ?? selection.modelId;
+    const { modelSelection, teamCredentialModel, connectedServices } = selection;
     const environment = opts.startEnvironment;
     const requiredName = run?.launch?.startEnvironment?.names.find(name =>
       !environment || !Object.hasOwn(environment.values, name));
@@ -2725,27 +2730,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),
       ...(opts.onConnectedServicesSelection ? { onConnectedServicesSelection: opts.onConnectedServicesSelection } : {}),
       ...(opts.onConnectedServicesRegistration ? { onConnectedServicesRegistration: opts.onConnectedServicesRegistration } : {}),
-      ...(opts.modelId !== undefined
-        ? { modelId: opts.modelId }
-        : resumeOptions.modelId
-          ? { modelId: resumeOptions.modelId }
-          : {}),
-      ...(resumeOptions.modelSelection
-        ? { modelSelection: resumeOptions.modelSelection }
-        : {}),
+      ...(modelId !== undefined ? { modelId } : {}),
+      ...(modelSelection ? { modelSelection } : {}),
       ...(resumeOptions.runnerAgentTarget ? { runnerAgentTarget: resumeOptions.runnerAgentTarget } : {}),
-      ...(resumeOptions.teamCredentialModel
-        ? { teamCredentialModel: resumeOptions.teamCredentialModel }
-        : {}),
+      ...(teamCredentialModel ? { teamCredentialModel } : {}),
       ...(resumeOptions.sessionConfigOptionOverrides
         ? { sessionConfigOptionOverrides: resumeOptions.sessionConfigOptionOverrides }
         : {}),
       ...(resumeOptions.secretReferenceOverlay
         ? { secretReferenceOverlay: resumeOptions.secretReferenceOverlay }
         : {}),
-      ...(resumeOptions.connectedServices !== undefined
-        ? { connectedServices: resumeOptions.connectedServices }
-        : {}),
+      ...(connectedServices !== undefined ? { connectedServices } : {}),
       ...(environment ? { secretReferenceEnvironment: environment.values, broughtPreset: environment.launchProfile } : {}),
       start: { ...resumeOptions.start, ...opts.start },
     });

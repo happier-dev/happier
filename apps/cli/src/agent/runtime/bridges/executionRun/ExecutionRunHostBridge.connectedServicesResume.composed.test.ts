@@ -1,5 +1,7 @@
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -529,9 +531,6 @@ else if (args[0] === 'review') {
     // Voice fixture's external provider boundary.
     const openSession = async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => {
       providerRequests.push(request);
-      // The external provider sees the selected profile's materialized auth,
-      // not just a selection recorded on the host's launch projection.
-      expect(request.launchEnvironment?.values.HAPPIER_TEST_AUTH).toBe('voice-profile-credential');
       if (request.kind === 'fork') throw new Error('Fixture does not support fork');
       if (request.kind === 'resume') {
         loadEntered?.();
@@ -610,6 +609,9 @@ else if (args[0] === 'review') {
     const parentSession = createMutableApiSessionClientFixture({ sessionId: 'voice-parent-session',
       metadata: createTestMetadata({ path: fixture.happyHomeDir }) });
     const parentPermissions = new ProviderEnforcedPermissionHandler(parentSession, { logPrefix: '[Voice fixture]' });
+    const backendTarget = { kind: 'builtInAgent', agentId } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(readBackendTargetRefV2(backendTarget));
+    const serviceId = `${service.pluginId}/${service.localId}`;
     let phase = 'admitted runtime resolution';
     let completed = false;
     onTestFinished(() => {
@@ -698,9 +700,11 @@ else if (args[0] === 'review') {
         }
         const activationId = randomUUID();
         activations.push(activationId);
+        const binding = ConnectedServiceBindingsV2Schema.parse(request.connectedServices).bindingsByServiceId[serviceId];
         return { ok: true, result: { activationId,
           env: { CODEX_HOME: `${fixture.happyHomeDir}/selected-codex`,
-            ...(intent === 'voice_agent' ? { HAPPIER_TEST_AUTH: 'voice-profile-credential' } : {}) },
+            ...(binding?.source === 'connected' && binding.selection === 'profile'
+              ? { HAPPIER_TEST_AUTH: `${binding.profileId}-credential` } : {}) },
           producedConnectedAccountPurposes: ['primary'],
           connectedServicesBindings: request.connectedServices,
           registration: { v: 1, activationId, runKey: request.runId, agentId,
@@ -721,7 +725,13 @@ else if (args[0] === 'review') {
       bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: fixture.happyHomeDir,
         resolveRunReportPolicy: async () => ({ preset: 'important' }),
         happyHomeDir: fixture.happyHomeDir, sendAcp: async () => {}, getNowMs: () => 1_700_000_000_000,
-        sessionInteractionHost: { session: parentSession, machineId: 'fixture-machine', permissionHandler: parentPermissions },
+        sessionInteractionHost: {
+          session: parentSession, machineId: 'fixture-machine', permissionHandler: parentPermissions,
+          readAppliedChildSelection: () => ({ status: 'applied', backendTarget, modelId: 'parent-model',
+            connectedServices: { v: 2, bindingsByServiceId: {
+              [serviceId]: { source: 'connected', selection: 'profile', profileId: 'commit-profile' },
+            } } }),
+        },
         // Prepare the actual, empty attached Session prompt sources through the
         // real prompt owner; this fixture has no network-owned Account overlays.
         resolveVoicePromptPreparation: async (args) => await resolveCliVoicePromptPreparation({ ...args,
@@ -738,7 +748,8 @@ else if (args[0] === 'review') {
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: intent === 'task' ? 'bounded' : 'long_lived',
         ioMode: intent === 'voice_agent' ? 'streaming' : 'request_response',
         ...(intent === 'voice_agent' ? { bootstrapMode: 'none' as const, initialContextMode: 'first_turn' as const,
-          chatModelId: 'voice-model', commitModelId: 'default' } : {}),
+          chatModelId: 'voice-model', commitModelId: 'default',
+          modelSelection: { agentTargetKey, modelId: 'voice-model', providerConnectionId: null } } : {}),
         connectedServices: { v: 2, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
           ...(intent === 'agent'
             ? { source: 'team_resource' as const, resourceId: 'direct-resource', deliveryMode: 'direct' as const, disclosedMember }
@@ -880,6 +891,16 @@ else if (args[0] === 'review') {
             expect(transport.materialize.mock.calls).toHaveLength(materializations + 1);
           }
         } finally { storage.setState({ settings: previousUi.settings, sessions: previousUi.sessions }); }
+        phase = 'open independent Voice commit role after resume';
+        expect(providerRequests.at(-1)).toMatchObject({ kind: 'resume', configuration: { model: { value: 'voice-model' } },
+          launchEnvironment: { values: { HAPPIER_TEST_AUTH: 'voice-profile-credential' } } });
+        const opens = providerRequests.length;
+        await expect(currentBridge.applyAction(started.runId, { actionId: 'voice_agent.commit' }))
+          .resolves.toMatchObject({ ok: true, result: { commitText: 'Fresh Voice reply.' } });
+        expect.soft(providerRequests.slice(opens)).toEqual([expect.objectContaining({ kind: 'create',
+          configuration: expect.objectContaining({ model: expect.objectContaining({ value: null }) }),
+          launchEnvironment: expect.objectContaining({ values: expect.objectContaining({ HAPPIER_TEST_AUTH: 'voice-profile-credential' }) }),
+        })]);
       }
 
       await bridge.stop(started.runId);
@@ -926,6 +947,29 @@ else if (args[0] === 'review') {
       await expect(resuming).resolves.toMatchObject({ ok: false });
       expect(bridge.get(started.runId)?.status).toBe('cancelled');
       expect(bridge.get(started.runId)?.launch?.connectedServicesRegistration).toEqual(retainedLaunch?.connectedServicesRegistration);
+
+      if (intent === 'voice_agent') {
+        phase = 'resume Voice with an independently selected Commit account';
+        const separate = await bridge.start({ sessionId: 'voice-parent-session', intent, backendTarget,
+          instructions: 'Wait for input.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+          runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none', initialContextMode: 'first_turn',
+          chatModelId: 'native-chat-model', modelSelection: null, commitModelId: 'commit-model',
+          intentInput: { commitModelSelection: { agentTargetKey, modelId: 'commit-model', providerConnectionId: null } },
+        });
+        expect(bridge.get(separate.runId)).toMatchObject({ status: 'running' });
+        await bridge.stop(separate.runId);
+        await bridge.waitForTerminal(separate.runId);
+        const opens = providerRequests.length;
+        await expect(bridge.ensure(separate.runId, { resume: true })).resolves.toEqual({ ok: true });
+        await expect(bridge.applyAction(separate.runId, { actionId: 'voice_agent.commit' }))
+          .resolves.toMatchObject({ ok: true, result: { commitText: 'Fresh Voice reply.' } });
+        expect(providerRequests.slice(opens).map(request => ({
+          kind: request.kind, model: request.configuration?.model.value, auth: request.launchEnvironment?.values.HAPPIER_TEST_AUTH,
+        }))).toEqual([
+          { kind: 'resume', model: 'native-chat-model', auth: undefined },
+          { kind: 'create', model: 'commit-model', auth: 'commit-profile-credential' },
+        ]);
+      }
       await bridge.dispose();
       bridge = null;
       }

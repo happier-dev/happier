@@ -302,7 +302,7 @@ export async function ensureExecutionRun(args: Readonly<{
               ...resumeBackendOptions.start,
               ...(start ?? {}),
             },
-            ...(connectedServices !== undefined ? { connectedServices } : {}),
+            connectedServices,
             ...materialization.hooks,
           }),
       });
