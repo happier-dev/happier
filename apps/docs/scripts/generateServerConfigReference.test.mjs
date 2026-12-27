@@ -1,5 +1,9 @@
 import { strict as assert } from 'node:assert';
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   REFERENCE_END,
@@ -53,4 +57,39 @@ test('the feature page lists only feature keys, with their defaults', async () =
   const page = await renderFeatureEnvReferenceMarkdown({ registry: REGISTRY });
   assert.match(page, /\| `HAPPIER_FEATURE_TEAMS__ENABLED` \| Switch \| boolean \| `true` \| Live \| Home settings or env \| Teams\. \|/);
   assert.doesNotMatch(page, /DATABASE_URL/);
+});
+
+/** This generator beside the server's own launcher scripts, in a checkout whose dependencies the test controls. */
+async function withCheckout(t, { tsxCli } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-docs-registry-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = fileURLToPath(new URL('../../../', import.meta.url));
+  for (const file of [
+    'apps/docs/scripts/generateServerConfigReference.mjs',
+    'apps/server/scripts/runTsx.mjs',
+    'apps/server/scripts/resolveServerRepoRoot.mjs',
+    'apps/server/scripts/resolveTsxCliInvocation.mjs',
+    'apps/server/scripts/serverConfig/printServerConfigRegistry.ts',
+  ]) await cp(join(repo, file), join(root, file), { recursive: true });
+  for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) await writeFile(join(root, file), '{}');
+  if (tsxCli !== undefined) {
+    await mkdir(join(root, 'node_modules/tsx/dist'), { recursive: true });
+    await writeFile(join(root, 'node_modules/tsx/dist/cli.cjs'), tsxCli);
+  }
+  return import(pathToFileURL(join(root, 'apps/docs/scripts/generateServerConfigReference.mjs')).href);
+}
+
+test('reports a missing input when the server dependencies are not installed, so a docs-only build skips both pages', async (t) => {
+  const generator = await withCheckout(t);
+  await assert.rejects(generator.renderFeatureEnvReferenceMarkdown(), { code: 'ENOENT' });
+  await assert.rejects(generator.renderEnvReferenceMarkdown(), { code: 'ENOENT' });
+});
+
+test('still fails when the installed runner starts and the registry printer breaks', async (t) => {
+  const generator = await withCheckout(t, { tsxCli: "console.error('registry is broken'); process.exit(3);" });
+  await assert.rejects(generator.renderFeatureEnvReferenceMarkdown(), (error) => {
+    assert.equal(error.code, undefined);
+    assert.match(error.message, /registry is broken/);
+    return true;
+  });
 });

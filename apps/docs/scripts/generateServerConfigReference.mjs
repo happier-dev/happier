@@ -16,10 +16,10 @@
  *
  * Regenerate with `pnpm --dir apps/docs run generate:reference`.
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..');
@@ -33,7 +33,7 @@ export const REFERENCE_END = '{/* server-config-reference:end */}';
 let cachedRegistry = null;
 let cachedRegistryPromise = null;
 
-function resolveServerConfigPrinterPaths() {
+async function resolveServerConfigPrinterPaths() {
   const runner = join(SERVER, 'scripts', 'runTsx.mjs');
   const script = join(SERVER, 'scripts', 'serverConfig', 'printServerConfigRegistry.ts');
   if (!existsSync(runner) || !existsSync(script)) {
@@ -41,31 +41,21 @@ function resolveServerConfigPrinterPaths() {
     error.code = 'ENOENT';
     throw error;
   }
+  // The runner is present in a docs-only install, the tsx it starts is not. Ask its own resolver.
+  const { resolveTsxCliInvocation } = await import(pathToFileURL(join(SERVER, 'scripts', 'resolveTsxCliInvocation.mjs')).href);
+  if (!existsSync(resolveTsxCliInvocation({ repoRoot: REPO }).command)) {
+    const error = new Error('The server dependencies are not installed; the configuration registry cannot be read.');
+    error.code = 'ENOENT';
+    throw error;
+  }
   return { runner, script };
 }
 
 /** The composed registry as `{ entries: [{ key, type, default?, bounds?, ..., origin }] }`. */
-export function loadServerConfigRegistry() {
-  if (cachedRegistry) return cachedRegistry;
-  const { runner, script } = resolveServerConfigPrinterPaths();
-  const result = spawnSync(process.execPath, [runner, '--tsconfig', join(SERVER, 'tsconfig.json'), script], {
-    cwd: SERVER,
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (result.status !== 0) {
-    throw new Error(`printServerConfigRegistry failed (${result.status}): ${(result.stderr || '').trim().slice(-2000)}`);
-  }
-  const lastLine = result.stdout.trim().split('\n').pop() ?? '';
-  cachedRegistry = JSON.parse(lastLine);
-  return cachedRegistry;
-}
-
 export function loadServerConfigRegistryAsync() {
   if (cachedRegistry) return Promise.resolve(cachedRegistry);
   if (cachedRegistryPromise) return cachedRegistryPromise;
-  const { runner, script } = resolveServerConfigPrinterPaths();
-  cachedRegistryPromise = new Promise((resolvePromise, rejectPromise) => {
+  cachedRegistryPromise = resolveServerConfigPrinterPaths().then(({ runner, script }) => new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [runner, '--tsconfig', join(SERVER, 'tsconfig.json'), script], {
       cwd: SERVER,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -75,12 +65,10 @@ export function loadServerConfigRegistryAsync() {
     child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
     child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
     child.on('error', (error) => {
-      cachedRegistryPromise = null;
       rejectPromise(error);
     });
     child.on('close', (status) => {
       if (status !== 0) {
-        cachedRegistryPromise = null;
         const stderr = Buffer.concat(stderrChunks).toString('utf8');
         rejectPromise(new Error(`printServerConfigRegistry failed (${status}): ${stderr.trim().slice(-2000)}`));
         return;
@@ -91,10 +79,12 @@ export function loadServerConfigRegistryAsync() {
         cachedRegistry = JSON.parse(lastLine);
         resolvePromise(cachedRegistry);
       } catch (error) {
-        cachedRegistryPromise = null;
         rejectPromise(error);
       }
     });
+  })).catch((error) => {
+    cachedRegistryPromise = null;
+    throw error;
   });
   return cachedRegistryPromise;
 }
