@@ -549,6 +549,7 @@ describe('sessionMachineRpcFallback', () => {
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
             payload: { t: 'session_attachment_upload_v1', fileName: 'photo.png', uploadLocation: 'workspace' },
             timeoutMs: 2500,
+            onIssued: expect.any(Function),
         });
 
         // Even if a machine target becomes available mid-transfer, reuseResolvedRoute stays pinned to session RPC.
@@ -569,6 +570,7 @@ describe('sessionMachineRpcFallback', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-1', index: 0, payloadBase64: 'Zm9v' },
+            onIssued: expect.any(Function),
         });
     });
 
@@ -669,6 +671,7 @@ describe('sessionMachineRpcFallback', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
             payload: { t: 'session_file_upload_v1', path: 'hello.txt', sizeBytes: 3 },
+            onIssued: expect.any(Function),
         });
 
         await expect(caller.call({
@@ -685,6 +688,7 @@ describe('sessionMachineRpcFallback', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-2', index: 0, payloadBase64: 'Zm9v' },
+            onIssued: expect.any(Function),
         });
     });
 

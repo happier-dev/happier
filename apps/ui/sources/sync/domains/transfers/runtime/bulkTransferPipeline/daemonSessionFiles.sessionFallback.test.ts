@@ -327,6 +327,25 @@ describe('daemonSessionFiles session fallback (boundary-only)', () => {
         ]);
     });
 
+    it('asks Session transport for exact issuance of a bulk call', async () => {
+        const sessionId = 'session-reply-lost';
+        seedSessionAndMachine({ sessionId, machineId: 'offline-machine', machineActive: false });
+        sessionRpcWithServerScopeMock.mockImplementation(async ({ onIssued }) => {
+            expect(onIssued).toEqual(expect.any(Function));
+            onIssued();
+            throw Object.assign(new Error('Lost init reply'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+        });
+
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+        });
+
+        expect(result).toEqual({ ok: false, error: 'Lost init reply' });
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+    });
+
     it('completes destination and base64 downloads via session RPC when no machine target is active', async () => {
         const sessionId = 'session-daemonless-1';
         const machineId = 'machine-daemonless-1';

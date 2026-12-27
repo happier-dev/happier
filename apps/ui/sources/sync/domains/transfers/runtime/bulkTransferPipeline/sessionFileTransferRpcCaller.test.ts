@@ -281,6 +281,7 @@ describe('sessionFileTransferRpcCaller', () => {
                 sizeBytes: 12,
                 uploadLocation: 'workspace',
             },
+            onIssued: expect.any(Function),
         });
         expect(sessionRpcWithServerScopeMock).toHaveBeenNthCalledWith(2, {
             sessionId: 'session-1',
@@ -292,6 +293,7 @@ describe('sessionFileTransferRpcCaller', () => {
                 asZip: false,
                 recipientPublicKeyBase64: 'pk',
             },
+            onIssued: expect.any(Function),
         });
     });
 
@@ -508,6 +510,7 @@ describe('sessionFileTransferRpcCaller', () => {
             serverId: 'server-owned',
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-pinned', index: 0, payloadBase64: 'Zm9v' },
+            onIssued: expect.any(Function),
         });
 
         // Policy is still re-evaluated per call even while pinned to session RPC.
@@ -578,6 +581,7 @@ describe('sessionFileTransferRpcCaller', () => {
             serverId: getActiveServerSnapshot().serverId,
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-fallback', index: 0, payloadBase64: 'Zm9v' },
+            onIssued: expect.any(Function),
         });
     });
 

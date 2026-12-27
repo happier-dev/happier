@@ -182,6 +182,7 @@ async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>,
             method: callParams.sessionMethod,
             payload: callParams.request,
             timeoutMs: callParams.timeoutMs,
+            ...(onIssued ? { onIssued } : {}),
         });
         return assertRpcResponseWithSuccess<TResponse>(response);
     }
@@ -190,10 +191,16 @@ async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>,
         ? callParams.toMachineRequest({ request: callParams.request, machineTarget: endpoint.machineTarget })
         : callParams.request;
     if (endpoint.kind === 'machine_rpc_direct') {
-        if (endpoint.serverId !== getActiveServerSnapshot().serverId) throw machineTargetUnavailable();
+        const assertActiveHome = () => {
+            if (endpoint.serverId !== getActiveServerSnapshot().serverId) throw machineTargetUnavailable();
+        };
+        assertActiveHome();
         const options = {
             ...(callParams.timeoutMs ? { timeoutMs: callParams.timeoutMs } : {}),
-            ...(onIssued ? { onIssued } : {}),
+            ...(onIssued ? { onIssued: () => {
+                assertActiveHome();
+                onIssued();
+            } } : {}),
         };
         const response = await apiSocket.machineRPC<TResponse, TRequest>(
             endpoint.machineTarget.machineId,
@@ -265,7 +272,7 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                 ? params.routeState !== undefined || params.reuseResolvedRoute === true
                 : !isBulk && !params.routeState && params.reuseResolvedRoute === true;
             let issued = false;
-            const onIssued = isInit ? () => { issued = true; } : undefined;
+            const onIssued = isBulk ? () => { issued = true; } : undefined;
             const canFallback = (error: unknown) => shouldFallbackToSessionRpc(params.sessionId, error)
                 // An old Home may return METHOD_NOT_AVAILABLE even after forwarding.
                 && (!issued || readRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_FOUND);
