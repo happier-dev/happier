@@ -39,13 +39,14 @@ const loader = createScopedSnapshotLoader<MachinePoolProjectionTarget>({
         if (forceFeatures) {
             // Features are the Home's answer for this connection: only an unready answer is read again.
             const featureSnapshot = await retryServerFeaturesSnapshot({ serverId: target.serverId });
+            const decision = resolveRuntimeFeatureDecisionFromSnapshot({
+                featureId: 'machines.pools', settings: storage.getState().settings, snapshot: featureSnapshot,
+            });
+            // A failed probe leaves this change pending for the next checkpoint replay.
+            if (decision?.state === 'unknown') throw new Error(decision.blockerCode, { cause: decision });
             // Missing, malformed and disabled feature state fails closed. Wakes may discover a
             // newly enabled Home, but never send an unsupported Pool Action speculatively.
-            if (
-                resolveRuntimeFeatureDecisionFromSnapshot({
-                    featureId: 'machines.pools', settings: storage.getState().settings, snapshot: featureSnapshot,
-                })?.state !== 'enabled'
-            ) return;
+            if (decision?.state !== 'enabled') return;
             // Discovery can outlast the last observer; the next observer reads the Pools itself.
             if (!context.isCurrent()) return;
         }
