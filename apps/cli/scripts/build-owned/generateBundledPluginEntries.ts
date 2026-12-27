@@ -1042,6 +1042,7 @@ function normalizeAgentUiDescriptor(value: unknown, descriptorPath: string): Age
       nameKey,
       subtitleKey: readRequiredString(display, 'subtitleKey', `${descriptorPath}.display`),
       permissionModeI18nPrefix: readRequiredString(display, 'permissionModeI18nPrefix', `${descriptorPath}.display`),
+      ...(display.ownDefaultMayBeAuto === true ? { ownDefaultMayBeAuto: true as const } : {}),
       availability: {
         experimental: readRequiredBoolean(availability, 'experimental', `${descriptorPath}.display.availability`),
       },

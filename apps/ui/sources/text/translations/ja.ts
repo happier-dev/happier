@@ -12638,6 +12638,7 @@ localTailscale: {
       badgeBypassAllPermissions: "すべての権限をバイパス",
       badgePlanMode: "プランモード",
       defaultDescription: "ファイルの編集やコマンドの実行の前に確認します",
+      ownDefaultDescription: ({ agent }: { agent: string }) => `${agent} 自身の既定の設定を使います。オート の場合があります`,
       readOnlyDescription: "読み取りと計画のための設定です。エージェントによっては編集できる場合があります。",
       safeYoloDescription: "確認なしでファイルを編集します。エージェントによっては、リスクの高いコマンドも確認なしで実行します。",
       yoloDescription: "確認なしでファイルを編集し、コマンドを実行します。すでに表示されている質問には引き続き回答が必要です。",

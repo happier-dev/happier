@@ -10230,6 +10230,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             badgeBypassAllPermissions: '繞過所有權限',
             badgePlanMode: '計畫模式',
             defaultDescription: '編輯檔案或執行指令前會先詢問',
+            ownDefaultDescription: ({ agent }: { agent: string }) => `使用 ${agent} 自身的預設設定，可能為 自動`,
             readOnlyDescription: '用於讀取與規劃。部分代理程式仍可能進行編輯。',
             safeYoloDescription: '無需詢問即可編輯檔案。部分代理程式也會直接執行風險較高的指令。',
             yoloDescription: '無需詢問即可編輯檔案與執行指令。已提出的問題仍需你回覆。',

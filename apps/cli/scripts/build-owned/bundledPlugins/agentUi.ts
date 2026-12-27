@@ -242,6 +242,7 @@ function renderDescriptorGeneratedUiProjectionLines(source: DescriptorAgentUiPro
   lines.push(`    displayNameKey: ${renderTsStringLiteral(descriptor.display.nameKey)},`);
   lines.push(`    subtitleKey: ${renderTsStringLiteral(descriptor.display.subtitleKey)},`);
   lines.push(`    permissionModeI18nPrefix: ${renderTsStringLiteral(descriptor.display.permissionModeI18nPrefix)},`);
+  if (descriptor.display.ownDefaultMayBeAuto) lines.push('    ownDefaultMayBeAuto: true,');
   lines.push(`    availability: { experimental: ${String(descriptor.display.availability.experimental)} },`);
   lines.push(`    connectedServices: buildAgentConnectedServicesUiConfig({ agentId: ${agentId} }),`);
   lines.push(

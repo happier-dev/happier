@@ -11992,6 +11992,7 @@ export const zhHans: TranslationStructure = {
       badgeBypassAllPermissions: "绕过所有权限",
       badgePlanMode: "计划模式",
       defaultDescription: "编辑文件或运行命令前会先询问",
+      ownDefaultDescription: ({ agent }: { agent: string }) => `使用 ${agent} 自身的默认设置，可能为 自动`,
       readOnlyDescription: "用于读取和规划。部分智能体仍可能进行编辑。",
       safeYoloDescription: "无需询问即可编辑文件。部分智能体也会直接运行风险较高的命令。",
       yoloDescription: "无需询问即可编辑文件和运行命令。已提出的问题仍需你回答。",

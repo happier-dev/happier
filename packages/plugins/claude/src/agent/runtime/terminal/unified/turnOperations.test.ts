@@ -2367,10 +2367,15 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
   });
 
   it.each([
-    { permissionMode: 'default', nativeMode: null },
-    { permissionMode: 'safe-yolo', nativeMode: 'auto' },
-    { permissionMode: 'plan', nativeMode: 'plan' },
-  ])('launches $permissionMode without enabling or acknowledging native bypass permissions', async ({ permissionMode, nativeMode }) => {
+    { permissionMode: 'default', nativeMode: null, launchEnv: {} },
+    { permissionMode: 'default', nativeMode: null, launchEnv: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com/' } },
+    // Claude's own default may be Auto, which can't check actions behind a gateway.
+    { permissionMode: 'default', nativeMode: 'default', launchEnv: { ANTHROPIC_BASE_URL: 'https://gateway.example/api' } },
+    { permissionMode: 'default', nativeMode: 'default', launchEnv: {}, providerModel: {
+      id: 'vendor/model', name: 'Model', capabilities: { reasoningControls: 'unknown' as const } } },
+    { permissionMode: 'safe-yolo', nativeMode: 'auto', launchEnv: {} },
+    { permissionMode: 'plan', nativeMode: 'plan', launchEnv: {} },
+  ])('launches $permissionMode as $nativeMode without enabling or acknowledging native bypass permissions', async ({ permissionMode, nativeMode, launchEnv, providerModel }) => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const ctx = createPluginContextFixture(terminalHost.service, events.service);
@@ -2379,7 +2384,8 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       directory: '/tmp/claude-project',
       happierSessionId: 'happy-session-default-yolo-allow',
       hostPreference: 'zellij',
-      launchEnv: {},
+      launchEnv,
+      ...(providerModel ? { providerModel, initialModelId: providerModel.id } : {}),
       permissionMode,
     })).operations;
 

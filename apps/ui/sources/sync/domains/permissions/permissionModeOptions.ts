@@ -80,8 +80,13 @@ function getSharedPermissionModeDescription(mode: PermissionMode): string {
 }
 
 function getPermissionModeDescriptionForAgentType(agentType: AgentType, mode: PermissionMode): string {
-    const prefix = getAgentPermissionModeI18nPrefix(agentType);
-    if (mode === 'default') return prefix ? t(`${prefix}.defaultDescription` as TranslationKey) : '';
+    if (mode === 'default') {
+        const core = getAgentPermissionModeCore(agentType);
+        if (core?.ownDefaultMayBeAuto) {
+            return t('agentInput.permissionMode.ownDefaultDescription', { agent: t(core.displayNameKey) });
+        }
+        return core ? t(`${core.permissionModeI18nPrefix}.defaultDescription` as TranslationKey) : '';
+    }
     return getSharedPermissionModeDescription(mode);
 }
 

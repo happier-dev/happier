@@ -90,6 +90,7 @@ import {
   mapToClaudePermissionMode,
   resolveClaudePermissionModeFromRuntimeMode,
 } from '../../permissionMode.js';
+import { usesClaudeGateway } from '../../codeModeEligibility.js';
 import { isSidechainSessionHook } from '../../../hooks/sidechain.js';
 import { CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID } from './constants.js';
 import {
@@ -2112,7 +2113,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
           // and relaxes interactive plan enforcement. Require an explicit bypass choice.
           ...(!disableBypass && mapToClaudePermissionMode(launchPermissionMode) === 'bypassPermissions'
             ? [CLAUDE_TERMINAL_YOLO_ALLOW_FLAG] : []),
-          ...buildClaudePermissionModeArgs(launchPermissionMode, { explicitDefault: allowed !== undefined }),
+          // Claude's own default may be Auto, which can't check actions behind another Provider.
+          ...buildClaudePermissionModeArgs(launchPermissionMode, { explicitDefault: allowed !== undefined
+            || currentProviderModel !== undefined || usesClaudeGateway(params.launchEnv) }),
         ],
         interactionKind: 'interactive_terminal',
         skillOverrides: Object.fromEntries((params.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
