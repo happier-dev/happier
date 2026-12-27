@@ -18,7 +18,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { ArtifactQuotaExceededError } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
-import type { LazyActionAccountContext } from './actionAccountContext';
+import { artifactContentUnavailable, readLockedArtifact, type LazyActionAccountContext } from './actionAccountContext';
 import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
@@ -518,7 +518,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                             createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
                             revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }));
                     }
-                    if (!artifact.isDecrypted || !artifact.rawHeader || artifact.bodyVersion === undefined) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+                    if (!artifact.isDecrypted) throw artifactContentUnavailable(artifact);
+                    if (!artifact.rawHeader || artifact.bodyVersion === undefined) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
                     const document = ArtifactDocumentV1Schema.parse({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
                         provenance: artifact.provenance,
                         ...projectArtifactOwnerFacts(artifact), access: artifact.access, seq: artifact.seq,
@@ -670,7 +671,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             const code = error instanceof HappyError && error.status === 404 ? 'not_found'
                 : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
             return readActionFailureEnvelope({ ...(error && typeof error === 'object' ? error : {}),
-                ok: false, errorCode: code, error: error instanceof Error ? error.message : code,
+                ok: false, errorCode: code, error: error instanceof Error && !readLockedArtifact(error) ? error.message : code,
                 ...(code === 'artifact_content_unavailable' && error instanceof HappyError && error.status !== undefined
                     ? { failureCause: projectActionFailureCauseV1(error, actionId, { allowUnknownErrorCode: true }) } : {}),
                 ...(error instanceof Error && 'reason' in error && typeof error.reason === 'string' ? { details: { reason: error.reason } } : {}) })!;

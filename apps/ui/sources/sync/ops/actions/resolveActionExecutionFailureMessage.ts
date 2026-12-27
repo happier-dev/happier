@@ -364,6 +364,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
     const savedSecret = presentStartSavedSecretUnavailable(code, record.details);
     if (savedSecret) return savedSecret;
+    if (code === 'recipient_key_unavailable' && reason === 'plain_account') {
+        return t('artifacts.browser.locked.plainBody');
+    }
     if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'encryption_setup_required') {
         return `${t('errors.clientRequired')} ${t('navigation.restoreWithSecretKey')}.`;
     }

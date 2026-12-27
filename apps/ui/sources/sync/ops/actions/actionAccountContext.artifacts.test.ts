@@ -28,6 +28,9 @@ import { artifactIdScopeMatchesAccountV1 } from '@happier-dev/protocol/artifacts
 import { readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { createUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { createUiArtifactAction } from './artifactActionDeps';
+import { resolveActionExecutionFailureMessage } from './resolveActionExecutionFailureMessage';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { t } from '@/text';
 import { createUiBotTemplateAction } from './botTemplateActionDeps';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateDraftV1, type BotTemplateArtifactV1, projectBotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
@@ -1435,6 +1438,57 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(runtimeFetch.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
         } finally { account.dispose(); storage.setState(previous); }
     });
+    it('tells a Home-managed recipient why a shared encrypted Design or Workflow cannot open', async () => {
+        const previous = storage.getState();
+        const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-plain-recipient.test', scope: 'tab' });
+        const accountId = 'artifact-account';
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const workflowId = '22222222-2222-4222-8222-222222222222';
+        const locked = { ownerAccountId: 'owner', access: 'view', encryptionMode: 'e2ee', publicAudience: 'none',
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {} });
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === `/v1/artifacts/${artifactId}` || path === `/v1/artifacts/${workflowId}`) {
+                return json({ error: 'recipient_key_unavailable', reason: 'plain_account' }, 409);
+            }
+            if (path === '/v1/artifacts/read') {
+                const request = JSON.parse(String(init?.body));
+                if (request.projection === 'headers') {
+                    return createArtifactReadBatchHttpResponse(request, id => ({ artifactId: id, ok: true, artifact: {
+                        ...locked, id, kindHint: id === artifactId ? DESIGN_WORK_ARTIFACT_KIND_V1 : 'workflow-definition.v1',
+                    } }));
+                }
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        storage.setState({ settingsScope: { serverId: home.id, accountId }, artifacts: {} });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const failure = await createUiArtifactAction(account)({
+                actionId: 'artifact.get', input: { artifactId }, context: { surface: 'plugin' },
+            });
+            expect(storage.getState().artifacts[artifactId]).toMatchObject({
+                isDecrypted: false, availability: { kind: 'locked', reason: 'plain_account' },
+            });
+            expect.soft(failure).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', details: { reason: 'plain_account' } });
+            expect.soft(resolveActionExecutionFailureMessage(failure, t('common.requestFailed'))).toBe(t('artifacts.browser.locked.plainBody'));
+
+            const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol/actions');
+            const definitions = createWorkflowDefinitionActions({ artifactStore: account.workflowArtifacts,
+                encodeListCursor: account.encodeArtifactListCursor, assertDefinitionWriteAllowed: () => {} });
+            await expect(definitions.get({ definitionId: workflowId })).rejects.toMatchObject({
+                code: 'recipient_key_unavailable', details: { reason: 'plain_account' },
+            });
+        } finally { account.dispose(); storage.setState(previous); }
+    });
+
     it('publishes admitted current reads once and removes a self-revoked Artifact without reopening it', async () => {
         const previous = storage.getState();
         const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-read-publication.test', scope: 'tab' });

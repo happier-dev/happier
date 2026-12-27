@@ -109,7 +109,7 @@ function rethrowActionRequestError(error: unknown): never {
 }
 
 /** Content this Account can't open. A locked Artifact keeps the row that says why, for `readLockedArtifact`. */
-export function artifactContentUnavailable(artifact?: DecryptedArtifact | null): Error & Readonly<{ code: 'content_unavailable' }> {
+export function artifactContentUnavailable(artifact?: DecryptedArtifact | null) {
     return artifact?.isDecrypted === false ? new LockedArtifactError(artifact) : Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' as const });
 }
 
@@ -119,8 +119,16 @@ export function readLockedArtifact(error: unknown): Extract<DecryptedArtifact, {
 }
 
 class LockedArtifactError extends Error {
-    readonly code = 'content_unavailable' as const;
-    constructor(readonly artifact: Extract<DecryptedArtifact, { isDecrypted: false }>) { super('Artifact content is unavailable'); }
+    readonly code: 'content_unavailable' | 'recipient_key_unavailable';
+    readonly details?: Readonly<{ reason: 'plain_account' }>;
+
+    constructor(readonly artifact: Extract<DecryptedArtifact, { isDecrypted: false }>) {
+        const { reason } = artifact.availability;
+        const code = reason === 'plain_account' ? 'recipient_key_unavailable' : 'content_unavailable';
+        super(code === 'recipient_key_unavailable' ? code : 'Artifact content is unavailable');
+        this.code = code;
+        if (reason === 'plain_account') this.details = { reason };
+    }
 }
 
 function readableArtifactHeader(artifact: DecryptedArtifact | null): ArtifactHeader {
