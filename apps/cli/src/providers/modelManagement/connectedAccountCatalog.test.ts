@@ -94,6 +94,7 @@ it('replaces static membership with one exact current account observation across
   let nativeReads = 0;
   let models = [{ id: 'gpt-6.1-sol', name: 'Sol' }];
   let refreshError = false;
+  let sourceKind: 'static' | 'dynamic' = 'dynamic';
   let nativeFailure: Error | null = null;
   // Only the installed Machine capability transport is replaced; declared source
   // resolution and native observation admission remain real.
@@ -103,7 +104,7 @@ it('replaces static membership with one exact current account observation across
     expect(request.params).toMatchObject({ connectedServices: { v: 2, bindingsByServiceId: {
       [`${service.pluginId}/${service.localId}`]: { source: 'connected', profileId: account.accountId },
     } } });
-    return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', observedAt: 1, refreshError,
+    return { ok: true, result: { agentId: fixture.agentId, source: sourceKind, observedAt: 1, refreshError,
       supportsFreeform: false, availableModels: models } };
   } });
   const input = { registry,
@@ -154,7 +155,11 @@ it('replaces static membership with one exact current account observation across
   expect(changed.error).not.toHaveProperty('connectionId');
   refreshError = true;
   const stale = await projectConnectedAccountCatalog(input);
-  expect(stale.groups.every(group => group.rows.every(row => row.catalog.stale))).toBe(true);
+  expect(stale.error).toBeUndefined();
+  expect(stale.groups).toHaveLength(3);
+  for (const group of stale.groups) {
+    expect(group.rows).toMatchObject([{ descriptor: { id: 'gpt-6.1-terra' }, catalog: { stale: true } }]);
+  }
   refreshError = false;
   models = [];
   const empty = await projectConnectedAccountCatalog(input);
@@ -180,6 +185,20 @@ it('replaces static membership with one exact current account observation across
   expect(managedEmpty.groups[0]?.rows).toEqual([]);
   expect(await managedEmpty.isCurrent()).toBe(true);
   expect(nativeReads).toBe(8);
+  sourceKind = 'static';
+  models = [{ id: 'native-candidate', name: 'Native candidate' }];
+  const candidates = await projectConnectedAccountCatalog({ ...input,
+    request: { ...request, sourceCatalog: undefined },
+    agentPurpose: { purpose: 'native-inference', service },
+  });
+  expect(candidates.groups).toMatchObject([{ catalogObserved: false, rows: [{
+    ref: { providerConnectionId: null, modelId: 'native-candidate' },
+    confidence: 'verified_static', sources: { static: true, probe: false },
+  }] }]);
+  const exactCatalog = await projectConnectedAccountCatalog(managedInput);
+  expect(exactCatalog.groups).toEqual([]);
+  expect(exactCatalog.error?.code).toBe('provider_catalog_unavailable');
+  sourceKind = 'dynamic';
   const missing = await projectConnectedAccountCatalog({ ...managedInput,
     request: { ...managedInput.request, currentSelection: exactRef } });
   expect(missing.error).toMatchObject({ code: 'provider_model_not_found', connectedAccountTarget: request.connectedAccountTarget });

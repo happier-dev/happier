@@ -163,6 +163,40 @@ it('preserves admitted native model ranks in the spawn catalog and ordinary choi
   });
 });
 
+it.each([
+  { source: 'static', refreshError: undefined },
+  { source: 'dynamic', refreshError: false },
+  { source: 'unavailable', refreshError: false },
+  { source: 'static', refreshError: true },
+  { source: 'dynamic', refreshError: true },
+] as const)('uses the Machine’s $source native choices for a bound Pi draft (refreshError=$refreshError)',
+  async ({ source, refreshError }) => {
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'work' },
+    } } as const;
+    const availableModels = [{ id: 'anthropic/claude-sonnet-4-6', name: 'Claude Sonnet' }];
+    const executor = createActionExecutor({
+      ...createDeps(),
+      resolveSessionSpawnAgentInventorySelection: () => ({ agentId: 'pi', backendTargetKey: 'backend:pi' }),
+      agentsModelsList: async ({ probe }) => {
+        expect(probe?.connectedServices).toEqual(connectedServices);
+        return { source, probeObservation: { agentId: 'pi', source, refreshError, availableModels, supportsFreeform: false },
+          items: availableModels.map(({ id, name }) => ({ modelId: id, label: name })) };
+      },
+    });
+    const result = await executor.execute('action.options.resolve', {
+      actionId: 'session.spawn_new', fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available',
+      draftInput: {
+        executionTarget: { serverId: 'local', machineId: 'm1' },
+        directory: { kind: 'path', path: '/repo' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.pi', localId: 'pi' } },
+        connectedServices,
+      },
+    });
+    const expected = source === 'unavailable' ? [] : [{ value: 'anthropic/claude-sonnet-4-6', label: 'Claude Sonnet' }];
+    expect(result).toMatchObject({ ok: true, result: { options: expected, modelCatalog: { nativeModels: expected } } });
+  });
+
 it('uses the Cloud model probe for an authored Session draft and preserves its typed refusal', async () => {
   const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } } as const;
   const connectedServices = { v: 2, bindingsByServiceId: {
@@ -174,7 +208,14 @@ it('uses the Cloud model probe for an authored Session draft and preserves its t
     // The Machine inventory transport distinguishes the Cloud probe from the local inventory.
     agentsModelsList: async ({ probe }) => {
       if (probe?.runtimeDescriptorV1?.agent.source !== 'cloud') {
-        return { source: 'dynamic', items: [{ modelId: 'local-only', label: 'Local only' }] };
+        return {
+          source: 'dynamic',
+          items: [{ modelId: 'local-only', label: 'Local only' }],
+          probeObservation: {
+            agentId: 'cursor', source: 'dynamic', supportsFreeform: false,
+            availableModels: [{ id: 'local-only', name: 'Local only' }],
+          },
+        };
       }
       expect(probe.runtimeDescriptorV1.agentId).toBe('happier.agent.cursor/cursor');
       expect(probe.connectedServices).toEqual(connectedServices);

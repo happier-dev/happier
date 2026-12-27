@@ -8,6 +8,12 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { resetDynamicModelProbeCacheForTests } from '@/sync/domains/models/dynamicModelProbeCache';
 import { isModelSelectableForSession } from '@/sync/domains/models/modelOptions';
 import type { SessionModelDetailState } from './SessionModelDiscoveryDetail';
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { sessionModelSelectionKey } from './sessionModelSelectionKey';
+import { t } from '@/text';
 import { settingsParse } from '@/sync/domains/settings/settings';
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -15,7 +21,11 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: invoke }));
 const account = createProviderSettingsAccountHarness();
 const { SessionModelDiscoveryDetail } = await import('./SessionModelDiscoveryDetail');
+const { SessionModelPicker } = await import('./SessionModelPicker');
+const { NewSessionEngineOptionDetail } = await import('@/components/sessions/new/components/NewSessionEngineOptionDetail');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { invokeCliPreflightMethod } = await import(new URL('../../../../../cli/src/capabilities/probes/agentPreflight.ts', import.meta.url).href);
+const { runInHostedSessionScope } = await import(new URL('../../../../../cli/src/agent/runtime/lifecycle/hostedSessionScope.ts', import.meta.url).href);
 
 const discovery = {
     backendTarget: { kind: 'backend' as const, backendId: 'codex' },
@@ -95,6 +105,106 @@ describe('SessionModelDiscoveryDetail', () => {
         });
         await screen.unmount();
     });
+    const keyBinding = { source: 'connected', selection: 'profile', profileId: 'work' } as const;
+    const poolBinding = { source: 'connected', selection: 'group', groupId: 'work-pool' } as const;
+
+    it.each([
+        { surface: 'Session', label: 'Work key', binding: keyBinding, refreshError: false, source: 'static' },
+        { surface: 'Session', label: 'Work pool', binding: poolBinding, refreshError: false, source: 'static' },
+        { surface: 'New Session', label: 'Work key', binding: keyBinding, refreshError: false, source: 'static' },
+        { surface: 'Session', label: 'Work key', binding: keyBinding, refreshError: true, source: 'static' },
+        { surface: 'Session', label: 'Work key', binding: keyBinding, refreshError: true, source: 'dynamic' },
+    ] as const)('$surface offers the $source Claude rows under $label (refreshError=$refreshError)',
+        async ({ surface, label, binding, refreshError, source }) => {
+            const backendTarget = { kind: 'backend', backendId: 'claude' } as const;
+            const service = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
+            const connectedServices = { v: 2 as const, bindingsByServiceId: { [service]: binding } };
+            const probeContext = { cacheKeySuffixParts: [label], capabilityParams: { connectedServices } };
+            const machineReply = vi.fn(async (params: Record<string, unknown>) => {
+                const reply: { ok: boolean; result?: unknown } = await runInHostedSessionScope({ environment: {} }, () =>
+                    invokeCliPreflightMethod('claude', 'probeModels', params, {
+                        accountContext: {
+                            credentials: null,
+                            accountSettings: { claudeDynamicModelProbeEnabled: false },
+                        },
+                    }, {}));
+                expect(reply).toMatchObject({ ok: true });
+                const models = AgentModelsProbeObservationSchema.parse(reply.result);
+                expect(models).toMatchObject({ source: 'static', refreshError: false });
+                expect(models.availableModels).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'claude-sonnet-4-6' })]));
+                return { ok: true, result: { ...models, source, refreshError } };
+            });
+            invoke.mockImplementation(async ({ payload }) => payload.method === 'probeModels'
+                ? machineReply(payload.params)
+                : { ok: true, result: { configOptions: [] } });
+            const agentTargetKey = resolveBackendTargetKeyV2(backendTarget);
+            const ref = { agentTargetKey, providerConnectionId: null, modelId: 'claude-sonnet-4-6' };
+            const option = 'model-picker-overlay-option:' + sessionModelSelectionKey(ref);
+            const onSelect = vi.fn();
+            const screen = await renderScreen(surface === 'New Session'
+                ? <NewSessionEngineOptionDetail backendTarget={backendTarget}
+                    selectedMachineId={discovery.selectedMachineId} capabilityServerId={discovery.capabilityServerId}
+                    cwd={discovery.cwd} capabilityProbeContext={probeContext} connectedServices={connectedServices}
+                    nativeSourceLabel={label} onSelectionChange={onSelect} />
+                : <SessionModelDiscoveryDetail agentId="claude" composerOptionsInput={null}
+                    discovery={() => ({ ...discovery, backendTarget, probeContext })} renderDetail={(state) => <SessionModelPicker
+                        declarationContext={{ kind: 'account' }} agentTargetKey={agentTargetKey}
+                        connectedServices={state.connectedServices} nativeSourceLabel={label}
+                        nativeModels={state.modelOptions} providerGroups={[]} providerProjectionAuthoritative
+                        selected={null} onSelect={onSelect} probe={state.probe} />} />);
+            try {
+                await waitForHomeGovernance(() => {
+                    const modelCall = invoke.mock.calls.find(([request]) => request.payload.method === 'probeModels');
+                    expect(modelCall?.[0].payload.params.connectedServices).toEqual(connectedServices);
+                    expect(screen.findByTestId(option)).not.toBeNull();
+                    expect(screen.getTextContent()).toContain(label);
+                });
+                await expect(machineReply.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
+                expect(screen.getTextContent()).not.toContain(t('agentInput.model.unavailable'));
+                await screen.pressByTestIdAsync(option);
+                if (surface === 'New Session') {
+                    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ modelId: ref.modelId }));
+                } else {
+                    expect(onSelect).toHaveBeenLastCalledWith(ref);
+                }
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+    it('offers successful static Pi models for the selected Connected Account', async () => {
+        const { PI_PREFLIGHT_SESSION_CONTROLS } = await import(new URL(
+            '../../../../../../packages/plugins/pi/src/agent/preflight/models.ts', import.meta.url,
+        ).href);
+        const backendTarget = { kind: 'backend', backendId: 'pi' } as const;
+        const connectedServices = { v: 2 as const, bindingsByServiceId: {
+            [buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE)]: keyBinding,
+        } };
+        const machineModels = PI_PREFLIGHT_SESSION_CONTROLS.models.parseOutput({
+            ok: true, stdout: '', exitCode: 0,
+            stderr: JSON.stringify({ type: 'happier-pi-model-catalog', models: [
+                { provider: 'anthropic', id: 'claude-sonnet-4-6', name: 'Claude Sonnet' },
+            ] }),
+        });
+        expect(machineModels).toMatchObject({ source: 'static', availableModels: [
+            { id: 'anthropic/claude-sonnet-4-6', name: 'Claude Sonnet' },
+        ] });
+        invoke.mockResolvedValue({ ok: true, result: { ...machineModels, agentId: 'pi', supportsFreeform: false } });
+        let state: SessionModelDetailState | undefined;
+        const screen = await renderScreen(<SessionModelDiscoveryDetail agentId="pi" composerOptionsInput={null}
+            discovery={() => ({ ...discovery, backendTarget, probeContext: {
+                cacheKeySuffixParts: ['pi-connected'], capabilityParams: { connectedServices },
+            } })} renderDetail={(next) => { state = next; return null; }} />);
+        try {
+            await waitForHomeGovernance(() => {
+                expect(invoke.mock.calls[0]?.[0].payload.params.connectedServices).toEqual(connectedServices);
+                expect(state?.modelOptions.map(option => option.value)).toContain('anthropic/claude-sonnet-4-6');
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('stops transient retries when the detail closes and leaves read-only discovery idle', async () => {
         vi.useFakeTimers();
         try {

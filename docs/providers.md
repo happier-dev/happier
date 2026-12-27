@@ -1517,10 +1517,11 @@ or pool targets. It excludes unverified, stale, hidden and incompatible rows.
 Current exact-account observations and ordinary Provider `verified_static` or
 `manual` rows remain eligible under the same visibility and compatibility rules.
 The confidence rule is shared through Protocol's `rpc/providers.ts`. Native
-preflight pickers retain diagnostic rows but apply that rule to the selected
-Connected Account's scoped observation before offering choices. Static and
-provenance-less cached lists stay diagnostic until a dynamic observation answers;
-unbound native lists and explicit current selections retain their existing behavior.
+preflight pickers and Action options offer static and observed models from the
+Machine for the selected Connected Account. A failed refresh can still supply a
+static fallback or the last observed list. Static native candidates remain
+separate from exact membership used for Provider gateway execution. Unavailable
+replies and cached lists without a source supply no Connected Account choices.
 
 In 0.3 development, retained 0.2 Voice OpenAI-compatible Chat settings import
 into the connection's `modelSettings`, not per-prompt Voice configuration. The

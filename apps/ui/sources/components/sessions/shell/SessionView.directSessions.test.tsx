@@ -124,6 +124,7 @@ let inputPermissionCapability: 'supported' | 'unknown' = 'supported';
 let usageLimitBoundaryStatus: 'ready' | 'resumed' | 'switch_applied' | 'switch_observed' | 'cancelled' | 'not_found' | null = null;
 let connectedAccountProjection: ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse> | null = null;
 let pendingProjectionReceipt: ReturnType<typeof createDeferred<ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>>> | null = null;
+let modelProbeReply: ((params: Record<string, unknown> | undefined) => Promise<unknown>) | undefined;
 let modelTransitionReply: ((request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>) =>
   SessionModelTransitionResultV1 | Promise<SessionModelTransitionResultV1>) | undefined;
 let modelUnarmReply: SessionModelTransitionResultV1 | undefined;
@@ -1010,6 +1011,9 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         result = { ok: true };
       } else if (method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) {
         result = ExecutionRunListResponseSchema.parse({ runs: [] });
+      } else if (method === RPC_METHODS.CAPABILITIES_INVOKE && modelProbeReply) {
+        const input = rpc.params as { method: string; params?: Record<string, unknown> };
+        result = input.method === 'probeModels' ? await modelProbeReply(input.params) : { ok: false };
       } else if (method === RPC_METHODS.CAPABILITIES_DETECT) {
         result = { protocolVersion: 1, results: {
           ...readyAgentInventory.capabilities.results,
@@ -2429,6 +2433,7 @@ describe('SessionView (direct sessions)', () => {
     modalConfirmSpy.mockResolvedValue(true);
     actionExecuteSpy.mockReset();
     actionExecutions.length = 0;
+    modelProbeReply = undefined;
     modelTransitionReply = undefined;
     modelUnarmReply = undefined;
     providerBindingStatusReply = undefined;
@@ -5936,6 +5941,67 @@ describe('SessionView (direct sessions)', () => {
       },
     );
     expect(homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success)).toEqual([]);
+  });
+
+  it.each([
+    { label: 'key', binding: { source: 'connected', selection: 'profile', profileId: 'work' } },
+    { label: 'pool', binding: { source: 'connected', selection: 'group', groupId: 'work-pool' } },
+  ] as const)('sends the next Claude message with the model chosen from the Machine $label catalog', async ({ binding }) => {
+    const { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugin-sdk/connected-accounts');
+    const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
+    const { invokeCliPreflightMethod } = await import(new URL('../../../../../cli/src/capabilities/probes/agentPreflight.ts', import.meta.url).href);
+    const { runInHostedSessionScope } = await import(new URL('../../../../../cli/src/agent/runtime/lifecycle/hostedSessionScope.ts', import.meta.url).href);
+    const service = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
+    const connectedServices = { v: 2 as const, bindingsByServiceId: { [service]: binding } };
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const activeSelection = { agentTargetKey, providerConnectionId: null, modelId: 'claude-opus-4-6' };
+    const chosen = { ...activeSelection, modelId: 'claude-sonnet-4-6' };
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      latestTurnStatus: 'completed', latestTurnStatusObservedAt: 12,
+      runtimeActivityState: 'idle', runtimeActivityActiveCount: 0, runtimeActivityObservedAt: 12, runtimeActivityRevision: 1,
+      metadata: { ...metadata, flavor: 'claude', connectedServices,
+        modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: { source: 'native', agentTargetKey, modelId: activeSelection.modelId } },
+      },
+    };
+    await seatMachineSendRelay();
+    const produceModels = vi.fn(async (params: Record<string, unknown> | undefined) =>
+      runInHostedSessionScope({ environment: {} }, () => invokeCliPreflightMethod('claude', 'probeModels', params, {
+        accountContext: { credentials: null, accountSettings: { claudeDynamicModelProbeEnabled: false } },
+      }, {})));
+    modelProbeReply = produceModels;
+    const transition = vi.fn((request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>) =>
+      SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection, requestedSelection: request.selection }));
+    modelTransitionReply = transition;
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    const content: unknown = findAgentInput(screen).props.modelContentOverride;
+    if (!React.isValidElement(content)) throw new Error('Expected deferred Session model detail');
+    const picker = await renderScreen(content);
+    try {
+      const row = 'model-picker-overlay-option:' + sessionModelSelectionKey(chosen);
+      await waitForHomeGovernance(() => expect(produceModels).toHaveBeenCalledWith(expect.objectContaining({ connectedServices })));
+      const reply = await produceModels.mock.results[0]?.value;
+      expect(reply).toMatchObject({
+        ok: true, result: { source: 'static', availableModels: expect.arrayContaining([expect.objectContaining({ id: chosen.modelId })]) },
+      });
+      await waitForHomeGovernance(() => expect(picker.findByTestId(row)).not.toBeNull());
+      await picker.pressByTestIdAsync(row);
+      await waitForHomeGovernance(() => expect(transition).toHaveBeenCalledWith(
+        expect.objectContaining({ selection: chosen, applyTiming: 'next_prompt' })));
+      expect((await mountSessionModelPicker(screen)).props.selected).toEqual(chosen);
+      await act(async () => { findAgentInput(screen).props.onChangeText('Use the selected Claude model'); });
+      await act(async () => { await findAgentInput(screen).props.onSend(); });
+      expect(syncSubmitMessageSpy).toHaveBeenCalledWith(expect.objectContaining({
+        message: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({
+          model: chosen.modelId,
+          modelSelectionV1: expect.objectContaining({ v: 2, ref: { source: 'native', agentTargetKey, modelId: chosen.modelId } }),
+        }) }) },
+      }));
+    } finally {
+      await picker.unmount();
+    }
   });
 
   it.each([

@@ -910,8 +910,26 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // headings, judged on the final list so a heading the lone-group rule adds later never lands above shown rows.
     const shownSections = useKeepShownModelPickerRows(labeledSections,
         JSON.stringify([props.agentTargetKey, props.scope?.scope.connectionId ?? null]));
+    // A discovery failure already has its own line (what failed + retry). The generic "discovery
+    // is unavailable" note would say the same thing a second time, so it yields to the error line.
+    // One cause can fail both reads (none of the person's own computers is on): the list's own line then says it.
+    const discoveryFailures = [
+        ...(props.projectionError ? [{ connectionId: props.projectionError.connectionId, error: props.projectionError }] : []),
+        ...(props.projectionErrors ?? []).map(error => ({ connectionId: error.connectionId, error })),
+        ...(props.projectionFailures ?? []),
+    ].filter(({ error }) => !props.probe?.failed || props.probe.refreshErrorMessage !== t(presentProviderError(error).descriptionKey));
+    const hasDiscoveryErrorLine = discoveryFailures.length > 0;
+    const hasSelectableNativeModel = baseSections.find((section) => section.id === 'native')?.options.some((option) => (
+        option.value !== null && !option.disabled && !isNativeAutomaticModelSelectionInputV1(option.value)
+    ));
+    const hideGenericDiscoveryFailure = hasDiscoveryErrorLine || hasSelectableNativeModel === true;
+    const unavailableNote = t('agentInput.model.unavailable');
+    const pickerProbe = hideGenericDiscoveryFailure && props.probe?.failed && !props.probe.failureCause
+        && (hasDiscoveryErrorLine || !props.probe.refreshErrorMessage)
+        ? { ...props.probe, failed: false } : props.probe;
     // The pane's failure line says why the current selection could not be listed; its row does not repeat it.
-    const paneSaysUnavailable = props.probe?.failed === true || (props.notes ?? []).includes(t('agentInput.model.unavailable'));
+    const paneSaysUnavailable = pickerProbe?.failed === true
+        || (!hideGenericDiscoveryFailure && (props.notes ?? []).includes(unavailableNote));
     const selectedAttribution = props.selectedAttribution ?? null;
     // The header names the model the next message uses when it is not the one running (lab A2 review 10).
     const nextModelLabel = props.reportedModel && selectedKey !== sessionModelSelectionKey(props.reportedModel.ref)
@@ -991,27 +1009,17 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             label: sessionModelConnectionTitle(onlyEligibleConnection),
         } : null;
     }, [nativeSourceLabel, props.canEnterCustomNativeValue, props.canEnterCustomValue, props.providerGroups, props.selected]);
-    // A discovery failure already has its own line (what failed + retry). The generic "discovery
-    // is unavailable" note would say the same thing a second time, so it yields to the error line.
-    // One cause can fail both reads (none of the person's own computers is on): the list's own line then says it.
-    const discoveryFailures = [
-        ...(props.projectionError ? [{ connectionId: props.projectionError.connectionId, error: props.projectionError }] : []),
-        ...(props.projectionErrors ?? []).map(error => ({ connectionId: error.connectionId, error })),
-        ...(props.projectionFailures ?? []),
-    ].filter(({ error }) => !props.probe?.failed || props.probe.refreshErrorMessage !== t(presentProviderError(error).descriptionKey));
-    const hasDiscoveryErrorLine = discoveryFailures.length > 0;
-    const unavailableNote = t('agentInput.model.unavailable');
     const notes = React.useMemo(() => {
         const ownNotes = [...(props.notes ?? []), ...(hostApplyTiming?.notes ?? [])];
         return buildSessionModelPickerNotes({
-            notes: hasDiscoveryErrorLine
+            notes: hideGenericDiscoveryFailure
                 ? ownNotes.filter((note) => note !== unavailableNote)
                 : ownNotes,
             groups: props.providerGroups,
             selected: props.selected,
             suppressionNote: t('settingsProviders.models.connectedServiceSuppressed'),
         });
-    }, [hasDiscoveryErrorLine, hostApplyTiming?.notes, props.notes, props.providerGroups, props.selected, unavailableNote]);
+    }, [hideGenericDiscoveryFailure, hostApplyTiming?.notes, props.notes, props.providerGroups, props.selected, unavailableNote]);
     const readConnectedAccountBinding = React.useCallback((
         ref: Extract<PersonalSessionModelRef, { source: 'connected_account' }>,
         group?: SessionModelProjectionGroup,
@@ -1370,8 +1378,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 }); },
             } : { canEnterCustomValue: false as const })}
             favoriteOptions={favoriteOptionsWithShortcuts}
-            probe={hasDiscoveryErrorLine && props.probe?.failed && !props.probe.failureCause
-                ? { ...props.probe, failed: false } : props.probe}
+            probe={pickerProbe}
             // Keep the handler stable even when a source declares no controls:
             // it owns the popup's ARIA pattern, independently of the selected row.
             selectedOptionControls={selectedOptionControls}

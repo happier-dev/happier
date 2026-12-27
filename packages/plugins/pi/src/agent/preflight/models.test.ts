@@ -114,10 +114,35 @@ describe('Pi structured preflight model discovery', () => {
         signal: new AbortController().signal,
       });
       const command = PI_PREFLIGHT_SESSION_CONTROLS.models.command;
-      const args = command.prepareCommand?.({ accountSettings: null, environment: prepared!.environment }).args;
+      const environment = Object.fromEntries(Object.keys(prepared!.environment).map(key => [key, true]));
+      const args = command.prepareCommand?.({ accountSettings: null, environment }).args;
       expect(args).toContainEqual({ kind: 'environmentPath', key: 'PI_CODING_AGENT_DIR', relativePath: resolvePiRequestAuthExtensionPath('') });
       expect(await readFile(resolvePiRequestAuthExtensionPath(directory), 'utf8')).toContain(PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID);
       expect(JSON.parse(await readFile(join(directory, 'auth.json'), 'utf8'))).toEqual({});
+      const extension = args?.find(arg => typeof arg === 'object' && arg.kind === 'temporaryTextFile');
+      if (typeof extension !== 'object' || extension.kind !== 'temporaryTextFile') throw new Error('Missing Pi registry extension');
+      const models = [
+        { provider: 'openai-codex', id: 'gpt-6-sol', name: 'GPT-6 Sol' },
+        { provider: 'anthropic', id: 'sonnet', name: 'Sonnet' },
+      ];
+      const registry = {
+        getAll: () => models,
+        getAvailable: () => models,
+        hasConfiguredAuth: () => true,
+        refresh: async () => ({ aborted: false, errors: new Map() }),
+        getError: () => undefined,
+      };
+      const lines: string[] = [];
+      let start: ((_event: unknown, context: { modelRegistry: typeof registry }) => Promise<void>) | undefined;
+      const install = runInNewContext(extension.contents.replace('export default ', '') + '; happierModelDiscovery',
+        { Map, Set, process: { env: prepared!.environment, stderr: { write: (line: string) => { lines.push(line); } } } });
+      install({ on(_event: string, handler: NonNullable<typeof start>) { start = handler; } });
+      await start!(undefined, { modelRegistry: registry });
+      expect(PI_PREFLIGHT_SESSION_CONTROLS.models.parseOutput({
+        ok: true, exitCode: 0, stdout: '', stderr: lines.join(''),
+      })).toMatchObject({ source: 'static', availableModels: [
+        { id: 'openai-codex/gpt-6-sol', name: 'GPT-6 Sol' },
+      ] });
     } finally { await prepared?.dispose(); await rm(directory, { recursive: true, force: true }); }
   });
 

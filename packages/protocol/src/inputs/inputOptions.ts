@@ -11,6 +11,7 @@ import { isSessionSpawnNewActionIdV1, REVIEW_IMPORT_ACTION_ID_V1, type ActionId 
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
 import { AgentInventoryProbeInputSchema, findActionSpec } from '../actions/actionSpecs.js';
 import { projectAgentModelInventoryLimit } from '../actions/specs/agentCatalog.js';
+import { AgentModelsProbeObservationSchema } from '../capabilities/agentProbeObservation.js';
 import { AgentModelSearchRankSchema } from '../models/descriptor.js';
 import { parseWorkflowDefinitionRefV1, formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { isWorkflowSavedDefinitionActionId } from '../actions/workflowSavedDefinitionActionIds.js';
@@ -1073,9 +1074,9 @@ export async function resolveInputOptions(params: Readonly<{
     if (failure) return failure;
     const connectedAccountSelected = Object.values(probe.data.connectedServices?.bindingsByServiceId ?? {})
       .some(selection => selection.source === 'connected');
-    const observationSource = readRecord(result).source;
-    const confidence = getConnectedAccountModelObservationConfidence(observationSource === 'dynamic' ? observationSource : undefined);
-    const options = connectedAccountSelected && !isProviderSourceModelCatalogConfidenceUsable(confidence)
+    const observation = connectedAccountSelected
+      ? AgentModelsProbeObservationSchema.safeParse(readRecord(result).probeObservation).data : undefined;
+    const options = connectedAccountSelected && !isProviderSourceModelCatalogConfidenceUsable(getConnectedAccountModelObservationConfidence(observation?.source))
       ? [] : normalizeResolvedOptions(result, { includeModelRank: params.includeSpawnModelCatalog && ctx.surface !== 'voice' });
     if (!params.includeSpawnModelCatalog) return { ok: true, result: options };
     const projection = DaemonProviderModelProjectionResponseV1Schema.safeParse(readRecord(result).providerProjection);

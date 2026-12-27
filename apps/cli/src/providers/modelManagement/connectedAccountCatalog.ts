@@ -169,6 +169,7 @@ type ConnectedAccountCatalogInput = Readonly<{
   pickPoolAccount?: PickPoolAccount;
   poolModel?: ProviderSourceModelCatalogRequest['poolModel'];
   acquireIfMissing?: ProviderSourceModelCatalogRequest['acquireIfMissing'];
+  includeNativeCandidates?: boolean;
   observeModels?: ObserveConnectedAccountModels;
   readBrokerSelection?: ReadConnectedPoolBrokerSelection;
   readPoolTeamModels?: (target: Parameters<ReadPoolTeamModels>[0]['target'], signal: AbortSignal) => ReturnType<ReadPoolTeamModels>;
@@ -254,7 +255,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           currentOnly: input.request.refreshPolicy === 'current_only',
           acquireIfMissing: (input.acquireIfMissing === true || input.request.sourceCatalog === true) && !input.request.forceRefresh,
           refresh: input.request.forceRefresh === true, signal,
-        }));
+        }), input.includeNativeCandidates);
       } else if (family.catalogObservation && input.readModelProjection && input.request.agentTargetKey) {
         // Launch and guest discovery both use the admitted source-only port.
         // On the controller, observe the member already resolved on the guest.
@@ -272,7 +273,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
         const observationId = observationTarget === target ? connectionId : connectedAccountCatalogConnectionId(application, observationTarget);
         const group = projection.groups.find(group => group.connectionId === observationId && group.catalogObserved);
         if (group) observed = { descriptors: group.rows.map(row => row.descriptor),
-          stale: group.rows.some(row => row.catalog.stale) };
+          stale: group.rows.some(row => row.catalog.stale), candidate: false };
       }
       signal.throwIfAborted();
       if (!observed && family.catalogObservation) return {
@@ -286,6 +287,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       descriptors: poolTeamModels.filter(model => model.availability === 'available'
         && pluginJsonValuesEqual(model.application, application)).map(model => model.descriptor),
       stale: false,
+      candidate: false,
     } : null;
     if (poolTeamModels && !observed?.descriptors.length) return null;
     // The registry has already admitted these Provider declarations.
@@ -302,8 +304,8 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           application, sourceFacts,
           ...(selection ? { gatewaySlots: [selection.binding] } : poolTeamModels
             ? { gatewaySlots: [{ purpose: { consumer: provider.identity, purpose: family.purpose }, target }] } : {}),
-          sources: { manual: false, static: !observed, probe: Boolean(observed) },
-          confidence: observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
+          sources: { manual: false, static: !observed || observed.candidate, probe: Boolean(observed && !observed.candidate) },
+          confidence: observed?.candidate ? 'verified_static' : observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
           compatibility: { ...compatibility, confirmed: false },
           endpointHealth: 'not_checked', catalog: { stale: observed?.stale ?? false }, loadState: 'unknown', visibility: 'visible',
         };
@@ -323,7 +325,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     return {
       application,
       ...(borrowedEndpointUrl ? { borrowedEndpointUrl } : {}),
-      connectionId, connectedAccountTarget: target, catalogObserved: observed !== null, providerName: provider.definition.name,
+      connectionId, connectedAccountTarget: target, catalogObserved: observed !== null && !observed.candidate, providerName: provider.definition.name,
       connectionName: selection?.resolved.displayName ?? provider.definition.name,
       connectionRole: 'named', connectionDisplayNameMode: 'automatic', connectionRevision: 0, sourceRevision,
       modelLoadAction: 'descriptor_absent', modelLoadPreflightPolicy: null, authorization: { authorized: true },
@@ -444,7 +446,9 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
     currentSelection?: PersonalSessionModelRef;
   }>;
 }>) {
-  const source = await readConnectedAccountModelCatalog(input).catch(error => {
+  const source = await readConnectedAccountModelCatalog({
+    ...input, includeNativeCandidates: input.agentPurpose !== undefined && !input.request.sourceCatalog && !input.poolModel,
+  }).catch(error => {
     if (!(error instanceof ProviderBrokerApplicationFailureError) || error.failure.reasonCode !== 'team_credential_usage_limit') throw error;
     const { usageLimit } = error.failure;
     return {
@@ -457,9 +461,8 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
     };
   });
   const groups = source.groups.flatMap(group => {
-    // A custom native upstream cannot turn gateway compatibility declarations
-    // into account membership. Only the source owner's observation admits rows.
-    if (input.agentPurpose && !group.catalogObserved) return [];
+    // A native Agent can use Machine candidates, but gateway declarations alone supply no native choices.
+    if (input.agentPurpose && !group.catalogObserved && !(group.source.selection && group.source.family.catalogObservation)) return [];
     if (input.support && !input.support.acceptsProtocols.includes(group.application.protocol)) return [];
     const brokerCredential = input.support ? resolveProviderBrokerLocalCredential(group.application.protocol, input.support) : undefined;
     if (brokerCredential?.ok === false) return [];

@@ -383,7 +383,7 @@ export function getModelOptionsForAgentTypeOrPreflight(params: {
     if (current && params.preflight?.failureCause?.code === CLOUD_MODEL_CATALOG_NOT_PUBLISHED) {
         return [{ value: 'default', label: t('common.default'), description: '' }];
     }
-    if (params.connectedAccountSelected && (!current
+    if (params.connectedAccountSelected && (!current || params.preflight?.unavailable
         || !isProviderSourceModelCatalogConfidenceUsable(getConnectedAccountModelObservationConfidence(params.preflight?.source)))) {
         return [];
     }

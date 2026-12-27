@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
-import { getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
+import { getConnectedAccountModelObservationConfidence } from '@happier-dev/protocol/rpc/providers';
 import { AgentModelOptionSchema, ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import type { QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { qualifiedConnectedAccountPreferenceServiceKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { CapabilitiesInvokeRequest } from '@/capabilities/types';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
@@ -58,7 +59,7 @@ export function createConnectedAccountModelObserver(input: Readonly<{
         && use.materialization.kind === 'httpHeaders' && use.materialization.origin === origin);
       if (!use) return null;
       const purpose = { consumer: source.provider.identity, purpose: source.family.purpose };
-      return input.observe({ machineId, operationId: randomUUID(), consumer: source.provider.identity,
+      const observation = await input.observe({ machineId, operationId: randomUUID(), consumer: source.provider.identity,
         purpose, binding: exactAccount
           ? { purpose, target: { kind: 'account', account } } : source.selection.binding,
         requestAuthUse: { purpose, materialization: use.materialization },
@@ -67,6 +68,8 @@ export function createConnectedAccountModelObserver(input: Readonly<{
           resolveContributedCatalogParsers: () => input.resolveContributedCatalogParsers!(declared.provider),
         } : {}),
         isCurrent: () => !signal.aborted, signal });
+      // An HTTP source's static result is its fallback when account observation is absent.
+      return observation.source === 'dynamic' ? observation : null;
     }
     if (!input.invoke) return null;
     const agentId = readAgentRoutingIdForContributionIdentity(
@@ -83,11 +86,10 @@ export function createConnectedAccountModelObserver(input: Readonly<{
     signal.throwIfAborted();
     if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== true || !('result' in response)) return null;
     const parsed = AgentModelsProbeObservationSchema.safeParse(response.result);
-    if (!parsed.success || parsed.data.agentId !== agentId) return null;
+    if (!parsed.success || !parsed.data.agentId || !areSameAgentRoutingIdentityV1(agentId, parsed.data.agentId)) return null;
     const observation = parsed.data;
-    if (!isProviderSourceModelCatalogConfidenceUsable(getConnectedAccountModelObservationConfidence(observation.source))) {
-      return { source: 'static', models: [], stale: false };
-    }
+    const confidence = getConnectedAccountModelObservationConfidence(observation.source);
+    if (confidence !== 'probe' && confidence !== 'verified_static') return null;
     const ids = new Set<string>();
     const models = observation.availableModels.filter(model => model.id !== 'default'
       && (!declared.modelIdPrefix || model.id.startsWith(declared.modelIdPrefix))).map(model => {
@@ -109,16 +111,20 @@ export function createConnectedAccountModelObserver(input: Readonly<{
       ids.add(descriptor.id);
       return descriptor;
     });
-    return { source: 'dynamic', models, stale: observation.refreshError === true || observation.spawnFailure !== undefined,
+    return { source: confidence === 'probe' ? 'dynamic' : 'static', models,
+      stale: observation.refreshError === true || observation.spawnFailure !== undefined,
       ...(observation.observedAt === undefined ? {} : { observedAt: observation.observedAt }),
       ...(observation.refreshError === undefined ? {} : { refreshError: observation.refreshError }) };
   };
 }
 
-/** A successful empty dynamic list stays empty; static fallback is not merged. */
-export function observedConnectedAccountDescriptors(observation: AgentProviderCatalogObservationResult | null) {
-  if (!observation || !isProviderSourceModelCatalogConfidenceUsable(getConnectedAccountModelObservationConfidence(observation.source))) return null;
-  return { descriptors: observation.models, stale: observation.stale };
+/** Exact-membership consumers take observations. Presentation can also use native candidates. */
+export function observedConnectedAccountDescriptors(
+  observation: AgentProviderCatalogObservationResult | null,
+  includeNativeCandidates = false,
+) {
+  if (!observation || (observation.source === 'static' && !includeNativeCandidates)) return null;
+  return { descriptors: observation.models, stale: observation.stale, candidate: observation.source === 'static' };
 }
 
 export type ManagedConnectedAccountCatalogObservation = Readonly<{

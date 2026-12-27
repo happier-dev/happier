@@ -7,6 +7,7 @@ export function buildPiModelDiscoveryExtensionSource(params: Readonly<{
   bypassCache?: boolean;
   background?: boolean;
   output?: 'stdout' | 'stderr';
+  providerScopeEnvironmentKey?: string;
 }>): string {
   return `
 export default function happierModelDiscovery(pi) {
@@ -27,8 +28,11 @@ export default function happierModelDiscovery(pi) {
         emit(publication, {error:"offline", refreshErrorMessage:failureMessage("Pi model registry is offline (PI_OFFLINE)", "catalog_refresh")}); return;
       }
       const registry = ctx.modelRegistry;
+      const scope = ${params.providerScopeEnvironmentKey ? `process.env[${JSON.stringify(params.providerScopeEnvironmentKey)}]` : 'undefined'};
+      const allowed = scope === undefined ? null : new Set(JSON.parse(scope));
+      const inScope = model => allowed === null || allowed.has(model.provider);
       const providers = [...new Set(registry.getAll()
-        .filter(model => registry.hasConfiguredAuth(model))
+        .filter(model => inScope(model) && registry.hasConfiguredAuth(model))
         .map(model => model.provider))];
       phase = "catalog_refresh";
       const result = await registry.refresh({providers, allowNetwork:true, force:${params.bypassCache === true}});
@@ -41,7 +45,7 @@ export default function happierModelDiscovery(pi) {
         emit(publication, {error:"refresh-failed", refreshErrorMessage:failureMessage(registryError, phase)}); return;
       }
       phase = "model_list";
-      const readModels = () => registry.getAvailable().map(model => ({
+      const readModels = () => registry.getAvailable().filter(inScope).map(model => ({
         id:model.id, provider:model.provider, name:model.name, label:model.label, rank:model.rank, reasoning:model.reasoning,
       }));
       // Older Pi registries reload local files without a refresh receipt. They cannot

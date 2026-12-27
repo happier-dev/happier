@@ -41,6 +41,7 @@ type ConnectedAccountBinding = Awaited<ReturnType<ConnectedAccounts['getBinding'
 export type PreparedPiQualifiedConnectedAccounts = Readonly<{
   launchEnvironment: AgentLaunchEnvironment;
   nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>;
+  modelProviderIds?: readonly string[];
   isInvalidated(): boolean;
   bind(runtime: AgentSessionRuntime): AgentSessionRuntime;
   bindExecutionRun<T extends Readonly<{ dispose(): void | Promise<void> }>>(runtime: T): T;
@@ -466,6 +467,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
     return Object.freeze({
       launchEnvironment,
       nativeModelServices,
+      modelProviderIds: [...new Set([...nativeModelServices.keys(), ...Object.keys(requestAuthPurposes)])],
       isInvalidated,
       bind,
       bindExecutionRun,

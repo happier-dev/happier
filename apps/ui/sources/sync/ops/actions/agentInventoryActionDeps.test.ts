@@ -303,49 +303,55 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       vi.useRealTimers();
     }
   });
-  it.each([false, true])('withholds unverified native candidates from selected-account choices (bound %s)', async bound => {
+  it.each([
+    { agentId: 'claude', credential: 'API key', service: 'happier.agent.claude/anthropic', source: 'static', modelId: 'claude-sonnet-4-6' },
+    { agentId: 'claude', credential: 'subscription', service: 'happier.agent.claude/claude-subscription', source: 'dynamic', modelId: 'claude-sonnet-4-6' },
+    { agentId: 'codex', credential: 'API key', service: 'happier.voice.openai/openai', source: 'unavailable' },
+    { agentId: 'codex', credential: 'subscription', service: 'happier.agent.codex/openai-codex', source: 'dynamic', modelId: 'gpt-6.1-sol' },
+    { agentId: 'pi', credential: 'API key', service: 'happier.agent.claude/anthropic', source: 'static', modelId: 'anthropic/claude-sonnet-4-6' },
+    { agentId: 'pi', credential: 'subscription', service: 'happier.agent.codex/openai-codex', source: 'static', modelId: 'openai-codex/gpt-6-sol' },
+    { agentId: 'opencode', credential: 'API key', service: 'happier.voice.openai/openai', source: 'dynamic', modelId: 'openai/gpt-5.4-mini' },
+    { agentId: 'opencode', credential: 'Copilot subscription', service: 'happier.scm.forge.github/github-account', source: 'dynamic', modelId: 'github-copilot/fixture-model' },
+    { agentId: 'opencode', credential: 'unsupported ChatGPT subscription', service: 'happier.agent.codex/openai-codex', source: 'unavailable' },
+  ] as const)('uses the same Machine model choices in the App and Action options for $agentId ($credential)', async fixture => {
     resetDynamicModelProbeCacheForTests();
-    const agentId = 'acme-runtime-agent';
+    const { agentId, service, source } = fixture;
+    const described = describeAgent(agentId);
+    described.projection.agentsById[agentId]!.identity = { pluginId: `happier.agent.${agentId}`, localId: agentId };
     const connectedServices = { v: 2, bindingsByServiceId: {
-      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'acct-work' },
+      [service]: { source: 'connected', selection: 'profile', profileId: 'acct-work' },
     } } as const;
-    const diagnosticModels = [{ id: 'native/candidate', name: 'Native candidate' }];
-    let source: 'static' | 'dynamic' = 'static';
+    const availableModels = 'modelId' in fixture ? [{ id: fixture.modelId, name: fixture.modelId }] : [];
+    const observation = AgentModelsProbeObservationSchema.parse({ agentId, source, supportsFreeform: false, availableModels });
     network.setRpcResponder(async request => {
-      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return describeAgent(agentId);
+      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return described;
       if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected method: ${request.method}`);
-      const payload = request.payload as { params?: { connectedServices?: unknown } };
-      expect(payload.params?.connectedServices).toEqual(bound ? connectedServices : undefined);
-      return { ok: true, result: AgentModelsProbeObservationSchema.parse({ agentId, source, supportsFreeform: false,
-        availableModels: diagnosticModels }) };
+      expect(request.payload).toMatchObject({ id: `cli.${agentId}`, params: { connectedServices } });
+      return { ok: true, result: observation };
     });
-    const probe = { cwd: '/repo', ...(bound ? { connectedServices } : {}) };
-    const diagnostic = await createDefaultActionExecutor().execute('agents.models.list', {
-      agentId, machineId: 'machine-1', probe,
-    }, { surface: 'ui', serverId });
-    expect(diagnostic).toMatchObject({ ok: true, result: { source: 'static',
-      items: [{ modelId: 'native/candidate' }], probeObservation: { availableModels: diagnosticModels } } });
     const discovery = {
       backendTarget: { kind: 'backend' as const, backendId: agentId }, runtimeCarrierAgentId: agentId,
       selectedMachineId: 'machine-1', capabilityServerId: serverId, cwd: '/repo',
-      probeContext: { cacheKeySuffixParts: [bound ? 'account:acct-work' : 'native'], capabilityParams: probe },
+      probeContext: { cacheKeySuffixParts: ['account:acct-work'], capabilityParams: { connectedServices } },
     };
-    const hook = await renderHook(() => useNewSessionPreflightModelsState(discovery));
     const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
     let detail: SessionModelDetailState | undefined;
     const screen = await renderScreen(React.createElement(SessionModelDiscoveryDetail, {
-      agentId, composerOptionsInput: null, selectedModelId: 'native/current', discovery: () => discovery,
+      agentId, composerOptionsInput: null, discovery: () => discovery,
       renderDetail: next => { detail = next; return null; },
     }));
     try {
-      await vi.waitFor(() => expect(hook.getCurrent().preflightModels?.availableModels).toEqual(diagnosticModels));
-      expect(hook.getCurrent().modelOptions.some(option => option.value === 'native/candidate')).toBe(!bound);
-      await vi.waitFor(() => expect(detail?.modelOptions.some(option => option.value === 'native/candidate')).toBe(!bound));
-      source = 'dynamic';
-      await act(async () => { hook.getCurrent().probe.onRefresh?.(); });
-      await vi.waitFor(() => expect(hook.getCurrent().modelOptions.some(option => option.value === 'native/candidate')).toBe(true));
-      await vi.waitFor(() => expect(detail?.modelOptions.some(option => option.value === 'native/candidate')).toBe(true));
-    } finally { await screen.unmount(); await hook.unmount(); }
+      await vi.waitFor(() => expect(detail?.modelOptionsContext.preflight).toMatchObject({ availableModels }));
+      const appModels = detail?.modelOptions.filter(option => option.value !== 'default');
+      expect(appModels?.map(option => option.value)).toEqual(availableModels.map(model => model.id));
+      const action = await createDefaultActionExecutor().execute('action.options.resolve', {
+        optionsSourceId: 'agents.models.available',
+        draftInput: { agentId, machineId: 'machine-1', probe: { cwd: '/repo', connectedServices } },
+      }, { surface: 'ui', serverId });
+      expect(action).toMatchObject({ ok: true, result: {
+        options: appModels?.map(({ value, label }) => ({ value, label })),
+      } });
+    } finally { await screen.unmount(); }
   });
 
   it('keeps cached candidates without observation provenance diagnostic for a selected account', async () => {
@@ -596,8 +602,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       directory: { kind: 'path', path: '/repo' }, profileId: 'launch-work', connectedServices,
     };
     const result = await executor.execute('action.options.resolve', request, { surface: 'ui', serverId });
-    expect(result).toMatchObject({ ok: true, result: { options: source === 'dynamic'
-      ? [{ value: 'selected-account/model', label: 'Selected account model' }] : [] } });
+    expect(result).toMatchObject({ ok: true, result: { options: [{ value: 'selected-account/model', label: 'Selected account model' }] } });
     expect(network.requests).toContainEqual(expect.objectContaining({ targetId: 'machine-1',
       method: RPC_METHODS.CAPABILITIES_INVOKE, payload: expect.objectContaining({ id: `cli.${agentId}`, method: 'probeModels',
         params: expect.objectContaining({ cwd: '/repo', profileId: 'launch-work', connectedServices }) }) }));

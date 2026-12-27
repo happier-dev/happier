@@ -1034,9 +1034,11 @@ export function isProviderSourceModelCatalogConfidenceUsable(confidence: DaemonP
   return confidence !== 'account_unverified';
 }
 
-/** Exact-account callers supply their scoped observation; static or absent evidence is diagnostic only. */
+/** Static and observed Machine lists both supply native model choices. */
 export function getConnectedAccountModelObservationConfidence(source: AgentModelsProbeObservation['source']): DaemonProviderModelProjectionRowV1['confidence'] {
-  return source === 'dynamic' ? 'probe' : 'account_unverified';
+  if (source === 'dynamic') return 'probe';
+  if (source === 'static') return 'verified_static';
+  return 'account_unverified';
 }
 
 export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.strictObject({

@@ -11,6 +11,7 @@ export type PiPreflightModel = AgentSessionModel;
 
 const PI_MODEL_DISCOVERY_ARGS = ['--mode', 'json', '--no-session', '--no-tools'] as const;
 const PI_COMMAND_CATALOG_ARGS = ['--mode', 'json', '--no-session'] as const;
+const PI_MODEL_PROVIDER_SCOPE_ENV = 'HAPPIER_PI_PREFLIGHT_MODEL_PROVIDERS';
 
 type PiPreflightModelObservation = Readonly<{
   availableModels: readonly PiPreflightModel[];
@@ -43,11 +44,12 @@ function parsePiPreflightModelObservation(stderr: string): PiPreflightModelObser
 function createPiDiscoveryCommand(
   args: readonly string[],
   buildExtension: (input: Readonly<{ bypassCache?: boolean }>) => string,
+  environmentKeys: readonly string[] = PI_LAUNCH_ENV_KEYS,
 ): Extract<AgentPreflightSessionControlsCommandV1, { toolId: string }> {
   return Object.freeze({
     toolId: 'pi-cli',
     args,
-    environmentKeys: PI_LAUNCH_ENV_KEYS,
+    environmentKeys,
     prepareCommand: ({ environment, bypassCache }) => ({
       args: [
         ...args,
@@ -68,11 +70,16 @@ export const PI_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       launchEnvironment: { values: environment, unset: [] },
       context: { signal, services: { connectedAccounts } },
     });
-    return { environment: prepared.launchEnvironment.values, unset: prepared.launchEnvironment.unset,
+    const probeEnvironment = { ...prepared.launchEnvironment.values };
+    delete probeEnvironment[PI_MODEL_PROVIDER_SCOPE_ENV];
+    if (prepared.modelProviderIds) probeEnvironment[PI_MODEL_PROVIDER_SCOPE_ENV] = JSON.stringify(prepared.modelProviderIds);
+    return { environment: probeEnvironment, unset: prepared.launchEnvironment.unset,
       dispose: prepared.dispose };
   },
   models: Object.freeze({
-    command: createPiDiscoveryCommand(PI_MODEL_DISCOVERY_ARGS, buildPiModelDiscoveryExtensionSource),
+    command: createPiDiscoveryCommand(PI_MODEL_DISCOVERY_ARGS, ({ bypassCache }) =>
+      buildPiModelDiscoveryExtensionSource({ bypassCache, providerScopeEnvironmentKey: PI_MODEL_PROVIDER_SCOPE_ENV }),
+    [...PI_LAUNCH_ENV_KEYS, PI_MODEL_PROVIDER_SCOPE_ENV]),
     parseOutput: ({ stderr }) => parsePiPreflightModelObservation(stderr),
   }),
   catalogs: Object.freeze({
