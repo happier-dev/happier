@@ -5918,6 +5918,8 @@ export class ApiSessionClient extends EventEmitter {
         routeModel: SessionRouteModelTransitionDividerV2,
         signal: AbortSignal,
     ): Promise<void> {
+        // The divider is a Home transcript row. Native-only turns keep their transcript with the Agent.
+        if (this.transcriptKeptOutsideHome) return;
         const contract = await this.waitForPublisherClaimServerContract();
         if (!supportsSessionPublisherAuthorityCheckV1(contract)) return;
         const admitted = this.admittedMetadataPublisher;

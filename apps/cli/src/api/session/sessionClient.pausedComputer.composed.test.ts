@@ -2,6 +2,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { connect as connectTcp, createServer as createTcpServer, type AddressInfo, type Socket as TcpSocket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Server as SocketServer } from 'socket.io';
+import fastify from 'fastify';
 import type { Socket } from 'socket.io-client';
 import { ExecutionRunMachineActivityV1Schema, type ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
@@ -17,7 +18,7 @@ import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIro
 import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
-import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMockSession, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ApiSessionClient } from './sessionClient';
 
@@ -113,6 +114,75 @@ async function warmHomePools(url: string) {
 describe('a computer that comes back from a pause', () => {
     const cleanups: Array<() => Promise<unknown>> = [];
     afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+
+    it.each([
+        { currentStorageState: 'snapshot_complete', mode: 'plain', selectedModel: 'guestbed/fixture' },
+        { currentStorageState: 'snapshot_complete', mode: 'e2ee', selectedModel: 'guestbed/fixture-alt' },
+        { currentStorageState: 'machine_only', mode: 'plain', selectedModel: 'guestbed/fixture-alt' },
+        { currentStorageState: 'hosted', mode: 'plain', selectedModel: 'guestbed/fixture-alt' },
+    ] as const)('settles a selected model before dispatch in $currentStorageState ($mode, $selectedModel)', async ({
+        currentStorageState, mode, selectedModel,
+    }) => {
+        const id = 'selected-model';
+        const machineId = 'machine-1';
+        const home = fastify();
+        let featuresRead = false;
+        home.get('/v1/features', async () => {
+            featuresRead = true;
+            return { features: {}, capabilities: { session: { publisherAuthority: { protocolVersion: 1 } } } };
+        });
+        let dividerWrites = 0;
+        home.post(`/v2/sessions/${id}/agent-transition/cutover/route-model`, async (_request, reply) => {
+            if (currentStorageState !== 'hosted') return reply.code(400).send({ error: 'invalid-params' });
+            dividerWrites++;
+            return { success: true, dividerSeq: 1 };
+        });
+        cleanups.push(() => home.close());
+        const serverUrl = await home.listen({ host: '127.0.0.1', port: 0 });
+        const activity = createSessionRuntimeActivityHomeStub({ machineId });
+        const socket = createApiSessionSocketStub({
+            connected: false,
+            emitWithAck: (event, payload) => activity.answer(event, payload) ?? resolveApiSessionSocketDefaultAck(event, payload),
+        });
+        const metadata = createTestMetadata({ machineId });
+        const session = {
+            ...(mode === 'plain' ? createPlainSessionFixture({ id, metadata }) : createMockSession({ id, metadata })),
+            currentStorageState,
+            ...(currentStorageState === 'snapshot_complete' ? { externalLinkedRuntimeBound: true as const } : {}),
+        };
+        const client = new ApiSessionClient('test-token', session, {
+            transport: {
+                serverId: 'selected-model-home',
+                serverUrl,
+                createSessionSocketTransport: () => ({
+                    socket: socket as unknown as Socket<ServerToClientEvents, ClientToServerEvents>,
+                    transport: {
+                        connect: async () => { socket.connected = true; },
+                        disconnect: async () => { socket.connected = false; },
+                        destroy: async () => {},
+                        isConnected: () => socket.connected,
+                        onConnected: () => () => {},
+                        onDisconnected: () => () => {},
+                        onError: () => () => {},
+                    },
+                }),
+            },
+            metadataAuthority: { kind: 'owner', credentials: { token: 'test-token', encryption: null } },
+            localMachineId: machineId,
+            durableMutationDeliveryInitiallyActive: false,
+        });
+        cleanups.unshift(() => client.close());
+        await vi.waitFor(() => expect(featuresRead).toBe(true));
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        await client.commitRouteModelTransitionDivider('selected-model-input', {
+            v: 2,
+            kind: 'route_model',
+            agentId: 'opencode',
+            from: { agentTargetKey, providerConnectionId: null, modelId: 'guestbed/fixture' },
+            to: { source: 'native', agentTargetKey, modelId: selectedModel },
+        }, new AbortController().signal);
+        expect(dividerWrites).toBe(currentStorageState === 'hosted' ? 1 : 0);
+    });
 
     it.each([
         { how: 'the computer hears it', closeFeaturesConnection: false },
