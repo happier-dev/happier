@@ -98,6 +98,7 @@ describe('activated Vercel vendor Connected Account', () => {
       const decision = await h.runtime.prepareScopeChange?.(request, h.read);
       expect(decision).toMatchObject({ status: 'accepted', values: { teamId: targetTeam }, selectedScopeId: targetTeam });
       if (decision?.status !== 'accepted') throw new Error('Vercel did not accept the saved Team change');
+      expect(decision.values).toEqual({ teamId: targetTeam });
       expect(await h.runtime.materialize({ kind: 'environment', keys: ['VERCEL_TEAM_ID'] },
         { ...h.read, configuration: { ...h.read.configuration, values: decision.values } }))
         .toEqual({ kind: 'environment', env: { VERCEL_TEAM_ID: targetTeam } });
@@ -125,6 +126,35 @@ describe('activated Vercel vendor Connected Account', () => {
         selection: { selectedScopeId: teamId, scopes: [] } }, oauth)).resolves.toMatchObject({
         status: 'accepted', selectedScopeId: targetTeam,
       });
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('keeps a newly selected project when switching teams and rejects a project from another team', async () => {
+    const nextTeam = 'team_next';
+    const nextProject = 'prj_next';
+    const values = { teamId: nextTeam, projectId: nextProject };
+    const h = await host({
+      route: request => ({
+        status: 200,
+        body: new URL(request.url).pathname.startsWith('/v9/projects/')
+          ? { id: nextProject, accountId: nextTeam, name: 'Next project' }
+          : { id: nextTeam, name: 'Next team' },
+      }),
+    });
+    try {
+      const decision = await h.runtime.prepareScopeChange?.({ values }, h.read);
+      expect(decision).toMatchObject({ status: 'accepted', values, selectedScopeId: nextTeam });
+      if (decision?.status !== 'accepted') throw new Error('Vercel did not accept the saved scope change');
+      await expect(h.runtime.materialize({ kind: 'environment', keys: ['VERCEL_TEAM_ID', 'VERCEL_PROJECT_ID'] },
+        { ...h.read, configuration: { ...h.read.configuration, values: decision.values } }))
+        .resolves.toEqual({ kind: 'environment', env: { VERCEL_TEAM_ID: nextTeam, VERCEL_PROJECT_ID: nextProject } });
+
+      const wrongTeam = await host({ response: { id: nextProject, accountId: teamId, name: 'Wrong team project' } });
+      try {
+        await expect(wrongTeam.runtime.prepareScopeChange?.({ values }, wrongTeam.read)).resolves.toMatchObject({
+          status: 'refused', diagnostic: { code: 'vercel_scope_mismatch' },
+        });
+      } finally { await wrongTeam.kit.dispose(); }
     } finally { await h.kit.dispose(); }
   });
 
