@@ -75,6 +75,10 @@ export type ConnectedServicesMaterializationDiagnostic = Readonly<{
   effectiveStateMode?: string;
   reason?: string;
   entryName?: string;
+  stateLinkFailure?: Readonly<{
+    symlinkCode: string | null;
+    hardLinkCode: string | null;
+  }>;
   credentialRefreshFailure?: Readonly<{
     category: ConnectedServiceMaterializationCredentialRefreshFailureCategory;
     providerStatus?: number;

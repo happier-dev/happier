@@ -140,7 +140,7 @@ export const antigravityConnectedAccountLaunch: AgentConnectedAccountLaunchContr
       // The conversation database proves the session; its brain and metadata are
       // carried with it when present so cross-home imports keep them.
       const reachable = async (store: 'antigravity-cli' | 'antigravity-acp') => {
-        const db = { path: `${store}/conversations/${id}.db`, kind: 'file' as const };
+        const db = { path: `${store}/conversations/${id}.db`, kind: 'sqlite_database' as const };
         const brain = { path: `${store}/brain/${id}`, kind: 'directory' as const };
         const companions = store === 'antigravity-acp'
           ? [{ path: `${store}/conversations/${id}.meta`, kind: 'json_object' as const }, brain] : [brain];

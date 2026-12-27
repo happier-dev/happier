@@ -18,19 +18,25 @@ export class ConnectedServiceSharedStateLinkUnavailableError extends Error {
   readonly providerLabel: string;
   readonly entryName: string;
   readonly fsCode: string | null;
+  readonly hardLinkFsCode?: string | null;
 
   constructor(params: Readonly<{
     providerLabel: string;
     entryName: string;
     symlinkError: unknown;
+    linkError?: unknown;
   }>) {
+    const hardLinkFailure = 'linkError' in params
+      ? `; hard link fallback failed${formatFsCode(params.linkError)}`
+      : '';
     super(
-      `Cannot enable shared ${params.providerLabel} state for ${params.entryName}: symlink creation failed${formatFsCode(params.symlinkError)}.`,
+      `Cannot enable shared ${params.providerLabel} state for ${params.entryName}: symlink creation failed${formatFsCode(params.symlinkError)}${hardLinkFailure}.`,
     );
     this.name = 'ConnectedServiceSharedStateLinkUnavailableError';
     this.providerLabel = params.providerLabel;
     this.entryName = params.entryName;
     this.fsCode = readFsCode(params.symlinkError);
+    if ('linkError' in params) this.hardLinkFsCode = readFsCode(params.linkError);
   }
 }
 
@@ -61,9 +67,12 @@ export async function createConnectedServiceSharedStateLink(params: Readonly<{
       await link(params.sourcePath, params.destinationPath);
       return;
     } catch (linkError) {
-      throw new Error(
-        `Cannot enable shared ${params.providerLabel} state for ${params.entryName}: symlink creation failed${formatFsCode(symlinkError)}; hard link fallback failed${formatFsCode(linkError)}.`,
-      );
+      throw new ConnectedServiceSharedStateLinkUnavailableError({
+        providerLabel: params.providerLabel,
+        entryName: params.entryName,
+        symlinkError,
+        linkError,
+      });
     }
   }
 }

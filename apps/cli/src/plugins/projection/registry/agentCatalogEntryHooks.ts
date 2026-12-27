@@ -275,6 +275,11 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
         : undefined;
     const materializeNativeAuth = nativeAuthCodec
         ? async (input: RuntimeAuthTargetInput) => {
+            // Shared group projection belongs to guarded launch preparation. A late
+            // process login may prove it is still ready, but cannot replace it.
+            if (input.selection.kind === 'group') {
+                return await inspectNativeAuth!(input);
+            }
             if (!params.isCurrent()) {
                 return unavailableNativeAuthVerification('plugin_generation_retired');
             }
@@ -284,11 +289,6 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
             const currentness = await input.validateCurrentBeforeMutation?.();
             if (currentness?.current === false) {
                 return unavailableNativeAuthVerification(currentness.reason);
-            }
-            // Shared group projection belongs to guarded launch preparation. A late
-            // process login may prove it is still ready, but cannot replace it.
-            if (input.selection.kind === 'group') {
-                return await inspectNativeAuth!(input);
             }
             let materialization: ReturnType<typeof nativeAuthCodec.materialize>;
             try {

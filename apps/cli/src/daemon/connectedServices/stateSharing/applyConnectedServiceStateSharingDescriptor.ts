@@ -382,6 +382,9 @@ function defaultSymlinkUnavailableDiagnostic(params: Readonly<{
     effectiveStateMode: 'isolated',
     entryName: error.entryName,
     reason: 'symlink_unavailable',
+    ...(error.hardLinkFsCode !== undefined ? {
+      stateLinkFailure: { symlinkCode: error.fsCode, hardLinkCode: error.hardLinkFsCode },
+    } : {}),
   });
 }
 
