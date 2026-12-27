@@ -262,7 +262,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 const next = await input.observation.registerAccountingSource({
                     resource: { pluginId: source.agent.pluginId, agentLocalId: source.agent.localId,
                         occurrenceId: resolved.boundary.occurrenceId, resourceKey: observation.resourceKey,
-                        retirementSignal: AbortSignal.any([signal, lifetime.signal, resolved.boundary.retirementSignal]) },
+                        retirementSignal: resolved.boundary.retirementSignal },
                     source: resolved.descriptor.source, changeObservation: observation.changeObservation,
                     ...(observation.changeObservation === 'watch_file_changes' && observation.watchFileChanges
                         ? { watchFileChanges: observation.watchFileChanges } : {}),
