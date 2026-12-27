@@ -152,6 +152,7 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     const transcriptNavigationRemoteHistory = useUserMessageHistoryRemoteEntries({
         initialBeforeSeq: transcriptNavigationRemoteBeforeSeq,
         sessionId,
+        turnProjection: true,
     });
     const transcriptNavigationRemoteMessages = React.useMemo(() => (
         buildTranscriptNavigationRemoteMessages({

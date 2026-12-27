@@ -153,6 +153,7 @@ function buildRemoteHistoryCacheKey(params: Readonly<{
     roleQuerySupported: boolean;
     serverId: string | null;
     sessionId: string | null;
+    turnProjection?: boolean;
 }>): string | null {
     if (params.enabled !== true || params.roleQuerySupported !== true || !params.sessionId || !params.serverId) {
         return null;
@@ -163,6 +164,7 @@ function buildRemoteHistoryCacheKey(params: Readonly<{
         `account:${params.accountId ?? 'local'}`,
         `session:${params.sessionId}`,
         `roles:${SESSION_MESSAGE_HISTORY_REMOTE_ROLES_QUERY}`,
+        ...(params.turnProjection ? ['projection:turns'] : []),
     ].join('|');
 }
 
@@ -178,7 +180,7 @@ function updateRemoteHistoryState(cacheKey: string, update: (previous: RemoteHis
 }
 
 function requestRemoteHistoryPage(params: Readonly<{
-    turnProjection: boolean;
+    turnProjection?: boolean;
     includeLatest?: boolean;
     explicitRetry?: boolean;
     cacheKey: string | null;
@@ -336,6 +338,7 @@ export function useUserMessageHistoryRemoteEntries(opts: Readonly<{
     initialBeforeSeq?: number | null;
     sessionId: string | null;
     serverId?: string | null;
+    turnProjection?: boolean;
 }>): UserMessageHistoryRemoteEntriesSnapshot {
     const normalizedSessionIdRaw = normalizeSessionId(opts.sessionId);
     const normalizedSessionId = normalizedSessionIdRaw.length > 0 ? normalizedSessionIdRaw : null;
@@ -350,7 +353,7 @@ export function useUserMessageHistoryRemoteEntries(opts: Readonly<{
     });
     const roleQuerySupported = serverFeaturesSnapshot.status === 'ready'
         && isSessionMessageRoleQuerySupported(serverFeaturesSnapshot.features);
-    const turnProjectionSupported = serverFeaturesSnapshot.status === 'ready'
+    const turnProjection = opts.turnProjection === true && serverFeaturesSnapshot.status === 'ready'
         && isSessionMessageTurnProjectionSupported(serverFeaturesSnapshot.features);
     const initialBeforeSeq = normalizeRemoteHistoryBeforeSeq(opts.initialBeforeSeq);
     const cacheKey = buildRemoteHistoryCacheKey({
@@ -359,6 +362,7 @@ export function useUserMessageHistoryRemoteEntries(opts: Readonly<{
         roleQuerySupported,
         serverId: activeScope?.serverId ?? preferredServerId ?? null,
         sessionId: normalizedSessionId,
+        turnProjection,
     });
     const initialFallbackState = React.useMemo(
         () => (initialBeforeSeq === null ? INITIAL_LATEST_REMOTE_HISTORY_STATE : Object.freeze(remoteHistoryInitialState(initialBeforeSeq))),
@@ -380,10 +384,10 @@ export function useUserMessageHistoryRemoteEntries(opts: Readonly<{
             cacheKey,
             initialBeforeSeq,
             sessionId: normalizedSessionId,
-            turnProjection: turnProjectionSupported,
+            turnProjection,
             explicitRetry: retryFailed && readRemoteHistoryState(cacheKey, initialBeforeSeq).failure === 'error',
         });
-    }, [cacheKey, initialBeforeSeq, normalizedSessionId, turnProjectionSupported]);
+    }, [cacheKey, initialBeforeSeq, normalizedSessionId, turnProjection]);
 
     return React.useMemo(() => ({
         ...state,
@@ -441,7 +445,6 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
     const sourceAvailable = Boolean(serverId && activeScope && areServerProfileIdentifiersEquivalent(serverId, activeScope.serverId));
     const serverFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled: enabled && sourceAvailable });
     const roleQuerySupported = sourceAvailable && serverFeatures.status === 'ready' && isSessionMessageRoleQuerySupported(serverFeatures.features);
-    const turnProjection = serverFeatures.status === 'ready' && isSessionMessageTurnProjectionSupported(serverFeatures.features);
     const perSession = opts.scope === 'perSession';
     const localHistory = useSessionUserMessageHistory(perSession ? sessionId ?? '__none__' : null, enabled && sourceAvailable);
     const sessionServerId = useSessionServerId(sessionId ?? '__none__', enabled && sourceAvailable && perSession);
@@ -600,7 +603,7 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
         });
         try {
             await waitForRemoteHistoryDemand(requestRemoteHistoryPage({ cacheKey, sessionId: nextSessionId, initialBeforeSeq: null,
-                turnProjection, includeLatest: true, explicitRetry }), cancellation.signal);
+                includeLatest: true, explicitRetry }), cancellation.signal);
             if (cancellation.signal.aborted || contextRef.current.key !== demandKey || !contextRef.current.enabled) {
                 const latest = latestProjection.current;
                 return latest.projectData(latest.acceptedSessions, latest.demanded, false);
@@ -622,7 +625,7 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
                 setIsLoading(false);
             }
         }
-    }, [acceptedSessions, activeScope?.accountId, contextKey, enabled, nextSessionId, roleQuerySupported, serverId, turnProjection]);
+    }, [acceptedSessions, activeScope?.accountId, contextKey, enabled, nextSessionId, roleQuerySupported, serverId]);
     const loadMore = React.useCallback((signal?: AbortSignal) => loadPage(false, signal), [loadPage]);
     const retry = React.useCallback((signal?: AbortSignal) => loadPage(true, signal), [loadPage]);
 

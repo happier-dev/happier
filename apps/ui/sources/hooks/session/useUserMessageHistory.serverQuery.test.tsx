@@ -33,7 +33,7 @@ const {
 
 // Response sequencing is at the genuine HTTP boundary. Sync admission, paging,
 // stored-content parsing and row projection stay real for every scenario.
-const historyPageHttpReply = vi.fn<(sessionId: string, options: { limit: number; beforeSeq?: number }) => Promise<FetchUserMessageHistoryPageResult>>();
+const historyPageHttpReply = vi.fn<(sessionId: string, options: { limit: number; beforeSeq?: number; projection?: string }) => Promise<FetchUserMessageHistoryPageResult>>();
 let serverId = '';
 const roleQuerySupportedState = {
     set supported(supported: boolean) {
@@ -61,6 +61,7 @@ function installHistoryHttpPage(sessionId: string) {
         expect(query.get('role')).toBe('user');
         expect(query.get('roles')).toBe('user,agent');
         const page = await historyPageHttpReply(sessionId, { limit: Number(query.get('limit')),
+            ...(query.has('projection') ? { projection: query.get('projection')! } : {}),
             ...(query.has('beforeSeq') ? { beforeSeq: Number(query.get('beforeSeq')) } : {}) });
         if (page.status !== 'loaded') return { status: page.status === 'unsupported' ? 400 : 503, body: {} };
         return { body: SessionMessagesPageV1Schema.parse({ messages: page.rows.map(row => ({
@@ -729,6 +730,42 @@ describe('useUserMessageHistory server role query', () => {
         expect(historyPageHttpReply).not.toHaveBeenCalled();
         expect(hook.getCurrent().coverage).toBe('partial');
         expect(hook.getCurrent().error).toBe(true);
+        await hook.unmount();
+    });
+
+    it('pages a replayed prompt and a newer turn prompt on a cold client', async () => {
+        const features = createRootLayoutFeaturesResponse();
+        features.capabilities.session.messages.role = true;
+        features.capabilities.session.messages.turns = true;
+        account.home.answer(serverId, '/v1/features', { body: features });
+        account.home.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const recent = { messageId: 'turn-prompt', routeMessageId: 'server:turn-prompt', seq: 9, createdAt: 9,
+            role: 'user' as const, text: 'Recent prompt' };
+        const replayed = { messageId: 'replay-prompt', routeMessageId: 'server:replay-prompt', seq: 2, createdAt: 2,
+            role: 'user' as const, text: 'Imported prompt' };
+        historyPageHttpReply.mockImplementation(async (_id, { beforeSeq, projection }) => {
+            if (projection === 'turns') {
+                return { status: 'loaded', rows: [recent, {
+                    messageId: 'turn-reply', routeMessageId: 'server:turn-reply', seq: 10, createdAt: 10,
+                    role: 'agent', text: 'Final reply',
+                }], hasMore: false, nextBeforeSeq: null };
+            }
+            return beforeSeq === recent.seq
+                ? { status: 'loaded', rows: [replayed], hasMore: false, nextBeforeSeq: null }
+                : { status: 'loaded', rows: [recent], hasMore: true, nextBeforeSeq: recent.seq };
+        });
+        const hook = await renderHook(() => useUserMessageHistoryEntries({ scope: 'perSession', sessionId: 's1' }));
+        expect(hook.getCurrent().entries).toEqual([]);
+        await act(async () => { await hook.getCurrent().loadMore(); });
+        expect(hook.getCurrent().entries.map(row => row.messageId)).toEqual([recent.messageId]);
+        await act(async () => { await hook.getCurrent().loadMore(); });
+        expect(hook.getCurrent().entries.map(row => row.messageId)).toEqual([recent.messageId, replayed.messageId]);
+        expect(hook.getCurrent().coverage).toBe('complete');
+        const rail = await renderHook(() => useUserMessageHistoryRemoteEntries({ sessionId: 's1', turnProjection: true }));
+        await act(async () => { rail.getCurrent().requestNextPage(); await flushHookEffects(); });
+        expect(rail.getCurrent().rows.map(row => row.messageId)).toEqual(['turn-reply', recent.messageId]);
+        await rail.unmount();
         await hook.unmount();
     });
 
