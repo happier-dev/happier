@@ -386,6 +386,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.kind.uptime-kuma": "Uptime Kuma",
   "machineServices.healthSetup.kind.uptime-kuma.subtitle": "Import one monitor’s failure and recovery",
   "machineServices.healthSetup.loopback.hint": "Una dirección de bucle invertido como 127.0.0.1 solo funciona si la comprobación se ejecuta en la máquina del servicio.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Abre tu aplicación en Despliegues y añade la comprobación en Ajustes → Comprobaciones y alertas para que se ejecute en la misma máquina. También puedes introducir una dirección a la que pueda acceder este Hogar.",
   "machineServices.healthSetup.loopback.sameMachine": "La comprobación se ejecuta en la máquina del servicio y detecta si este se ha detenido. Los problemas de enrutamiento o del cortafuegos quedan fuera de la comprobación.",
   "machineServices.healthSetup.monitor.about": "Happier uses this monitor’s updates. After saving, reveal its address here and set the provider to send JSON with POST.",
   "machineServices.healthSetup.monitor.gatusTemplate": "In Gatus, use the custom POST body: {\"endpointGroup\":\"[ENDPOINT_GROUP]\",\"endpointName\":\"[ENDPOINT_NAME]\",\"status\":\"[ALERT_TRIGGERED_OR_RESOLVED]\"}. Set Content-Type to application/json.",

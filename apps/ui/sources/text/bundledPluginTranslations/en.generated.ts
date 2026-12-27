@@ -386,6 +386,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.kind.uptime-kuma": "Uptime Kuma",
   "machineServices.healthSetup.kind.uptime-kuma.subtitle": "Import one monitor’s failure and recovery",
   "machineServices.healthSetup.loopback.hint": "A loopback address such as 127.0.0.1 works only when the check runs on the service’s own Machine.",
+  "machineServices.healthSetup.loopback.refused.homeDescription": "Open your app in Deployments and add the check under Settings → Checks & alerts so it runs on the same Machine. Or enter an address this Home can reach.",
   "machineServices.healthSetup.loopback.sameMachine": "Checked from the service’s own Machine: this catches a stopped service, not a broken route or firewall.",
   "machineServices.healthSetup.monitor.about": "Happier uses this monitor’s updates. After saving, reveal its address here and set the provider to send JSON with POST.",
   "machineServices.healthSetup.monitor.gatusTemplate": "In Gatus, use the custom POST body: {\"endpointGroup\":\"[ENDPOINT_GROUP]\",\"endpointName\":\"[ENDPOINT_NAME]\",\"status\":\"[ALERT_TRIGGERED_OR_RESOLVED]\"}. Set Content-Type to application/json.",
