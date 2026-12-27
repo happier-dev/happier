@@ -417,22 +417,24 @@ export async function readRetainedNativeExternalSession(params: Readonly<{
   const inspected = inspectPersistedLinkedExternalSessionMetadata(fetched.ownerMetadata);
   if (!inspected.ok) return inspected;
   const { direct, metadata } = inspected;
-  const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
-  const expected = params.expectedIdentity;
-  if (fetched.rawSession.currentStorageState !== 'machine_only' || !exact
-      || exact.machineId !== expected.machineId || !areSameAgentRoutingIdentity(exact.agentId, expected.agentId)
-      || exact.remoteSessionId !== expected.remoteSessionId) {
-    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
-  }
   const linked = direct?.linkedAtMs === undefined ? null : direct;
-  if (linked && (linked.machineId !== exact.machineId || !areSameAgentRoutingIdentity(linked.agentId, exact.agentId)
-      || linked.remoteSessionId !== exact.remoteSessionId || !externalSessionSourcesAgree(exact.source, linked.source))) {
+  const hosted = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+  const retained = linked ?? hosted;
+  const expected = params.expectedIdentity;
+  if (fetched.rawSession.currentStorageState !== 'machine_only' || !retained || (params.requireLinked && !linked)
+      || retained.machineId !== expected.machineId || !areSameAgentRoutingIdentity(retained.agentId, expected.agentId)
+      || retained.remoteSessionId !== expected.remoteSessionId) {
     return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
   }
-  const source = linked?.source ?? exact.source;
-  const requestedMatches = isDeepStrictEqual(expected.source, source)
-    || (!params.requireLinked && isDeepStrictEqual(expected.source, exact.source));
-  if ((params.requireLinked && !linked) || !requestedMatches) {
+  // An Agent that subsequently ran this link may have recorded its actual
+  // native location. A conflicting location cannot serve as the link's history.
+  if (linked && hosted && (linked.machineId !== hosted.machineId || !areSameAgentRoutingIdentity(linked.agentId, hosted.agentId)
+      || linked.remoteSessionId !== hosted.remoteSessionId || !externalSessionSourcesAgree(hosted.source, linked.source))) {
+    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
+  }
+  const source = retained.source;
+  if (!isDeepStrictEqual(expected.source, source)
+      && !(!params.requireLinked && hosted && isDeepStrictEqual(expected.source, hosted.source))) {
     return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
   }
   return { ok: true, session: {

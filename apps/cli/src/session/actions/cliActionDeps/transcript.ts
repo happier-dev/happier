@@ -117,16 +117,17 @@ export function createCliTranscriptActionDeps(
       })) {
         return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
       }
+      const includeInheritedHistory = params.includeInheritedHistory && !context?.externalActionExecutionAuthorization;
+      const useLocalAccount = includeInheritedHistory && context?.authority !== 'account_automation';
       const { getSessionTranscript } = await import("@/session/services/getSessionTranscript");
       return await withRequesterSessionMaterial(sessionId, async exactSessionMaterial => getSessionTranscript({
         credentials,
         ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
         serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
-        resolveAuthorizationHeaders,
+        ...(useLocalAccount ? {} : { resolveAuthorizationHeaders }),
         idOrPrefix: sessionId,
         ...(messageId !== undefined ? { messageId } : {}),
-        ...(params.includeInheritedHistory && !context?.externalActionExecutionAuthorization
-          ? { includeInheritedHistory: true as const } : {}),
+        ...(includeInheritedHistory ? { includeInheritedHistory: true as const } : {}),
         ...(projection ? { projection } : {}),
         ...(callerPluginId ? { callerPluginId } : {}),
         ...(typeof limit === 'number' ? { limit } : {}),

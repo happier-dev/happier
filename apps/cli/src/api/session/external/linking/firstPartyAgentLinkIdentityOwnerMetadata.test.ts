@@ -3,7 +3,9 @@ import { createServer, type ServerResponse } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import axios from 'axios';
+import fastify from 'fastify';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionMetadataOwnerPatchV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -17,6 +19,16 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { logger } from '@/utils/logger';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { authenticateOwnedExternalSessionRecord } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { createLinkedNativeTranscriptFollowStore } from '@/api/session/createLinkedNativeTranscriptFollowStore';
+import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { readLinkedNativeTranscriptSource } from '@/session/services/transcript/linkedNativeTranscript';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -106,11 +118,22 @@ let openCodeAttachStub: OpenCodeAttachStub | null = null;
  * loopback server answering exactly that health route; a dead address would
  * spend the whole invocation deadline in the managed-endpoint bind.
  */
-async function startOpenCodeAttachStub(): Promise<OpenCodeAttachStub> {
+async function startOpenCodeAttachStub(reply?: (url: URL) => unknown): Promise<OpenCodeAttachStub> {
   const server = createServer((request, response) => {
+    if (reply && request.url === '/global/event') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write(': connected\n\n');
+      return;
+    }
     if (request.url === '/global/health') {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end('{"status":"ok"}');
+      response.end('{"healthy":true,"version":"1.19.6"}');
+      return;
+    }
+    const body = reply?.(new URL(request.url ?? '/', 'http://fixture'));
+    if (body !== undefined) {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
       return;
     }
     response.writeHead(404);
@@ -493,6 +516,106 @@ const FIRST_PARTY_AGENT_LINK_FIXTURES: readonly FirstPartyAgentLinkFixture[] = [
 ];
 
 describe('first-party Agent link identities and host owner metadata', () => {
+  it('follows a linked native conversation using the identity stored by link.ensure', async () => {
+    const app = fastify();
+    const machineId = 'native-follow-machine';
+    const sessionId = 'native-follow-link';
+    const remoteSessionId = 'ses_native_follow';
+    const credentials = { token: 'native-follow-account', encryption: null };
+    const turns = [{ info: { id: 'initial', sessionID: remoteSessionId, role: 'user', time: { created: 1, completed: 1 } },
+      parts: [{ id: 'initial-part', type: 'text', text: 'First prompt' }] }];
+    const native = await startOpenCodeAttachStub(url => {
+      const path = url.pathname;
+      if (path === `/session/${remoteSessionId}`) return { id: remoteSessionId, directory: '/repo', time: { created: 1 } };
+      if (path === `/session/${remoteSessionId}/message`) return turns.slice(-Number(url.searchParams.get('limit') ?? turns.length));
+      if (path.startsWith(`/session/${remoteSessionId}/message/`)) return turns.find(turn => path.endsWith(`/${turn.info.id}`));
+      if (path === '/session/status') return {};
+    });
+    try {
+      const requests: string[] = [];
+      app.addHook('onResponse', async (request, reply) => {
+        requests.push(`${request.method} ${request.url} ${reply.statusCode}`);
+      });
+      const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { encryption: {
+        storagePolicy: 'optional', defaultAccountMode: 'plain', allowAccountOptOut: true,
+      } } });
+      app.get('/v1/features', async () => features);
+      app.get('/v1/features/authenticated', async () => features);
+      app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+      app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+      app.post('/v2/sessions/lookup-by-tags', async () => ({ sessions: [] }));
+      app.get('/v2/sessions', async () => createSessionListResponseFixture([]));
+      app.get('/v2/sessions/archived', async () => createSessionListResponseFixture([]));
+      let row: ReturnType<typeof createSessionRecordFixture> | undefined;
+      app.post('/v1/sessions', async request => {
+        const body = request.body as { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown };
+        row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', currentStorageState: 'machine_only',
+          metadataLayoutVersion: 1, metadata: body.sharedMetadata.ciphertext,
+          ownerMetadata: StoredSessionOwnerMetadataEnvelopeV1Schema.parse(body.ownerMetadata), share: null });
+        return { created: true, session: row };
+      });
+      app.get(`/v1/sessions/${sessionId}`, async () => ({ session: row }));
+      app.get(`/v2/sessions/${sessionId}`, async () => ({ session: row }));
+      app.patch(`/v2/sessions/${sessionId}`, async () => ({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: 1 }, agentState: { version: 1 } }));
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+      await withConfiguredDaemonTestHome({ prefix: 'native-follow-link-', machineId, env: {
+        HAPPIER_SERVER_URL: origin, HAPPIER_LOCAL_SERVER_URL: undefined,
+      } }, async ({ homeDir }) => {
+        await writeCredentialsTokenOnly(credentials);
+        const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: homeDir, controller: pluginReloadController,
+          runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions()),
+            pluginIds: ['happier.agent.opencode'], accountSettingsRecordAdapter: {
+            bindOperation: async () => ({
+              readRecord: async () => ({ status: 'present', revision: 1,
+                values: { opencodeServerBaseUrl: native.baseUrl, opencodeCliGeneration: 'stable' } }),
+              writeRecord: async () => { throw new Error('Linking must only read Account settings'); },
+            }),
+          } } });
+        const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain' });
+        const registration = registerMachineExternalSessionsRpcHandlers({ machineId, rpcHandlerManager: rpc });
+        const invoke = async (method: string, input: unknown) => rpc.handleRequest({
+          method: `${machineId}:${method}`, params: input, timeoutMs: null,
+        });
+        // The daemon uses its real registered handlers behind the Machine transport.
+        const deliverMachineRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
+          expect(request.machineId).toBe(machineId);
+          return invoke(request.method, request.request);
+        });
+        const diagnostics = vi.spyOn(logger, 'debug');
+        try {
+          const outcome = await invoke(RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE,
+            { machineId, agentId: 'opencode', remoteSessionId,
+              source: { kind: 'opencodeServer', baseUrl: native.baseUrl, directory: '/repo' }, directoryHint: '/repo' });
+          expect(outcome, JSON.stringify({ outcome, requests, errors: diagnostics.mock.calls.filter(([line]) =>
+            typeof line === 'string' && line.includes('[externalSessions][internal_error]')) })).toMatchObject({ ok: true, sessionId });
+          const owned = await authenticateOwnedExternalSessionRecord({ credentials, sessionId });
+          if (!owned.ok) throw new Error(owned.error);
+          const linked = readLinkedNativeTranscriptSource(owned.ownerMetadata);
+          if (!linked) throw new Error('The saved link does not designate a native transcript');
+          const follow = createLinkedNativeTranscriptFollowStore({ credentials, linked, sessionId,
+            token: credentials.token, mode: 'plain', ctx: null });
+          const initial = await follow.readAfter({ cursor: 'tail' });
+          expect(initial.items).toEqual([]);
+          turns.push({ info: { id: 'next', sessionID: remoteSessionId, role: 'assistant', time: { created: 2, completed: 3 } },
+            parts: [{ id: 'next-part', type: 'text', text: 'Complete native answer' }] });
+          const advanced = await follow.readAfter({ cursor: initial.nextCursor });
+          expect(advanced.items).toHaveLength(1);
+          expect(advanced.items[0]?.text).toBe('Complete native answer');
+          await expect(follow.readAfter({ cursor: advanced.nextCursor })).resolves.toMatchObject({ items: [] });
+        } finally {
+          deliverMachineRpc.mockRestore();
+          await registration.dispose();
+          await runtime.dispose();
+          diagnostics.mockRestore();
+        }
+      });
+    } finally {
+      await native.close();
+      await app.close();
+    }
+  });
+
   it.each(['complete', 'cancel', 'accepted-project', 'project-refresh', 'creation-unconfirmed', 'project-unsupported', 'project-invalid', 'project-forbidden', 'project-mode-mismatch', 'project-retired'] as const)('keeps native link creation under the admitted operation lifetime (%s)', async outcomeKind => {
     await withTempDir('happier-native-link-lifetime-', async root => {
       const env = createEnvKeyScope(ENV_KEYS);
