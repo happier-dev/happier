@@ -1,8 +1,8 @@
 {
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "文字起こし用の音声は、選択した実行マシンから設定済みの OpenAI 互換エンドポイントへ送信されます。エンドポイントの運営者は、独自の規約に従って受信データを保持する場合があります。",
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "音声合成用の応答テキストは、選択した実行マシンから設定済みの OpenAI 互換エンドポイントへ送信されます。エンドポイントの運営者は、独自の規約に従って受信データを保持する場合があります。",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "文字起こし用の音声は、設定済みの OpenAI 互換エンドポイントへ送信されます。エンドポイントの運営者は、独自の規約に従って受信データを保持する場合があります。",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "音声合成用の応答テキストは、設定済みの OpenAI 互換エンドポイントへ送信されます。エンドポイントの運営者は、独自の規約に従って受信データを保持する場合があります。",
   "plugin.openaiCompat.name": "OpenAI 互換の音声",
-  "plugin.openaiCompat.description": "選んだマシンの OpenAI 互換エンドポイントで音声認識と音声合成を行います。",
+  "plugin.openaiCompat.description": "OpenAI 互換エンドポイントで音声認識と音声合成を行います。",
   "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "OpenAI互換の音声認識",
   "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "OpenAI互換のSTT APIキー",
   "plugins.openaiCompat.text.transcriptionEndpoint": "文字起こしのエンドポイント",

@@ -69,7 +69,7 @@ export function VoiceProviderProcessingDisclosureSection(props: Readonly<{ voice
   );
   const machine = useVoiceExecutionMachinePresentation();
   const voice = voiceSettingsParse(props.voice);
-  const path = projectVoicePrivacyPath({ voice, machine: { machineId: machine.selectedMachineId, machineLabel: machine.machineLabel }, registry });
+  const path = projectVoicePrivacyPath({ voice, machine: { machineId: machine.selectedMachineId, machineLabel: machine.machineLabel, reachableMachineId: machine.machineId }, registry });
   // Recordings alone says nothing about where voice goes.
   if (!path.rows.some((row) => row.key !== 'recordings')) return null;
 

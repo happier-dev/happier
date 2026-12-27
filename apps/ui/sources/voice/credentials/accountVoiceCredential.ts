@@ -56,6 +56,12 @@ export type AccountVoiceCredentialStatus = Readonly<{
   savedSecret?: SavedSecretReferenceResolution;
 }>;
 
+/** Selecting one's own Saved Secret is its approval; another person's keeps one. */
+export function projectVoiceCredentialAccessReviewRequirement(
+  savedSecret: SavedSecretReferenceResolution | null | undefined,
+): 'linked' | 'approval_required' {
+  return savedSecret?.kind === 'personal' || savedSecret?.entry?.relationship === 'owner' ? 'linked' : 'approval_required';
+}
 
 export type AccountVoiceCredentialSourceSelectionResolution = ReturnType<
   typeof resolveAccountSettingsVoiceCredentialSource

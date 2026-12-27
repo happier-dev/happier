@@ -19,7 +19,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.voice.openai-compat',
   version: '0.0.0',
   displayName: { key: 'plugin.openaiCompat.name', fallback: 'OpenAI-compatible Speech' },
-  description: { key: 'plugin.openaiCompat.description', fallback: 'Batch speech-to-text and text-to-speech through a selected-machine OpenAI-compatible endpoint.' },
+  description: { key: 'plugin.openaiCompat.description', fallback: 'Batch speech-to-text and text-to-speech through an OpenAI-compatible endpoint.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -88,7 +88,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           schemaVersion: 2,
           privacyDisclosure: {
             key: 'settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt',
-            fallback: 'Audio for transcription is sent from the selected execution machine to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.',
+            fallback: 'Audio for transcription is sent to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.',
           },
           privacyFacts: {
             audioDestination: { key: 'settingsVoice.pages.privacy.yourEndpoint', fallback: 'Your configured endpoint' },
@@ -168,7 +168,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           schemaVersion: 2,
           privacyDisclosure: {
             key: 'settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts',
-            fallback: 'Reply text for speech synthesis is sent from the selected execution machine to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.',
+            fallback: 'Reply text for speech synthesis is sent to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.',
           },
           privacyFacts: {
             audioDestination: { key: 'settingsVoice.pages.privacy.noMicrophoneAudio', fallback: 'No microphone audio; reply text only.' },

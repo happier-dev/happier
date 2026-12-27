@@ -21974,7 +21974,6 @@ const voiceLocalCredentialTranslations = { ru: defineVoiceLocalCredential({
       replaceOrRemoveBody: 'Введите новый ключ API или оставьте поле пустым, чтобы удалить ключ с этой машины.',
       deleteTitle: 'Удалить ключ API?',
       deleteBody: ({ machine }) => `Удалить этот ключ API с ${machine}? Прежнее общее для устройств значение, если оно есть, не изменится.`,
-      operationFailed: 'Выбранная машина не смогла обновить эти учётные данные. Убедитесь, что она в сети, и повторите попытку.',
       newCredentialRequired: ({ machine }) => `На ${machine} требуются новые учётные данные машины`,
     },
     openAiCompatEndpoint: {

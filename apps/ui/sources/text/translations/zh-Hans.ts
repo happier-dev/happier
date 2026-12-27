@@ -11033,6 +11033,7 @@ export const zhHans: TranslationStructure = {
       transcriptionDeadlineExceeded: "转写用时超过 30 秒。请改用更短的听写重试。",
       transcriptLimitExceeded: "听写的文本对输入框来说过长。请尝试更短的听写。",
       transcriptionCredentialsRequired: "听写需要所选语音提供商的凭据。请检查其设置后重试。",
+      speechEndpointUnreachable: "这部手机或此浏览器无法连接语音服务器。请连接服务器所在的 Wi-Fi 或 VPN。",
       transcriptionMachineUnavailable: "听写机器或本地语音模型不可用。请重新连接或检查所选模型。",
       transcriptionTransferFailed: "Happier 无法将录音发送到听写机器。请检查连接后重试。",
       transcriptionFailed: "所选语音提供商无法转写此录音。请重试或检查其设置。",

@@ -1,3 +1,4 @@
+import { getBundledDirectSpeech } from '@/voice/registry/internalContributions';
 import { readMachineAgentsForScope, refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { getVoiceSessionActiveAgentRuntime } from '@/voice/session/voiceSessionStore';
 import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
@@ -74,6 +75,7 @@ export function projectVoiceRawSpeechReadinessTargets(settings: Pick<Settings, '
     for (const providerId of new Set(providerIds)) {
         const entry = registry.get(providerId);
         if (entry?.kind !== 'voice.speech-engine.v1' || entry.declaration?.kind !== 'speech' || !entry.declaration.credentials) continue;
+        if (!machineId && getBundledDirectSpeech(entry)) continue;
         const contribution = { pluginId: entry.pluginId, localId: entry.declaration.id };
         try {
             const source = resolveAccountVoiceCredentialSourceSelection({ settings, connectedPurposes, contribution,

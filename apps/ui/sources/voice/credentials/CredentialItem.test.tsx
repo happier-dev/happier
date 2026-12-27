@@ -405,6 +405,15 @@ describe('VoiceCredentialItem', () => {
     expect(screen.tree.findAllByType(VoiceRawCredentialAccessReview)).toHaveLength(0);
   });
 
+  it('offers no review once the key is removed', async () => {
+    await setup(settingsParse({ voiceSettingsV1: { credentialBindings: [{
+      contribution, credentialSlotId: 'api-key', credentialSource: { kind: 'savedSecret' }, credentialBindings: { account: {} },
+    }] } }));
+    const screen = await render({ rawCredentialReviewGrants: credentialSourceDeclaration.credentials?.sources[0]?.rawGrants ?? [] });
+    expect(screen.tree.findHostByTestId('credential')).not.toBeNull();
+    expect(screen.tree.findAllByType(VoiceRawCredentialAccessReview)).toHaveLength(0);
+  });
+
   it('replaces a dormant SavedSecret without changing the selected Connected Account', async () => {
     const connectedPurpose = { purpose: { consumer: contribution, purpose: 'voice.client-auth' },
       target: { kind: 'account' as const, account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'codex-account' } } };
@@ -487,7 +496,7 @@ describe('VoiceCredentialItem', () => {
     const screen = await render({ credentialSourceDeclaration: undefined });
     await gesture(screen);
     await alertPresented.promise;
-    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed'));
+    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed'));
     expect(account!.resources).toHaveLength(1);
     expect(binding()).toBeUndefined();
   });
@@ -499,7 +508,7 @@ describe('VoiceCredentialItem', () => {
     const screen = await render({ onChanged: changed });
     await gesture(screen);
     await alertPresented.promise;
-    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed'));
+    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed'));
     expect(changed).not.toHaveBeenCalled();
     expect(account!.resources).toHaveLength(1);
     expect(binding()).toBeUndefined();

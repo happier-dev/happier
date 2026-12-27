@@ -95,6 +95,8 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     voice_agent_startup_instructions_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     execution_run_protocol_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     [SERVER_UNREACHABLE_ERROR_CODE]: 'settingsPlugins.targetSelection.unreachableThisHome',
+    stt_speech_endpoint_unreachable: 'voiceAssistant.dictationErrors.speechEndpointUnreachable',
+    speech_endpoint_unreachable: 'voiceAssistant.dictationErrors.speechEndpointUnreachable',
     stt_provider_unavailable: 'settingsProviders.errors.unreachableDescription',
     stt_machine_offline: 'settingsProviders.errors.machineUnavailableDescription',
     stt_machine_unavailable: 'settingsProviders.errors.machineUnavailableDescription',
@@ -127,6 +129,7 @@ export function resolveVoiceMachineErrorTranslationKey(
     const copyReason = reason?.toLowerCase();
     if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
     if ((copyReason === 'machine_offline'
+        || (kind === 'tts_failed' && copyReason === 'speech_endpoint_unreachable')
         || ((kind === 'provider_error' || kind === 'tts_failed') && copyReason?.startsWith('daemon_'))
         || kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'

@@ -153,7 +153,7 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
   const [stage, setStage] = React.useState<Stage>(requestedStage ?? 'hear');
   React.useEffect(() => { if (requestedStage) setStage(requestedStage); }, [requestedStage]);
 
-  const machine = React.useMemo(() => ({ machineId: executionMachineId, machineLabel }), [executionMachineId, machineLabel]);
+  const machine = React.useMemo(() => ({ machineId: executionMachineId, machineLabel, reachableMachineId: executionMachineId }), [executionMachineId, machineLabel]);
   const steps = React.useMemo(() => buildLocalVoiceConversationSteps(voice, machine), [voice, machine]);
   const privacy = React.useMemo(() => projectVoiceStackPrivacy(steps), [steps]);
   const hearStep = steps.find((step) => step.roles.includes('hear'));

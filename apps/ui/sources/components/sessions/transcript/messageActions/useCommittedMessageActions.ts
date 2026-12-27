@@ -31,6 +31,7 @@ import { VoiceSayActionResultSchema } from '@happier-dev/protocol/actions/voiceC
 import type { ReadAloudReadiness } from './ReadAloudReadinessSubscription';
 import { resolveVoiceProviderReadinessPresentation, translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
+import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { primeWebAudioPlayback } from '@/voice/output/webAudioContext';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -183,16 +184,18 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             disabledRecovery: readAloudRecovery,
             icon: 'speaker-high', title: t('committedMessageActions.readAloud'), onPress: async () => {
                 primeWebAudioPlayback();
+                let reason: string | undefined;
                 try {
                     const sessionAddress = normalizeSessionAddress(input.serverId
                         ?? (transcriptSource?.sessionId === input.sessionId ? transcriptSource.serverId : null), input.sessionId);
                     const result = VoiceSayActionResultSchema.parse(await executeSpeechAction('ui.voice_global.say.start', { text: input.copyText },
                         sessionAddress ? { voiceSpeechSource: { sessionAddress, routeMessageId: buildMessageRouteId(message) } } : undefined));
                     if (result.status !== 'unavailable') return;
+                    reason = result.code;
                 } catch { /* The Action owns typed refusal; presentation never exposes transport or provider prose. */ }
                 // A reading that could not start is said in the app's notice, beside the work; it never blocks.
                 publishPresentationNotice({ key: `read-aloud-failed:${message.id}`, severity: 'error',
-                    message: t('settingsVoice.local.machineErrors.tts_failed') });
+                    message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('tts_failed', reason)) });
             } },
         { id: 'copy', placement: 'row', available: settings.transcriptMessageCopyActionEnabled !== false && input.copyText.trim().length > 0,
             icon: copied ? 'check' : 'copy', title: t('common.copy'), onPress: copy },

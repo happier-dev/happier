@@ -833,7 +833,7 @@ export function useVoiceConversationsReadinessModel(props: {
     if (!selectedDeclarativeSettingsRow || !isRecord(selectedDeclarativeConfig)) return;
     if (fieldId === selectedDeclarativeSettings?.connectedServicesBinding?.id) {
       if (expectedSettingsVersion == null) {
-        Modal.alert(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed'));
+        Modal.alert(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed'));
         return;
       }
       fireAndForget(credentialSelectionAction.execute('settings.invoke', {
@@ -853,7 +853,7 @@ export function useVoiceConversationsReadinessModel(props: {
         }
         if (receipt.status !== 'completed' || status !== 'applied') throw new Error('voice_credential_selection_unapplied');
       }), { tag: 'VoiceProviderSection.connectedServicesSelection',
-        onError: () => Modal.alert(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed')),
+        onError: () => Modal.alert(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed')),
       });
       return;
     }

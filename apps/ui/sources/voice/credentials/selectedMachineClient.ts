@@ -94,7 +94,25 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
     }
   };
 
+  const tryBindOperation = (originMachineId?: string | null): BoundVoiceMachineOperation | null => {
+    const scope = captureScope();
+    const requested = typeof originMachineId === 'string' && originMachineId.trim()
+      ? originMachineId.trim()
+      : null;
+    const machineId = resolved.resolveMachineId(requested ? { machineId: requested } : null);
+    if (!machineId) return null;
+    return Object.freeze({
+      machineId,
+      invoke: async (
+        method: string,
+        payload: unknown,
+        signal?: AbortSignal | null,
+      ): Promise<unknown> => await dispatch(scope, machineId, method, payload, signal),
+    });
+  };
+
   return Object.freeze({
+    tryBindOperation,
     /**
      * The dispatched machine is the authority for this call.
      *
@@ -124,20 +142,9 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
      * closed here rather than mid-transfer.
      */
     bindOperation(originMachineId?: string | null): BoundVoiceMachineOperation {
-      const scope = captureScope();
-      const requested = typeof originMachineId === 'string' && originMachineId.trim()
-        ? originMachineId.trim()
-        : null;
-      const machineId = resolved.resolveMachineId(requested ? { machineId: requested } : null);
-      if (!machineId) throw new VoiceCredentialClientError('machine_unavailable');
-      return Object.freeze({
-        machineId,
-        invoke: async (
-          method: string,
-          payload: unknown,
-          signal?: AbortSignal | null,
-        ): Promise<unknown> => await dispatch(scope, machineId, method, payload, signal),
-      });
+      const operation = tryBindOperation(originMachineId);
+      if (!operation) throw new VoiceCredentialClientError('machine_unavailable');
+      return operation;
     },
   });
 }

@@ -21963,7 +21963,6 @@ const voiceLocalCredentialTranslations = { pl: defineVoiceLocalCredential({
       replaceOrRemoveBody: 'Wprowadź nowy klucz API albo pozostaw pole puste, aby usunąć klucz z tej maszyny.',
       deleteTitle: 'Usunąć klucz API?',
       deleteBody: ({ machine }) => `Usunąć ten klucz API z ${machine}? Dawna wartość współdzielona między urządzeniami, jeśli istnieje, nie zostanie zmieniona.`,
-      operationFailed: 'Wybrana maszyna nie mogła zaktualizować tego poświadczenia. Sprawdź, czy jest online, i spróbuj ponownie.',
       newCredentialRequired: ({ machine }) => `Na ${machine} wymagane jest nowe poświadczenie maszyny`,
     },
     openAiCompatEndpoint: {

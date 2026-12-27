@@ -21811,7 +21811,6 @@ const voiceLocalCredentialTranslations = { 'zh-Hans': defineVoiceLocalCredential
       replaceOrRemoveBody: '输入替换用的 API 密钥，或留空以从这台机器移除该密钥。',
       deleteTitle: '要移除 API 密钥吗？',
       deleteBody: ({ machine }) => `要从 ${machine} 移除此 API 密钥吗？旧的跨设备值（如有）不会被更改。`,
-      operationFailed: '所选机器无法更新此凭据。请确认它处于在线状态后重试。',
       newCredentialRequired: ({ machine }) => `${machine} 上需要新的机器凭据`,
     },
     openAiCompatEndpoint: {

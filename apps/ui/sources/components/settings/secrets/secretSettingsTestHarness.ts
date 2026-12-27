@@ -123,7 +123,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     storedSettings?: ReturnType<typeof AccountSettingsStoredContentEnvelopeSchema.parse>;
     rejectSettingsWrites?: boolean;
     approvalRequired?: boolean;
-    connectedPurposes?: ConnectedPurposeCatalogV1;
+    connectedPurposes?: ConnectedPurposeCatalogV1 | 'absent';
     voiceEnabled?: boolean;
     /** Additional Home HTTP routes, installed before Account restoration starts its readers. */
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;

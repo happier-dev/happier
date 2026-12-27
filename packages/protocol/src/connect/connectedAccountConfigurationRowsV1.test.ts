@@ -309,6 +309,9 @@ describe('Connected Account private catalogs', () => {
     const content = { t: 'plain', v: purpose };
     expect(ConnectedAccountCatalogRowMutationV1Schema.safeParse({ expectedRevision: 'absent', content }).success).toBe(false);
     expect(ConnectedAccountCatalogRowMutationV1Schema.safeParse({ expectedRevision: 'absent', sourceSettingsVersion: 3, content }).success).toBe(true);
+    const settingsMutation = { expectedSettingsVersion: 3, content: { t: 'plain', v: { futurePreference: 'preserve' } } };
+    expect(ConnectedAccountCatalogRowMutationV1Schema.safeParse({ expectedRevision: 'absent', sourceSettingsVersion: 3, content, settingsMutation }).success).toBe(true);
+    expect(ConnectedAccountCatalogRowMutationV1Schema.safeParse({ expectedRevision: 'absent', content, settingsMutation }).success).toBe(false);
     expect(ConnectedAccountCatalogRowMutationV1Schema.safeParse({ expectedRevision: 2, content,
       settingsMutation: { expectedSettingsVersion: 4, content: { t: 'plain', v: { futurePreference: 'preserve' } } } }).success).toBe(true);
   });

@@ -34,6 +34,15 @@ describe('transferFetch', () => {
         expect(await response.json()).toEqual({ ok: true });
     });
 
+    it.each([['manual', 0], ['error', 0], ['follow', undefined]] as const)('tells the host how to treat a redirect: %s', async (redirect, maxRedirections) => {
+        const host = installDesktopHost(() => desktopHttpFrame({
+            status: 200, statusText: 'OK', url: 'https://example.test/', headers: [], streamed: false,
+        }));
+
+        await (await desktopFetch())('https://example.test/', { redirect });
+        expect((host.calls[0]!.args.clientConfig as { maxRedirections?: number }).maxRedirections).toBe(maxRedirections);
+    });
+
     it('performs a desktop request with one host invoke carrying status, headers and body', async () => {
         const host = installDesktopHost(({ command }) => {
             if (command !== 'desktop_http_fetch') throw new Error(`Unexpected desktop IPC: ${command}`);

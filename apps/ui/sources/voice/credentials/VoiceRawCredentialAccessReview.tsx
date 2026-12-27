@@ -33,7 +33,7 @@ import {
   rawCredentialAuthorizationClient,
   type RawCredentialAuthorizationClient,
 } from './rawCredentialAuthorizationClient';
-import type { projectVoiceCredentialAccessReviewRequirement } from './credentialReadiness';
+import type { projectVoiceCredentialAccessReviewRequirement } from './accountVoiceCredential';
 import { useVoiceExecutionMachineId } from './useExecutionMachinePresentation';
 
 type AuthorizationInspection = Readonly<{

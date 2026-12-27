@@ -9,6 +9,7 @@ import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoi
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectVoiceProviderRequirements, type VoiceRoleReadiness } from '@/voice/registry/readiness';
+import { getBundledDirectSpeech } from '@/voice/registry/internalContributions';
 import type { LocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/_types';
 import { getLocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/registry';
 import { getLocalTtsProviderSpec } from '@/voice/settings/panels/localTts/providers/registry';
@@ -25,7 +26,11 @@ const defaultRegistry = createDefaultVoiceProviderRegistry();
 
 type Placement = VoiceSettingsPipelineStep['placement'];
 
-export type VoicePipelineMachine = Readonly<{ machineId: string | null; machineLabel: string | null }>;
+export type VoicePipelineMachine = Readonly<{
+    machineId: string | null;
+    machineLabel: string | null;
+    reachableMachineId?: string | null;
+}>;
 
 function onMachine(machine: VoicePipelineMachine): Placement {
     return {
@@ -54,7 +59,8 @@ function speechPlacement(
             : { kind: 'this_device' };
     }
     const entry = registry.get(providerId);
-    if (entry && projectVoiceProviderRequirements(entry, null)?.includes('execution_machine')) return onMachine(machine);
+    if (entry && (projectVoiceProviderRequirements(entry, null)?.includes('execution_machine')
+        || (machine.reachableMachineId && getBundledDirectSpeech(entry)))) return onMachine(machine);
     return { kind: 'this_device' };
 }
 

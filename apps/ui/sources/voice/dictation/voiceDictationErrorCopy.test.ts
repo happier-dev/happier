@@ -18,6 +18,7 @@ const EXPECTED_FAILURE_KEYS = {
     voice_bridge_unavailable: 'errors.hostedVoiceBridgeUnavailable',
     misconfigured: 'voice.readiness.hosted_voice_unconfigured',
     transcription_credentials_required: 'voiceAssistant.dictationErrors.transcriptionCredentialsRequired',
+    speech_endpoint_unreachable: 'voiceAssistant.dictationErrors.speechEndpointUnreachable',
     transcription_machine_unavailable: 'voiceAssistant.dictationErrors.transcriptionMachineUnavailable',
     transcription_model_not_installed: 'voice.readiness.model_missing',
     transcription_transfer_failed: 'voiceAssistant.dictationErrors.transcriptionTransferFailed',

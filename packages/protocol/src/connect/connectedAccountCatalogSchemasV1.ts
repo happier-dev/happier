@@ -72,8 +72,8 @@ export const ConnectedAccountCatalogRowMutationV1Schema = lazyZodSchema(() => z.
   settingsMutation: z.optional(z.strictObject({ expectedSettingsVersion: revision, content: z.nullable(AccountSettingsStoredContentEnvelopeWriteSchema),
     remoteAlertPolicy: z.optional(z.nullable(AccountRemoteAlertPolicyV1Schema)) })),
 }).check(z.superRefine((mutation, context) => {
-  if (mutation.expectedRevision === 'absent' && (mutation.sourceSettingsVersion === undefined || mutation.content === null || mutation.settingsMutation)) {
-    context.addIssue({ code: 'custom', path: ['sourceSettingsVersion'], message: 'Initialization requires captured source currentness only' });
+  if (mutation.expectedRevision === 'absent' && (mutation.sourceSettingsVersion === undefined || mutation.content === null)) {
+    context.addIssue({ code: 'custom', path: ['sourceSettingsVersion'], message: 'Initialization requires content and captured source currentness' });
   }
   if (mutation.sourceSettingsVersion !== undefined && (mutation.expectedRevision !== 'absent' || mutation.content === null)) {
     context.addIssue({ code: 'custom', path: ['sourceSettingsVersion'], message: 'Source admission initializes destination authority only' });

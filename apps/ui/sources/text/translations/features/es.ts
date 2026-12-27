@@ -21870,7 +21870,6 @@ const voiceLocalCredentialTranslations = { es: defineVoiceLocalCredential({
       replaceOrRemoveBody: 'Introduce una clave de API nueva o déjalo en blanco para quitar la clave de esta máquina.',
       deleteTitle: '¿Quitar la clave de API?',
       deleteBody: ({ machine }) => `¿Quitar esta clave de API de ${machine}? El antiguo valor compartido entre dispositivos, si existe, no cambia.`,
-      operationFailed: 'La máquina seleccionada no pudo actualizar esta credencial. Comprueba que esté en línea e inténtalo de nuevo.',
       newCredentialRequired: ({ machine }) => `Se necesita una credencial de máquina nueva en ${machine}`,
     },
     openAiCompatEndpoint: {

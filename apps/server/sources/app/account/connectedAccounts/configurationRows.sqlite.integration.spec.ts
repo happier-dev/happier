@@ -287,6 +287,29 @@ describe('Connected Account configuration and purpose catalogs (SQLite)', () => 
             } finally { await app.close(); }
         });
 
+    it('creates the first purpose row of a new Account together with its changed Settings, or neither', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 3 } });
+        const app = createAuthenticatedTestApp() as Fastify; accountRoutes(app);
+        const headers = { 'x-test-user-id': account.id,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+        const url = '/v1/account/entity-rows/connected-accounts/purposes';
+        const nextSettings = { t: 'plain', v: { futurePreference: 'preserve' } };
+        const create = async (sourceSettingsVersion: number, expectedSettingsVersion: number) => (await app.inject({
+            method: 'POST', url, headers, payload: { expectedRevision: 'absent', sourceSettingsVersion, content: purposes,
+                settingsMutation: { expectedSettingsVersion, content: nextSettings } },
+        })).json();
+        try {
+            for (const [source, expected] of [[2, 3], [3, 2]] as const) {
+                expect(await create(source, expected)).toEqual({ status: 'settings-conflict', revision: 3 });
+                expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'absent' });
+            }
+            expect(await create(3, 3)).toMatchObject({ status: 'updated', revision: 0, settingsVersion: 4 });
+            expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'present', revision: 0, content: purposes });
+            expect((await app.inject({ method: 'GET', url: '/v2/account/settings', headers })).json())
+                .toEqual({ content: nextSettings, version: 4 });
+        } finally { await app.close(); }
+    });
+
     it('pairs purpose-row CAS with canonical Settings CAS and refuses malformed shared references without publishing', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 3 } });
         const app = createAuthenticatedTestApp() as Fastify; accountRoutes(app);

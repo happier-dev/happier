@@ -255,7 +255,7 @@ async function enterNewKey(value: string): Promise<void> {
 
 async function renderRow(options: Readonly<{
     mode?: 'plain' | 'e2ee';
-    connectedPurposes?: ConnectedPurposeCatalogV1;
+    connectedPurposes?: ConnectedPurposeCatalogV1 | 'absent';
     credentialSourcePurpose?: string;
     initialRawSettings?: Record<string, unknown>;
     multiSource?: boolean;
@@ -529,8 +529,8 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(appliedVoiceBinding()).toMatchObject({ credentialBindings: { account: { 'api-key': resourceRef } } });
     }, CASE_TIMEOUT_MS);
 
-    it('writes the selected SavedSecret after a real Saved row click and explicit Use', async () => {
-        await renderRow({ credentialSourcePurpose: 'voice.client-auth' });
+    it.each(['existing', 'new'] as const)('writes the selected SavedSecret after a real Saved row click and explicit Use (%s Account)', async kind => {
+        await renderRow({ credentialSourcePurpose: 'voice.client-auth', ...(kind === 'new' ? { connectedPurposes: 'absent' as const } : {}) });
         await openSavedKeys();
 
         // The picker is open and lists the account's stored records.

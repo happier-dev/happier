@@ -3446,6 +3446,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         transcriptionDeadlineExceeded: '轉錄花費超過 30 秒。請改用較短的聽寫再試一次。',
         transcriptLimitExceeded: '聽寫的文字對輸入框而言太長。請嘗試較短的聽寫。',
         transcriptionCredentialsRequired: '聽寫需要所選語音提供者的憑證。請檢查其設定後再試一次。',
+        speechEndpointUnreachable: "這部手機或此瀏覽器無法連線至語音伺服器。請連線至伺服器所在的 Wi-Fi 或 VPN。",
         transcriptionMachineUnavailable: '聽寫機器或本機語音模型無法使用。請重新連線或檢查所選模型。',
         transcriptionTransferFailed: 'Happier 無法將錄音傳送到聽寫機器。請檢查連線後再試一次。',
         transcriptionFailed: '所選語音提供者無法轉錄此錄音。請再試一次或檢查其設定。',

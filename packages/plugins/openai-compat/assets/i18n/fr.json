@@ -1,8 +1,8 @@
 {
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "L’audio destiné à la transcription est envoyé depuis la machine d’exécution sélectionnée vers le point de terminaison compatible OpenAI que tu configures. Son opérateur peut conserver les données reçues selon ses propres conditions.",
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Le texte de la réponse destiné à la synthèse vocale est envoyé depuis la machine d’exécution sélectionnée vers le point de terminaison compatible OpenAI que tu configures. Son opérateur peut conserver les données reçues selon ses propres conditions.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "L’audio destiné à la transcription est envoyé vers le point de terminaison compatible OpenAI que tu configures. Son opérateur peut conserver les données reçues selon ses propres conditions.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Le texte de la réponse destiné à la synthèse vocale est envoyé vers le point de terminaison compatible OpenAI que tu configures. Son opérateur peut conserver les données reçues selon ses propres conditions.",
   "plugin.openaiCompat.name": "Voix compatible OpenAI",
-  "plugin.openaiCompat.description": "Transcription et synthèse vocale via un point d’accès compatible OpenAI sur la machine sélectionnée.",
+  "plugin.openaiCompat.description": "Transcription et synthèse vocale via un point d’accès compatible OpenAI.",
   "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Reconnaissance vocale compatible OpenAI",
   "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Clé API de reconnaissance vocale compatible OpenAI",
   "plugins.openaiCompat.text.transcriptionEndpoint": "Point d’accès de transcription",

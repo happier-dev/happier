@@ -28,6 +28,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
   bindAccountVoiceCredentialSavedSecret,
   resolveExactAccountVoiceCredentialSecretId,
+  projectVoiceCredentialAccessReviewRequirement,
   resolveAccountVoiceCredential,
   resolveAccountVoiceCredentialSourceSelection,
   resolveAccountVoiceCredentialStatus,
@@ -44,7 +45,6 @@ import {
   type VoiceRuntimeFailureOutcome,
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { VoiceRawCredentialAccessReview } from './VoiceRawCredentialAccessReview';
-import { projectVoiceCredentialAccessReviewRequirement } from './credentialReadiness';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
@@ -327,7 +327,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
           );
           await Modal.alertAsync(
             t('common.error'),
-            t('settingsVoice.local.voiceCredential.operationFailed'),
+            t('settingsVoice.realtimeProviders.operationFailed'),
           );
           return;
         }
@@ -342,7 +342,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
           'failed',
           readSafeVoiceRuntimeFailureCode(error) ?? 'voice_credential_gesture_failed',
         );
-        await Modal.alertAsync(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed'));
+        await Modal.alertAsync(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed'));
       }
     })(), {
       tag: `VoiceCredentialItem.${props.contribution
@@ -433,7 +433,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
       selectedForRawReview = false;
     }
   }
-  if (!props.contribution || !selectedForRawReview) {
+  if (!props.contribution || !selectedForRawReview || !reference) {
     return credentialItem;
   }
 
@@ -444,7 +444,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
         <VoiceRawCredentialAccessReview
           key={JSON.stringify(rawGrant)}
           contribution={props.contribution!}
-          grantRequirement={projectVoiceCredentialAccessReviewRequirement(credentialStatus)}
+          grantRequirement={projectVoiceCredentialAccessReviewRequirement(credentialStatus.savedSecret)}
           rawGrant={rawGrant}
           testID={props.testID
             ? `${props.testID}-raw-credential-access${index === 0 ? '' : `-${index}`}`

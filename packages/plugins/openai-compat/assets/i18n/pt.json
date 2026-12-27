@@ -1,8 +1,8 @@
 {
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "O áudio para transcrição é enviado da máquina de execução selecionada para o endpoint compatível com OpenAI que configurar. O operador do endpoint pode conservar os dados recebidos de acordo com os respetivos termos.",
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "O texto da resposta para síntese de voz é enviado da máquina de execução selecionada para o endpoint compatível com OpenAI que configurar. O operador do endpoint pode conservar os dados recebidos de acordo com os respetivos termos.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "O áudio para transcrição é enviado para o endpoint compatível com OpenAI que configurar. O operador do endpoint pode conservar os dados recebidos de acordo com os respetivos termos.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "O texto da resposta para síntese de voz é enviado para o endpoint compatível com OpenAI que configurar. O operador do endpoint pode conservar os dados recebidos de acordo com os respetivos termos.",
   "plugin.openaiCompat.name": "Voz compatível com OpenAI",
-  "plugin.openaiCompat.description": "Transcrição e síntese de voz por um endpoint compatível com OpenAI na máquina selecionada.",
+  "plugin.openaiCompat.description": "Transcrição e síntese de voz por um endpoint compatível com OpenAI.",
   "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Fala para texto compatível com OpenAI",
   "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Chave de API de STT compatível com OpenAI",
   "plugins.openaiCompat.text.transcriptionEndpoint": "Endpoint de transcrição",

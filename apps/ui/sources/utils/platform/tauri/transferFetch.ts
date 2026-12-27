@@ -162,7 +162,7 @@ function encodeRequestFrame(requestId: number, prepared: PreparedRequest, init?:
         headers: Array.from(headers.entries()),
         ...(certificateLease === undefined ? {} : { certificateLease }),
         // The host reads redirect control from here, not from RequestInit.redirect.
-        ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
+        ...(init?.redirect === 'manual' || init?.redirect === 'error' ? { maxRedirections: 0 } : {}),
     }));
     const frame = new Uint8Array(4 + head.byteLength + (prepared.body?.byteLength ?? 0));
     writeUint32Le(frame, head.byteLength);

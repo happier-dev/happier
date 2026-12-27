@@ -11661,6 +11661,7 @@ localTailscale: {
       transcriptionDeadlineExceeded: "文字起こしに 30 秒以上かかりました。短いディクテーションでもう一度お試しください。",
       transcriptLimitExceeded: "ディクテーションしたテキストが入力欄には長すぎます。短いディクテーションをお試しください。",
       transcriptionCredentialsRequired: "選択した音声プロバイダーの認証情報が必要です。設定を確認して、もう一度お試しください。",
+      speechEndpointUnreachable: "このスマートフォンやブラウザーから音声サーバーに接続できません。サーバーの Wi-Fi または VPN に接続してください。",
       transcriptionMachineUnavailable: "ディクテーション用マシンまたはローカル音声モデルを利用できません。再接続するか、選択したモデルを確認してください。",
       transcriptionTransferFailed: "録音をディクテーション用マシンへ送信できませんでした。接続を確認して、もう一度お試しください。",
       transcriptionFailed: "選択した音声プロバイダーは録音を文字起こしできませんでした。もう一度試すか、設定を確認してください。",

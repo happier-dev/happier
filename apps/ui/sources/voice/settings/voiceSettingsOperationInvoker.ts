@@ -298,7 +298,8 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         if (!current()) return { status: 'cancelled' };
         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : null;
         // Error messages can contain provider/credential material; return only structural known codes.
-        if (code === 'connected_purpose_catalog_unavailable' || code === 'invalid_response'
+        if (code === 'machine_unavailable') return unavailable('execution_machine_unavailable');
+        if (code === 'connected_purpose_catalog_unavailable' || code === 'invalid_response' || code === 'speech_endpoint_unreachable'
             || code && DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES.has(code as DaemonVoiceInferenceClientErrorCode)) {
             return unavailable(code);
         }

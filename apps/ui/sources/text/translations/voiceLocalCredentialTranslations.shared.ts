@@ -22,7 +22,6 @@ export type VoiceLocalCredentialCopy = Readonly<{
     replaceOrRemoveBody: string;
     deleteTitle: string;
     deleteBody: (args: { machine: string }) => string;
-    operationFailed: string;
     newCredentialRequired: (args: { machine: string }) => string;
   }>;
   openAiCompatEndpoint: Readonly<{

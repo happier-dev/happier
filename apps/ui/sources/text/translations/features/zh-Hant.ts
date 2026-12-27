@@ -21831,7 +21831,6 @@ const voiceLocalCredentialTranslations = { 'zh-Hant': defineVoiceLocalCredential
       replaceOrRemoveBody: '輸入替換用的 API 金鑰，或留空以從這台機器移除該金鑰。',
       deleteTitle: '要移除 API 金鑰嗎？',
       deleteBody: ({ machine }) => `要從 ${machine} 移除此 API 金鑰嗎？舊的跨裝置值（如有）不會被變更。`,
-      operationFailed: '所選機器無法更新此憑證。請確認它處於在線狀態後重試。',
       newCredentialRequired: ({ machine }) => `${machine} 上需要新的機器憑證`,
     },
     openAiCompatEndpoint: {

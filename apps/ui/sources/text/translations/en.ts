@@ -12159,6 +12159,7 @@ const enVoiceAssistant = {
       'The dictated text is too long for the composer. Try a shorter dictation.',
     transcriptionCredentialsRequired:
       'Dictation needs credentials for the selected speech provider. Review its setup, then try again.',
+    speechEndpointUnreachable: "This phone or browser can’t reach the speech server. Connect to its Wi-Fi or VPN.",
     transcriptionMachineUnavailable:
       'The Dictation machine or local speech model is unavailable. Reconnect or review the selected model, then try again.',
     transcriptionTransferFailed:
@@ -18372,8 +18373,6 @@ const enSettingsVoice = {
       deleteTitle: 'Remove API key?',
       deleteBody: ({ machine }: { machine: string }) =>
         `Remove this API key from ${machine}? The legacy cross-device value, if any, is not changed.`,
-      operationFailed:
-        'The selected machine could not update this credential. Check that it is online and try again.',
       newCredentialRequired: ({ machine }: { machine: string }) =>
         `A new machine credential is required on ${machine}`,
     },

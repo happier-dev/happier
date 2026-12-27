@@ -1658,7 +1658,8 @@ describe('createVoiceDictationController', () => {
 
     it.each([
         { code: 'credential_unavailable', reason: 'transcription_credentials_required' },
-        { code: 'machine_unavailable', reason: 'transcription_machine_unavailable' },
+        // The Machine drops before dispatch and the compatible App fallback has no endpoint configured.
+        { code: 'machine_unavailable', reason: 'provider_unavailable' },
         { code: 'transfer_failed', reason: 'transcription_transfer_failed' },
         { code: 'provider_secret_raw_error', reason: 'transcription_failed' },
     ] as const)('projects recorded-audio $code into bounded Dictation recovery', async ({ code, reason }) => {

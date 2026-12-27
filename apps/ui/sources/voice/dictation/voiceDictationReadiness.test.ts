@@ -245,7 +245,34 @@ describe('resolveVoiceDictationReadiness', () => {
     },
   );
 
-  it('fails an explicit OpenAI-compatible selection closed when its machine is missing', () => {
+  it.each([
+    ['another person\'s key, no Machine', 'recipient', null, 'none', 'execution_machine_missing', 'select_execution_machine'],
+    ['another person\'s key, chosen Machine away', 'recipient', null, 'selected_unreachable', 'execution_machine_incompatible', 'select_execution_machine'],
+    ['another person\'s key, Machine reachable, not approved', 'recipient', 'machine-a', 'resolved', 'credential_approval_required', 'review_credential_access'],
+    ['the person\'s own key, no Machine', 'owner', null, 'none', 'ready', 'none'],
+  ] as const)('names what is really missing for %s', (_case, relationship, executionMachineId, executionMachineSelectionKind, code, recoveryAction) => {
+    const ref = 'happier:shared-secret:v1:speech';
+    const contribution = { pluginId: 'happier.voice.google', localId: 'gemini-stt' };
+    const settings = settingsParse({ voiceSettingsV1: { credentialBindings: [{
+      contribution, credentialSlotId: 'api_key',
+      credentialSource: { kind: 'savedSecret' }, credentialBindings: { account: { api_key: ref } },
+    }] } });
+    expect(resolveVoiceDictationReadiness({
+      connectedPurposes: { v: 1, bindings: [] }, registry, platform: 'web',
+      settings: { ...settings, voice: { ...voiceSettingsDefaults, dictation: { ...voiceSettingsDefaults.dictation,
+        sttBinding: 'explicit', stt: { ...voiceSettingsDefaults.dictation.stt, provider: GOOGLE_STT_PROVIDER_ID } } } },
+      executionMachineId, executionMachineSelectionKind,
+      localAvailability: resolveVoiceProviderLocalAvailability({ platformOs: 'web', daemonFeatureEnabled: false, serverFeatures: null }),
+      ...(executionMachineId ? { rawCredentialAuthorization: { contribution, machineId: executionMachineId,
+        realm: 'daemon', phase: 'speech', status: 'approval_required' } } : {}),
+      resolveSavedSecret: () => ({ ref, kind: 'shared_resource', status: 'ready', secret: null, revision: 1, fingerprint: null,
+        entry: { ref, source: 'shared_resource', relationship, name: 'Speech', kind: 'apiKey', encryptionMode: 'plain',
+          owner: null, accessSources: [], audience: null, ownerAccountId: null, revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } as never }),
+    })).toMatchObject({ code, recoveryAction });
+  });
+
+  it('admits a configured OpenAI-compatible endpoint for dictation without a Machine', () => {
     expect(resolveVoiceDictationReadiness({
       connectedPurposes: { v: 1, bindings: [] },
       registry,
@@ -281,8 +308,8 @@ describe('resolveVoiceDictationReadiness', () => {
       },
     })).toMatchObject({
       providerId: 'happier.voice.openai-compat/stt',
-      status: 'needs_setup',
-      code: 'execution_machine_missing',
+      status: 'ready',
+      code: 'ready',
     });
   });
 

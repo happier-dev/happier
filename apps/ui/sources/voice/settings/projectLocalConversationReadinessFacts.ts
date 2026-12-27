@@ -192,6 +192,8 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   ] as const;
   const credential: VoiceCredentialReadinessFact = credentialFacts.includes('missing')
     ? 'missing'
+    : credentialFacts.includes('machine_required')
+      ? 'machine_required'
     : credentialFacts.includes('approval_required')
       ? 'approval_required'
     : credentialFacts.includes('unknown')

@@ -660,27 +660,28 @@ export function createBundledLocalTtsProviderSpec(
         await Modal.alert(t('common.error'), translateDescriptorKey(testDescriptor.missingValueMessageKey));
         return;
       }
-      let requestSettings: ReturnType<typeof resolveVoiceSpeechSettingsCorrespondence>['synthesize'];
+      let correspondence: ReturnType<typeof resolveVoiceSpeechSettingsCorrespondence> | null;
       const speechDeclaration = entry.kind === 'voice.speech-engine.v1'
         ? entry.declaration
         : null;
       try {
-        requestSettings = speechDeclaration?.kind === 'speech'
+        correspondence = speechDeclaration?.kind === 'speech'
           ? resolveVoiceSpeechSettingsCorrespondence({
               contribution: speechDeclaration,
               settings: config,
-            }).synthesize
+            })
           : null;
       } catch {
-        requestSettings = null;
+        correspondence = null;
       }
-      if (!requestSettings) {
+      if (!correspondence?.synthesize) {
         await Modal.alert(t('common.error'), translateDescriptorKey(testDescriptor.missingValueMessageKey));
         return;
       }
       const result = await bundledSpeechDaemonClient.synthesize({
         entry,
         input: sample,
+        correspondence,
       });
       await playAudioBytesWithStopper({
         bytes: result.bytes.buffer.slice(result.bytes.byteOffset, result.bytes.byteOffset + result.bytes.byteLength) as ArrayBuffer,

@@ -21871,7 +21871,6 @@ const voiceLocalCredentialTranslations = { ja: defineVoiceLocalCredential({
       replaceOrRemoveBody: '置き換える API キーを入力するか、空欄のままにするとこのマシンからキーを削除します。',
       deleteTitle: 'API キーを削除しますか？',
       deleteBody: ({ machine }) => `${machine} からこの API キーを削除しますか？以前のデバイス間共有の値がある場合、その値は変更されません。`,
-      operationFailed: '選択したマシンでこの認証情報を更新できませんでした。オンラインであることを確認して、もう一度お試しください。',
       newCredentialRequired: ({ machine }) => `${machine} には新しいマシン認証情報が必要です`,
     },
     openAiCompatEndpoint: {

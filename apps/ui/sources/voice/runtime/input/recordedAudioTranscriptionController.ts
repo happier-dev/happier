@@ -34,6 +34,7 @@ const RECORDED_AUDIO_STT_FAILURE_CODES: ReadonlySet<string> = new Set([
   ...DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES,
   'invalid_response',
   'transfer_failed',
+  'speech_endpoint_unreachable',
   RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
   MACHINE_RPC_UNREACHABLE_ERROR_CODE,
 ]);
