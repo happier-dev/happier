@@ -86,11 +86,12 @@ describe('readWorkspaceSyncFileAtRoot', () => {
       relativePath: 'large.txt',
       maxBytes: 4,
     })).resolves.toEqual({ status: 'too_large', size: 10 });
-    await expect(readWorkspaceSyncFileAtRoot({
-      rootPath: root,
-      relativePath: 'missing.txt',
-      maxBytes: 1024,
-    })).resolves.toEqual({ status: 'missing' });
+    for (const relativePath of ['missing.txt', 'deleted-parent/missing.txt']) {
+      await expect(readWorkspaceSyncFileAtRoot({ rootPath: root, relativePath, maxBytes: 1024 }))
+        .resolves.toEqual({ status: 'missing' });
+    }
+    await expect(readWorkspaceSyncFileAtRoot({ rootPath: join(root, 'missing-root'), relativePath: 'missing.txt', maxBytes: 1024 }))
+      .rejects.toMatchObject({ code: 'workspace_root_unsafe' });
 
     await rm(root, { recursive: true, force: true });
   });

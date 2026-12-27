@@ -242,6 +242,7 @@ export async function observeWorkspaceSyncEntryAtRoot(
     rootPath: input.rootPath,
     relativePath: input.relativePath,
     ...(input.assertCurrentAuthority ? { assertCurrentAuthority: input.assertCurrentAuthority } : {}),
+    onMissingParent: () => ({ kind: 'missing' as const }),
     run: async ({ parentHandlePath, finalName }) => await observeAtDescriptorPath(resolve(parentHandlePath, finalName)),
   });
   return WorkspaceSyncEntryExpectationV1Schema.parse(observed);
@@ -275,6 +276,7 @@ export async function readWorkspaceSyncFileAtRoot(
     rootPath: input.rootPath,
     relativePath: input.relativePath,
     ...(input.assertCurrentAuthority ? { assertCurrentAuthority: input.assertCurrentAuthority } : {}),
+    onMissingParent: () => ({ status: 'missing' as const }),
     run: async ({ parentHandlePath, finalName }) => {
       const openFlags = constants.O_RDONLY | constants.O_NOFOLLOW;
       const handle = await open(resolve(parentHandlePath, finalName), openFlags).catch((error: unknown) => {
