@@ -485,11 +485,6 @@ function resolveVisibleServerCoverage(
             continue;
         }
 
-        if (item.type !== 'session') {
-            isAlreadyCanonicalGroupedServerPresentation = false;
-            break;
-        }
-
         const serverId = normalizeTrimmedString(item.serverId);
         if (!serverId) {
             isAlreadyCanonicalGroupedServerPresentation = false;

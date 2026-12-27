@@ -1532,12 +1532,6 @@ function computeVisibleSessionListIndexUnmeasured(
         )
         : remainderAfterAttentionPruned;
 
-    const remainderPresented = applySessionListIndexPresentation(remainderFiltered, {
-        enabled: params.presentation.enabled,
-        presentation: resolveSessionListLayoutPresentation(layoutChoice, params.presentation.presentation),
-        selectedServerIds: params.presentation.selectedServerIds,
-    });
-
     // Placed rows left the remainder before it was filtered, so the same
     // hide-inactive filter has to run over the placed band too. Every earned
     // attention reason stamps `keepVisibleWhenInactive` and passes through
@@ -1557,7 +1551,7 @@ function computeVisibleSessionListIndexUnmeasured(
         ...attentionItems,
         ...(workingPlacement ? workingPlacement.workingItems : []),
         ...(pinnedHeader ? [pinnedHeader, ...pinnedOrdered] : []),
-        ...remainderPresented,
+        ...remainderFiltered,
     ];
     if (telemetrySink) {
         telemetrySink.projectionTelemetry = {
@@ -1769,18 +1763,9 @@ function projectWorkflowRunRows(
             ? { ...item, eligibleCount: (item.eligibleCount ?? 0) + attentionRuns.rows.length } : item);
     }
     const output = mergeWorkflowRunGroups(mergeItems, runGroups);
-    // Placement has already assigned these bands through the canonical Session
-    // owner. Adding Runs must not reclassify those rows into ordinary sections.
-    const placed: SessionListIndexItem[] = [];
-    const ordinary: SessionListIndexItem[] = [];
-    let inPlacedBand = false;
-    for (const item of output) {
-        if (item.type === 'header') inPlacedBand = item.headerKind === 'attention'
-            || item.headerKind === 'working' || item.headerKind === 'pinned';
-        (inPlacedBand ? placed : ordinary).push(item);
-    }
     let arranged = output;
     if (params.sessionListLayoutChoice === 'recent_activity' && runs.length > 0) {
+        const ordinaryStart = findOrdinarySessionListStart(output);
         // Read each row's activity once per projection, not once per sort comparison.
         const activityByItem = new Map<Exclude<SessionListIndexItem, { type: 'header' }>, number>();
         const activity = (item: Exclude<SessionListIndexItem, { type: 'header' }>) => {
@@ -1796,14 +1781,14 @@ function projectWorkflowRunRows(
         const sections: SessionListIndexItem[] = [];
         const loading: SessionListIndexItem[] = [];
         const work: Array<Exclude<SessionListIndexItem, { type: 'header' }>> = [];
-        for (const item of ordinary) {
+        for (const item of output.slice(ordinaryStart)) {
             const kind = item.type === 'header' ? item.headerKind : item.groupKind;
             if (kind === 'folder') sections.push(item);
             else if (kind === 'loading') loading.push(item);
             else if (item.type !== 'header') work.push(item);
         }
         work.sort((a, b) => activity(b) - activity(a));
-        arranged = [...placed, ...sections, ...buildSessionListDateGroups({ items: work, readMeaningfulActivityAt: activity, nowMs: params.nowMs })
+        arranged = [...output.slice(0, ordinaryStart), ...sections, ...buildSessionListDateGroups({ items: work, readMeaningfulActivityAt: activity, nowMs: params.nowMs })
             .flatMap((group): SessionListIndexItem[] => [{ type: 'header', headerKind: 'date', groupKey: buildRecentSessionListDateGroupKey(group.dateKey), title: group.title },
                 ...group.items.map((item) => ({ ...item, groupKey: buildRecentSessionListDateGroupKey(group.dateKey), groupKind: 'date' as const }))]), ...loading];
     }
@@ -1896,6 +1881,13 @@ function seedRunsOnlyProjectGroups(items: readonly SessionListIndexItem[],
     return groups.sort((left, right) => left.rank - right.rank).map(group => group.header);
 }
 
+/** The global Needs you, Working and Pinned bands precede the ordinary list. */
+function findOrdinarySessionListStart(items: readonly SessionListIndexItem[]): number {
+    if (items[0]?.type !== 'header' || !isFlatSessionListBandHeader(items[0])) return 0;
+    const start = items.findIndex(item => item.type === 'header' && !isFlatSessionListBandHeader(item));
+    return start < 0 ? items.length : start;
+}
+
 function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: ComputeVisibleSessionListIndexParams,
     membership: SessionListWorkMembershipProjection): SessionListIndexItem[] {
     const includesSessions = membership.filter.show.includes('sessions');
@@ -1906,13 +1898,25 @@ function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: 
         keepSessionsHeader: includesSessions && !sessionListViewAdmitsRuns(params, membership.filter),
     };
     const withRuns = projectWorkflowRunRows(visible, params, membership, headerOptions);
-    const projected = (params.sessionListLayoutChoice ?? 'projects') === 'projects'
-        ? completeSessionProjectGroupOrder({ source: withRuns,
+    const layoutChoice = params.sessionListLayoutChoice ?? 'projects';
+    let presented = withRuns;
+    if (params.presentation.enabled) {
+        const ordinaryStart = findOrdinarySessionListStart(withRuns);
+        const ordinary = ordinaryStart === 0 ? withRuns : withRuns.slice(ordinaryStart);
+        const grouped = applySessionListIndexPresentation(ordinary, {
+            enabled: true,
+            presentation: resolveSessionListLayoutPresentation(layoutChoice, params.presentation.presentation),
+            selectedServerIds: params.presentation.selectedServerIds,
+        });
+        if (grouped !== ordinary) presented = [...withRuns.slice(0, ordinaryStart), ...grouped];
+    }
+    const projected = layoutChoice === 'projects'
+        ? completeSessionProjectGroupOrder({ source: presented,
             // Runs-only shows no Session: its folders are seeded by the Runs it shows, newest
             // first (the window's server order), not by a Sessions corpus it does not present.
-            creationSeed: !membership.filter.show.includes('sessions') ? seedRunsOnlyProjectGroups(withRuns, params.workflowRuns ?? []) : params.source ?? [],
+            creationSeed: !membership.filter.show.includes('sessions') ? seedRunsOnlyProjectGroups(presented, params.workflowRuns ?? []) : params.source ?? [],
             previousPresentedIndex: params.previousPresentedIndex, savedOrder: params.sessionWorkspaceOrderV1 ?? {} })
-        : withRuns;
+        : presented;
     if (params.sessionListAttentionPlacementV1 === 'top') {
         const promoted = new Set(projected.flatMap(item => item.type === 'session'
             && (item.occurrenceRole === 'needsYou' || item.occurrenceRole === 'working')

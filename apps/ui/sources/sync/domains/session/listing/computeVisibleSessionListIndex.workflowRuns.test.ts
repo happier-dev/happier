@@ -744,6 +744,38 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect([...structure('home'), ...structure('other-home')]).not.toContain('sessions');
     });
 
+    it('keeps a Run-only Project under its own Home when the following Home is folded', () => {
+        const secondHome = 'other-home';
+        const secondHomeKey = `server:${secondHome}`;
+        const rows = computeVisibleSessionListIndex({
+            source: [
+                ...source.slice(0, 2),
+                { type: 'header', headerKind: 'project', groupKey: 'other-project', title: 'Other project', serverId: secondHome },
+                { type: 'session', sessionId: 'other-session', groupKey: 'other-project', groupKind: 'project', serverId: secondHome },
+            ],
+            viewerAccountIdByServerId: new Map([['home', 'account-1'], [secondHome, 'account-2']]),
+            resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            sessionListLayoutChoice: 'projects',
+            presentation: { enabled: true, presentation: 'grouped', selectedServerIds: ['home', secondHome] },
+            workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], homeServerIds: ['home', secondHome] }),
+            workflowRuns: [{ serverId: 'home', summary: {
+                ...summary('manual', 'user'), where: { machineId: 'machine-1', directory: '/delivery' },
+            } }],
+        })!;
+
+        expect(rows).toEqual([
+            expect.objectContaining({ type: 'header', headerKind: 'server', serverId: 'home' }),
+            expect.objectContaining({ type: 'header', headerKind: 'project', groupKey: projectGroupKey }),
+            expect.objectContaining({ type: 'session', sessionId: 'lead' }),
+            expect.objectContaining({ type: 'header', headerKind: 'project', serverId: 'home', title: '/delivery' }),
+            expect.objectContaining({ type: 'workflow_run', runId: 'manual', serverId: 'home' }),
+            expect.objectContaining({ type: 'header', headerKind: 'server', groupKey: secondHomeKey }),
+            expect.objectContaining({ type: 'header', headerKind: 'project', groupKey: 'other-project' }),
+            expect.objectContaining({ type: 'session', sessionId: 'other-session' }),
+        ]);
+        expect(filterCollapsedSessionListItems(rows, { [secondHomeKey]: true })).toEqual(rows.slice(0, 6));
+    });
+
     it('keeps one structure when a Session-only Home gains its first Run', () => {
         const sessionsHeader: SessionListIndexItem = { type: 'header', headerKind: 'sessions', title: 'Sessions', groupKey: 'sessions' };
         const headerKinds = (workflowRuns: NonNullable<Parameters<typeof computeVisibleSessionListIndex>[0]['workflowRuns']>) =>
