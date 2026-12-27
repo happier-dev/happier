@@ -48,6 +48,25 @@ it('reloads a human comment and its reply in their Review round without inventin
     expect(await store.listAppearances({ reviewId: review.id })).toEqual([]);
 });
 
+it('never answers a repeated creation with a comment of another Review', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const store = createSqlReviewCommentStore();
+    const accessTo = async (name: string) => ({ ownerAccountId: owner.id, level: 'admin' as const, encryptionMode: 'plain' as const,
+        reviewId: (await db.artifact.create({ data: { id: `replay-${name}-${owner.id}`, accountId: owner.id, header: new Uint8Array(),
+            body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } })).id });
+    const [first, second] = [await accessTo('first'), await accessTo('second')];
+    const { comment } = await createReviewCommentOperations(store, { now: () => 1000, createId: prefix => `${prefix}-${owner.id}` })
+        .create({ accountId: owner.id, reviewAccess: first, actor: { kind: 'user', userId: owner.id },
+            input: { reviewId: first.reviewId, anchor: { kind: 'line', filePath: 'a.ts', line: 2 },
+                snapshot: { kind: 'none', capturedAt: 1 }, body: 'First Review', authorIntent: 'open', clientMutationId: 'repeated' } });
+    const { createRequestFingerprint } = await db.reviewComment.findUniqueOrThrow({ where: { id: comment.id } });
+    const { structural } = (await store.getSource({ accountId: owner.id, reviewAccess: first, commentId: comment.id }))!;
+    const repeated = (reviewAccess: typeof first) => ({ accountId: owner.id, reviewAccess, createClientMutationId: 'repeated',
+        createRequestFingerprint: createRequestFingerprint!, comment: { ...structural, reviewId: reviewAccess.reviewId } });
+    expect(await store.findCreates([repeated(first), repeated(second)])).toMatchObject([
+        { structural: { id: comment.id } }, { error: { code: 'review_comment_idempotency_conflict' } }]);
+});
+
 it('keeps publication plans private to the publishing Account across Review encryption modes', async () => {
     const publisher = await db.account.create({ data: { encryptionMode: 'plain' } });
     const encryptedOwner = await db.account.create({ data: { encryptionMode: 'e2ee' } });

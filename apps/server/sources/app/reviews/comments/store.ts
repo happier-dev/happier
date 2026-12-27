@@ -717,16 +717,25 @@ function canonicalizePlainCommit(params: ReviewCommentStoreCommitParams): Review
     return { ...params, comment: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: "plain" }) };
 }
 
-function resolveCanonicalCreateReplay(
-    row: ReviewCommentRow,
-    expectedRequestFingerprint: string,
-): ReviewCommentCanonicalCreateResult {
-    if (row.create_request_fingerprint !== expectedRequestFingerprint) {
+/** Mutation ids are Account-wide; a repeat is the same request in the same Review. */
+function assertSameCreateRequest(
+    existing: Readonly<{ requestFingerprint: string | null; reviewId?: string | null }>,
+    request: Readonly<{ createRequestFingerprint: string; comment?: Pick<ReviewCommentStructuralV1, "reviewId"> }>,
+): void {
+    if (existing.requestFingerprint !== request.createRequestFingerprint
+        || (existing.reviewId ?? null) !== (request.comment?.reviewId ?? null)) {
         throw new ReviewCommentOperationError(
             "review_comment_idempotency_conflict",
             "Review comment create mutation was already used for a different request",
         );
     }
+}
+
+function resolveCanonicalCreateReplay(
+    row: ReviewCommentRow,
+    request: Pick<CreateLookup, "createRequestFingerprint" | "comment">,
+): ReviewCommentCanonicalCreateResult {
+    assertSameCreateRequest({ requestFingerprint: row.create_request_fingerprint, reviewId: row.review_id }, request);
     return { comment: rowToSource(row), replayed: true };
 }
 
@@ -867,8 +876,10 @@ export function createInMemoryReviewCommentStore(): ReviewCommentStore {
     function findCreate(params: Readonly<{ reviewAccess?: ReviewAccessCapability; accountId: string; createClientMutationId: string; createRequestFingerprint: string; structural?: ReviewCommentStructuralV1 }>) {
         const existing = creates.get(`${params.reviewAccess?.ownerAccountId ?? params.accountId}:${params.createClientMutationId}`);
         if (existing) {
-            if (existing.requestFingerprint !== params.createRequestFingerprint) throw new ReviewCommentOperationError("review_comment_idempotency_conflict", "Create mutation was already used for another request");
-            return sources.get(`${params.reviewAccess?.ownerAccountId ?? params.accountId}:${existing.commentId}`) ?? null;
+            const source = sources.get(`${params.reviewAccess?.ownerAccountId ?? params.accountId}:${existing.commentId}`) ?? null;
+            assertSameCreateRequest({ requestFingerprint: existing.requestFingerprint, reviewId: source?.structural.reviewId },
+                { createRequestFingerprint: params.createRequestFingerprint, comment: params.structural });
+            return source;
         }
         const key = params.structural ? findingScopeKey(params.structural) : null;
         return key ? [...sources.values()].find((item) => (params.structural?.reviewId || item.structural.accountId === params.accountId) && findingScopeKey(item.structural) === key) ?? null : null;
@@ -1272,7 +1283,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         );
         const existing = existingRows[0];
         if (existing) {
-            const replay = resolveCanonicalCreateReplay(existing, params.createRequestFingerprint);
+            const replay = resolveCanonicalCreateReplay(existing, params);
             if (params.appearance && replay.comment.structural.reviewId) await recordAppearanceInTx(tx, { ...params.appearance, reviewId: replay.comment.structural.reviewId, commentId: replay.comment.structural.id }, true, publisher);
             return replay;
         }
@@ -1292,7 +1303,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             const inserted = await tx.reviewComment.createMany({ data: [data], skipDuplicates: true });
             if (inserted.count === 0) {
                 const rows = await tx.$queryRaw<ReviewCommentRow[]>(createMutationLookupQuery(params.reviewAccess?.ownerAccountId ?? params.accountId, params.createClientMutationId));
-                const replay = rows[0] ? resolveCanonicalCreateReplay(rows[0], params.createRequestFingerprint)
+                const replay = rows[0] ? resolveCanonicalCreateReplay(rows[0], params)
                     : key ? (await tx.$queryRaw<ReviewCommentRow[]>(findingLookupQuery(params.accountId, key, comment)))[0] : undefined;
                 if (!replay) {
                     // Preserve an unrelated uniqueness failure rather than treating it as a replay.
@@ -1592,9 +1603,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                 const prepared = prepareCanonicalCreate(item);
                 const id = mutationKey(item.reviewAccess?.ownerAccountId ?? item.accountId, item.createClientMutationId);
                 const replay = mutations.get(id);
-                if (replay && replay.fingerprint !== item.createRequestFingerprint) {
-                    throw new ReviewCommentOperationError("review_comment_idempotency_conflict", "Review comment create mutation was already used for a different request");
-                }
+                if (replay) assertSameCreateRequest({ requestFingerprint: replay.fingerprint, reviewId: replay.comment.structural.reviewId }, item);
                 const scopedFindingKey = prepared.key ? findingMapKey({ accountId: item.accountId, reviewId: item.comment.reviewId }, prepared.key) : null;
                 const found = replay?.comment ?? (scopedFindingKey ? findings.get(scopedFindingKey) : undefined);
                 const comment = found ?? canonicalSource(item);
@@ -1753,7 +1762,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             return params.map((item, index) => {
                 try {
                     const row = byMutation[index];
-                    if (row) return resolveCanonicalCreateReplay(row, item.createRequestFingerprint).comment;
+                    if (row) return resolveCanonicalCreateReplay(row, item).comment;
                     const lookup = findingLookup(item);
                     const found = lookup && findings[lookup.scope].get(scopeKey(lookup.id, lookup.value));
                     return found ? rowToSource(found) : null;
