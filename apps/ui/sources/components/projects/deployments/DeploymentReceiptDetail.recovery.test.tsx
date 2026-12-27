@@ -288,6 +288,7 @@ describe('failed deployment migration recovery', () => {
     { policy: 'rollbackCodeOnly', capture: true, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: 'atAnEarlierPlace', choice: 'code' },
     { policy: 'ask', capture: 'atAnEarlierPlace', choice: 'code' },
+    { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'unavailable' },
   ] as const)('$policy, capture=$capture, choice=$choice reaches the public rollback with the chosen recovery', async ({ policy, capture, choice }) => {
     const homeId = `srv_${'a'.repeat(32)}`;
@@ -311,8 +312,9 @@ describe('failed deployment migration recovery', () => {
     const configuration: OwnServerEnvironmentConfigurationV1 = { rollout: 'recreate', autoRestorePreviousRelease: true,
       migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: policy, backupBeforeMigration: capture !== false };
     const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content,
-      failure: { code: 'deployment_failed', phase: 'activate' },
-      machineResults: [], steps: [{ id: 'own-server-migration', label: 'Run candidate migration', state: 'failed' }],
+      failure: { code: choice === 'unavailable' ? 'deployment_migration_failed' : 'deployment_failed', phase: 'activate' },
+      machineResults: [], steps: [{ id: 'own-server-migration', label: 'Run candidate migration',
+        state: capture === false && choice === 'code' ? 'succeeded' : 'failed' }],
       ownServer: { approvedInputBasis: {
         v: 1, environmentId: detail.environment.id, environmentRevision: 1, targetLinkId: base.deployment.targetLinkId,
         targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest',
@@ -434,6 +436,12 @@ describe('failed deployment migration recovery', () => {
       }
       const { Modal } = await import('@/modal');
       vi.mocked(Modal.alert).mockClear();
+      if (capture === false) {
+        await vi.waitFor(() => {
+          expect(screen.getTextContent()).toContain(t('projects.deployments.rollbackTo', { version: 'b'.repeat(7) }));
+          expect(screen.getTextContent()).toContain(t('projects.deployments.review.rollbackKeepsData', { machine: null }));
+        });
+      }
       await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(actionId), value => value !== null); });
       // The native remedy can run without a configured agent.
       expect(offered()).toHaveLength(0);

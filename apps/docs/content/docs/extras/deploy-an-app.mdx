@@ -427,6 +427,10 @@ The failed deploy's receipt keeps the original error and shows separately what
 happened to the data and code. Choose **View recovery receipt** for the recovery
 steps.
 
+When the failed rollout has no backup, Happier skips automatic rollback under
+this policy. If the receipt offers **Roll back to…**, choose it to return to the
+retained version and keep the current data.
+
 In unreleased 0.3, choose **Roll back** on a retained deployment. On your
 own server, a code-only rollback starts when you press the button and keeps
 current data. An approval policy can still ask you to confirm. If you select

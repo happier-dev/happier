@@ -518,8 +518,10 @@ export const DeploymentReceiptDetail = React.memo(
     const missingRollbackContent = facts.retainedRollbackContentMissing;
     const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && !laterReleaseServes && rollback !== null
       && target?.deploymentId !== missingRollbackContent ? target : null;
+    const missingRecoveryBackup = migrationRan && migrationPolicy === 'restoreBackupAndRollbackCode' && !backupCopy;
     // A failed migration never touched the running version, so there is no code to put back.
-    const codeTarget = facts.failure?.code !== 'deployment_migration_failed' && (!migrationRan || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
+    const codeTarget = facts.failure?.code !== 'deployment_migration_failed'
+      && (!migrationRan || missingRecoveryBackup || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
       && deployment.state === 'failed' && !laterReleaseServes && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
     const rollbackTarget = backupTarget ?? codeTarget;
     const automaticRecovery = facts.automaticRecovery;
@@ -807,13 +809,14 @@ export const DeploymentReceiptDetail = React.memo(
                   // What it left behind is over once a later release serves; the facts below name that one.
                   laterReleaseServes ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
                   recoveryDataLine, recoveryCodeLine,
-                  causeInLog ? null : recovery?.remedy, rollbackUnavailable]
+                  causeInLog ? null : recovery?.remedy, rollbackUnavailable,
+                  missingRecoveryBackup && codeTarget ? t('projects.deployments.review.rollbackKeepsData', { machine: null }) : null]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
                 actionPlacement={rollbackTarget || retryRollbackTo || bannerAgain || recoveryNext ? 'below' : undefined}
                 action={rollbackTarget ? {
                   label: backupTarget ? t('projects.deployments.restoreBackupAndCode')
-                    : migrationRan ? t('projects.deployments.rollbackCodeOnly')
+                    : migrationRan && !missingRecoveryBackup ? t('projects.deployments.rollbackCodeOnly')
                       : t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(rollbackTarget.revision) }),
                   icon: 'arrow-arc-left',
                   display: 'default',
