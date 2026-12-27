@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
 import { buildWorkspaceHistoryBrowser } from '@/dev/testkit/render/buildWorkspaceHistoryBrowser.mjs';
 import { createWorkspaceBrowserServer } from '@/dev/testkit/render/workspaceBrowserServer';
+import { en as workflowTriggerCopy } from '@/text/translations/workflowTriggersTranslations.shared';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../../../../packages/tests/src/testkit/uiE2e/browserDiagnostics';
 
 let script: string;
@@ -82,7 +83,7 @@ describe('workspace history with a lazily mounted editor in Chromium', () => {
             expect(layout.lineHeight).toBeGreaterThanOrEqual(32);
             expect.soft(layout.alignment).toBeLessThanOrEqual(1);
             await page.evaluate(() => (window as unknown as StatesHarness).themeHarness.failTriggerReads());
-            await expect.poll(() => page.getByTestId('account-triggers-read').innerText()).toContain('Could not load your triggers.');
+            await expect.poll(() => page.getByTestId('account-triggers-read').innerText()).toContain(workflowTriggerCopy.section.accountLoadFailed);
             expect(await page.getByTestId('account-triggers-read').innerText()).not.toContain("this session's");
             expect.soft(await heading.innerText()).not.toMatch(/\b0\b/);
             await page.screenshot({ path: path.join(directory, `${prefix}-failed.png`) });
