@@ -1,5 +1,5 @@
 // One phone, everywhere a phone appears on these pages: a device drawn in CSS (phone.css) around the app's real screen.
-// Home (chapters.js, home.js), Why, Enterprise and the changelog (why-caps.js) all build their phones here, so the frame,
+// Home (home.js), Why, Enterprise and the changelog (why-caps.js) all build their phones here, so the frame,
 // the screen and the device chrome live once.
 //
 // Screens. Every phone stem has a screen-only image, `<frame>.screen-<dark|light>.webp` (1179 x 2556, an iPhone 15 or 16

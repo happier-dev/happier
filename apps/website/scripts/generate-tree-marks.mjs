@@ -6,7 +6,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { TREE_MARKS_URL, treeMarksSVG } from '../src/r11/engines/home-tree-html.js';
+import { treeMarksSVG } from '../src/r11/engines/home-tree-html.js';
+import { TREE_MARKS_URL } from '../src/r11/engines/tree-mark.js';
 import { writeChangedFileSync } from './writeChangedFile.mjs';
 
 const target = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public', TREE_MARKS_URL);

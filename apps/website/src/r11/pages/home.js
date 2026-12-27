@@ -1,17 +1,18 @@
-// Round 6 home, on the round 4 shell. The hero and its logo variants, the downloads and the parts round 5 owned that stay: the diagram, the shelf, the grid. Chapters: chapters.js.
+// Home: the hero and its logo variants, the downloads and the closing dusk. What stands between them is home/ (its scenes) and
+// engines/home-tree.js (the map).
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
-import { createStoreData } from '../storeData.js';
 import { selectPromotedRelease } from '../releasePromotion.mjs';
-import { armPage, paintNear } from '../engines/chapters.js'; // renders the page first, so everything below finds its elements
 import { createField } from '../engines/field.js';
-import { CALM, calmLevel, fieldOptions, skyOptions } from '../engines/calm.js';
+import { fieldOptions, skyOptions } from '../engines/calm.js';
 import { createStage, STYLES } from '../engines/stage.js';
 import { createSky } from '../engines/moods.js';
 import { paintDotIcon, DOT_ICONS, markDots, paintMark } from '../engines/doticon.js';
 import { createMarks } from '../engines/marks.js';
 import { createIntro } from '../engines/intro.js';
-import { armStepMorphs } from '../engines/stepmorph.js';
-import { armStepRail } from '../engines/step-rail.js';
+import { mountHomeTree } from '../engines/home-tree.js';
+import { armLook, armRise, paintFigs, resetLook } from '../engines/figures.js';
+import { castReady } from '../engines/plate-art.js';
+import { mountScenes } from '../home/mount.js';
 import * as DL_SRC from '../engines/downloads.js';
 import { FEATURES as FEATURE_PAGES, featureHref } from '../engines/features-index.js';
 import { ALPHA_MODE, alphaCtaHTML } from '../engines/alpha-shim.js';
@@ -32,7 +33,6 @@ const HERO_MATERIAL = new URLSearchParams(location.search).get('material') || 'g
 const HERO_FRAME = new URLSearchParams(location.search).get('frame') || 'session-view.hero';
 const CAPTURE_BASE = '/r11/real/'; // two product lanes keep adding files there, so this round references them rather than copying
 const WINDOW = [318 / 2880, 222 / 1800, 2244 / 2880, 1400 / 1800]; // the app window inside every desktop capture, title bar included
-const inWindow = (x, y, w, h) => [WINDOW[0] + x * WINDOW[2], WINDOW[1] + y * WINDOW[3], w * WINDOW[2], h * WINDOW[3]]; // a crop as shares of the app window
 // WebP at the capture's full 2880 x 1800, alpha kept: the glass-strong window is 112 KB (dark) and 104 KB (light) against
 // 345 and 336 KB as PNG. glass-manifest.json still names the PNG masters, so the radius lookup asks for that name.
 const MATERIAL_FILE = {
@@ -44,11 +44,6 @@ const GLASS_SESSION = 'session-view.hero.glass-strong', GLASS_LIST = 'sessions-l
 const CAPTURES = {
   hero: { file: (t) => MATERIAL_FILE[HERO_MATERIAL](t), w: 2880, h: 1800, crop: WINDOW, show: 1, alpha: true },
   heroPhone: { stem: 'session-view.phone-phone' }, // the same session on the phone in front of the window: phone.js's device around the full screen
-};
-// Every other picture on the page, one line each, so swapping a capture touches only this table. `real` is the file stem
-// before -dark / -light; a *.glass* stem is translucent and gets the page's blur and veil (see .shot[data-glass]).
-const SHOTS = {
-  ownHomes:      { real: 'relay-settings.hero', crop: inWindow(0.12, 0, 0.76, 0.44) },
 };
 const capSrc = (c, t) => c.src || CAPTURE_BASE + c.file(t);
 // A glass file that has not landed falls back to the transparent capture rather than leaving a hole.
@@ -705,14 +700,6 @@ addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const items = [...menu.querySelectorAll('a')], i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); }
 });
 addEventListener('scroll', () => closeMenu(false), { passive: true }); addEventListener('resize', () => closeMenu(false));
-// ── Install: the command for this visitor's system, the others one press away ────────────────────────────────────────
-{
-  const box = $('#oscmd'), cmdEl = $('#osCmd'), copy = $('#osCopy');
-  const CMD = { mac: INSTALL_COMMAND_UNIX, linux: INSTALL_COMMAND_UNIX, windows: INSTALL_COMMAND_WINDOWS };
-  const pick = (os) => { box.querySelectorAll('[data-os]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.os === os))); cmdEl.textContent = CMD[os]; copy.setAttribute('data-copy', CMD[os]); };
-  box.addEventListener('click', (e) => { const b = e.target.closest('[data-os]'); if (b) pick(b.dataset.os); });
-  pick(CMD[platform] ? platform : 'mac'); // a phone or an unknown system sees macOS, the most common computer here
-}
 const paintCtas = () => { document.querySelectorAll('[data-dl]').forEach((el) => { el.innerHTML = ctaHTML(el.dataset.dl); armCopy(el); }); paintMarkIcons(); };
 function paintMarkIcons() {
   document.querySelectorAll('canvas[data-mark]').forEach(async (c) => {
@@ -726,139 +713,7 @@ function paintMarkIcons() {
 paintCtas(); stage.set({ relayout: true }); layoutHero(); queueSlots();
 readArchitecture().then((a) => { if (a !== arch) { arch = a; paintCtas(); stage.set({ relayout: true }); layoutHero(); queueSlots(); } });
 
-// ── Round 5's own pictures that remain: Own the stack ─────────────────────────────────────────────────────────────────
-function paintReals() {
-  document.querySelectorAll('[data-shot]').forEach((el) => {
-    const c = SHOTS[el.dataset.shot]; setCrop(el, c);
-    const img = el.querySelector('img'); const src = `${CAPTURE_BASE}${c.real}-${theme()}.webp`;
-    if (img.getAttribute('src') !== src) img.src = src;
-  });
-}
-paintReals();
-
-// ── Get the apps: every URL from apps/website/src/data/downloads.ts ─────────────────────────────────────────────────
-const DL = [
-  ...DESKTOP_PLATFORMS.map((p) => [p.label === 'macOS' ? 'apple' : p.label === 'Windows' ? 'windows' : 'monitor', p.label, p.sublabel, p.href]),
-  ['apple', 'iOS', 'App Store', APP_STORE_URL], ['android', 'Android', 'Google Play', ANDROID_PLAY_URL], ['android', 'Android', 'APK', ANDROID_APK_URL],
-  ['monitor', 'Web', 'cloud.happier.dev', WEB_APP_URL], ['term', 'CLI', 'macOS and Linux', '#get-started'], ['term', 'CLI', 'Windows', '#get-started'],
-];
-if ($('#dlGrid')) $('#dlGrid').innerHTML = DL.map(([ic, t, s, h]) => `<a href="${h}"${h.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${ic === 'term' ? '<canvas data-dot-icon="terminal" data-size="34" aria-hidden="true"></canvas>' : iconCanvas(ic, 34)}<b>${t}</b><small>${s}</small></a>`).join('');
 paintIcons(); paintMarkIcons();
-
-// ── Chapters for the diagram: advance only while on screen; Pause holds it ──────────────────────────────────────────
-const PLAY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
-const PAUSE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.6" height="14" rx="1"/><rect x="13.9" y="5" width="3.6" height="14" rx="1"/></svg>';
-// The steps are the site's one step rail (engines/step-rail.js): the current stop, its caption and the diagram follow one chapter.
-function createChapters({ root: el, rail: railEl, caps, play, durations, onChapter, label }) {
-  let ch = 0, auto = motionOn(), visible = false, elapsed = 0, start = 0, timer = 0;
-  const rail = armStepRail(railEl, { onPick: (i) => { setAuto(false); go(i, { instant: true }); } });
-  const pauseTimer = () => {
-    if (!timer) return;
-    clearTimeout(timer); timer = 0;
-    elapsed = Math.min(durations[ch], performance.now() - start);
-  };
-  function schedule() {
-    clearTimeout(timer); timer = 0;
-    if (!auto || !visible || document.hidden) return;
-    start = performance.now() - elapsed;
-    const remaining = Math.max(0, durations[ch] - elapsed);
-    timer = setTimeout(() => {
-      timer = 0;
-      if (!auto || !visible || document.hidden) return;
-      go((ch + 1) % durations.length);
-      schedule();
-    }, remaining);
-  }
-  function go(n, opts) { ch = n; rail.select(n); rail.walk(n); caps.forEach((c, i) => c.toggleAttribute('data-on', i === n)); elapsed = 0; start = performance.now(); onChapter(n, opts || {}); if (auto && visible && !document.hidden) schedule(); }
-  function setAuto(on) { auto = on && motionOn(); play.innerHTML = auto ? PAUSE : PLAY; play.setAttribute('aria-label', `${auto ? 'Pause' : 'Play'} the ${label}`); if (!auto) pauseTimer(); else schedule(); }
-  play.addEventListener('click', () => setAuto(!auto));
-  new IntersectionObserver(([e]) => { const was = visible; visible = e.isIntersecting; if (visible && !was) schedule(); else if (!visible && was) pauseTimer(); }, { threshold: 0.35 }).observe(el);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) pauseTimer(); else schedule(); });
-  return { go, setAuto, get auto() { return auto; } };
-}
-const CIPHER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-// ── The system diagram: a request sealed, carried, opened; the answer back ──────────────────────────────────────────
-(function diagram() {
-  if (!$('#sys')) return; // round 9's long page only; the round 10 home links to the security page instead
-  const sys = $('#sys'), track = $('#track'), pkt = $('#pkt'), pktText = $('#pktText');
-  const comp = $('#compLog'), relayCount = $('#relayCount'), relayLog = $('#relayLog');
-  const sysAsk = $('#sysAsk'), sysAskSt = $('#sysAskSt');
-  const cols = [...sys.querySelectorAll('.col')], ports = [...sys.querySelectorAll('.track__port')], states = [0, 1, 2].map((i) => document.getElementById('st' + i));
-  const XS = [1 / 6, 1 / 2, 5 / 6]; const REQUEST = 'pnpm test --filter ui', ANSWER = 'Allow once';
-  const SEALED = 'q8Zr0dE1vX+fM3k9aUwTn2Hc7y', SEALED2 = 'Hc7yLpB4sJ6eRgQ0oVt5iNmYxK';
-  let tk = 0, at = 0, anim = null;
-  const clampX = (i) => { const w = track.clientWidth, half = (parseFloat(getComputedStyle(pkt).width) || 190) / 2; return clamp(w * XS[i], half + 6, w - half - 6); };
-  const place = (i) => { anim?.cancel(); anim = null; at = i; pkt.style.transform = `translateX(${clampX(i).toFixed(1)}px)`; };
-  const wait = (ms, t) => new Promise((r) => setTimeout(() => r(t === tk), ms));
-  async function move(i, ms, t) {
-    const from = clampX(at), to = clampX(i); at = i; pkt.style.transform = `translateX(${to.toFixed(1)}px)`;
-    anim?.cancel(); anim = pkt.animate([{ transform: `translateX(${from}px)` }, { transform: `translateX(${to}px)` }], { duration: ms, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' });
-    await wait(ms, t);
-  }
-  // Text morph: the sealed text resolves left to right. Small (one 26 px pill), a few frames, never a flash.
-  function morph(text, t, ms = 620) {
-    if (!motionOn()) { pktText.textContent = text; return Promise.resolve(); }
-    const from = pktText.textContent; const len = Math.max(from.length, text.length); const t0 = performance.now();
-    return new Promise((done) => { const tick = (now) => {
-      if (t !== tk) return done(); const p = Math.min(1, (now - t0) / ms); let out = '';
-      for (let i = 0; i < len; i++) { const s = (i / len) * 0.6 + 0.4; out += p >= s ? (text[i] ?? '') : p > s - 0.4 ? CIPHER[(Math.random() * 64) | 0] : (from[i] ?? ''); }
-      pktText.textContent = out; if (p < 1) requestAnimationFrame(tick); else { pktText.textContent = text; done(); }
-    }; requestAnimationFrame(tick); });
-  }
-  const line = (c, s) => `<div class="${c}">${s}</div>`;
-  const LOG = line('dim', '$ happier codex') + line('', 'Updated sessionListRows.ts') + line('', 'Updated useSessionRow.ts');
-  const WAIT = line('warn', 'Waiting: pnpm test --filter ui');
-  const DONE = line('ok', 'Allowed from your phone') + line('dim', '$ pnpm test --filter ui');
-  function lights(on, labels) { cols.forEach((c, i) => c.toggleAttribute('data-on', on === i)); ports.forEach((p, i) => p.toggleAttribute('data-on', on === i)); states.forEach((s, i) => { s.textContent = labels[i]; }); }
-  const tone = (t) => (t ? (pkt.dataset.tone = t) : delete pkt.dataset.tone);
-  const sealed = (v) => pkt.toggleAttribute('data-sealed', v);
-  function ask(show, done) { $('#sysIdle').style.opacity = show ? 0 : 1; sysAsk.toggleAttribute('data-hide', !show); sysAsk.toggleAttribute('data-done', !!done); sysAskSt.textContent = done ? 'Allowed' : 'Needs you'; }
-  const logRow = (s) => { relayLog.insertAdjacentHTML('beforeend', `<div>${s}…</div>`); while (relayLog.children.length > 3) relayLog.firstChild.remove(); };
-  function render(n, { instant } = {}) {
-    const t = ++tk; const still = instant || !motionOn(); relayLog.innerHTML = '';
-    if (n === 0) {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '0'; ask(false); tone('ask'); place(0); lights(0, ['Sealed here', '', '']);
-      if (still) { pktText.textContent = SEALED; sealed(true); return; }
-      pktText.textContent = REQUEST; sealed(false);
-      wait(900, t).then((ok) => { if (ok) { sealed(true); morph(SEALED, t); } });
-    } else if (n === 1) {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '0'; ask(false); tone('ask'); pktText.textContent = SEALED; sealed(true); place(0); lights(0, ['Sealed here', '', '']);
-      if (still) { place(1); relayCount.textContent = '1'; logRow(SEALED); lights(1, ['Sealed here', 'Carried sealed', '']); return; }
-      move(1, 1300, t).then(() => { if (t === tk) { lights(1, ['Sealed here', 'Carried sealed', '']); relayCount.textContent = '1'; logRow(SEALED); } });
-    } else if (n === 2) {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '1'; logRow(SEALED); ask(false); tone('ask'); pktText.textContent = SEALED; sealed(true); place(1); lights(1, ['Sealed here', 'Carried sealed', '']);
-      if (still) { place(2); pktText.textContent = REQUEST; sealed(false); ask(true); lights(2, ['Sealed here', 'Carried sealed', 'Opened here']); return; }
-      move(2, 1200, t).then(() => { if (t !== tk) return; lights(2, ['Sealed here', 'Carried sealed', 'Opened here']); sealed(false); morph(REQUEST, t).then(() => { if (t === tk) ask(true); }); });
-    } else {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '1'; logRow(SEALED); ask(true); tone('ask'); pktText.textContent = REQUEST; sealed(false); place(2); lights(2, ['', 'Carried sealed', 'Opened here']);
-      if (still) { place(0); ask(true, true); relayCount.textContent = '0'; logRow(SEALED2); tone('ok'); pktText.textContent = 'Allowed'; sealed(false); comp.innerHTML = LOG + DONE; lights(0, ['Opened here', 'Carried sealed', 'Sealed here']); return; }
-      (async () => {
-        if (!(await wait(860, t))) return; ask(true, true); tone('ok'); pktText.textContent = ANSWER; lights(2, ['', 'Carried sealed', 'Sealed here']);
-        if (!(await wait(260, t))) return; sealed(true); await morph(SEALED2, t); if (t !== tk) return;
-        lights(1, ['', 'Carried sealed', 'Sealed here']); await move(1, 900, t); if (t !== tk) return; relayCount.textContent = '0'; logRow(SEALED2);
-        await move(0, 900, t); if (t !== tk) return; lights(0, ['Opened here', 'Carried sealed', 'Sealed here']); sealed(false); await morph('Allowed', t); if (t === tk) comp.innerHTML = LOG + DONE;
-      })();
-    }
-  }
-  const ch = createChapters({ root: sys, rail: sys.querySelector('[data-step-rail]'), caps: [...document.querySelectorAll('#sysCaps [data-cap]')], play: $('#sysPlay'), durations: [2600, 2600, 3200, 5200], onChapter: render, label: 'diagram' });
-  ch.go(reduced() ? 3 : 0, { instant: reduced() }); ch.setAuto(ch.auto);
-  new ResizeObserver(() => { if (!anim || anim.playState !== 'running') pkt.style.transform = `translateX(${clampX(at).toFixed(1)}px)`; }).observe(track);
-})();
-
-// ── Store teaser: real items, drifting; loaded only when the shelf comes near ───────────────────────────────────────
-const shelf = $('#shelf');
-const KIND = { mcpServer: 'MCP server', skill: 'Skill', agent: 'Agent', app: 'App', provider: 'Provider', software: 'Software' };
-if (shelf) new IntersectionObserver(([e], o) => { // round 9's toolbox shelf; not on the round 10 home
-  if (!e.isIntersecting) return; o.disconnect();
-  createStoreData().shelf().then(({ items, total }) => {
-    const tile = (i) => `<a class="tile" href="/store#${encodeURIComponent(i.slug || '')}" tabindex="-1"><img src="${i.icon.src}" alt="" loading="lazy" width="28" height="28"><div><b>${esc(i.title)}</b><small>${KIND[i.kind] || i.kind}</small></div></a>`;
-    const rows = [items.slice(0, 22), items.slice(22, 44), items.slice(44, 66)];
-    shelf.innerHTML = rows.map((r, j) => `<div class="shelf__row" style="--d:${[180, 210, 195][j]}s">${(r.map(tile).join('')).repeat(2)}</div>`).join('');
-    $('#shelfCount').textContent = `${total} items today, from the official MCP Registry, skills.sh and more.`;
-  }).catch(() => {});
-}, { rootMargin: '600px 0px' }).observe(shelf);
-if (shelf) new IntersectionObserver(([e]) => shelf.toggleAttribute('data-paused', !e.isIntersecting)).observe(shelf);
 
 // ── Freshness: the latest promoted public release ──────────────────────────────────────────────────────────────────
 fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
@@ -873,56 +728,15 @@ fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).t
 }).catch(() => {});
 
 // ── Theme ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-onTheme((t) => { if (intro.active || intro.pending) intro.settle(); applyGlassRadius(); sky.set({ theme: t }); field.set({ theme: t }); stage.set({ theme: t, ...PLANET() }); dusk.set({ theme: t, ...PLANET() }); marks.set({ theme: t }); layoutHero(); paintReals(); paintIcons(); paintMarkIcons(); });
-
-// ── Lab: hidden until asked for ─────────────────────────────────────────────────────────────────────────────────────
-const labBtn = $('#labBtn'), labPanel = $('#labPanel');
-if (labBtn && labPanel) {
-const seg = (key, label, opts) => `<div class="labrow"><span>${label}</span><div class="labseg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div></div>`;
-labPanel.innerHTML = seg('logos', 'Logos', [['dome', 'Dome (r9)'], ['float', 'Float (r8)'], ['high', 'High (r8 first)'], ['around', 'Around'], ['orbit', 'Orbit (r17)'], ['sky', 'Sky'], ['over', 'Over (r5)']])
-  + seg('marks', 'Field', [['dots', 'Dots'], ['glyphs', 'Glyphs (r3)']])
-  + seg('style', 'Planet', [['glyph', 'Glyphs and dots'], ['daybreak', 'Dots (r4)']])
-  + seg('motion', 'Motion', [['on', 'On'], ['off', 'Paused']])
-  + `<div class="labrow"><span>Intro</span><div class="labseg" role="group" aria-label="Intro"><button type="button" id="introReplay">Replay intro</button>${[1, 2, 3].map((n) => `<button type="button" data-intro-line="${n}">Line ${n}</button>`).join('')}<button type="button" data-intro-style="overlay">Overlay</button><button type="button" data-intro-style="type">Type</button><button type="button" data-intro-style="digits">Digits</button><button type="button" data-intro-tail="none">Line alone</button><button type="button" data-intro-tail="carry">Carry line 2</button><button type="button" data-intro-via="direct">Direct</button><button type="button" data-intro-via="mark">Through the mark</button></div></div>`
-  + `<div class="labrow"><span>Headline</span><div class="labseg" role="group" aria-label="Headline"><button type="button" data-head="range">Range</button><button type="button" data-head="agents">Agents</button><button type="button" data-head="era">New era</button></div></div>`
-  + `<div class="labrow"><span>Background</span><div class="labseg" role="group" aria-label="Background">${CALM.map((c, i) => `<button type="button" data-calm="${i}" aria-pressed="${i === calmLevel()}">${c.label}</button>`).join('')}</div></div>`
-  + `<pre class="labread" id="labRead" aria-live="off"></pre>`;
-const paintLab = () => { labPanel.querySelectorAll('[data-k]').forEach((b) => b.setAttribute('aria-pressed', String(state[b.dataset.k] === b.dataset.v)));
-  const o = introOpts(); labPanel.querySelectorAll('[data-intro-line]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.introLine === o.line + 1))); labPanel.querySelectorAll('[data-intro-via]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.introVia === o.via)));
-  labPanel.querySelectorAll('[data-intro-style]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.introStyle === o.style))); labPanel.querySelectorAll('[data-intro-tail]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.introTail === o.tail))); labPanel.querySelectorAll('[data-head]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.head === headMode))); };
-paintLab();
-labPanel.addEventListener('click', (e) => {
-  const cb = e.target.closest('[data-calm]'); // Background: ?calm=N on every page (engines/calm.js); applied live here
-  if (cb) { const n = +cb.dataset.calm; INTRO_Q.set('calm', n); const u = new URL(location.href); u.searchParams.set('calm', n); history.replaceState(null, '', u); field.set(fieldOptions(0.7, n)); sky.set(skyOptions(n)); labPanel.querySelectorAll('[data-calm]').forEach((b) => b.setAttribute('aria-pressed', String(b === cb))); return; }
-  const hb = e.target.closest('[data-head]');
-  if (hb) { if (intro.active) intro.settle(); headMode = hb.dataset.head; INTRO_Q.set('head', headMode); const u = new URL(location.href); u.search = INTRO_Q.toString(); history.replaceState(null, '', u); renderHead(); stage.set({ relayout: true }); layoutHero(); queueSlots(); paintLab(); return; }
-  const ib = e.target.closest('#introReplay, [data-intro-line], [data-intro-via], [data-intro-style], [data-intro-tail]');
-  if (ib) {
-    if (ib.dataset.introLine) INTRO_Q.set('line', ib.dataset.introLine); if (ib.dataset.introVia) INTRO_Q.set('via', ib.dataset.introVia); if (ib.dataset.introStyle) INTRO_Q.set('introstyle', ib.dataset.introStyle); if (ib.dataset.introTail) INTRO_Q.set('introtail', ib.dataset.introTail);
-    const u = new URL(location.href); u.search = INTRO_Q.toString(); history.replaceState(null, '', u); paintLab();
-    if (reduced() || !motionOn()) return; // reduced motion or paused: the settled hero stays
-    scrollTo({ top: 0, behavior: 'instant' }); openLab(false); requestAnimationFrame(() => intro.play(introOpts())); return;
-  }
-  const b = e.target.closest('[data-k]'); if (!b) return;
-  state[b.dataset.k] = b.dataset.v; save(); paintLab();
-  if (b.dataset.k === 'marks') location.reload();
-  if (b.dataset.k === 'logos') { const u = new URL(location.href); u.searchParams.set('logos', state.logos); history.replaceState(null, '', u); stage.set({ relayout: true }); layoutHero(); queueSlots(); }
-  if (b.dataset.k === 'style') { const el = $('#stage'); el.classList.add('swap'); setTimeout(() => { stage.set({ ...PLANET(), relayout: true }); dusk.set({ ...PLANET(), relayout: true }); requestAnimationFrame(() => el.classList.remove('swap')); }, 160); }
-  if (b.dataset.k === 'motion') { root.dataset.motion = state.motion; const on = motionOn(); sky.set({ motion: on }); field.set({ motion: on }); stage.set({ motion: on }); dusk.set({ motion: on }); marks.set({ motion: on }); }
-});
-let labTimer = 0;
-function openLab(open) {
-  labPanel.hidden = !open; labBtn.setAttribute('aria-expanded', String(open)); clearInterval(labTimer);
-  if (open) { const read = $('#labRead'); const tk = () => { const f = field.stats(), s = stage.stats(); read.textContent = `field ${f.ms.toFixed(2)} ms  ${f.fps.toFixed(0)} fps\nplanet ${s.drawMs.toFixed(2)} ms  ${s.draws.toFixed(0)} draws/s`; }; tk(); labTimer = setInterval(tk, 1000); }
-}
-labBtn.addEventListener('click', () => openLab(labPanel.hidden));
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && !labPanel.hidden) { openLab(false); labBtn.focus(); } });
-}
+onTheme((t) => { if (intro.active || intro.pending) intro.settle(); applyGlassRadius(); sky.set({ theme: t }); field.set({ theme: t }); stage.set({ theme: t, ...PLANET() }); dusk.set({ theme: t, ...PLANET() }); marks.set({ theme: t }); layoutHero(); paintIcons(); paintMarkIcons(); paintFigs(); resetLook(); });
 
 field.setQuiet(document.querySelectorAll('[data-quiet]'));
 armCopy();
 armReveals();
-armPage();
+mountHomeTree(document.querySelector('[data-tree]'));
+mountScenes();
+// The three Bots on the hero's window.
+armRise('.perch'); armLook(); castReady.then(paintFigs);
 // Start the intro once the line's font and the mark are in (or half a second has passed). A page that is late to get here gets the
 // settled hero with a 200 ms fade instead: the intro never makes anyone wait.
 if (intro.pending) {
@@ -933,7 +747,6 @@ if (intro.pending) {
     if ((!INTRO_FORCED && performance.now() > INTRO_DEADLINE_MS) || scrollY > 2 || document.hidden) intro.settle({ fade: true }); else intro.play(introOpts());
   }));
 }
-armStepMorphs(document.querySelector('#get-started .steps'));
 // Every download count on the page reads the same live total /download does; the baked-in number stays if the stats host is unreachable.
 fetchDownloadTotal().then((n) => {
   const text = n.toLocaleString('en');

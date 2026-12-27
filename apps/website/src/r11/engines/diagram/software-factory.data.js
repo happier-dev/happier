@@ -212,7 +212,7 @@ export default {
   },
 
   /* The practical parts */
-  /* A whole day: the home's six stops (day-strip.js), between Make it yours and Everything it does */
+  /* A whole day: six stops, between Make it yours and Everything it does */
   day: { kicker: 'A day with it', title: 'Follow one idea from lunch to the train home.', end: 'From first idea to production fix. <span>All in one place.</span>' },
 
   caps: {

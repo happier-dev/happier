@@ -7,6 +7,7 @@ import { OWN_COMPUTERS, PROVIDERS as MACHINES } from './machine-providers.js';
 import { INTEGRATION_GROUPS } from './integrations';
 import { MARKS } from './marks-r11.js';
 import { PROVIDERS as MODELS, SUBSCRIPTIONS } from './model-providers.js';
+import { treeMark } from './tree-mark.js';
 import { CHANNELS, CODE_HOSTS, DATABASES, DEPLOY_TARGETS, ERROR_SOURCES, MONITORING, TRACKERS } from './works-with.js';
 
 const only = (list, ...ids) => list.filter((x) => ids.includes(x.id));
@@ -24,8 +25,7 @@ export const WORKS_WITH = [
   { id: 'data', feeds: ['ship', 'watch'], items: row(DATABASES, only(ERROR_SOURCES, 'posthog'), only(MONITORING, 'opentelemetry')) },
 ].map((w) => ({ ...w, name: INTEGRATION_GROUPS.find((g) => g.id === w.id).name, href: `/integrations#${w.id}` }));
 
-/** The logos as one sprite outside the page (scripts/generate-tree-marks.mjs): inline they would add 33 KB to it. */
-export const TREE_MARKS_URL = '/r11/marks/tree.svg';
+/** The sprite tree-mark.js points into, written by scripts/generate-tree-marks.mjs. */
 export function treeMarksSVG() {
   const ids = [...new Set(WORKS_WITH.flatMap((w) => w.items.map((x) => x.mark)))].filter((id) => !MARKS[id].src).sort();
   return `<svg xmlns="http://www.w3.org/2000/svg">\n${ids.map((id) => `<symbol id="${id}" viewBox="${MARKS[id].viewBox}">${MARKS[id].markup}</symbol>`).join('\n')}\n</svg>\n`;
@@ -34,7 +34,7 @@ export function treeMarksSVG() {
 const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const mark = ({ mark: id, name }) => {
   const m = MARKS[id];
-  return `<span class="tr-mk" title="${esc(name)}">${m.src ? `<i style="--m:url(${m.src})"></i>` : `<svg aria-hidden="true"><use href="${TREE_MARKS_URL}#${id}"/></svg>`}</span>`;
+  return `<span class="tr-mk" title="${esc(name)}">${m.src ? `<i style="--m:url(${m.src})"></i>` : treeMark(id)}</span>`;
 };
 // The line of a feature, and the names in a row, are read with the link and shown beside the heading while it is lit.
 const line = (text) => `<span class="tr-line">${esc(text)}</span>`;

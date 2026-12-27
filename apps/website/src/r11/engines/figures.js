@@ -1,6 +1,6 @@
 // The cast on the home: Bots, people, agent marks and the empty seat, painted by the app's own renderers (cast.js) on one
-// idle queue, nearest first, so a scroll or a theme change never pays for a canvas. Both home compositions (home-long.js,
-// home-short.js) use this one owner: the line-up rising once, and the Bots turning to look at the pointer.
+// idle queue, nearest first, so a scroll or a theme change never pays for a canvas. They rise once, and the Bots turn to look
+// at the pointer.
 import { isDark, reduced } from './lab-shim.js';
 import { castReady } from './plate-art.js';
 
@@ -8,15 +8,13 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const theme = () => (isDark() ? 'dark' : 'light');
 const phoneW = () => innerWidth <= 720;
 let cast = null; castReady.then((m) => { cast = m; });
-/** cast.js once loaded (null before). */
-export const getCast = () => cast;
 
 const idle = window.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 120 }) : (f) => setTimeout(() => f({ timeRemaining: () => 8 }), 16);
 const work = new Set(); let working = false;
 const dist = (el) => { const r = el.getBoundingClientRect(); return r.bottom < 0 ? -r.bottom : r.top > innerHeight ? r.top - innerHeight : 0; };
 function pump(d) { const list = [...work].map((t) => [dist(t.el), t]).sort((a, b) => a[0] - b[0]); for (const [, t] of list) { work.delete(t); t.run(); if (d.timeRemaining() < 4) break; } if (work.size) idle(pump); else working = false; }
 const enqueue = (el, run) => { work.add({ el, run }); if (!working) { working = true; idle(pump); } };
-export const sizeOf = (el) => +(phoneW() && el.dataset.sizePhone ? el.dataset.sizePhone : el.dataset.size);
+const sizeOf = (el) => +(phoneW() && el.dataset.sizePhone ? el.dataset.sizePhone : el.dataset.size);
 async function paintFig(el) {
   const t = theme(), size = sizeOf(el); let c = el.firstElementChild; if (!c) { c = document.createElement('canvas'); c.setAttribute('aria-hidden', 'true'); el.appendChild(c); }
   if (el.dataset.bot) cast.paintBot(c, el.dataset.bot, { size, theme: t, mood: el.dataset.mood || 'quiet' });

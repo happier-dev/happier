@@ -109,11 +109,16 @@ declare module '*.js' {
     // engines/work-loop.js: one incident all the way round, whole or as the small track (Software factory, /why, use cases).
     export function workLoopHTML(opts?: { compact?: boolean; id?: string }): string;
     export function mountWorkLoop(host: Element): void;
-    // engines/home-tree-html.js: the home page's tree, its rows of logos and the sprite they point into.
+    // engines/home-tree-html.js and engines/tree-mark.js: the home page's tree, its rows of logos and the sprite they point into.
     export const WORKS_WITH: { href: string; items: { name: string; mark: string }[] }[];
     export const TREE_MARKS_URL: string;
     export function treeMarksSVG(): string;
     export function homeTreeHTML(): string;
+    // home/html.js and home/mount.js: Home's scenes, prerendered, then started when they come near.
+    export function scenesHTML(): string;
+    export function mountScenes(root?: ParentNode): void;
+    // home/scene.js: a scene made of plain HTML, and the loop that moves it.
+    export function timeline(scene: { el: Element; len?: number; still?: number; frame: (t: number, dt: number) => void }): { t: number; redraw: () => void };
     // engines/machine-providers.js (`where`) and engines/model-providers.js (`kind`) name their lists alike.
     export const PROVIDERS: { id: string; name: string; mark: string; where: 'local' | 'server' | 'cloud'; kind: 'frontier' | 'aggregator' | 'local' }[];
     export const OWN_COMPUTERS: { id: string; name: string; mark: string }[];

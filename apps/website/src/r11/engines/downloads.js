@@ -32,7 +32,7 @@ export async function fetchDownloadTotal() {
   } catch { return DOWNLOAD_TOTAL; }
 }
 
-const q = new URLSearchParams(location.search);
+const q = new URLSearchParams(typeof location === 'undefined' ? '' : location.search); // Home's build-time render reads this module too
 export function detectPlatform() {
   if (q.get('os')) return q.get('os'); // lab: ?os=mac|windows|linux|ios|ipados|android|unknown
   const ua = navigator.userAgent, lower = ua.toLowerCase(), platform = (navigator.platform || '').toLowerCase(), touch = navigator.maxTouchPoints || 0;
