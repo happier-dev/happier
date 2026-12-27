@@ -180,6 +180,7 @@ export function buildStoreUpdates(
   let awaiting = 0;
   let unchecked = 0;
   let successful = 0;
+  const attemptedAt = check?.attemptedAt ?? check?.checkedAt ?? null;
   let complete = check?.checkedAt != null && !check.failed;
   for (const row of rows) {
     if (row.kind === 'theme') {
@@ -190,7 +191,7 @@ export function buildStoreUpdates(
       if (faces.every(item => item.upstream && item.upstream.state !== 'unchecked')) successful += 1;
       else complete = false;
       const failed = faces.find(item => item.upstream?.state === 'unchecked')?.upstream;
-      if (failed) unchecked += 1;
+      if (failed || (attemptedAt !== null && faces.some(item => !item.upstream))) unchecked += 1;
       const available = faces.filter(item => item.upstream?.state === 'update_available');
       const removed = faces.filter(item => item.upstream?.state === 'removed_from_source');
       const affected = available.length ? available : removed;
@@ -211,7 +212,11 @@ export function buildStoreUpdates(
     if (row.kind === 'plugin') {
       tracked += 1;
       const updates = pluginUpdates.get(row.key);
-      if (!updates?.length) { complete = false; continue; }
+      if (!updates?.some(update => update.observation)) {
+        if (attemptedAt !== null) unchecked += row.installations.length || 1;
+        complete = false;
+        continue;
+      }
       const reportedMachines = new Set(updates.flatMap(update => update.observation && update.machineId ? [update.machineId] : []));
       const missing = reportedMachines.size > 0
         ? row.installations.filter(({ materialization }) => !reportedMachines.has(materialization.machineId)).length
@@ -257,6 +262,7 @@ export function buildStoreUpdates(
     // A new item was never checked. An advanced native version may supersede
     // the checked one only when its owner has an explicit observation.
     if (!finite || finite.state === 'unchecked' || !latest && !recorded) complete = false;
+    if (attemptedAt !== null && (!finite || finite.state !== 'unchecked' && !latest && !recorded)) unchecked += 1;
     let entry: StoreUpdateEntry | null = null;
     const from = item.current ? contentRefLabel(item.current) : null;
     if (latest?.state === 'unchecked') {
@@ -307,7 +313,7 @@ export function buildStoreUpdates(
     tracked,
     awaiting,
     unchecked,
-    freshness: { checked: successful, tracked, checkedAt: check?.attemptedAt ?? check?.checkedAt ?? null },
+    freshness: { checked: successful, tracked, checkedAt: attemptedAt },
   };
 }
 

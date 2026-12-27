@@ -235,11 +235,15 @@ it('withdraws the current empty state when a new tracked native item was not par
   });
   try {
     const scope = home.scope;
-    daemon.check = () => nativeSkillCheck(ref, github);
+    daemon.check = async () => ({ checkedAt: 42, results: [] });
     const screen = await renderScreen(<InboxArtifactSourceBoundary><StoreUpdatesScreen /></InboxArtifactSourceBoundary>);
     await vi.waitFor(() => expect(screen.findByTestId('store.updates.notChecked'), JSON.stringify(screen.tree.findAllByType(SurfaceStateCard)
       .map(node => ({ id: node.props.testID, reason: node.props.reason, code: node.props.diagnosticCode })))).not.toBeNull());
     await act(async () => { await screen.pressByTestId('store.updates.checkNow'); });
+    await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
+    expect(screen.findByTestId('store.updates.notChecked')).toBeNull();
+    daemon.check = () => nativeSkillCheck(ref, github);
+    await screen.pressByTestIdAsync('store.updates.checkFailed.retry');
     await vi.waitFor(() => {
       const failed = screen.tree.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'store.updates.checkFailed');
       expect(failed?.props.diagnosticCode).toBeUndefined();
@@ -254,7 +258,8 @@ it('withdraws the current empty state when a new tracked native item was not par
           itemId: 'docs', importedAt: 1, ref: { kind: 'version', version: '1' } }, upstream: { state: 'current' } },
       })] } }, true); });
     expect(screen.findByTestId('store.updates.upToDate')).toBeNull();
-    expect(screen.findByTestId('store.updates.notChecked')).not.toBeNull();
+    expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull();
+    expect(screen.findByTestId('store.updates.notChecked')).toBeNull();
   } finally {
     await standardCleanup();
     await home.dispose();

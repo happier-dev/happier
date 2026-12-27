@@ -399,7 +399,7 @@ describe('buildStoreUpdates plugin observations', () => {
   it('says it could not check a plugin the checker reports as unchecked, and never calls that up to date', () => {
     const view = buildStoreUpdates(rows, [], { checkedAt: 1, failed: false }, [update('acme.a', 'unchecked')]);
     expect(view.sections[0]!.entries[0]).toMatchObject({ state: 'unchecked', reason: { state: 'needs_machine' } });
-    expect(view.unchecked).toBe(1);
+    expect(view.unchecked).toBe(3);
     expect(view.count).toBeNull();
   });
 

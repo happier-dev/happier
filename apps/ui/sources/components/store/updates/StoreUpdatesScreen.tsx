@@ -193,7 +193,6 @@ export function StoreUpdatesScreen(): React.ReactNode {
                   tracked={view.tracked + copies.tracked}
                   awaiting={view.awaiting}
                   current={count === 0}
-                  partial={unresolved.length > 0}
                 />
               </View>
             ) : (
@@ -245,10 +244,10 @@ export function StoreUpdatesScreen(): React.ReactNode {
 
 /** Nothing to review: shown only when every kind loaded and the check didn't fail; "up to date" only after a check. */
 function UpdatesEmpty(
-  props: Readonly<{ tracked: number; awaiting: number; current: boolean; partial: boolean }>,
+  props: Readonly<{ tracked: number; awaiting: number; current: boolean }>,
 ) {
   // Apps still awaiting their first check are not "nothing to keep up to date": they read as not checked yet.
-  if (!props.partial && props.tracked === 0 && props.awaiting === 0) {
+  if (props.tracked === 0 && props.awaiting === 0) {
     return (
       <SurfaceStateCard
         testID="store.updates.noSources"
@@ -259,7 +258,7 @@ function UpdatesEmpty(
       />
     );
   }
-  if (!props.partial && props.current) {
+  if (props.current) {
     return (
       <SurfaceStateCard
         testID="store.updates.upToDate"
@@ -277,8 +276,7 @@ function UpdatesEmpty(
       size="page"
       kind="empty"
       title={t('capabilities.store.updates.notChecked')}
-      // A partial read is already said once by the coverage line above; the card doesn't repeat it.
-      reason={props.partial ? undefined : t('capabilities.store.updates.notCheckedBody')}
+      reason={t('capabilities.store.updates.notCheckedBody')}
     />
   );
 }
