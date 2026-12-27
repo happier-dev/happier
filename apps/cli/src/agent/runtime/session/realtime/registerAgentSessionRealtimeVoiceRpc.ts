@@ -327,9 +327,8 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           .catch(() => undefined);
       }
     });
-    attempt.cleanupPromise = Promise.allSettled([cleanup, withdrawal]).then(([stopped, withdrawn]) => {
+    attempt.cleanupPromise = Promise.allSettled([cleanup, withdrawal]).then(([stopped]) => {
       if (stopped.status === 'rejected') throw stopped.reason;
-      if (withdrawn.status === 'rejected') throw withdrawn.reason;
       return stopped.value;
     });
     return attempt.cleanupPromise;
@@ -645,9 +644,12 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           ...startResponse.data,
         };
       } finally {
-        await pendingInputAdmission?.dispose();
-        if (pendingAttempts.get(authorityKey) === pendingAttempt) {
-          pendingAttempts.delete(authorityKey);
+        try {
+          await pendingInputAdmission?.dispose();
+        } finally {
+          if (pendingAttempts.get(authorityKey) === pendingAttempt) {
+            pendingAttempts.delete(authorityKey);
+          }
         }
       }
     },

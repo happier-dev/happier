@@ -22,7 +22,11 @@ vi.mock('@/daemon/processIdentity', async importOriginal => ({
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('native Realtime Start input admission', () => {
-    it.each(['end', 'runtime_retirement', 'replacement_during_admission'] as const)('withdraws the same real host fact at %s without a Pending input', async ending => {
+    it.each(['end', 'runtime_retirement', 'replacement_during_admission', 'stop_with_failed_withdrawal',
+        'provider_stop_failure_with_failed_withdrawal', 'aborted_start_with_failed_withdrawal'] as const)('withdraws the same real host fact at %s without a Pending input', async ending => {
+        const failedWithdrawal = ending.endsWith('failed_withdrawal');
+        const abortedStart = ending === 'aborted_start_with_failed_withdrawal';
+        const startViaRpc = ending === 'end' || failedWithdrawal;
         const sessionId = 'native-session';
         const command = 'node /runtime/.runner-snapshots/native-input/dist/index.mjs';
         const runner = { pid: process.pid, processStartTimeMs: 23_346,
@@ -57,6 +61,10 @@ describe('native Realtime Start input admission', () => {
                 currentNative = replacement;
             }
             if (request.operation.kind === 'native_realtime.input.retire' && ending === 'end') await retirementReply;
+            if (request.operation.kind === 'native_realtime.input.retire' && failedWithdrawal) {
+                response.writeHead(503).end();
+                return;
+            }
             response.setHeader('content-type', 'application/json');
             response.end(JSON.stringify({ ok: true, result: request.operation.kind === 'native_realtime.input.admit'
                 ? { kind: 'native_realtime.input.admission', admission }
@@ -67,12 +75,22 @@ describe('native Realtime Start input admission', () => {
         if (!address || typeof address === 'string') throw new Error('Expected daemon fixture address');
         const published = await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'A'.repeat(43) });
         let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
-        const stop = vi.fn(async () => ({ status: 'stopped' as const }));
+        const stop = vi.fn(async () => ending === 'provider_stop_failure_with_failed_withdrawal'
+            ? { status: 'unavailable' as const, diagnostic: { code: 'provider_voice_stop_failed', severity: 'error' as const } }
+            : { status: 'stopped' as const });
+        const start = vi.fn<AgentSessionRealtimeConversation['start']>();
+        if (abortedStart) {
+            start.mockImplementationOnce(async (_request, options) => {
+                await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+                return { status: 'aborted' };
+            });
+        }
+        start.mockImplementation(async () => startViaRpc
+            ? { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
+                handle: { stop, watch: () => ({ dispose() {} }), dispose() {} } }
+            : { status: 'busy' });
         const conversation: AgentSessionRealtimeConversation = { inspect: async () => ({ status: 'available', transport: 'webrtc' }),
-            start: async () => ending === 'end'
-                ? { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
-                    handle: { stop, watch: () => ({ dispose() {} }), dispose() {} } }
-                : { status: 'busy' } };
+            start };
         const provider: AgentSessionRuntime & { realtimeConversation: AgentSessionRealtimeConversation } = {
             realtimeConversation: conversation, send: async () => { throw new Error('Realtime does not enqueue a prompt'); },
             watch: callback => { listener = callback; return { dispose() {} }; }, dispose() {} };
@@ -103,13 +121,28 @@ describe('native Realtime Start input admission', () => {
         });
         const context = { signal: lifetime.signal, callerAuthority: 'present_user' as const,
             authorization: { kind: 'session.write' as const, sessionId, authority: 'sessionOwner' as const } };
+        const attemptRequest = { v: 1, provider: providerRef, applicationAttemptId: admission.attemptId };
+        const startAttempt = () => Promise.resolve(handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_START)!({
+            ...attemptRequest, transport: { kind: 'webrtc', offerSdp: 'offer' },
+        }, context));
+        const stopAttempt = () => Promise.resolve(handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_STOP)!(attemptRequest, context));
         let stopping: Promise<unknown> | undefined;
         try {
             let admitted: Awaited<ReturnType<typeof admitNativeRealtimeInput>> | undefined;
-            if (ending === 'end') {
-                await expect(handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_START)!({ v: 1, provider: providerRef,
-                    applicationAttemptId: admission.attemptId, transport: { kind: 'webrtc', offerSdp: 'offer' } }, context))
-                    .resolves.toMatchObject({ status: 'started' });
+            if (abortedStart) {
+                const starting = startAttempt();
+                void starting.catch(() => undefined);
+                await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+                await expect(stopAttempt()).resolves.toEqual({ ok: true, status: 'stopped' });
+                // Exercise both the reply and immediate reuse of the exact pending slot,
+                // even when a regression rejects the original RPC.
+                const result = await starting.catch(error => error);
+                await expect(startAttempt()).resolves.toMatchObject({ ok: true, status: 'started' });
+                expect(result).toEqual({ ok: true, status: 'aborted' });
+                return;
+            }
+            if (startViaRpc) {
+                await expect(startAttempt()).resolves.toMatchObject({ status: 'started' });
             } else {
                 const admitting = admitNativeRealtimeInput({ runtime: {
                     admitAgentSessionRealtimeInput: input => currentNative.admitAgentSessionRealtimeInput?.(input) ?? null,
@@ -128,16 +161,19 @@ describe('native Realtime Start input admission', () => {
                 agentStartCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 0 },
                 nativeRealtimeAdmission: admission, userMessageSeq: null, userMessageSeqs: [] });
             expect(native.readTurnStartingInputId?.('provider-native-turn')).toBeNull();
-            if (ending === 'end') {
-                stopping = Promise.resolve(handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_STOP)!({ v: 1,
-                    provider: providerRef, applicationAttemptId: admission.attemptId }, context));
+            if (startViaRpc) {
+                stopping = stopAttempt();
                 await vi.waitFor(() => expect(requests).toContain('native_realtime.input.retire'));
                 expect(witness?.signal?.aborted).toBe(true);
                 expect(native.readActiveTurnAdmissionWitness?.()).toBeNull();
                 // A held daemon HTTP reply must not postpone native microphone/transport Stop.
                 await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
                 releaseRetirement();
-                await expect(stopping).resolves.toMatchObject({ status: 'stopped' });
+                if (ending === 'provider_stop_failure_with_failed_withdrawal') {
+                    await expect(stopping).resolves.toMatchObject({ ok: false, code: 'provider_voice_stop_failed' });
+                } else {
+                    await expect(stopping).resolves.toEqual({ ok: true, status: 'stopped' });
+                }
             } else await native.resetOrDisposeRuntime();
             expect(witness?.signal?.aborted).toBe(true);
             expect(native.readActiveTurnAdmissionWitness?.()).toBeNull();
