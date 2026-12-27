@@ -5,6 +5,8 @@ import { getActionSpec } from '../../actionSpecs.js';
 import { listHappierStarterCatalogV1, readHappierStarterCatalogItemV1, parseStarterCatalogV1 } from '../../../registries/formats/happierStarterCatalog.js';
 import { ScmWorkingSnapshotSchema } from '../../../scm/workingSnapshot.js';
 import { createScmCapabilities } from '../../../scm/capabilities.js';
+import { SCM_OPERATION_ERROR_CODES } from '../../../scm/operationError.js';
+import { createScmOperationUnknownOutcome } from '../../../scm/operationOutcome.js';
 import { ProjectStarterCreateOutputV1Schema } from '../../../projects/starters/createV1.js';
 import { createRegistryHostV1 } from '../../../registries/registryHostV1.js';
 import type { RegistryRemoteSourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
@@ -366,6 +368,28 @@ it('refuses disconnected SCM before workspace or repository mutation with the ex
     } });
 });
 
+
+it('preserves the unconfirmed clone destination without offering a publication continuation', async () => {
+  const directory = '/projects/bakery';
+  const executor = createActionExecutor({
+    registryActionExecute,
+    scmActionExecute: async ({ actionId }) => {
+      if (actionId === 'scm.hostingRepository.resolveAddress') return resolvedStarterAddress;
+      if (actionId === 'scm.hostingRepository.describePublishTargets') return { success: true,
+        auth: { state: 'authenticated', profileKind: 'connected_account' }, defaultRepositoryName: 'bakery', targets: [] };
+      if (actionId === 'scm.repository.clone') return {
+        success: false,
+        error: 'Could not read the checkout snapshot',
+        errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+        outcome: createScmOperationUnknownOutcome({ kind: 'repository_status', cwd: directory }),
+      };
+      throw new Error('must not publish an unconfirmed checkout');
+    },
+  });
+  expect(await startFromUi(executor, input)).toEqual({ ok: true, result: {
+    kind: 'failed', phase: 'checkout', code: SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN, directory,
+  } });
+});
 
 it('returns checkout_failed for an unparseable clone result before publication', async () => {
   const executor = createActionExecutor({

@@ -1431,6 +1431,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             tone="warning"
             placement="page-section"
             title={t('newApp.outcomeUnknown')}
+            description={create.directory}
             action={
               create.repositoryUrl
                 ? {

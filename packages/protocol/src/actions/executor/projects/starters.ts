@@ -83,7 +83,16 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       const parsedClone = ScmRepositoryCloneOutputSchema.safeParse(cloned.result);
       if (!parsedClone.success) return failed('checkout_failed');
       const clone = parsedClone.data;
-      if (!clone.success) return failed(clone.errorCode ?? 'checkout_failed', clone.remediation);
+      if (!clone.success) {
+        const outcome = clone.outcome;
+        if (outcome?.kind === 'outcome_unknown') {
+          directory = outcome.reconciliation.kind === 'repository_status'
+            ? outcome.reconciliation.cwd ?? clone.destinationPath
+            : clone.destinationPath;
+          return failed(outcome.errorCode, clone.remediation);
+        }
+        return failed(clone.errorCode ?? 'checkout_failed', clone.remediation);
+      }
       checkoutCreated = true;
       directory = clone.destinationPath;
       resolvedCommit = clone.snapshot?.branch.headOid ?? undefined;
