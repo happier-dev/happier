@@ -40,7 +40,7 @@ export const readMachineAdministrationTargetFacts: MachineInventoryFactsSelector
  * several online Machines, which one when it is the only one, and whether the inventory is empty for
  * add-Machine recovery. Labels, content and a flip that keeps two or more online are not inputs.
  */
-export const MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND: MachineInventoryFactsDemand = Object.freeze({
+export const MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND: Exclude<MachineInventoryFactsDemand, MachineInventoryFactsSelector> = Object.freeze({
     select: (machine, _scope, _nowMs, availability) => availability === 'online' ? [machine.id] : [],
     summarize: (machineFacts) => {
         const online = machineFacts.flat();
