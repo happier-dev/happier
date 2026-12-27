@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema, stringifyPluginInstallationManifestCanonicalJsonV1, writePluginInstallationManifestCanonicalJsonV1, type PluginInstallationManifestPublisherHeaderV1 } from '@happier-dev/protocol/plugins/installations/manifests';
-import tweetnacl from "tweetnacl";
 
 import { db } from "@/storage/db";
 import { matchesDecodedJsonCanonicalSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/event';
 import type { verifyExternalActionMachinePublicationRequester } from '@/app/auth/externalActionExecutionAuthorization';
@@ -188,16 +188,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
     }
     const publicKey = new Uint8Array(machine.installationPublicKey);
     const signature = Buffer.from(proof.signatureBase64Url, "base64url");
-    if (
-        publicKey.length !== tweetnacl.sign.publicKeyLength
-        || signature.length !== tweetnacl.sign.signatureLength
-    ) {
-        throw new PluginInstallationPublisherProofError(
-            "invalid",
-            "Plugin installation publisher proof signature is invalid",
-        );
-    }
-    const verified = tweetnacl.sign.detached.verify(
+    const verified = verifyEd25519Signature(
         createPluginInstallationManifestPublisherSigningInputV1({
             proof: {
                 v: proof.v,
