@@ -5,7 +5,7 @@ import { buildCommittedLaunchMetadata, generateConnectedServiceMaterializationId
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { buildSessionCreationCorrespondence, buildSessionHostOnboardingInputV1, commitPreparedSessionBirthV1,
     normalizeSessionCreationOrganizationPlacementV1, sessionCreationCorrespondenceMatchesV1,
-    SessionInitialAccessEnvelopeHostError, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
+    SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, SessionCreationHostContinuationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
@@ -36,6 +36,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { createEnvelopeTransport } from '@/sync/api/session/sessionDataKeyEnvelopeTransport';
 import { assertSessionInitialAccessCanProceed, prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { sessionDataKeyAgreesWithServedOwnerMetadata } from '@/sync/api/session/refreshOwnSessionDataKey';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readConfirmedOwnExecutorKeyPin, readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
@@ -410,7 +411,13 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             if (accountMode === 'e2ee' && (input.primaryTeamId
                 || input.initialAccess?.grants.some(grant => grant.subject.kind !== 'account'))) {
                 const capturedEncryptionScope = encryption?.getCurrentEncryptionGenerationScope({ serverId: account.serverId, sessionId: birth.sessionId });
-                const sessionKey = await readTransferableSessionKey({ session: birth.value, encryption });
+                let sessionKey = await readTransferableSessionKey({ session: birth.value, encryption });
+                if (sessionKey && !await sessionDataKeyAgreesWithServedOwnerMetadata({
+                    envelope: birth.value.ownerMetadata, credentials: account.credentials, encryption,
+                    sessionId: birth.sessionId, dataKey: sessionKey.dataKey,
+                })) {
+                    sessionKey = null;
+                }
                 const prepared = await withActionAccountRequestSignal(account, args.signal, async signal => {
                     // A captured Account lifetime always supplies the merged cancellation signal.
                     const guard = { signal: signal!, check: account.assertCurrent,

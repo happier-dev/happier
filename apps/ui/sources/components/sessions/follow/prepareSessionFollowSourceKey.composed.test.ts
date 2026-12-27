@@ -20,7 +20,7 @@ import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountE
 
 import { prepareSessionFollowSourceKey } from '@/components/sessions/follow/prepareSessionFollowSourceKey';
 
-it('prepares Follow with a source key published by the current Session writer', async () => {
+it.each(['current', 'unrelated-key'] as const)('prepares Follow from the served source (%s)', async (mode) => {
     const homes = createHomeGovernanceHarness();
     const request = createSessionReadBatchFetchBoundary(homes.request);
     const restoreState = storage.getState();
@@ -34,25 +34,27 @@ it('prepares Follow with a source key published by the current Session writer', 
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
     homes.answer(serverId, 'POST /v1/sessions', { select: input => {
         if (!input || typeof input !== 'object' || !('sharedMetadata' in input)) throw new Error('Expected Session birth');
+        if (!('preparedFinalSessionId' in input) || typeof input.preparedFinalSessionId !== 'string') throw new Error('Expected a prepared Session id');
         const sharedMetadata = input.sharedMetadata;
         if (!sharedMetadata || typeof sharedMetadata !== 'object' || !('ciphertext' in sharedMetadata)) throw new Error('Expected encrypted Session metadata');
         const body = V2SessionByIdResponseSchema.parse({ session: {
-            ...input, id: 'source', seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+            ...input, id: input.preparedFinalSessionId, seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
             metadata: sharedMetadata.ciphertext, metadataVersion: 0, agentStateVersion: 0, share: null,
         } });
-        homes.answer(serverId, '/v2/sessions/source', { body });
+        homes.answer(serverId, `/v2/sessions/${body.session.id}`, { body });
         return { body: { ...body, created: true } };
     } });
     const restored = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request });
     try {
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
-        const { session } = await createSessionCreateOrLoad({
+        const createSession = async (tag: string) => createSessionCreateOrLoad({
             credentials, accountMode: 'e2ee', encryption: await createEncryptionFromAuthCredentials(credentials),
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             selfBirthTarget: { machineId: 'source-machine', installationId: 'source-installation' },
-            tag: 'source', metadata: { name: 'New source' }, randomBytes: getRandomBytes, assertCurrent: () => {},
+            tag, metadata: { name: tag }, randomBytes: getRandomBytes, assertCurrent: () => {},
             request: (path, init) => request(new URL(path, serverUrl).href, init),
         });
+        const { session } = await createSession('source');
         if (!session.dataEncryptionKey || readEncryptedDataKeyEnvelopeV1Base64Tag(session.dataEncryptionKey) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
             throw new Error('The Session writer did not publish a current source envelope');
         }
@@ -66,6 +68,15 @@ it('prepares Follow with a source key published by the current Session writer', 
             machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' },
         }));
         const input = { serverId, sourceSessionId: session.id, destinationSessionId: destination.id };
+        if (mode === 'unrelated-key') {
+            await expect(prepareSessionFollowSourceKey(input)).resolves.toEqual({ kind: 'waiting', reason: 'unsupported' });
+            const { session: other } = await createSession('other');
+            homes.answer(serverId, `/v2/sessions/${session.id}`, { body: { session: {
+                ...session, dataEncryptionKey: other.dataEncryptionKey, metadata: other.metadata,
+            } } });
+            await expect(prepareSessionFollowSourceKey(input)).resolves.toEqual({ kind: 'waiting', reason: 'source_key_unavailable' });
+            return;
+        }
         const encryption = await resolveScopedAccountEncryption({ serverId, serverUrl, credentials });
         if (!encryption) throw new Error('Expected the scoped Account opener');
         const worker = createFakeCryptoWorker();

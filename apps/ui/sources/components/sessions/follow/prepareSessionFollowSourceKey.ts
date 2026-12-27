@@ -4,6 +4,7 @@ import { supportsMachineSessionFollowContextV1 } from '@happier-dev/protocol/mac
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { encodeBase64 } from '@/encryption/base64';
+import { sessionDataKeyAgreesWithServedOwnerMetadata } from '@/sync/api/session/refreshOwnSessionDataKey';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storage';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -74,24 +75,33 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
             scope: 'scoped',
             serverId: context.targetServerId,
             accountId: context.targetAccountId,
-            resolveSourceCrypto: async (sessionId) => await resolveScopedSessionCryptoContext({
-                serverId: context.targetServerId,
-                serverUrl: context.targetServerUrl,
-                ...homeTransportFields(context),
-                token: context.token,
-                sessionId,
-                timeoutMs: context.timeoutMs,
-                readTransport: context.readTransport,
-                ...(options?.signal ? { signal: options.signal } : {}),
-                ...(options?.intent === 'retry' ? { explicitRetry: true } : {}),
-                ...(encryption ? {
-                    // Follow can transfer the key to a Runner. Keep historical openings local.
-                    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
-                        ...scope, serverId: context.targetServerId, accountId: context.targetAccountId,
-                        signal: options?.signal, currentDataKeyOnly: true,
-                    }),
-                } : {}),
-            }),
+            resolveSourceCrypto: async (sessionId) => {
+                const crypto = await resolveScopedSessionCryptoContext({
+                    serverId: context.targetServerId,
+                    serverUrl: context.targetServerUrl,
+                    ...homeTransportFields(context),
+                    token: context.token,
+                    sessionId,
+                    timeoutMs: context.timeoutMs,
+                    readTransport: context.readTransport,
+                    ...(options?.signal ? { signal: options.signal } : {}),
+                    ...(options?.intent === 'retry' ? { explicitRetry: true } : {}),
+                    ...(encryption ? {
+                        // Follow can transfer the key to a Runner. Keep historical openings local.
+                        decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
+                            ...scope, serverId: context.targetServerId, accountId: context.targetAccountId,
+                            signal: options?.signal, currentDataKeyOnly: true,
+                        }),
+                    } : {}),
+                });
+                if (crypto.encryptionMode === 'e2ee' && !await sessionDataKeyAgreesWithServedOwnerMetadata({
+                    envelope: crypto.ownerMetadata, credentials: context.credentials, encryption,
+                    sessionId, dataKey: crypto.sessionDataKey,
+                })) {
+                    return { encryptionMode: 'unknown', sessionDataKey: null };
+                }
+                return crypto;
+            },
             release: async () => { await context.release?.(); },
         };
     },

@@ -44,7 +44,12 @@ function normalizeId(raw: unknown): string {
  */
 export type ScopedSessionCryptoContext =
   | Readonly<{ encryptionMode: 'plain'; sessionDataKey: null }>
-  | Readonly<{ encryptionMode: 'e2ee'; sessionDataKey: Uint8Array; viewerRole: 'owner' | 'recipient' }>
+  | Readonly<{
+      encryptionMode: 'e2ee';
+      sessionDataKey: Uint8Array;
+      viewerRole: 'owner' | 'recipient';
+      ownerMetadata?: V2SessionByIdResponse['session']['ownerMetadata'];
+    }>
   | Readonly<{ encryptionMode: 'legacy_fallback'; sessionDataKey: null }>
   | Readonly<{ encryptionMode: 'unknown'; sessionDataKey: null; httpStatus?: 404; hydrationState?: SessionDataKeyHydrationState }>;
 
@@ -146,11 +151,14 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
     if (!session) return { encryptionMode: 'unknown', sessionDataKey: null };
     if (normalizeId(session.id) !== params.sessionId) return { encryptionMode: 'unknown', sessionDataKey: null };
 
-    return await hydrateScopedSessionCryptoContext({ sessionId: session.id, encryptionMode: session.encryptionMode,
+    const crypto = await hydrateScopedSessionCryptoContext({ sessionId: session.id, encryptionMode: session.encryptionMode,
       dataEncryptionKey: session.dataEncryptionKey,
       viewerRole: readSessionAccessRole(session, { allowLegacy: true }) === 'owner' ? 'owner' : 'recipient',
       credentials: params.credentials, decryptEncryptionKey: params.decryptEncryptionKey,
       isCurrent: () => !params.signal?.aborted });
+    return crypto.encryptionMode === 'e2ee' && session.ownerMetadata
+      ? { ...crypto, ownerMetadata: session.ownerMetadata }
+      : crypto;
   } catch (error) {
     // A shipped phone without its required native worker keeps that typed cause.
     if (isTerminalAuthError(error) || error instanceof NativeCryptoWorkerUnavailableError) {

@@ -122,6 +122,25 @@ export function openOwnSessionOwnerMetadata(
     }
 }
 
+/** Check the Account's Session key binding when the served row carries one. */
+export async function sessionDataKeyAgreesWithServedOwnerMetadata(params: Readonly<{
+    envelope: unknown;
+    credentials: AuthCredentials | null | undefined;
+    encryption: Pick<NonNullable<ServerAccountRequestAuthority['context']['encryption']>, 'copyCurrentAccountContentRoot'> | null;
+    sessionId: string;
+    dataKey: Uint8Array;
+}>): Promise<boolean> {
+    const { envelope, credentials, encryption, sessionId, dataKey } = params;
+    if (!envelope) return true;
+    const contentRoot = await encryption?.copyCurrentAccountContentRoot();
+    try {
+        const ownerMetadata = openOwnSessionOwnerMetadata(envelope, credentials, contentRoot);
+        return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, dataKey);
+    } finally {
+        contentRoot?.fill(0);
+    }
+}
+
 /** The Session key the caller may hand on, refreshing the owner's own copy first when only recovery history opens it. */
 export async function readOwnTransferableSessionKey(params: Omit<OwnSessionKeyParams, 'session'> & Readonly<{
     session: ServedSessionKeyRow | null;
@@ -134,12 +153,7 @@ export async function readOwnTransferableSessionKey(params: Omit<OwnSessionKeyPa
         const copy = await resolveOwnCurrentSessionCopy({ ...request, session });
         key = copy ? await readTransferableSessionKey({ session: { ...session, dataEncryptionKey: copy }, encryption }) : null;
     }
-    if (!key || !session.ownerMetadata) return key;
-    const contentRoot = await encryption?.copyCurrentAccountContentRoot();
-    try {
-        const ownerMetadata = openOwnSessionOwnerMetadata(session.ownerMetadata, credentials, contentRoot);
-        return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, params.sessionId, key.dataKey) ? key : null;
-    } finally {
-        contentRoot?.fill(0);
-    }
+    return key && await sessionDataKeyAgreesWithServedOwnerMetadata({
+        credentials, encryption, envelope: session.ownerMetadata, sessionId: params.sessionId, dataKey: key.dataKey,
+    }) ? key : null;
 }
