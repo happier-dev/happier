@@ -8,6 +8,7 @@ import { isNativeSecretFillAction } from '../actions/executor/confidentialInputs
 import { isDeploymentChildRootActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { HostReviewedChildrenPlanV1Schema } from '../actions/executor/hostReviewedChildrenV1.js';
 import { isManagedRetainedControlInvocation } from '../machines/managed/actionsV1.js';
+import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
@@ -220,8 +221,10 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     const reviewed = HostReviewedChildrenPlanV1Schema.safeParse(readRecord(request.preview).hostReviewedChildren);
     // The Account root's reviewed native effects retain their original host.
     // App replay would discard the Machine custody needed by those children.
+    // Home stores the reviewed "Keep", but only this host's signed parent may send it as a deployment's child.
     if (reviewed.success && reviewed.data.children.some(child => typeof child.action === 'string'
-      && resolveActionExecutionPlacementForInput(getActionSpec(child.action), child.input ?? child.scopeInput, origin.caller, origin.surface) === 'machine')) {
+      && (child.action === MANAGED_RETENTION_UPDATE_ACTION_ID_V1
+        || resolveActionExecutionPlacementForInput(getActionSpec(child.action), child.input ?? child.scopeInput, origin.caller, origin.surface) === 'machine'))) {
       return { kind: 'daemon', machineId: origin.target.machineId };
     }
   }

@@ -219,6 +219,7 @@ describe('managed inventory CLI Home adapter', () => {
     { actionId: 'machines.managed.power.set', target: 'controllerless' },
     { actionId: 'machines.managed.delete', target: 'controllerless' },
     { actionId: 'machines.managed.retire', target: 'controllerless' },
+    { actionId: 'machines.managed.retention.update', target: 'controllerless' },
     { actionId: 'machines.managed.power.set', target: 'bound' },
     { actionId: 'machines.managed.power.set', target: 'foreign-account' },
   ] as const)('routes controllerless or bound $actionId ($target) through its retained owner with a native adapter installed', async ({ actionId, target }) => {
@@ -249,20 +250,23 @@ describe('managed inventory CLI Home adapter', () => {
         machineId: 'receiver', serverId: 'route-home', serverBaseUrl: 'http://home.test', installationIdentity: null,
         acquireRuntimeRegistryLease: acquireAuthoritativePluginRuntimeRegistryLease }),
     });
+    const metadata = actionId === 'machines.managed.retire' || actionId === 'machines.managed.retention.update';
     const actionInput = actionId === 'machines.managed.retire'
       ? { homeId: 'srv_home', managedId: machine.id, expectedIntentRevision: 1, manualResponsibility: true }
+      : actionId === 'machines.managed.retention.update'
+      ? { homeId: 'srv_home', managedId: machine.id, expectedIntentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }
       : { homeId: 'srv_home', managedId: machine.id, intent: actionId === 'machines.managed.delete' ? 'delete' : 'stop',
         when: 'after-idle', ...(actionId === 'machines.managed.delete' ? { reviewedDependencies: true } : {}) };
     const result = await cli.execute(actionId, actionInput, { ...context, actionRequestId: 'controllerless-control',
       actionsSettings: controlPolicy });
-    // One structural lookup selects the retained owner; Retire is Account metadata.
-    expect(retainedReads).toBe(actionId === 'machines.managed.retire' ? 0 : 1);
+    // Native controls resolve the retained controller; metadata settles at Home.
+    expect(retainedReads).toBe(metadata ? 0 : 1);
     if (target !== 'controllerless') {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
         errorCode: target === 'bound' ? 'admission_unavailable' : 'permission_denied' });
       expect(admissions).toEqual([]);
     } else {
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: actionId === 'machines.managed.retire'
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: metadata
         ? { id: machine.id, intentRevision: 2 } : { kind: 'accepted', intentRevision: 2 } });
     }
   });

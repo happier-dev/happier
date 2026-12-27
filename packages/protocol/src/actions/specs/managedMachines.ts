@@ -33,6 +33,7 @@ import {
   isMachineSetupPlanOrApplyActionIdV1,
   isManagedAccountOrMachineControlActionIdV1,
   isManagedAccountPlacedActionIdV1,
+  MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1,
   isManagedActionWithoutServerTransportV1,
   isManagedDirectConfirmationActionIdV1,
   isManagedEffectActionIdV1,
@@ -210,6 +211,10 @@ function createManagedMachineActionSpecs() {
     executionPlacement: account ? 'account' : 'machine',
     ...(isManagedAccountOrMachineControlActionIdV1(actionId)
       ? { executionPlacements: ['account', 'machine'] as const } : {}),
+    ...(actionId === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1 ? {
+      executionPlacementForInput: (input: unknown) =>
+        input && typeof input === 'object' && 'controller' in input && input.controller ? 'machine' as const : 'account' as const,
+    } : {}),
     ...(isManagedProvisionerPlacementActionIdV1(actionId) ? {
       executionPlacements: ['account', 'machine'] as const,
       executionPlacementForInput: (input: unknown) => {

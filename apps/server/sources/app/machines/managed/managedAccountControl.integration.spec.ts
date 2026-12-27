@@ -636,6 +636,34 @@ describe('Account-owned managed control without a controller', () => {
         } finally { await app.close(); }
     });
 
+    it('saves controllerless Keep, wake and Session archive policy at Home', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const row = await securityRow(owner.id);
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            managedCreationId: row.id } });
+        const app = await securityServer();
+        const policy = { retention: { kind: 'unused', afterMs: 1_000, effect: 'stop' }, wakeOnAcceptedMessage: false };
+        const post = (url: string, payload: InjectOptions['payload'], accountId = owner.id) => app.inject({ method: 'POST',
+            url, payload, headers: { 'x-user': accountId, 'x-kind': 'account' } });
+        const admit = (change: object, expectedIntentRevision: number, accountId = owner.id) =>
+            post('/v1/machines/managed/controller/admit-control', { action: 'machines.managed.retention.update', requestId: randomUUID(),
+                input: { homeId, managedId: row.id, expectedIntentRevision, ...change } }, accountId);
+        try {
+            const denied = await admit(policy, 0, stranger.id);
+            expect(denied.statusCode, denied.body).toBe(403);
+            const saved = await admit(policy, 0);
+            expect(saved.statusCode, saved.body).toBe(200);
+            const archive = await admit({ creationScopeRetention: { effect: 'stop' } }, saved.json().machine.intentRevision);
+            expect(archive.statusCode, archive.body).toBe(200);
+            const reopened = await post('/v1/machines/managed/actions/get', { homeId, managedId: row.id });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json().controller).toBeUndefined();
+            expect(reopened.json()).toMatchObject({ ...policy, intentRevision: archive.json().machine.intentRevision,
+                creationScopeRetention: { effect: 'stop', source: { kind: 'session', sessionId: session.id } } });
+        } finally { await app.close(); }
+    });
+
     it('ends an ended computer’s sign-in when it is deleted after it was archived', async () => {
         const test = await createRetainedGuestFixture(true);
         const signIn = await db.accountSignIn.create({ data: { accountId: test.owner.id, kind: 'terminal' } });

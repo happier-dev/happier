@@ -5497,19 +5497,23 @@ describe('managed Machine detail', () => {
         });
         expect(screen.tree.findByType(ManagedCreationProgress).props.machine.resource).toEqual(machine.resource);
     });
-    it('keeps an Ask-first policy Action pending in the ordinary approval owner without applying its policy', async () => {
+    it.each(['attached', 'controllerless'] as const)('asks before applying an Ask-first policy Action (%s)', async placement => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-policy-approval.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_policy_approval');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const launch = { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Ask resource', choices: {} };
+        const controller = { machineId: 'controller', installationId: 'installation' };
         const machine = { id: 'ask-policy', homeId: 'srv_managed_policy_approval', custodianAccountId: 'owner',
-            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Ask resource', choices: {} },
-            controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
+            launch, ...(placement === 'attached' ? { controller } : {}), allocation: 'bound', creationState: 'active',
             resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { resourceId: 'native-id' } },
-            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } satisfies ManagedMachineReadSnapshotV1;
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' }, prerequisites: [],
+                retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention: { kind: 'until-delete' },
+                wakeOnAcceptedMessage: false } } satisfies ManagedMachineReadSnapshotV1;
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
         const nativeRequests: unknown[] = [];
         await publishMachineInventoryForTest({ serverId: resolveServerProfileScopeIdForIdentifier(target.id), accountId: 'owner' }, [
-            createMachineFixture({ id: machine.controller.machineId, installationId: machine.controller.installationId, updatedAt: Date.now() }),
+            createMachineFixture({ id: controller.machineId, installationId: controller.installationId, updatedAt: Date.now() }),
         ]);
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
@@ -5532,15 +5536,29 @@ describe('managed Machine detail', () => {
             expect(url.pathname).toBe('/v1/machines/managed/actions/get');
             return Response.json(machine);
         });
-        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
-            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        const nextPolicy = {
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+        } as const;
+        if (placement === 'controllerless') {
+            const presentUserActionConfirmation = vi.fn(async () => false);
+            const execute = createFrontDoorActionExecute(createDefaultActionExecutor({ presentUserActionConfirmation }));
+            const result = await execute('machines.managed.retention.update', {
+                homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision, ...nextPolicy,
+            }, { surface: 'ui', serverId: target.id, expectedAccountId: 'owner' });
+            expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(presentUserActionConfirmation).toHaveBeenCalledOnce();
+            expect(artifacts.list()).toHaveLength(0);
+            expect(nativeRequests).toEqual([]);
+            expect(httpFacts.some(fact => fact.path.endsWith('/admit-control'))).toBe(false);
+            return;
+        }
+        const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id} executeAction={execute} />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.disabled).toBe(false);
         });
-        await act(async () => { void screen.tree.findByType(ManagedMachinePolicySection).props.keep.onChange({
-            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
-        }); });
+        await act(async () => { void screen.tree.findByType(ManagedMachinePolicySection).props.keep.onChange(nextPolicy); });
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.approval').length).toBeGreaterThan(0);

@@ -272,7 +272,8 @@ describe('managed Machine host Action contracts', () => {
         bindings: { rpcMethod: actionId },
         executionPlacement: ['machines.provisioners.list', 'machines.provisioners.check', 'machines.provisioners.options', 'machines.managed.acquire',
           'machines.managed.list', 'machines.managed.get', 'machines.managed.birth.get', 'machines.managed.cancel', 'machines.managed.power.set',
-          'machines.managed.inspect', 'machines.managed.bootstrap.retry', 'machines.managed.delete', 'machines.managed.retire'].includes(actionId)
+          'machines.managed.inspect', 'machines.managed.bootstrap.retry', 'machines.managed.delete', 'machines.managed.retire',
+          'machines.managed.retention.update', 'machines.managed.controller.update'].includes(actionId)
           ? 'account' : 'machine',
       });
       expect(commands.get(actionId)).toEqual(actionId.split('.'));

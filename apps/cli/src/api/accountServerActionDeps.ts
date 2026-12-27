@@ -71,7 +71,7 @@ import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machi
 import { ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { executeCliManagedAccountPower } from '@/machines/managed/accountPower';
 import { openCliMachinePresetsForRequester } from '@/machines/managed/presetRequesterOpening';
-import { isManagedControlAdmissionActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedControlAdmissionActionIdV1, isManagedMetadataControlActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { projectConfirmedHomeActionRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -1770,7 +1770,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
       }
-      if (actionId === MANAGED_RETIRE_ACTION_ID_V1) {
+      if (isManagedMetadataControlActionIdV1(actionId)) {
         try {
           const admitted = await post('admit-control', { action: actionId, input: body, requestId: actionContext.actionRequestId },
             ManagedMetadataControlAdmissionOutputV1Schema);

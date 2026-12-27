@@ -1,4 +1,4 @@
-import { isManagedStartV1, MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
+import { isManagedMetadataControlActionIdV1, isManagedStartV1, MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
     readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema,
     projectManagedMetadataControlResultV1, isManagedPresetAcquireInputV1, resolveManagedAcquireReviewV1,
@@ -80,10 +80,10 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     // Parent replay can read the setup Plan through its captured Account; effect children use their own reviewed port.
     const pluginCaller = context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
         && context.authority === 'account_automation';
-    // An approved Retire only changes the retained Home record and needs no native custody.
-    const replayingRetire = actionId === MANAGED_RETIRE_ACTION_ID_V1 && context.approvedActionReplay?.artifactId !== undefined;
+    // Approved metadata changes settle on the retained Home record.
+    const replayingMetadataControl = isManagedMetadataControlActionIdV1(actionId) && context.approvedActionReplay?.artifactId !== undefined;
     // The captured Account owner already resolved authority with its preference.
-    if ((context.bypassApprovals && !replayingRetire && actionId !== SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action)
+    if ((context.bypassApprovals && !replayingMetadataControl && actionId !== SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action)
         || (!pluginCaller && ((context.surface !== 'ui' && context.surface !== 'voice')
             || context.authority === undefined))) return failure('admission_unavailable');
     const invocation = resolveOriginalAccountPluginInvocation(context.actionCaller);
@@ -336,12 +336,12 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             throw error;
         }
     }
-    if (actionId === MANAGED_RETIRE_ACTION_ID_V1) {
+    if (isManagedMetadataControlActionIdV1(actionId) && (!controller || actionId === MANAGED_RETIRE_ACTION_ID_V1)) {
         try {
             const output = await createUiManagedAccountHomeRequest(params)('admit-control',
                 { action: actionId, input, requestId }, ManagedMetadataControlAdmissionOutputV1Schema);
             const { machine } = output;
-            if (machine.archivedAt != null && machine.workspaceAttachment) {
+            if (actionId === MANAGED_RETIRE_ACTION_ID_V1 && machine.archivedAt != null && machine.workspaceAttachment) {
                 const forgotten = await createUiProjectAccountRowsClient(account).forgetManagedAttachment({
                     serverId: machine.homeId, managedId: machine.id, signal: params.signal,
                 }, context);
@@ -353,6 +353,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             throw error;
         }
     }
+    if (replayingMetadataControl && context.bypassApprovals) return failure('admission_unavailable');
     if (!controller) return failure('admission_unavailable');
     if (operationActionId && (!('machineId' in input) || input.machineId !== controller.machineId)) return failure('controller_retired');
     const accountMode = await account.resolveAccountMode(params.signal);

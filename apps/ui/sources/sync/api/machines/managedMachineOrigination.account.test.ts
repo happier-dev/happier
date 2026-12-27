@@ -44,7 +44,7 @@ afterAll(installBundledPluginUiDeclarationsForTests([
 }))));
 
 describe('Account managed creation through the app Action executor', () => {
-    it.each(['ordinary', 'reviewed', 'reviewed-e2ee', 'unwitnessed'] as const)('retires a controllerless resource through Account control admission (%s)', async mode => {
+    it.each(['ordinary', 'reviewed', 'reviewed-e2ee', 'unwitnessed', 'reviewed-retention'] as const)('updates a controllerless resource through Account control admission (%s)', async mode => {
         const serverUrl = 'https://account-managed-retire.test';
         const homeId = 'srv_account_managed_retire';
         const profile = await upsertAndActivateServer({ serverUrl });
@@ -77,14 +77,16 @@ describe('Account managed creation through the app Action executor', () => {
         onTestFinished(resetRuntimeFetch);
         const account = await captureLazyActionAccountContext(profile.id);
         onTestFinished(() => account.dispose());
-        const input = { homeId, managedId: machine.id, expectedIntentRevision: 1, manualResponsibility: true };
-        const actionId = 'machines.managed.retire';
+        const input = mode === 'reviewed-retention'
+            ? { homeId, managedId: machine.id, expectedIntentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }
+            : { homeId, managedId: machine.id, expectedIntentRevision: 1, manualResponsibility: true };
+        const actionId = mode === 'reviewed-retention' ? 'machines.managed.retention.update' : 'machines.managed.retire';
         const requestId = 'retire-reviewed';
         const artifactId = 'retire-approval';
         const result = await executeManagedMachineNativeAction({ account, actionId, input,
             context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId,
                 ...(mode === 'ordinary' ? {} : { bypassApprovals: true }),
-                ...(mode === 'reviewed' || mode === 'reviewed-e2ee' ? {
+                ...(mode === 'reviewed' || mode === 'reviewed-e2ee' || mode === 'reviewed-retention' ? {
                     approvedActionReplay: { artifactId, origin: { surface: 'ui', caller: { kind: 'host' }, accountId: account.accountId } },
                     presentUserApproval: recordPresentUserApprovalV1({ actionId, input, requestId, artifactId,
                         requestSurface: 'ui', decidingAccountId: account.accountId }),

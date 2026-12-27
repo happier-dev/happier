@@ -29,10 +29,12 @@ export function isManagedReferenceCensusActionIdV1(actionId: string): boolean {
   return actionId === MANAGED_REFERENCES_GET_ACTION_ID_V1 || actionId === MANAGED_DELETE_ACTION_ID_V1;
 }
 export const MANAGED_RETIRE_ACTION_ID_V1 = 'machines.managed.retire';
+export const MANAGED_RETENTION_UPDATE_ACTION_ID_V1 = 'machines.managed.retention.update';
+export const MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1 = 'machines.managed.controller.update';
 export const MANAGED_POWER_SET_ACTION_ID_V1 = 'machines.managed.power.set';
 export const MANAGED_REBUILD_ACTION_ID_V1 = 'machines.managed.rebuild';
 export const MANAGED_CONTROL_ACTION_IDS_V1 = [MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1,
-  'machines.managed.retention.update', MANAGED_DELETE_ACTION_ID_V1, 'machines.managed.controller.update', MANAGED_RETIRE_ACTION_ID_V1] as const;
+  MANAGED_RETENTION_UPDATE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1] as const;
 export type ManagedControlActionIdV1 = typeof MANAGED_CONTROL_ACTION_IDS_V1[number];
 export function isManagedResizeActionIdV1(actionId: string): actionId is typeof MANAGED_RESIZE_ACTION_ID_V1 {
   return actionId === MANAGED_RESIZE_ACTION_ID_V1;
@@ -237,9 +239,9 @@ export function managedAccountNativeReadEffectActionIdV1(rootActionId: string, r
 /** Deferred controls keep the same executor: its reconciler owns the idle wait. Home owns admission. */
 export function isManagedRetainedControlInvocation(actionId: string, _input: unknown): actionId is
   'machines.managed.inspect' | typeof MANAGED_EXEC_ACTION_ID_V1 | typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 | 'machines.managed.power.set' | 'machines.managed.delete' | 'machines.managed.resize'
-  | 'machines.managed.rebuild' | typeof MANAGED_CREATION_MUTATION_ACTION_IDS_V1[number] {
+  | 'machines.managed.rebuild' | typeof MANAGED_RETENTION_UPDATE_ACTION_ID_V1 | typeof MANAGED_CREATION_MUTATION_ACTION_IDS_V1[number] {
   return actionId === 'machines.managed.inspect' || actionId === MANAGED_EXEC_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
-    || isManagedCreationMutationActionIdV1(actionId)
+    || isManagedCreationMutationActionIdV1(actionId) || actionId === MANAGED_RETENTION_UPDATE_ACTION_ID_V1
     || actionId === 'machines.managed.resize' || actionId === 'machines.managed.rebuild'
     || isManagedPowerOrDeleteActionIdV1(actionId);
 }
@@ -259,13 +261,14 @@ export function isManagedAccountPlacedActionIdV1(actionId: string): boolean {
     || actionId === 'machines.managed.list' || actionId === 'machines.managed.get' || actionId === 'machines.managed.birth.get'
     || actionId === MANAGED_REFERENCES_GET_ACTION_ID_V1 || isManagedCreationMutationActionIdV1(actionId)
     || isManagedPowerOrDeleteActionIdV1(actionId) || isManagedResizeActionIdV1(actionId) || actionId === 'machines.managed.inspect'
-    || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 || actionId === MANAGED_RETIRE_ACTION_ID_V1;
+    || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 || isManagedMetadataControlActionIdV1(actionId);
 }
 
 /** Retained managed controls can execute on either the Account or the admitted Machine. */
 export function isManagedAccountOrMachineControlActionIdV1(actionId: string): boolean {
   return isManagedControlAdmissionActionIdV1(actionId)
-    || actionId === MANAGED_INSPECT_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
+    || actionId === MANAGED_INSPECT_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+    || isManagedMetadataControlActionIdV1(actionId) && actionId !== MANAGED_RETIRE_ACTION_ID_V1;
 }
 
 /** Provisioning discovery and acquisition route to a Machine when a controller is selected. */
@@ -305,10 +308,10 @@ export function readManagedProvisionerCredentialRootRoleV1(actionId: string): 'c
 
 export const MANAGED_GET_ACTION_ID_V1 = 'machines.managed.get';
 export const MANAGED_LIST_ACTION_ID_V1 = 'machines.managed.list';
-export const MANAGED_RETENTION_UPDATE_ACTION_ID_V1 = 'machines.managed.retention.update';
 
 /** These controls settle at Home and have no controller-native effect. */
-export function isManagedMetadataControlActionIdV1(actionId: string): boolean {
+export function isManagedMetadataControlActionIdV1(actionId: string): actionId is
+  typeof MANAGED_RETENTION_UPDATE_ACTION_ID_V1 | typeof MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1 | typeof MANAGED_RETIRE_ACTION_ID_V1 {
   return actionId === MANAGED_RETENTION_UPDATE_ACTION_ID_V1
-    || actionId === 'machines.managed.controller.update' || actionId === MANAGED_RETIRE_ACTION_ID_V1;
+    || actionId === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1 || actionId === MANAGED_RETIRE_ACTION_ID_V1;
 }

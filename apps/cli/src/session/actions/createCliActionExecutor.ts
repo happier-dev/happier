@@ -27,7 +27,7 @@ import type { CliActionExactHomeTarget } from './createCliActionDeps';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliTerminalClientActionExecutor } from './cliActionDeps/terminalClientActions';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, RuntimeActionExecute, ActionId } from '@happier-dev/protocol';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { relaysWorkflowDeploymentBackup } from './controllerDeploymentDispatch';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type {
@@ -52,7 +52,7 @@ import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetA
 import { answerAdmittedManagedAcquireSignIn, awaitAdmittedStartSignIn, readAdmittedManagedAcquire, type AdmittedManagedAcquire } from '@/machines/managed/installationResponse';
 import { ManagedMachineActionIdV1Schema, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveManagedControlControllerTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedMetadataControlActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1, openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -193,7 +193,13 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (request.actionId === MANAGED_LIST_ACTION_ID_V1 || request.actionId === MANAGED_RETIRE_ACTION_ID_V1) {
         return await accountManagedMachineAction(request);
       }
-      if (!params.managedPolicyOperation && isManagedRetainedControlInvocation(request.actionId, request.input)) {
+      if (isManagedMetadataControlActionIdV1(request.actionId) && !params.managedPolicyOperation
+        && !request.context.externalActionExecutionAuthorization && resolveActionExecutionPlacementForInput(
+          getActionSpec(request.actionId), request.input, request.context.actionCaller, request.context.surface ?? 'cli',
+        ) === 'account') return await accountManagedMachineAction(request);
+      // Home settles metadata controls whichever host sends them; a signed parent may not look up the controller.
+      if (!params.managedPolicyOperation && !isManagedMetadataControlActionIdV1(request.actionId)
+        && isManagedRetainedControlInvocation(request.actionId, request.input)) {
         const controller = await resolveManagedControlControllerTarget({ actionId: request.actionId, rawInput: request.input,
           credentials: params.credentials?.token === params.token ? params.credentials : { token: params.token, encryption: null },
           serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
