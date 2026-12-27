@@ -550,19 +550,27 @@ function replaceRequestedTagAssignments(
     for (const sessionId of requestedSessionIds ?? []) {
         entries.set(buildSessionOrganizationSessionKey(serverId, sessionId), { sessionId, tagIds: [] });
     }
-    for (const assignment of assignments) {
-        entries.set(buildSessionOrganizationSessionKey(serverId, assignment.sessionId), assignment);
-    }
     const requestedTags = new Set(
         (requestedTagIds ?? [])
             .map((tagId) => String(tagId ?? '').trim())
             .filter(Boolean),
     );
+    for (const assignment of assignments) {
+        const key = buildSessionOrganizationSessionKey(serverId, assignment.sessionId);
+        if (entries.has(key) || requestedTags.size === 0) {
+            entries.set(key, assignment);
+            continue;
+        }
+        // A tag-only hit contains only memberships in the requested tag set.
+        // Preserve the order of existing memberships that still hold.
+        const returnedTags = new Set(assignment.tagIds);
+        const retainedTags = (current[key]?.tagIds ?? []).filter(tagId =>
+            !requestedTags.has(tagId) || returnedTags.delete(tagId));
+        entries.set(key, { sessionId: assignment.sessionId, tagIds: [...retainedTags, ...returnedTags] });
+    }
     if (requestedTags.size > 0) {
-        const returnedKeys = new Set(assignments.map((assignment) => buildSessionOrganizationSessionKey(serverId, assignment.sessionId)));
         for (const [key, assignment] of Object.entries(current)) {
             if (key !== buildSessionOrganizationSessionKey(serverId, assignment.sessionId)
-                || returnedKeys.has(key)
                 || entries.has(key)) continue;
             const filtered = assignment.tagIds.filter((tagId) => !requestedTags.has(tagId));
             if (filtered.length !== assignment.tagIds.length) {

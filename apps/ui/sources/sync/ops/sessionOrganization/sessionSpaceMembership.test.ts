@@ -217,6 +217,55 @@ describe('Space membership through the Action front door', () => {
         expect(snapshots() - warm).toBe(0);
     });
 
+    it('preserves labels outside a tag refresh when saving a later label edit', async () => {
+        const f = await fixture();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { readSessionOrganizationProjectionCached } = await import('@/sync/store/hooks');
+        const { buildSessionOrganizationListViewState } = await import('@/sync/domains/session/organization/viewState');
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        const { setSessionTagLabels } = await import('./setSessionTagLabels');
+        const { tags, assigned } = f.read();
+        for (const tagId of ['B', 'C', 'D']) {
+            tags.push({ ...tags[0]!, tagId, tagKey: tagId, display: { t: 'plain', v: { label: tagId } } });
+        }
+        assigned.push('B');
+        const snapshot = (version: number, tagAssignments: { sessionId: string; tagIds: string[] }[], snapshotTags = tags) => ({
+            body: { snapshot: { schemaVersion: 1, version, pins: [], folders: [], folderAssignments: [],
+                orderEntries: [], labels: [], tags: snapshotTags, tagAssignments } },
+        });
+        homes.answer(f.serverId, 'GET /v2/session-organization', { select: (_input, request) => {
+            const query = new URL(request.url).searchParams;
+            if (query.getAll('tagIds').includes('ordinary')) {
+                expect(query.getAll('assignmentSessionIds')).toEqual(['explicit']);
+                return snapshot(2, [{ sessionId: 'explicit', tagIds: ['C'] }, { sessionId: 's', tagIds: ['ordinary'] }], [tags[0]!]);
+            }
+            if (query.get('includeAllTagAssignments') !== 'true') return snapshot(2, []);
+            return snapshot(1, [
+                { sessionId: 'explicit', tagIds: ['D'] },
+                { sessionId: 's', tagIds: [...f.read().assigned] },
+                { sessionId: 'omitted', tagIds: ['ordinary', 'B'] },
+            ]);
+        } });
+        const account = await captureLazyActionAccountContext(f.serverId);
+        const scope = { credentials: account.credentials, serverId: account.serverId };
+        try {
+            await fetchAndApplySessionOrganizationSnapshot({ ...scope, requestAtEndpoint: account.request, request: { includeAllTagAssignments: true } });
+            await fetchAndApplySessionOrganizationSnapshot({ ...scope, requestAtEndpoint: account.request, request: { assignmentSessionIds: ['explicit'], tagIds: ['ordinary'] } });
+            const projection = readSessionOrganizationProjectionCached(getStorage().getState(), f.serverId);
+            const view = buildSessionOrganizationListViewState({ serverId: f.serverId, projection });
+            const labels = (sessionId: string) => view.sessionTagsV1[buildSessionOrganizationSessionKey(f.serverId, sessionId)]!
+                .flatMap(tag => tag.display.status === 'available' ? [tag.display.value] : []);
+            expect(labels('explicit')).toEqual(['C']);
+            expect(labels('omitted')).toEqual(['B']);
+            await setSessionTagLabels({ ...scope, sessionIds: ['s'], tags: [...labels('s'), 'C'] });
+            expect(f.read().assigned.slice().sort()).toEqual(['B', 'C', 'ordinary']);
+        } finally {
+            account.dispose();
+        }
+    });
+
     it('editing the ordinary tag presentation preserves held private membership assignments', async () => {
         const f = await fixture(); f.seedPrivate(); f.seedUnknown();
         const { setSessionTagLabels } = await import('./setSessionTagLabels');
