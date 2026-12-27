@@ -514,6 +514,17 @@ it.skipIf(process.platform === 'win32')('reads the complete Domain inventory int
     expect(await readExpectedDownDomainReferencesForHost({ ...input, list: single([twoEdges]) })).toEqual(
         ['edge-a', 'edge-b'].map(machineId => ({ environmentId: 'environment', targetLinkId: 'link', domainId: 'web',
             machineId, installationId: `installed-${machineId}` })));
+    const absentAddresses = ['failed-add', 'removed'].map(id => {
+        artifacts.set(`${id}-content`, { ...artifacts.get('web-content')!, artifactId: `${id}-content`,
+            body: JSON.stringify(content(id, 'web')) });
+        return header(id);
+    });
+    const removed = absentAddresses[1]!;
+    absentAddresses[1] = { ...removed, state: 'removing',
+        placements: removed.placements!.map(capture => ({ ...capture, desired: false,
+            placement: { ...capture.placement, targetLinkId: 'retired-link' } })) };
+    expect(await readDomainCaddyStartFirstLegs({ ...input, list: single([headers[0]!, ...absentAddresses]) }))
+        .toMatchObject({ kind: 'ready', legs: [{ route: { domainId: 'web', listener: 'privateOrigin' } }] });
     for (const incomplete of [{ ...headers[0]!, placements: undefined },
         { ...headers[0]!, targetLinkId: 'retired-link', placements: undefined }, { ...headers[0]!, state: 'removing' as const },
         { ...headers[0]!, placements: headers[0]!.placements!.map(capture => ({ ...capture, desired: false })) },

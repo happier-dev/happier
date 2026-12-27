@@ -436,6 +436,7 @@ export async function readDomainCaddyStartFirstLegs(input: DomainInventoryInput 
     const pendingLegs: Array<Readonly<{
         domainId: string;
         request: Parameters<typeof input.routes.readStartFirstLeg>[0];
+        current: boolean;
     }>> = [];
     for (const { domain, captures } of candidates) {
         if (!captures) {
@@ -451,12 +452,10 @@ export async function readDomainCaddyStartFirstLegs(input: DomainInventoryInput 
             if (!opened.ok) return { kind: 'unavailable', reason: opened.error, domainIds: [domain.id] };
             const { hostname, target: { service } } = opened.content;
             if (hostname === null || service === undefined || !affected.has(service)) continue;
-            if (!capture.desired || domain.state === 'removing' || placement.targetLinkId !== input.targetLinkId
-                || placement.installationId !== input.installationId || capture.dockerEngineId !== input.dockerEngineId) {
-                return { kind: 'unavailable', reason: 'native_route_unavailable', domainIds: [domain.id] };
-            }
             pendingLegs.push({
                 domainId: domain.id,
+                current: capture.desired && domain.state !== 'removing' && placement.targetLinkId === input.targetLinkId
+                    && placement.installationId === input.installationId && capture.dockerEngineId === input.dockerEngineId,
                 request: { placement,
                     route: { domainId: domain.id, domain: { ...opened.content, hostname }, listener: capture.listener,
                         ...(opened.content.basicAuth ? { basicAuth: [{ username: opened.content.basicAuth.username }] } : {}),
@@ -469,10 +468,13 @@ export async function readDomainCaddyStartFirstLegs(input: DomainInventoryInput 
     const legs: NativeCaddyStartFirstLeg[] = [];
     for (let i = 0; i < pendingLegs.length; i++) {
         const observed = observedLegs[i]!;
-        const domainId = pendingLegs[i]!.domainId;
+        const { domainId, current } = pendingLegs[i]!;
+        if (observed.kind === 'absent') continue;
+        if ('reason' in observed) return { ...observed, domainIds: [domainId] };
+        if (!current || (observed.kind !== 'ready' && observed.kind !== 'unchanged')) {
+            return { kind: 'unavailable', reason: 'native_route_unavailable', domainIds: [domainId] };
+        }
         if (observed.kind === 'ready') legs.push(observed.leg);
-        else if (observed.kind !== 'unchanged') return 'reason' in observed ? { ...observed, domainIds: [domainId] }
-            : { kind: 'unavailable', reason: 'native_route_unavailable', domainIds: [domainId] };
     }
     return { kind: 'ready', legs };
 }
