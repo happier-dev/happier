@@ -19890,6 +19890,11 @@ describe('startDaemonSessionControlRuntime', () => {
     ] as const;
 
     it.each([
+        ...([
+            { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+            poolMoveAgents[3],
+        ] as const).flatMap(agent => (['idle pool edited', 'idle pool key changed'] as const)
+            .map(scenario => ({ scenario, ...agent }))),
         ...(['idle', 'active turn'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'claude-subscription', legacyService: 'claude-subscription' as const,
@@ -19988,6 +19993,10 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+        const rotatedRevisionA = 'csr_cccccccccccccccccccccc';
+        const fixtureKey = (id: string) => id === accountA && revisionA === rotatedRevisionA
+            ? 'fixture-renewed-key-for-' + id
+            : 'fixture-key-for-' + id;
         const bindings = { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: accountA },
         } };
@@ -20074,8 +20083,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         expiresAt: null, oauth: codexOAuth(ref.accountId),
                     }) : legacyService ? buildConnectedServiceCredentialRecord({
                         now: 1, serviceId: legacyService, profileId: ref.accountId, kind: 'token',
-                        token: { token: `fixture-key-for-${ref.accountId}`, providerAccountId: null, providerEmail: null },
-                    }) : { apiKey: `fixture-key-for-${ref.accountId}` } },
+                        token: { token: fixtureKey(ref.accountId), providerAccountId: null, providerEmail: null },
+                    }) : { apiKey: fixtureKey(ref.accountId) } },
                 }) };
             }
             return { status: 404, data: null };
@@ -20252,7 +20261,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { type: 'success', sessionId };
             }
             let launchEnvironment = options.environmentVariables;
-            if (backgroundRun) {
+            if (backgroundRun || scenario === 'idle pool key changed') {
                 const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
                 const prepared = await prepareDaemonConnectedServices({
                     options, catalogAgentId: agent, normalizedExistingSessionId: sessionId, requestedSessionId: sessionId,
@@ -20268,6 +20277,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     onTestFinished(() => lease.dispose());
                 }
                 launchEnvironment = prepared.auth?.env;
+                if (scenario === 'idle pool key changed') {
+                    expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(accountA));
+                }
             }
             const selection = JSON.parse(launchEnvironment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
             launchedSelection.resolve(selection);
@@ -20299,7 +20311,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     group: { groupId, generation: pool.generation } }
                 : target.kind === 'account' ? { account: target.account, displayName: 'Anthropic' } : null,
             materializeAccount: async ({ request, account, observeMaterializationSecretValues }) => {
-                const value = 'fixture-key-for-' + account.accountId;
+                const value = fixtureKey(account.accountId);
                 observeMaterializationSecretValues?.([value]);
                 if (hotApply && request.kind === 'files') {
                     const oauth = codexOAuth(account.accountId);
@@ -20654,6 +20666,38 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 });
                 onTestFinished(piVendor.close);
+            }
+            if (scenario === 'idle pool edited' || scenario === 'idle pool key changed') {
+                const keyChanged = scenario === 'idle pool key changed';
+                pool = { accountId: accountA, generation: 2 };
+                if (keyChanged) revisionA = rotatedRevisionA;
+                const reconciliation = runtime.reconcileConnectedServicesProjection({
+                    source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                });
+                const outcome = await Promise.race([
+                    reconciliation.then(() => 'reconciled'), exit.promise.then(() => 'runner exit'),
+                ]);
+                expect(outcome).toBe(keyChanged ? 'runner exit' : 'reconciled');
+                if (keyChanged) {
+                    await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                    await reconciliation;
+                    expect(await launchedSelection.promise).toMatchObject({
+                        activeProfileId: accountA, credentialRevision: revisionA,
+                    });
+                    expect(await replacementInput.promise).toBe(true);
+                } else {
+                    expect(await authorizeRetainedTurn('birch', 1)).toMatchObject({
+                        ok: true, result: { status: 'admitted' },
+                    });
+                    const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                    expect(next?.message).toBe('birch');
+                    vendor(accountA, next!.message);
+                }
+                expect(spawn).toHaveBeenCalledTimes(keyChanged ? 1 : 0);
+                expect(vendor.mock.calls).toEqual([[accountA, 'birch']]);
+                expect(pending).toEqual([]);
+                return;
             }
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };

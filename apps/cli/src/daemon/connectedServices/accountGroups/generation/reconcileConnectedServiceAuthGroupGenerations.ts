@@ -51,7 +51,7 @@ export function readRegisteredMaterializationAdoption(
   if (!credentialRevision || !readNonEmptyString(runtime.connectedServiceMaterializationIdentityV1?.id)) return null;
   const exactBinding = runtime.activeBindings.some(binding =>
     binding.serviceId === target.serviceId && binding.groupId === target.groupId
-    && binding.profileId === target.profileId && binding.generation === target.generation
+    && binding.profileId === target.profileId
     && binding.credentialRevision === credentialRevision);
   return exactBinding ? {
     ...target,
