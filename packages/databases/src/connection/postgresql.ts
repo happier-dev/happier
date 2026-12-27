@@ -325,6 +325,8 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             if (typeof name !== 'string') throw new Error('PostgreSQL omitted schema metadata');
             schemas.push(name);
         }
+        // The login's owner reads tables here, but may pass none of them on.
+        if (result.rows[0]?.[2] === 't') throw new DatabaseReadRoleError(readRoleFailure('database_read_role_setup_failed'));
         return { schemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database, role, schemas }) };
     };
     const verify = async (role: string | null, schemas: readonly string[] | null, nativeQuery: typeof query): Promise<DatabaseReadRoleVerificationResult> => {

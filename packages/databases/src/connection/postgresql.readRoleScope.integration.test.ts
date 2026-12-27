@@ -29,8 +29,12 @@ it('creates an effective read-only login for grantable schemas beside managed sc
         await admin.query(`
             CREATE ROLE scope_writer LOGIN CREATEROLE;
             GRANT CONNECT ON DATABASE postgres TO scope_writer WITH GRANT OPTION;
+            GRANT CREATE ON SCHEMA public TO scope_writer;
+            CREATE VIEW public.statistics AS SELECT 31 AS id;
+            GRANT SELECT ON public.statistics TO PUBLIC;
             CREATE SCHEMA app AUTHORIZATION scope_writer;
             SET ROLE scope_writer;
+            CREATE TABLE public.customers AS SELECT 17 AS id;
             CREATE TABLE app.invoices(id int);
             INSERT INTO app.invoices VALUES (19);
             RESET ROLE;
@@ -53,12 +57,21 @@ it('creates an effective read-only login for grantable schemas beside managed sc
         reader = new Client({ host: socket, user: role, database: 'postgres' });
         await reader.connect();
         expect((await reader.query('SELECT id FROM app.invoices')).rows).toEqual([{ id: 19 }]);
+        // The writer owns its tables in public, not the schema everybody may already use.
+        expect((await reader.query('SELECT id FROM public.customers')).rows).toEqual([{ id: 17 }]);
         await expect(reader.query('SELECT id FROM vendor.control')).rejects.toMatchObject({ code: '42501' });
         await expect(reader.query('SELECT id FROM reserved.control')).rejects.toMatchObject({ code: '42501' });
         await admin.query('SET ROLE scope_writer; CREATE TABLE app.later AS SELECT 29 AS id; RESET ROLE');
         await expect(reader.query('SELECT id FROM app.later')).resolves.toMatchObject({ rows: [{ id: 29 }] });
         await reader.query('SET default_transaction_read_only TO off');
         await expect(reader.query('UPDATE app.invoices SET id = 1')).rejects.toMatchObject({ code: '42501' });
+
+        // Somebody who may read the tables but pass none on gets a refusal, not a login that reads nothing.
+        await admin.query('CREATE ROLE only_reader LOGIN CREATEROLE; GRANT USAGE ON SCHEMA app TO only_reader; GRANT SELECT ON app.invoices TO only_reader; DROP TABLE public.customers; DROP VIEW public.statistics');
+        const unable = await openPostgresqlConnection(address('only_reader'));
+        try {
+            await expect(unable.prepareReadRole('happier_ro_0123456789abcdeb')).rejects.toMatchObject({ failure: { code: 'database_read_role_setup_failed' } });
+        } finally { await unable.close(); }
 
         const pending = 'happier_ro_0123456789abcdea';
         const reviewed = await writer.prepareReadRole(pending);

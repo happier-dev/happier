@@ -3,16 +3,28 @@ import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
 
 const readRoleRelationKinds = "('r', 'p', 'v', 'm', 'f')";
 
+// PUBLIC's rights need no grant: a login that owns the tables in `public` rarely owns the schema.
+// The Workbench prefix opens the WITH list this statement continues.
 export const postgresqlReadRoleScope: PostgresqlCompiledStatement = {
-    text: postgresqlWorkbenchReadSql(`SELECT pg_catalog.current_database() AS database, n.nspname
+    text: postgresqlWorkbenchReadSql(`, user_schema AS (
+            SELECT n.oid, n.nspname, relations.present, pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND relations.readable AS readable,
+                (pg_catalog.has_schema_privilege(n.oid, 'USAGE WITH GRANT OPTION') OR pg_catalog.has_schema_privilege('public', n.oid, 'USAGE'))
+                    AND relations.grantable AS grantable
+            FROM pg_catalog.pg_namespace n
+            CROSS JOIN LATERAL (
+                SELECT count(*) > 0 AS present,
+                    COALESCE(pg_catalog.bool_or(pg_catalog.has_table_privilege(c.oid, 'SELECT')), false) AS readable,
+                    COALESCE(pg_catalog.bool_and(pg_catalog.has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')
+                        OR pg_catalog.has_table_privilege('public', c.oid, 'SELECT')), true) AS grantable
+                FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ${readRoleRelationKinds}
+            ) relations
+            WHERE n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+        )
+        SELECT pg_catalog.current_database() AS database, s.nspname,
+            (SELECT COALESCE(pg_catalog.bool_or(u.readable), false)
+                AND NOT COALESCE(pg_catalog.bool_or(u.present AND u.grantable), false) FROM user_schema u) AS nothing_to_share
         FROM (VALUES (1)) AS database_scope(present)
-        LEFT JOIN pg_catalog.pg_namespace n ON n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
-            AND pg_catalog.has_schema_privilege(n.oid, 'USAGE WITH GRANT OPTION')
-            AND NOT EXISTS (
-                SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid
-                    AND c.relkind IN ${readRoleRelationKinds}
-                    AND NOT pg_catalog.has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')
-            )`),
+        LEFT JOIN user_schema s ON s.grantable`),
     values: [],
 };
 
