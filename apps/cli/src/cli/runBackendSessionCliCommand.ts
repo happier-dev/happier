@@ -376,7 +376,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const runtimeAuthorityAgentId = params.runtimeAuthorityAgentId;
 
       const requester = credentials.requesterSessionCredentialScope?.requesterSession;
-      const isHostedOwnEncryptedRequester = hostedScope && startedBy === 'daemon' && credentials.encryption && requester
+      const isHostedOwnEncryptedRequester = hostedScope?.end && startedBy === 'daemon' && credentials.encryption && requester
         && requester.machineAdmission?.custodianAccountId === requester.attribution.accountId;
       if (sessionStart?.settingsCustody === 'launch' || isHostedOwnEncryptedRequester) {
         const floor = sessionStart?.accountSettingsVersionFloor;
