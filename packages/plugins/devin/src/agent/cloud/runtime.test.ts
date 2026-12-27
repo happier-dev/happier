@@ -474,7 +474,8 @@ it('stops the turn at Devin and ends it once Devin has paused', async () => {
         await expect(session.cancel!({ turnId: 'another-turn', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
         await expect(session.cancel!({ turnId: 'turn-one', reason: 'sessionDispose' })).resolves.toEqual({ status: 'unsupported' });
         expect(sleeps).toEqual([]);
-        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
         expect(sleeps).toEqual(['first-key']);
         await expect(read()).resolves.not.toHaveProperty('terminalTurn');
         setState({ status: 'suspended', status_detail: 'user_request' });
@@ -492,7 +493,8 @@ it('ends a follow-up at once when Devin answers the Stop as paused', async () =>
     try {
         setState({ status: 'suspended', status_detail: 'inactivity' });
         await send('turn-one');
-        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
         expect(events.filter(event => event.kind === 'turn-cancelled')).toMatchObject([{ turnId: 'turn-one', cause: 'user' }]);
     } finally { await session.dispose(); }
 });

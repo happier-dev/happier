@@ -875,7 +875,12 @@ export type AgentSessionSendResult =
     }>;
 
 export type AgentSessionCancelResult =
-  | Readonly<{ status: 'requested'; turnId: string }>
+  | Readonly<{
+      status: 'requested';
+      turnId: string;
+      /** The vendor acknowledged the Stop for this turn. Its final outcome may still be pending. */
+      providerStopAccepted?: true;
+    }>
   | Readonly<{
       status: 'notRunning' | 'unavailable' | 'unsupported';
       diagnostic?: PluginDiagnosticData;
@@ -1002,7 +1007,7 @@ export interface AgentSessionRuntime extends Disposable {
    * Go on with a Turn that still ran at the vendor when the process that sent it ended: make it this runtime's
    * running Turn and emit its `turn-start` with the same IDs. Sends and reads nothing.
    */
-  takeUpCloudTurn?(turn: Readonly<{ turnId: string; agentTurnId: string }>): void;
+  takeUpCloudTurn?(turn: Readonly<{ turnId: string; agentTurnId: string; providerStopAccepted?: true }>): void;
   /**
    * Set only when the vendor offers no live path: the interval its own documentation reads at.
    * While a Turn runs, the host then calls `readCloudTranscript` by itself, less often while nothing new comes.

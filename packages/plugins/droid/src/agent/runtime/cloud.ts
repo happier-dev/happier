@@ -141,7 +141,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
     /** Factory was seen working on this turn. Until then an idle status may still be from before it. */
     ran?: boolean;
-    stopAsked?: boolean;
+    stopAccepted?: boolean;
   } | null = null;
   let sending = false;
   /** The account that last reached the Factory Session here. */
@@ -254,12 +254,13 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       try {
         const { authorization } = await acquireAuthorization(signal);
         const answer = await call(authorization, `/sessions/${encodeURIComponent(sessionId)}/interrupt`, signal, 'interrupt');
-        turn.stopAsked = true;
+        turn.stopAccepted = true;
         // Otherwise the next reading that finds Factory idle ends the turn.
         if (isRecord(answer) && answer.status === 'idle' && turn === active) {
           active = null;
           emit({ kind: 'turn-cancelled', cause: 'user', turnId });
         }
+        return { status: 'requested', turnId, providerStopAccepted: true };
       } catch {
         // Factory offers this Stop only to some organizations. Closing the Session here must still work.
         emit({ kind: 'transcript-message-committed', messageId: `factory-stop:${turn.messageId}`, role: 'assistant',
@@ -267,8 +268,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       }
       return { status: 'requested', turnId };
     },
-    takeUpCloudTurn({ turnId, agentTurnId }) {
-      active = { turnId, messageId: agentTurnId, promptTime: null, replyTime: null };
+    takeUpCloudTurn({ turnId, agentTurnId, providerStopAccepted }) {
+      active = { turnId, messageId: agentTurnId, promptTime: null, replyTime: null, stopAccepted: providerStopAccepted === true };
       emit({ kind: 'turn-start', turnId, agentTurnId, startedBy: 'provider' });
     },
     async readCloudTranscript({ after, signal: demand }) {
@@ -343,7 +344,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           // After an answer given in Factory, its idle status can again be an old one.
           if (held) unfinishedTurn.ran = false;
           else if (status.status !== 'idle') unfinishedTurn.ran = true;
-          else if (unfinishedTurn.stopAsked) {
+          else if (unfinishedTurn.stopAccepted) {
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-cancelled', cause: 'user', turnId: unfinishedTurn.turnId } as const);
           } else if (promptTime !== null && replyTime !== null && replyTime > promptTime) {
             // Keep the proof available if the host retries required durable transcript publication.

@@ -1,3 +1,4 @@
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
@@ -26,7 +27,6 @@ import {
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_CAPABILITIES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
 import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import {
@@ -65,6 +65,7 @@ import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -90,6 +91,7 @@ import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from '@/testkit/savedSecretWriteRecipient';
@@ -97,6 +99,7 @@ import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from '
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerAccountApiTokenManagementRoutes } from '../auth/registerAccountApiTokenManagementRoutes';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
+import { registerSessionPatchRoute } from '../session/registerSessionPatchRoute';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { connect } from '../../../../../../../packages/sdk/src/index.js';
 
@@ -280,6 +283,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerHostedAnalyticsRoutes(app, {});
         registerAccountUsageRoutes(app);
         registerSavedSecretResourceRoutes(app);
+        registerSessionPatchRoute(app);
         await app.ready();
     }, 480_000);
 
@@ -369,6 +373,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'recovers another Home Session while one cloud open or observation waits', recovery: true,
             refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        ...([
+            { stopReopen: 'accepted', finalTurn: 'cancelled' },
+            { stopReopen: 'late reply', finalTurn: 'cancelled' },
+            { stopReopen: 'refused', finalTurn: 'failed' },
+        ] as const).map(scenario => ({
+            name: `Cloud Stop ${scenario.stopReopen} on Devin reopen`, ...scenario, refusal: undefined,
+            agent: 'devin' as const, service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
+        })),
+        { name: 'Cloud Stop with concurrent rename', concurrentRename: true, stopReopen: 'accepted', finalTurn: 'cancelled',
+            refusal: undefined, agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'Cloud Stop accepted on Droid reopen', stopReopen: 'accepted', finalTurn: 'cancelled',
+            refusal: undefined, agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai' },
         { name: 'reopens Droid Cloud on Home', refusal: undefined, agent: 'droid', service: 'factory-cloud',
             environment: 'environment:env-one', origin: 'https://api.factory.ai' },
         { name: 'takes up a completed Droid turn after a new Home process starts', homeRestart: 'droid_completed', refusal: undefined,
@@ -387,6 +403,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const restartingDevin = homeRestart === 'devin_completed' || homeRestart === 'devin_running';
         const devinCompletedBeforeTakeUp = homeRestart === 'devin_completed';
         const restartingDroid = homeRestart === 'droid_completed' || homeRestart === 'droid_without_answer' || homeRestart === 'droid_stop';
+        const stopReopen = 'stopReopen' in delivery ? delivery.stopReopen : undefined;
+        const readsDevinTurn = restartingDevin || (stopReopen !== undefined && agent === 'devin');
+        const readsDroidTurn = restartingDroid || (stopReopen !== undefined && agent === 'droid');
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
@@ -401,7 +420,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 ...(reply ? [{ event_id: `reply-${index}`, source: 'devin', message: reply.message, created_at: reply.createdAt }] : []),
             ];
         });
-        let droidStatus: 'idle' | 'running' = restartingDroid ? 'running' : 'idle';
+        let droidStatus: 'idle' | 'running' = readsDroidTurn ? 'running' : 'idle';
         const droidReplies: string[] = [];
         const droidSays = (message: string) => droidReplies.push(message);
         type FactoryTranscriptMessage = {
@@ -491,9 +510,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
             if (method === 'POST' && url.pathname === vendorPath + '/sleep') {
+                if (stopReopen === 'accepted' || stopReopen === 'late reply') return Response.json(devin);
                 return devinStops ? Response.json({ ...devin, status: 'suspended' }) : new Response(null, { status: 403 });
             }
-            if (restartingDroid && method === 'POST' && url.pathname === vendorPath + '/interrupt') return Response.json({ status: 'idle' });
+            if (readsDroidTurn && method === 'POST' && url.pathname === vendorPath + '/interrupt') {
+                return Response.json({ status: stopReopen ? 'running' : 'idle' });
+            }
             if (!devinAnswers) return new Response(null, { status: 503 });
             if (recovery && [vendorPath + '-0', vendorPath + '-1'].includes(url.pathname)) {
                 await beforeObservation?.(url.pathname);
@@ -502,15 +524,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (recovery && [vendorPath + '-0/messages', vendorPath + '-1/messages'].includes(url.pathname)) {
                 return Response.json({ items: [], has_next_page: false });
             }
-            if (restartingDroid && url.pathname === vendorPath) {
+            if (readsDroidTurn && url.pathname === vendorPath) {
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', status: droidStatus });
             }
-            if (restartingDroid && url.pathname === vendorPath + '/messages') {
+            if (readsDroidTurn && url.pathname === vendorPath + '/messages') {
                 return Response.json({ messages: droidTranscript(), pagination: { hasMore: false, nextCursor: null } });
             }
-            if (restartingDroid && url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
-            if ((restartingDevin || startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
-            if ((restartingDevin || startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
+            if (readsDroidTurn && url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
+            if ((readsDevinTurn || startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
+            if ((readsDevinTurn || startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
                 items: devinTranscript(), has_next_page: false,
             });
             if (url.pathname === vendorPath) return Response.json(agent === 'devin'
@@ -725,6 +747,85 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             const texts = () => submissions.map(body => Object.values(body as Record<string, unknown>)[0]);
             const droidPrompts = () => submissions.map(body => (body as { prompt?: unknown }).prompt);
+            if ('concurrentRename' in delivery) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                await refresh();
+                const identity = { sessionId, ownerAccountId: owner.id };
+                const { runningTurnId } = await readAdmittedHomeCloudOwnerMetadata(identity);
+                expect(runningTurnId).not.toBeNull();
+                const newTitle = 'Renamed on another device';
+                const vendorStop = `POST ${vendorPath}/sleep`;
+                let renameStarted = false;
+                let renameResult: unknown;
+                // Complete a real rename after Home reads the old tuple for the accepted Stop.
+                const unobserve = observeSqliteRequests({ after: async request => {
+                    if (renameStarted || !requests.includes(vendorStop) || request.model !== 'Session'
+                        || request.action !== 'findUnique' || !selectsField(request, 'publisherGeneration')
+                        || !selectsField(request, 'ownerMetadata')) return;
+                    renameStarted = true;
+                    const current = await readAdmittedHomeCloudOwnerMetadata(identity);
+                    const renamed = await app.inject({
+                        method: 'PATCH', url: `/v2/sessions/${sessionId}`,
+                        headers: { ...headers, ...currentAccountStoredContentCompatibilityHeaders },
+                        payload: {
+                            mode: 'owner', metadataLayoutVersion: 1,
+                            expectedOwnerMetadata: current.ownerEnvelope, ownerMetadata: current.ownerEnvelope,
+                            sharedMetadata: { ...current.sharedMetadata, ciphertext: JSON.stringify({
+                                ...current.admittedSharedMetadata, summary: { text: newTitle, updatedAt: Date.now() },
+                            }) },
+                            agentState: current.agentState,
+                        },
+                    });
+                    renameResult = renamed.json();
+                } });
+                try {
+                    const stopped = await stop();
+                    expect(renameResult).toMatchObject({ success: true });
+                    expect(requests.filter(request => request === vendorStop)).toHaveLength(1);
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    const current = await readAdmittedHomeCloudOwnerMetadata(identity);
+                    expect(current.active).toBe(false);
+                    expect(current.ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId).toBe(runningTurnId);
+                    expect(current.admittedSharedMetadata.summary?.text).toBe(newTitle);
+                } finally {
+                    unobserve();
+                }
+                return;
+            }
+            if ('stopReopen' in delivery) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                await refresh();
+                expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
+                    .resolves.toEqual({ active: false });
+                expect(await readTurns()).toEqual(['in_progress']);
+                expect(requests).toContain(`POST ${vendorPath}/${agent === 'devin' ? 'sleep' : 'interrupt'}`);
+
+                if (stopReopen === 'late reply') devinSays('answer after Stop');
+                if (stopReopen !== 'refused') {
+                    devinState = { status: 'suspended', status_detail: 'user_request' };
+                    droidStatus = 'idle';
+                }
+                const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers);
+                expect(reopened.json()).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                await refresh();
+                if (stopReopen === 'refused') {
+                    expect(await readTurns()).toEqual(['in_progress']);
+                    devinState = { status: 'error' };
+                    await refresh();
+                }
+                expect(await readTurns()).toEqual([delivery.finalTurn]);
+                if (stopReopen === 'late reply') {
+                    const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                    expect(JSON.stringify(messages)).toContain('answer after Stop');
+                }
+                devinPostState = { status: 'claimed' };
+                droidStatus = 'running';
+                await send('next prompt');
+                await vi.waitFor(async () => expect(await readTurns()).toEqual([delivery.finalTurn, 'in_progress']), { timeout: 30_000 });
+                expect(agent === 'devin' ? texts() : droidPrompts()).toEqual(['first prompt', 'next prompt']);
+                return;
+            }
             if (restartingDroid) {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
                 expect(submissions).toHaveLength(1);

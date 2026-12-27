@@ -49,8 +49,8 @@ type ActiveTurn = {
     /** Devin may still show the used-up limit of the key before this one. */
     staleKeyLimit: boolean;
     end?: TurnEnd;
-    /** The person asked to stop, so a pause is their Stop. */
-    stopAsked?: boolean;
+    /** Devin accepted Stop, so a subsequent pause ends this turn. */
+    stopAccepted?: boolean;
 };
 
 /** Devin's reasons for pausing a Session that no message can lift. Only the first belongs to one key; the others hold for its organization. */
@@ -312,13 +312,14 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     try {
                         const { client } = await clientForEffect(signal);
                         const session = await client.sleep(providerSessionId, signal);
-                        stopped.stopAsked = true;
+                        stopped.stopAccepted = true;
                         stopped.endedBefore = null;
                         // Otherwise the next reading that finds Devin paused ends the turn.
                         if (session.status === 'suspended' && stopped === activeTurn && !stopped.end) {
                             activeTurn = null;
                             emit(describeTurnEnd(turnId, { outcome: 'stopped' }));
                         }
+                        return { status: 'requested', turnId, providerStopAccepted: true };
                     } catch {
                         // Closing the Session here must still work.
                         emit({ kind: 'transcript-message-committed', messageId: `devin-stop:${turnId}`, role: 'assistant',
@@ -326,8 +327,9 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     }
                     return { status: 'requested', turnId };
                 },
-                takeUpCloudTurn({ turnId, agentTurnId }) {
-                    activeTurn = { id: turnId, ...parseAgentTurnId(agentTurnId), replied: false };
+                takeUpCloudTurn({ turnId, agentTurnId, providerStopAccepted }) {
+                    activeTurn = { id: turnId, ...parseAgentTurnId(agentTurnId), replied: false,
+                        ...(providerStopAccepted ? { stopAccepted: true, endedBefore: null } : {}) };
                     emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
                 },
                 async readCloudTranscript({ after, signal: demand }) {
@@ -366,7 +368,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const answered = observedTurn?.replied === true && (observed.kind === 'waiting' || paused?.reason === 'inactivity');
                         const usedUp = observed.kind === 'terminal' && observed.outcome === 'used-up';
                         const state = (keyLimit && observedTurn?.staleKeyLimit) || (!usedUp && observedTurn?.endedBefore) ? { kind: 'pending' } as const
-                            : observedTurn?.stopAsked && paused ? { kind: 'terminal', outcome: 'stopped' } as const
+                            : observedTurn?.stopAccepted && paused ? { kind: 'terminal', outcome: 'stopped' } as const
                             : answered ? { kind: 'terminal', outcome: 'complete' } as const : observed;
                         const end = observedTurn && observedTurn === activeTurn ? observedTurn.end ?? (state.kind === 'terminal' ? state : null) : null;
                         const text = renderVendorResult(session, environment.organizationId, state);

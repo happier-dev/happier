@@ -1372,8 +1372,11 @@ The Home publisher and CLI host use the portable lifecycle in
 Home's publisher registers a generation in the existing Session presence
 owner and writes through the existing Session transcript, Turn and Pending
 owners. Reopen admits the current requester and restores the retained vendor
-Session and workspace. Stop retires the publisher. A Turn is marked cancelled
-when the vendor reports cancellation.
+Session and workspace. Stop retires the publisher. Home tries to save a
+vendor's accepted Stop with its Turn ID in Session owner metadata and passes a
+saved acceptance back to the runtime when that Turn resumes. If saving fails,
+Home logs the error and continues retiring the publisher. The vendor runtime
+still publishes the terminal outcome once it observes the vendor's final state.
 
 For plaintext Accounts, Home can materialize the Session owner's saved vendor
 credential when its use grant permits this Cloud Session. Actual execution

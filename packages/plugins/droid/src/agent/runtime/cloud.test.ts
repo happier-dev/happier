@@ -341,7 +341,8 @@ describe('Factory hosted Droid Session', () => {
       await read();
       await expect(session.cancel!({ turnId: 'another-turn', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
       await expect(session.cancel!({ turnId: 'turn-one', reason: 'sessionDispose' })).resolves.toEqual({ status: 'unsupported' });
-      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+        .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
       expect(await read()).not.toHaveProperty('terminalTurn');
       expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
       factory.setIdle();
@@ -355,7 +356,8 @@ describe('Factory hosted Droid Session', () => {
     const { factory, session, events, read } = await openRunningTurn();
     try {
       factory.answerInterrupt(200, { status: 'idle' });
-      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+        .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
       cloudProviderConformance.terminal(events, 'turn-one', 'turn-cancelled');
       expect(await read()).not.toHaveProperty('terminalTurn');
     } finally { await session.dispose(); }

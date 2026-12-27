@@ -101,7 +101,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 agent, request, signal, openSignal: params.openSignal, invocationServices,
                 publications,
                 features: params.features,
-                operations: params.operations,
+                operations: { ...params.operations, onProviderStopAccepted: metadataPublication.recordProviderStopAccepted },
                 publisher: publication,
                 reportCleanupFailure: params.reportCleanupFailure,
             });
@@ -124,7 +124,10 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     if (!takeUp) return params.onRuntimeEnded();
                     await runAdmittedEffect(params.requester, signal, async () => {
                         const ended = openedRuntime.waitForTurnCompletion();
-                        takeUp(turn);
+                        // The Session's Stop hold is independent of the vendor's acknowledgement for this turn.
+                        takeUp(metadata.ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId === turn.turnId
+                            ? { ...turn, providerStopAccepted: true }
+                            : turn);
                         try {
                             await ended;
                         } catch (error) {

@@ -279,6 +279,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     expectedSessionId: string;
     disposeRuntimeScope?: () => void | Promise<void>;
     expectedProviderSessionId?: string;
+    onProviderStopAccepted?: (turnId: string) => Promise<void>;
     usagePublisher?: NativeRuntimeUsagePort;
     initialConfiguration?: AgentSessionConfigurationSnapshot;
     abortSessionScope?: () => void;
@@ -1327,7 +1328,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             turnId: invariant.toRuntimeTurnId(turnId),
             reason,
         });
-        if (result.status === 'requested') return;
+        if (result.status === 'requested') {
+            if (result.providerStopAccepted === true) await params.onProviderStopAccepted?.(turnId);
+            return;
+        }
         if (result.status === 'notRunning') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             if (!started) {

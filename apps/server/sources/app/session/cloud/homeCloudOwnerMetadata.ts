@@ -133,7 +133,7 @@ export function bindHomeCloudMetadataPublication(params: Readonly<{
         tail = result.catch(() => undefined);
         return result;
     };
-    const updateStopHold = (revise: (runtime: NonNullable<OwnerMetadataTuple['ownerEnvelope']['v']['runtime']>) =>
+    const updateRuntime = (revise: (runtime: NonNullable<OwnerMetadataTuple['ownerEnvelope']['v']['runtime']>) =>
         NonNullable<OwnerMetadataTuple['ownerEnvelope']['v']['runtime']>): Promise<void> => update(async current => {
         const runtime = current.ownerEnvelope.v.runtime ?? {};
         const next = revise(runtime);
@@ -144,8 +144,16 @@ export function bindHomeCloudMetadataPublication(params: Readonly<{
         });
     });
     return {
-        recordStopHold: (stop: SessionExplicitStopV1) => updateStopHold(runtime => recordSessionStopHoldV1(runtime, stop)),
-        clearStopHold: (requestId: string) => updateStopHold(runtime => clearSessionExplicitStopV1FromMetadata(runtime, requestId)),
+        recordStopHold: (stop: SessionExplicitStopV1) => updateRuntime(runtime => recordSessionStopHoldV1(runtime, stop)),
+        clearStopHold: (requestId: string) => updateRuntime(runtime => clearSessionExplicitStopV1FromMetadata(runtime, requestId)),
+        recordProviderStopAccepted(turnId: string): Promise<void> {
+            const writeAcceptance = () => updateRuntime(runtime =>
+                runtime.cloudStopAcceptedTurnId === turnId ? runtime : { ...runtime, cloudStopAcceptedTurnId: turnId });
+            return writeAcceptance().catch((error: unknown) => {
+                if (!(error instanceof PluginError) || error.code !== 'version-mismatch') throw error;
+                return writeAcceptance();
+            }).catch(reportPublicationFailure);
+        },
         publishProviderSessionId(providerSessionId: string) {
             return update(async current => {
                 const nativeSession = current.ownerEnvelope.v.nativeSession;
