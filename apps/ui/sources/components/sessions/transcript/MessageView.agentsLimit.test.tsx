@@ -41,12 +41,13 @@ it('offers to stop one of the working agents when the Home refused the turn, and
     const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
     const { buildSessionUsageLimitRecoveryPresentation } = await import('../usageLimitRecovery/sessionUsageLimitRecoveryPresentation');
+    const { translateUsageLimitRecoveryPresentationKey } = await import('../usageLimitRecovery/translateUsageLimitRecoveryPresentationKey');
     // What the Session loop commits for the Home's 429 (sessionTurnPublication.ts).
     const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1_000,
         failureCause: { code: 'concurrent_interactive_runs_limit', phase: 'turn_start', failureReason: 'usage_limit', retryable: false } } satisfies SessionRuntimeIssueV1;
     // No reset ever frees a place, so the card that waits for one stays away.
     expect(buildSessionUsageLimitRecoveryPresentation({ featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed',
-        recoveryState: null, settings: { v: 1, mode: 'ask' }, translate: key => key })).toBeNull();
+        recoveryState: null, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryPresentationKey })).toBeNull();
 
     await homes.addHome({ name: 'Cloud', serverUrl: 'https://agents-limit.example', serverIdentityId: 'srv_agents_limit', accountId: 'owner' });
     const serverId = (await import('@/sync/domains/server/serverProfiles')).getActiveServerId();

@@ -102,7 +102,9 @@ describe('SessionListHeaderItem Organize source', () => {
                 moveTreeRowToWorkspaceRoot: () => {},
                 readSectionMoveMenuItems: () => null,
                 moveTreeRowToSection: () => {},
-            readSpaceMembershipMenu: () => null,
+                readSpaceMembershipMenu: () => null,
+                isProjectListedForTreeRow: () => false,
+                goToProjectOfTreeRow: () => {},
                 moveTreeRowByKeyboard: (rowId, label, direction) => { writes.push({ rowId, label, direction }); },
             });
             return <InjectedAuthProvider credentials={{ token: 'test-token' }}>
