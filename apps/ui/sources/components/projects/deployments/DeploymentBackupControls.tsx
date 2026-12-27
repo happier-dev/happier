@@ -829,14 +829,12 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
           backupRetention: configuration.retention, ...(backupSchedule === undefined ? {} : { backupSchedule }) } });
       try {
-        // Save looks first, and creates the repository when there is none yet.
-        // Setting up another Machine has nothing to look at yet, so there Save stays a single request.
-        const found = intent === 'save' && !destinationSetup ? await request('test') : null;
-        if (found) setResult(found);
-        if (found?.kind !== 'tested') next = found ?? await request(intent);
-        else if (found.test.kind === 'reachable') next = await request('save');
-        else if (found.test.reason === 'repository_missing') next = await request('initializeAndSave');
-        else next = found;
+        next = await request(intent);
+        if (intent === 'save' && !destinationSetup && next.kind === 'tested'
+          && next.test.kind === 'failed' && next.test.reason === 'repository_missing') {
+          setResult(next);
+          next = await request('initializeAndSave');
+        }
       } catch (error) {
         const outcome = readDeploymentActionError(error);
         const details = outcome.kind === 'refused' ? outcome.failure?.details : undefined;

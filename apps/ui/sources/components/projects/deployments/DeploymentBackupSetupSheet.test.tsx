@@ -292,7 +292,7 @@ describe('Backup destination setup fields', () => {
         const banner = screen.findAllByType(DeployOutcomeBanner).find(entry => entry.props.controller.outcome.kind === 'refused');
         expect(banner).toBeDefined();
         await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
-        expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(['test', 'save']);
+        expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(['save']);
         expect(onSchedule).toHaveBeenCalledTimes(2);
         expect(onClose).toHaveBeenCalledOnce();
     });
@@ -341,21 +341,24 @@ describe('Backup destination setup fields', () => {
 
     it.each([
         { found: { kind: 'failed' as const, step: 'repository' as const, reason: 'repository_missing' as const, nativeExitCode: 10,
-            remedy: 'review_destination' as const }, asked: ['test', 'initializeAndSave'], saved: true },
-        { found: { kind: 'failed' as const, step: 'repository' as const, reason: 'native_failed' as const, nativeExitCode: 1,
-            remedy: 'review_destination' as const }, asked: ['test'], saved: false },
-    ])('asks once from Save: a new place is created and saved, a place that fails is not ($found.reason)', async ({ found, asked, saved }) => {
-        const configure = vi.fn<ConfigureProps['configure']>(async draft => draft.intent === 'test'
-            ? { kind: 'tested', test: found } : configured(draft));
+            remedy: 'review_destination' as const }, asked: ['save', 'initializeAndSave'], saved: true },
+        { found: { kind: 'failed' as const, step: 'repository' as const, reason: 'repository_password_incorrect' as const, nativeExitCode: 12 as const,
+            remedy: 'review_credentials' as const }, asked: ['save'], saved: false },
+    ])('uses the Save result to decide whether to initialize ($found.reason)', async ({ found, asked, saved }) => {
+        const configure = vi.fn<ConfigureProps['configure']>(async draft => draft.intent === 'initializeAndSave'
+            ? configured(draft) : { kind: 'tested', test: found });
+        const onChanged = vi.fn();
         const onClose = vi.fn();
         const screen = await renderScreen(<DeploymentBackupSetupSheet detail={environmentDetail()} destination={destination}
             sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
             machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
-            onChanged={() => {}} onClose={onClose} testID="setup" />);
+            onChanged={onChanged} onClose={onClose} testID="setup" />);
         await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
         await screen.pressByTestIdAsync('setup.save');
         expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(asked);
+        expect(onChanged).toHaveBeenCalledTimes(saved ? 1 : 0);
         expect(onClose).toHaveBeenCalledTimes(saved ? 1 : 0);
+        if (!saved) expect(screen.getTextContent()).toContain(t('projects.deployments.settingsSections.destinationPasswordIncorrect'));
     });
 
     it('waits on Save until a required credential is chosen, and says which one (R14-D6)', async () => {
