@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 
 import { createMachineFixture, renderScreen } from '@/dev/testkit';
-import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture, createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -478,6 +479,40 @@ describe('ProjectDetailScreen active worktree selection', () => {
             expect(projectLastActiveWorktreeIdState.read(selectionKey())).toBe('gitwt_feature');
             expect(settingsWrite).not.toHaveBeenCalled();
         } finally { settingsWrite.mockRestore(); }
+    });
+
+    it.each([true, false])('opens New Session at the selected checkout (saved: %s)', async (saved) => {
+        if (!saved) {
+            const scope = storage.getState().projectAccountRows!.scope;
+            storage.getState().applyProjectAccountRowsForScope(scope, createProjectAccountRowsFixture(scope, { workspaceRefs: [workspaceRef] }), 'census', {
+                refreshSucceeded: true,
+                absentPhysicalKeys: worktrees.slice(1).map(tree =>
+                    buildProjectAccountRowPhysicalKeyV1({ kind: 'workspace-ref', serverId: runtime.serverId, id: tree.id })),
+            });
+            expect(storage.getState().projectAccountRows?.workspaceRefs).toEqual([workspaceRef]);
+        }
+        const screen = await mount();
+        const worktreePath = worktrees[1].path;
+        await act(async () => screen.findByType(ProjectRightPanel).props.onSelectRootPath(worktreePath));
+        expect(rootPath(screen)).toBe(worktreePath);
+        const navigate = vi.spyOn(nativeRouter, 'push');
+        onTestFinished(() => { navigate.mockRestore(); });
+
+        await screen.pressByTestIdAsync('project-shell-header.newSession');
+        await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith({
+            pathname: '/new',
+            params: expect.objectContaining({ draftId: expect.any(String), draftServerId: runtime.serverId, draftAccountId: 'account-a' }),
+        }));
+        const route = navigate.mock.lastCall?.[0];
+        const draftId = typeof route === 'object' && typeof route.params?.draftId === 'string' ? route.params.draftId : '';
+        const draft = readNewSessionDraftFromRepository({ scope: { serverId: runtime.serverId, accountId: 'account-a' }, draftId });
+        expect(draft).toMatchObject({ selectedPath: worktreePath, selectedMachineId: workspaceRef.machineId, targetServerId: runtime.serverId });
+        if (saved) {
+            expect(draft?.authoringOrigin).toMatchObject({ kind: 'project', workspace: { rootPath: worktreePath } });
+        } else {
+            expect(draft?.authoringOrigin).toBeUndefined();
+        }
+        await screen.unmount();
     });
 
     it('does not carry uncontrolled checkout selection into another Home with the same id', async () => {
