@@ -41,7 +41,13 @@ async function readSourceSessionPosition(tx: Tx, input: Readonly<{ metadata: Rev
     return { sourceSessionId: sessionId, sourceSessionSeq: session.seq };
 }
 
-type ReviewWorkflowRunLink = Readonly<ReviewRoundBindingV1 & { runId: string; composedWorkflowRunId?: string }>;
+type ReviewWorkflowRunLink = Readonly<ReviewRoundBindingV1 & { runId: string; composedWorkflowRunId?: string; actorAccountId: string }>;
+
+/** Later rounds act on a linked Run as its owner, so a person links only their own. */
+async function admitReviewWorkflowRunInTx(tx: Tx, input: Pick<ReviewWorkflowRunLink, 'runId' | 'actorAccountId'>): Promise<void> {
+    const run = await tx.automationRun.findUnique({ where: { id: input.runId }, select: { accountId: true } });
+    if (run && run.accountId !== input.actorAccountId) notAdmitted();
+}
 
 /** The Artifact update holds its parent lock before attaching the acknowledged Workflow. */
 export async function linkReviewWorkflowRunInTx(tx: Tx, input: ReviewWorkflowRunLink): Promise<boolean> {
@@ -60,6 +66,7 @@ async function writeReviewWorkflowRunLinkInTx(tx: Tx, input: ReviewWorkflowRunLi
     }
     const where = { reviewId_roundOrdinal: { reviewId, roundOrdinal } };
     if (await tx.reviewWorkflowRun.findUnique({ where, select: { runId: true } })) return false;
+    await admitReviewWorkflowRunInTx(tx, input);
     await tx.reviewWorkflowRun.create({ data: { reviewId, roundOrdinal, runId } });
     return true;
 }
@@ -112,9 +119,10 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
         }
         if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) {
             // A directly started Review can link its Workflow after launch commits.
-            return workflowRun ? writeReviewWorkflowRunLinkInTx(tx, { reviewId, ...workflowRun, composedWorkflowRunId }) : false;
+            return workflowRun ? writeReviewWorkflowRunLinkInTx(tx, { reviewId, ...workflowRun, composedWorkflowRunId, actorAccountId: input.actorAccountId }) : false;
         }
         if (metadata.currentRoundOrdinal !== (current?.currentRoundOrdinal ?? 0) + 1) notAdmitted();
+        if (workflowRun) await admitReviewWorkflowRunInTx(tx, { runId: workflowRun.runId, actorAccountId: input.actorAccountId });
         const data = { state: metadata.state, currentRoundOrdinal: metadata.currentRoundOrdinal,
             startedAt: new Date(metadata.startedAt), finishedAt: metadata.finishedAt === null ? null : new Date(metadata.finishedAt),
             ...await readSourceSessionPosition(tx, { metadata, actorAccountId: input.actorAccountId,

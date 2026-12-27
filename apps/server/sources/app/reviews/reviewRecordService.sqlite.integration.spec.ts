@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { inTx } from '@/storage/inTx';
-import { assertReviewRoundBinding, writeReviewRoundState } from './reviewRecordService';
+import { assertReviewRoundBinding, linkReviewWorkflowRunInTx, writeReviewRoundState } from './reviewRecordService';
 import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -115,6 +115,29 @@ describe('durable Review lifecycle metadata', () => {
         expect(await db.automationRun.findUnique({ where: { id: working } })).toMatchObject({ state: 'running' });
         // The Review keeps every round's Run.
         expect(await db.reviewWorkflowRun.count({ where: { reviewId: artifactId } })).toBe(6);
+    });
+    it('links only Runs of the person who links them', async () => {
+        const other = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
+        const runOf = async (runAccountId: string) => (await db.automationRun.create({ data: { accountId: runAccountId, originKind: 'direct',
+            causeKind: null, causeOccurredAt: null, state: 'interrupted', scheduledAt: new Date(), dueAt: new Date(),
+            workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending' } })).id;
+        const [foreign, own] = [await runOf(other.id), await runOf(accountId)];
+        const artifactId = randomUUID();
+        await db.artifact.create({ data: { id: artifactId, accountId, kind: 'v1:other:review.v1',
+            header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        const write = (currentRoundOrdinal: number, workflowRunId?: string) => inTx(tx => writeReviewRoundState(tx, {
+            reviewId: artifactId, actorAccountId: accountId, metadata: { projectSourceId: null, workflowId: null,
+                subjectKind: 'repository', sourceKind: 'direct', state: 'running', currentRoundOrdinal,
+                startedAt: currentRoundOrdinal, finishedAt: null, ...(workflowRunId ? { workflowRunId } : {}) } }));
+        const link = (runId: string) => inTx(tx => linkReviewWorkflowRunInTx(tx, {
+            reviewId: artifactId, roundOrdinal: 1, runId, actorAccountId: accountId }));
+        const refused = { code: 'invalid-params' };
+        await expect(write(1, foreign)).rejects.toMatchObject(refused);
+        await write(1);
+        await expect(write(1, foreign)).rejects.toMatchObject(refused);
+        await expect(link(foreign)).rejects.toMatchObject(refused);
+        expect(await link(own)).toBe(true);
+        expect(await db.reviewWorkflowRun.findMany({ where: { reviewId: artifactId }, select: { runId: true } })).toEqual([{ runId: own }]);
     });
     it('keeps an absent finding unknown after real partial settlement without changing its decision', async () => {
         const artifactId = randomUUID();
