@@ -426,6 +426,8 @@ const SessionHandoffPrepareTargetResultGetFailureResponseSchema = lazyZodSchema(
       'handoff_existing_state_update_required',
       'transport_unavailable',
       'handoff_admission_mismatch',
+      'agent_isolation_unavailable',
+      'workspace_private_checkout_review_required',
     ]),
     error: z
       .string().check(z.minLength(1), z.maxLength(SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH)),

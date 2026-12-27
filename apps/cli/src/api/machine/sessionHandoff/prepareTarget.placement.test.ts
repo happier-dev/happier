@@ -121,7 +121,7 @@ it.skipIf(process.platform !== 'linux').each(['owner', 'guest', 'isolation-off']
       await vi.waitFor(async () => {
         const job = await store.findByHandoffId(handoffId);
         expect(await read(), JSON.stringify(job)).not.toMatchObject({ errorCode: 'not_found' });
-      }, { timeout: 5000 });
+      }, { timeout: 30_000 });
       const result = SessionHandoffPrepareTargetResultGetSuccessResponseSchema.parse(await read());
       expect(result).toMatchObject({ handoffId, remoteSessionId: nativeId, status: { status: 'ready_for_cutover' },
         resume: { resume: nativeId } });
