@@ -280,7 +280,8 @@ export function createCliMetadataActionDeps(
       }
       const { updateSessionStateFieldForTarget } = await import("@/session/services/updateSessionStateFieldForTarget");
       const binding = context.externalActionExecutionAuthorization?.binding;
-      const prepareOwnerCopyWithAccountSignIn = binding?.authentication?.kind === 'terminal'
+      const prepareOwnerCopyWithAccountSignIn = binding !== undefined && 'authentication' in binding
+        && binding.authentication.kind === 'terminal'
         && resolveReceivedSessionRequester({ ...context,
           machineAdmission: context.machineAdmission ?? context.admittedHostWorkflowRequester }) === null
         && readAccountIdFromToken(credentials.token) === binding.accountId;

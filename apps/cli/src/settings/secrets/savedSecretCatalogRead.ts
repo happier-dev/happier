@@ -197,7 +197,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
               mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
               ...(input.predecessor !== 'exclude' && isOwner ? { access: 'owner-read' } : {}),
             });
-            if (ownerRepair && opened.historical) {
+            if (ownerRepair && opened.mode === 'e2ee' && opened.historical) {
               try {
                 const { repairRetainedSavedSecretOwnerEnvelope } = await import('./repairSavedSecretResourceEnvelopes');
                 const result = await repairRetainedSavedSecretOwnerEnvelope({
