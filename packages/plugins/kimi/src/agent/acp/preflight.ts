@@ -1,4 +1,6 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_DEFINITION } from '../definition.js';
 import { KIMI_BUILD_MODE_ID } from './permissionModes.js';
 import { isKimiAcpReleaseAtLeast } from './version.js';
@@ -12,5 +14,17 @@ export function resolveKimiSessionModeIds(version: string | undefined): readonly
 }
 
 export const KIMI_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
-  catalogs: Object.freeze({ kind: 'acp' as const, command: KIMI_ACP_COMMAND, resolveSessionModeIds: resolveKimiSessionModeIds }),
+  catalogs: Object.freeze({
+    kind: 'acp' as const,
+    command: KIMI_ACP_COMMAND,
+    resolveSessionModeIds: resolveKimiSessionModeIds,
+    projectSessionOpenError: ({ code, message }) => {
+      // Kimi appends configuration and credential errors to the ACP auth-required message.
+      if (code !== -32000 || message !== 'Authentication required') return null;
+      const signedOut = SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+      return new PluginError({ code: signedOut, details: { failureCause: {
+        phase: 'authentication', code: signedOut, failureReason: 'authentication_required',
+      } } });
+    },
+  }),
 } satisfies AgentPreflightSessionControlsContributionV1);

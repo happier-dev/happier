@@ -147,6 +147,19 @@ it('gives a Droid Session and Run the same sign-in recovery when opening the con
     ]).toEqual([recovery, recovery, recovery]);
 });
 
+it.each(['details', 'unknown-only'] as const)('shows which Agent CLI version a Session needs (%s)', async (placement) => {
+    await useLanguage('en');
+    const code = 'agent_cli_update_required';
+    const reason = 'Happier needs FX 0.0.17 or newer. Run fx upgrade on this computer, then try again.';
+    const result = resolveSessionSpawnNewResultFailureMessage({
+        type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+            kind: 'launch_error', code, message: 'Session launch failed',
+            failureCause: { code, phase: 'client_start', failureReason: 'unknown', providerErrorMessage: reason },
+        },
+    }, undefined, placement);
+    expect(result).toBe(reason);
+});
+
 it('shows a background Run its known start refusal, and the closed line only without one', async () => {
     await useLanguage('en');
     const reason = 'Your plan does not include this model.';

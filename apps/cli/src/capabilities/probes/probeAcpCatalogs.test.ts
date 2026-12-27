@@ -75,11 +75,12 @@ it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex A
 
 afterEach(() => vi.unstubAllEnvs());
 
-function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'exitWithCommands' | 'closeRejected' | 'closeRejectedControls' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'grokWorkflow' | 'grokWithoutSetter' | 'antigravityModels', agentVersion?: string) {
+function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'exitWithCommands' | 'closeRejected' | 'closeRejectedControls' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'grokWorkflow' | 'grokWithoutSetter' | 'antigravityModels', agentVersion?: string, sessionOpenError?: Readonly<{ code: number; message: string }>) {
   const evidencePath = join(dir, 'requests.jsonl');
   const script = writeAcpTestAgentScript({ dir, fileName: 'catalog-agent.mjs', source: `
     import { appendFileSync } from 'node:fs';
     const scenario = ${JSON.stringify(scenario)};
+    const sessionOpenError = ${JSON.stringify(sessionOpenError) ?? 'undefined'};
     if (scenario === 'ohmypi' && JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['acp'])) process.exit(2);
     if (scenario === 'cursor' && JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['-e', 'https://cursor.fixture.invalid', 'acp'])) process.exit(2);
     const record = (method, params) => appendFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({ method, params }) + '\\n');
@@ -114,6 +115,7 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
         } });
         else if (request.method === 'authenticate') send({ id: request.id, result: {} });
         else if (request.method === 'session/new') {
+          if (sessionOpenError) { send({ id: request.id, error: sessionOpenError }); continue; }
           if (scenario === 'authRequired') { send({ id: request.id, error: { code: -32000, message: 'Authentication required' } }); continue; }
           if (!scenario.startsWith('exit')) send({ id: 'permission', method: 'session/request_permission', params: { sessionId: 'native-session', toolCall: { toolCallId: 'fixture' }, options: [] } });
           if (scenario === 'before' || scenario === 'empty' || scenario === 'auth' || scenario === 'ohmypi' || scenario === 'cursor' || scenario === 'antigravity') {
@@ -455,6 +457,43 @@ async function commitNativePluginFixture(params: Readonly<{ happyHomeDir: string
 }
 
 describe('admitted declarative ACP catalog producer', () => {
+  it.each([
+    { state: 'signed in', message: undefined, expected: { source: 'dynamic', availableModels: expect.arrayContaining([expect.objectContaining({ id: 'selected-model' })]) } },
+    { state: 'signed out', message: 'Authentication required', expected: {
+      source: 'unavailable', availableModels: [], failureCause: {
+        phase: 'authentication', code: 'agent_signed_out', failureReason: 'authentication_required',
+      },
+    } },
+    { state: 'unreadable configuration', message: 'Authentication required: Unable to read Kimi configuration', expected: {
+      source: 'unavailable', availableModels: [], failureCause: { phase: 'client_start', failureReason: 'unknown' },
+    } },
+  ])('lists Kimi models when $state', async ({ state, message, expected }) => {
+    await withTempDir('kimi-acp-model-sign-in-', async dir => {
+      const fixture = writeFixture(dir, 'kimiWorkflow', '2.9.0', message ? { code: -32000, message } : undefined);
+      const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
+      const executable = writeExecutableShimSync({
+        dir, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+        contents: process.platform === 'win32'
+          ? '@echo off\r\n"' + process.execPath + '" "' + fixture.script + '" %*\r\n'
+          : '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(fixture.script) + ' "$@"\n',
+      });
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'kimi', preflightSessionControls: KIMI_PREFLIGHT_SESSION_CONTROLS,
+        systemTools: [{ id: 'kimi-cli', title: 'Kimi Code CLI', executableNames: [executable] }],
+        retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const result = await probeAgentModelsBestEffort({ agentId: 'kimi',
+        catalogEntry: { id: 'kimi', cliSubcommand: 'kimi', vendorResumeSupport: 'unsupported', ...projected },
+        cwd: dir, timeoutMs: 10_000 });
+      expect(AgentModelsProbeObservationSchema.parse(result)).toMatchObject(expected);
+      if (state === 'unreadable configuration') {
+        const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+        await expect(adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000 }))
+          .rejects.toMatchObject({ code: -32000, message });
+      }
+    });
+  });
+
   it.each([
     ['2.9.0', ['default', 'plan']],
     ['2.8.1', ['default']],

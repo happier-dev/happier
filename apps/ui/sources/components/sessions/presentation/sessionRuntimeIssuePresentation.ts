@@ -379,6 +379,10 @@ export function presentSessionStartupFailureCauseFromRedactedText(
             time: formatResetAtTime(failureCause.resetAtMs),
         })}`;
     }
+    if (code === 'agent_cli_update_required') {
+        const upgrade = failureCause?.providerErrorMessage?.trim();
+        if (upgrade) return upgrade;
+    }
     if (code === CONNECTED_SERVICE_BINDING_UNSUPPORTED || failureCause?.code === CONNECTED_SERVICE_BINDING_UNSUPPORTED) {
         const correction = failureCause?.providerErrorMessage ?? executionRunMessage;
         if (correction) return correction.trim() || null;

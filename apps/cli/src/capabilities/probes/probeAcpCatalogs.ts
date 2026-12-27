@@ -125,9 +125,9 @@ async function withAcpPreflightSession<TResult>(
         ...(pickerMetadata ? { _meta: pickerMetadata } : {}),
       }).catch((error: unknown) => {
         const rejection = params.projectSessionOpenError ? readJsonRpcApplicationRejection(error) : null;
-        if (rejection?.method === 'session/new') {
-          const data = error instanceof Error && 'data' in error ? error.data : undefined;
-          throw params.projectSessionOpenError?.({ code: rejection.providerErrorCode ?? null, data }) ?? error;
+        if (rejection?.method === 'session/new' && error instanceof Error) {
+          const data = 'data' in error ? error.data : undefined;
+          throw params.projectSessionOpenError?.({ code: rejection.providerErrorCode ?? null, message: error.message, data }) ?? error;
         }
         throw error;
       }));

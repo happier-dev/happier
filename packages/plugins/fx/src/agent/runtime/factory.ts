@@ -84,8 +84,13 @@ async function verifyProviderBinding(
   if (observed.exitCode !== 0) {
     // An FX below our minimum can't read these settings; its status names no version.
     const version = new TextDecoder().decode((await runFx(['--version'])).stdout).match(/\d+\.\d+\.\d+/u)?.[0];
-    if (version && compareVersions(version, FX_MINIMUM_VERSION) < 0) throw new PluginError({ code: 'agent_cli_update_required', retryable: false,
-      message: `Happier needs FX ${FX_MINIMUM_VERSION} or newer. Run fx upgrade on this computer, then try again.` });
+    if (version && compareVersions(version, FX_MINIMUM_VERSION) < 0) {
+      const code = 'agent_cli_update_required';
+      const message = `Happier needs FX ${FX_MINIMUM_VERSION} or newer. Run fx upgrade on this computer, then try again.`;
+      throw new PluginError({ code, message, retryable: false, details: { failureCause: {
+        phase: 'client_start', code, failureReason: 'unknown', providerErrorMessage: message,
+      } } });
+    }
     throw refuse('native_status_exit_failed', `FX status exited with code ${observed.exitCode}`);
   }
   if (result.stdoutTruncated) throw refuse('native_status_truncated');

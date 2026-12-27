@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { authorizeResolvedAgentNativeExecLaunchForHost, createStablePluginExecService, issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
-import { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { FX_PLUGIN } from '../../manifest.js';
 import { VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../vercel-ai-gateway/src/provider/contribution.js';
@@ -314,6 +314,7 @@ describe('registered FX Provider binding', () => {
   });
 
   it.each([
+    ['supported_version', { exitCode: 0, version: 'fx 0.0.17' }],
     ['exec_rejected', { execError: true }],
     ['native_status_exit_failed', { exitCode: 1 }],
     ['native_status_exit_failed', { exitCode: 1, version: 'fx 0.0.17' }],
@@ -345,11 +346,24 @@ describe('registered FX Provider binding', () => {
           return ({ termination: { observed: { kind: 'exit', exitCode: 'exitCode' in change ? change.exitCode : 0 }, requestedBy: { kind: 'none' } },
           stdout: new TextEncoder().encode('malformed' in change ? 'PRIVATE_NATIVE_OUTPUT' : JSON.stringify({ kind: 'status', auth: 'configured provider', auth_refreshable: false, model: 'selected-model', private: 'PRIVATE_NATIVE_OUTPUT', ...change })),
           stderr: new TextEncoder().encode('PRIVATE_NATIVE_STDERR'), stdoutTruncated: 'stdoutTruncated' in change, stderrTruncated: false }); } } },
-        protocols: { acp: { open: async () => { throw new Error('Refused status must not open ACP'); } } } } as unknown as AgentSessionRuntimeContext;
+        protocols: { acp: { open: async () => {
+          if (reason !== 'supported_version') throw new Error('Refused status must not open ACP');
+          return { send: async () => ({ status: 'admitted' as const }), cancel: async () => ({ status: 'requested' as const }), watch: () => ({ dispose() {} }), dispose() {} };
+        } } } } as unknown as AgentSessionRuntimeContext;
+      if (reason === 'supported_version') {
+        await expect(runtime.sessions!.open(request, context)).resolves.toMatchObject({ dispose: expect.any(Function) });
+        return;
+      }
       let caught: unknown;
       try { await runtime.sessions!.open(request, context); } catch (error) { caught = error; }
       if (reason === 'cli_update_required') {
-        expect(sanitizeNativeAgentSessionBoundaryError(caught, true)).toMatchObject({ code: 'agent_cli_update_required' });
+        const error = sanitizeNativeAgentSessionBoundaryError(caught, true);
+        expect(error).toMatchObject({ code: 'agent_cli_update_required' });
+        const issue = classifyPrimarySessionRuntimeIssue({ provider: 'fx', cause: 'session_error', startupPhase: 'client_start', error });
+        expect(issue.sanitizedPreview).toContain('FX 0.0.17 or newer');
+        expect(issue.sanitizedPreview).toContain('fx upgrade');
+        expect(issue.failureCause).toMatchObject({ phase: 'client_start', code: 'agent_cli_update_required',
+          providerErrorMessage: issue.sanitizedPreview });
         return;
       }
       expect(caught).toMatchObject({ code: 'execError' in change ? 'plugin_exec_cwd_unavailable' : 'fx_provider_credential_source_mismatch' });
