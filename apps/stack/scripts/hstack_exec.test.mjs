@@ -397,7 +397,7 @@ test('a command for a phone runs on the named host without a copy of the files',
 });
 
 test('a worker runs a patch on a commit, without the open edits of the checkout and without a checkout of its own', { skip }, t => {
-  const { run, write, repo, base } = checkout(t);
+  const { run, write, repo, base, env } = checkout(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
   git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all');
   write('packages/a/src/index.js', 'module.exports = "patched";\n');
@@ -413,6 +413,17 @@ test('a worker runs a patch on a commit, without the open edits of the checkout 
   const patched = show('--base=HEAD', `--patch=${join(base, 'try.patch')}`);
   assert.equal(patched.stdout, 'patchedlinked\nindex.js\nnew.txt\n', patched.stderr);
   assert.equal(show('--base=HEAD').stdout, 'committedlinked\nindex.js\n');
+  // A whole checkout is 1.7 GB, and a run can take hours.
+  mkdirSync(join(base, 'tmp'));
+  env.TMPDIR = join(base, 'tmp');
+  write('packages/a/src/later.txt', 'later');
+  git('add', '-N', 'packages/a/src/later.txt');
+  writeFileSync(join(base, 'later.patch'), git('diff', '--', 'packages/a/src/later.txt'));
+  git('rm', '-q', '--cached', '-f', 'packages/a/src/later.txt');
+  rmSync(join(repo, 'packages/a/src/later.txt'));
+  const during = run('--target=w', '--base=HEAD', `--patch=${join(base, 'later.patch')}`, '--', 'sh', '-c',
+    `cat packages/a/src/later.txt; echo; find ${env.TMPDIR} -name later.txt`);
+  assert.equal(during.stdout, 'later\n', during.stderr);
   assert.equal(show().stdout, 'an open editanother open edit\nindex.js\n');
   assert.equal(git('status', '--short'), before);
   writeFileSync(join(base, 'old.patch'), readFileSync(join(base, 'try.patch'), 'utf8').replace('committed', 'something else'));
@@ -664,6 +675,16 @@ test('a worker takes as many small runs at once as its list entry says', { skip 
   first.kill('SIGKILL');
   assert.match(await output, /\/runs\/small-1\n/);
   await gone(marker);
+});
+
+test('a large run is refused at once by a worker without a place for one, also by name', { skip }, t => {
+  const { base, run } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['x', 'y'] },
+    targets: [{ name: 'w', ssh: 'w', places: 0, smallPlaces: 1 }, { name: 'x', ssh: 'x' }, { name: 'y', ssh: 'y' }] }));
+  const refused = run('--target=w', '--', 'pwd');
+  assert.equal(refused.status, 64);
+  assert.match(refused.stderr, /w takes no large runs.*--worker.*x, y/);
+  assert.match(run('--target=w', '--', 'sh', '-c', 'pwd', 'a.test.js').stdout, /\/runs\/small-1\n/);
 });
 
 test('a named test that needs more memory than a small run gets a large place with --large', { skip }, t => {

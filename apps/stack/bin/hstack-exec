@@ -635,6 +635,9 @@ run_there() {
     IFS=$'\t' read -r _ host ssh_config places small path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
     [ -n "${host-}" ] || { say "no worker is called $name"; exit 1; }
     [ "$size" = large ] || places=$small
+    if [ "$places" = 0 ]; then
+      say "$name takes no $size runs; use --worker, or --target with one of $(awk -F '\t' '$7 == "true" { printf "%s%s", comma, $1; comma = ", " }' "$own/workers")"; exit 64
+    fi
     # Commands for a phone or a simulator and the release tool need no files of the checkout.
     case "${1##*/}" in adb|xcrun|hmaint)
       ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
@@ -731,6 +734,7 @@ connect() {
     # 24: somebody deleted a file meanwhile.
     case $? in 0|24) ;; *) say "could not copy the files to $name"; status=1; return 0 ;; esac
   done
+  rm -rf "$own/index"
   # Files deleted since the list was made go there too. The files of a commit cannot change.
   : >"$own/gone"
   [ -n "$base" ] || (cd "$root" && { git -c core.quotePath=false diff-files --name-only --diff-filter=D; cat "$own/edited"; } \
