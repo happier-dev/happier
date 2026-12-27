@@ -77,6 +77,16 @@ export function createComputerRecording(input: Readonly<{
     resolveInputControl: controlFor,
     attachToComposer: request => writer.attachToComposer!(request),
   });
+  service.subscribeStorageChanges((failure, recordingId) => {
+    const recording = service.getRecordingStatus(recordingId);
+    if (!recording) return;
+    const source = input.registry.resolve({ sourceId: recording.sourceId });
+    const current = service.getActiveRecordingForView(recording) ?? recording;
+    if (source.ok) source.source.computer?.publishRecordingStatus({
+      recordingId: current.recordingId, status: current.status,
+    }, failure);
+  });
+
   const belongsTo = (recording: ComputerRecordingSessionV1, sourceIdentity: ComputerSourceIdentityV1,
     sourceId: string, desktopKey: string | undefined, requesterAccountId: string | undefined) =>
     recording.sourceId === sourceId
@@ -117,14 +127,25 @@ export function createComputerRecording(input: Readonly<{
     },
     async dispatch(actionId: ComputerRecordingActionIdV1, request: ComputerRecordingActionInput, sourceIdentity: ComputerSourceIdentityV1, desktopKey?: string, context?: RecordingDispatchContext, requesterAccountId?: string) {
       const sourceId = request.sourceId;
-      if (!sourceId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
-      const owns = (recording: ComputerRecordingSessionV1) => belongsTo(recording, sourceIdentity, sourceId, desktopKey, requesterAccountId);
-      if (actionId === ids.list) return service.listRecordingsForView({ sourceId }).filter(owns);
-      if (actionId === ids.cleanupExpired) {
+      const owns = (recording: ComputerRecordingSessionV1) => sourceId !== undefined
+        && belongsTo(recording, sourceIdentity, sourceId, desktopKey, requesterAccountId);
+      const isDraftExport = actionId === ids.attachToComposer && 'destination' in request && request.destination.kind === 'draft';
+      const isPersonUi = context?.authority === 'present_user' && context.surface === 'ui' && requesterAccountId !== undefined;
+      // Independent review of a finished standalone capture uses the admitted person's custody,
+      // even when its old desktop and target are gone.
+      if (!sourceId && (!isPersonUi || sourceIdentity.kind !== 'machine-person'
+          || (actionId !== ids.list && actionId !== ids.discard && !isDraftExport))) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
+      }
+      if (actionId === ids.list) return sourceId ? service.listRecordingsForView({ sourceId }).filter(owns)
+        : service.listRetainedCapturesForRequester(requesterAccountId!);
+      if (actionId === ids.cleanupExpired && sourceId) {
         return service.cleanupExpiredRecordings({ nowMs: Date.now(), target: { sourceId }, includeRecording: owns });
       }
-      const recording = 'recordingId' in request ? service.getRecordingStatus(request.recordingId) : null;
-      if (!recording || !owns(recording)) {
+      const candidate = 'recordingId' in request ? service.getRecordingStatus(request.recordingId) : null;
+      const recording = sourceId ? candidate && owns(candidate) ? candidate : null
+        : 'recordingId' in request ? service.readRetainedCaptureForRequester(request.recordingId, requesterAccountId!) : null;
+      if (!recording) {
         if (actionId === ids.status) return null;
         return { ok: false, errorCode: 'computer_recording_missing', error: 'computer_recording_missing' } as const;
       }
@@ -132,9 +153,9 @@ export function createComputerRecording(input: Readonly<{
       if (actionId === ids.stop) return service.stopRecording({ recordingId: recording.recordingId,
         ...('expiresAtMs' in request && request.expiresAtMs !== undefined ? { expiresAtMs: request.expiresAtMs } : {}) }, context);
       if (actionId === ids.attachToComposer) {
-        if ('destination' in request && request.destination.kind === 'draft') {
+        if (isDraftExport) {
           // The prepared export contains a download capability for the admitted person's editor.
-          if (context?.authority !== 'present_user' || context.surface !== 'ui' || !requesterAccountId) {
+          if (!isPersonUi) {
             return { ok: false, errorCode: 'access_denied', error: 'access_denied' } as const;
           }
           return attach({ recordingId: recording.recordingId }, async (recording) => {
@@ -177,9 +198,8 @@ export function createComputerRecording(input: Readonly<{
         reason: actionId === ids.discard ? 'user_discarded' : 'user_canceled' });
     },
     async closeSource(sourceId: string) {
-      for (const recording of service.listRecordingsForView({ sourceId })) {
-        await service.endRecordingWithSource(recording.recordingId);
-      }
+      const current = service.getActiveRecordingForView({ sourceId });
+      if (current) await service.endRecordingWithSource(current.recordingId);
     },
   };
 }

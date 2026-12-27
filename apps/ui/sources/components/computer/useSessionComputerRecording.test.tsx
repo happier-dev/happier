@@ -4,6 +4,8 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 as ids } from '@happier-dev/protocol/a
 
 import { ComputerRecordingSessionV1Schema, type ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 
+import type { ComputerControlStatusResponseV1 } from '@happier-dev/protocol/computer/v1';
+
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -74,6 +76,23 @@ describe('useSessionComputerRecording', () => {
         expect(hook.getCurrent()?.recording?.recordingId).toBe('recording-1');
     });
 
+    it('shows an Agent start and stop while the Computer viewer stays open', async () => {
+        let recordings: readonly unknown[] = [];
+        const execute: ComputerActionExecute = async () => ({ ok: true, result: recordings });
+        const hook = await renderHook((reported: ComputerControlStatusResponseV1['recording']) => useSessionComputerRecording({
+            sessionId: 'session-1', machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true, execute, reported,
+        }));
+        expect(hook.getCurrent()?.recording).toBeNull();
+
+        recordings = [recording];
+        await hook.rerender({ recordingId: recording.recordingId, status: 'recording' });
+        expect(hook.getCurrent()?.recording?.recordingId).toBe(recording.recordingId);
+
+        recordings = [finalized];
+        await hook.rerender({ recordingId: recording.recordingId, status: 'finalized' });
+        expect(hook.getCurrent()?.recording).toBeNull();
+    });
+
     it('starts through computer.recording.start for the Session, on the shared source', async () => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
         try {
@@ -122,13 +141,13 @@ describe('useSessionComputerRecording', () => {
         });
         await act(async () => { hook.getCurrent()?.onStop(standalone); await flushHookEffects(); });
         expect(hook.getCurrent()?.recording).toBeNull();
-        expect(hook.getCurrent()?.finishedCapture).toEqual(completed);
+        expect(hook.getCurrent()?.finishedCaptures).toEqual([completed]);
         expect(heard).toEqual(['recording', 'finalized']);
     });
 
     it.each([
-        { newer: false, shows: 'recording-1' }, { newer: true, shows: 'recording-2' },
-    ])('shows the clip when the call that started it ends, unless the person has a newer one: $newer', async ({ newer, shows }) => {
+        { newer: false, shows: ['recording-1'] }, { newer: true, shows: ['recording-2', 'recording-1'] },
+    ])('shows the clip when the call that started it ends and keeps other clips: $newer', async ({ newer, shows }) => {
         const { mediaTarget: _mediaTarget, ...fields } = base;
         const running = ComputerRecordingSessionV1Schema.parse({ ...fields, status: 'recording',
             sourceIdentity: { kind: 'machine-person', personId: 'requester' }, destination: { kind: 'capture' } });
@@ -142,7 +161,27 @@ describe('useSessionComputerRecording', () => {
         await flushHookEffects();
         await hook.rerender({ published: finished({}) });
         expect(hook.getCurrent()?.recording).toBeNull();
-        expect(hook.getCurrent()?.finishedCapture?.recordingId).toBe(shows);
+        expect(hook.getCurrent()?.finishedCaptures?.map(clip => clip.recordingId)).toEqual(shows);
+    });
+
+    it('reopens every kept clip without a shared window and discards by the selected clip ID', async () => {
+        const { mediaTarget: _mediaTarget, ...fields } = base;
+        const first = ComputerRecordingSessionV1Schema.parse({ ...fields,
+            status: 'finalized', outcomeReason: 'user_stopped', stoppedAtMs: 2_000,
+            sourceIdentity: { kind: 'machine-person', personId: 'requester' }, destination: { kind: 'capture' },
+        });
+        const second = { ...first, recordingId: 'recording-2', sourceId: 'old-share' };
+        const machine = createMachine({ [ids.list]: [first, second],
+            [ids.discard]: { status: 'discarded', recording: { ...second, status: 'discarded', outcomeReason: 'user_discarded' } } });
+        const hook = await renderHook(() => useSessionComputerRecording({
+            capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: null, enabled: true, execute: machine.execute,
+        }));
+        await flushHookEffects();
+        expect(machine.calls[0]?.input).toEqual({ machineId: 'machine-1' });
+        expect(hook.getCurrent()?.finishedCaptures).toEqual([first, second]);
+        await act(async () => { hook.getCurrent()?.onDiscardCapture?.(second.recordingId); await flushHookEffects(); });
+        expect(machine.calls.at(-1)?.input).toEqual({ machineId: 'machine-1', recordingId: second.recordingId });
+        expect(hook.getCurrent()?.finishedCaptures).toEqual([first]);
     });
 
     it('applies a start that was in flight when the executor identity changed (approval lifecycle)', async () => {

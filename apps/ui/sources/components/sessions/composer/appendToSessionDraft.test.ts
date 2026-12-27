@@ -666,7 +666,6 @@ describe('reviewed Machine recording', () => {
         const { mp4HeaderFixture } = await import('../../../../../cli/src/daemon/recording/h264Encoder.testkit');
         const { MachineComputerRecordingReview } = await import('@/components/computer/MachineComputerRecordingReview');
         const { SessionChooser } = await import('@/components/sessions/selection/SessionChooser');
-        const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
         const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
         const directory = await mkdtemp(join(tmpdir(), 'happier-voice-review-'));
         const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
@@ -685,6 +684,7 @@ describe('reviewed Machine recording', () => {
                 return { ok: true, session: { stop() {} } };
             } },
         });
+        const recordingBytes = Buffer.concat([mp4HeaderFixture, Buffer.alloc(2048)]);
         const recorder = createComputerRecording({ machineId, registry, options: {
             workingDirectory: directory, readTransferLifecycle: () => transfers,
             encoderFactory: async () => ({
@@ -692,9 +692,9 @@ describe('reviewed Machine recording', () => {
                 async finish({ frameCount }: { frameCount: number }) {
                     expect(frameCount).toBe(1);
                     const path = join(directory, 'encoded.mp4');
-                    await writeFile(path, mp4HeaderFixture);
+                    await writeFile(path, recordingBytes);
                     return { source: { kind: 'local-file' as const, path, mimeType: 'video/mp4' as const },
-                        byteSize: mp4HeaderFixture.length, cleanup: () => rm(path, { force: true }) };
+                        byteSize: recordingBytes.length, cleanup: () => rm(path, { force: true }) };
                 },
                 async discard() {},
             }),
@@ -740,8 +740,6 @@ describe('reviewed Machine recording', () => {
             const stop = await recorder.dispatch(recordingIds.stop, clip, source.sourceIdentity, undefined, context, scope.accountId);
             expect(stop).toMatchObject({ status: 'finalized' });
             if (!stop || !('status' in stop) || stop.status !== 'finalized') throw new Error('Fixture recording did not finish');
-            const feature = await registerVoiceVisualFeature({ attemptId: 'draft-review', signal, readAccountScope: () => scope });
-            if (!feature.available) throw new Error('Expected Voice visual registration');
             if (!connection) throw new Error('Expected signed-in renderer auth');
             const transcript = storage.getState().sessionMessages;
             const draftKey = sessionAttachmentDraftKey(attachmentScope);
@@ -750,7 +748,7 @@ describe('reviewed Machine recording', () => {
             onTestFinished(retainAttachmentDraftsForKey(secondKey));
             const screen = await renderScreen(createElement(InjectedAuthProvider, {
                 credentials: connection.credentials, children: createElement(MachineComputerRecordingReview, {
-                    feature, recording: stop.recording, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                    recording: stop.recording, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
                     onDiscard() {},
                     async execute(action, input) {
                         if (action !== recordingIds.attachToComposer) throw new Error('Unexpected recording Action');
@@ -761,17 +759,20 @@ describe('reviewed Machine recording', () => {
                     },
                 }),
             }));
+            // This journey uses the browser Home route. The setup bridge only opens the local draft store.
+            const desktopHost = Reflect.get(globalThis, '__TAURI_INTERNALS__');
+            const originalSizeLimit = storage.getState().settings.attachmentsUploadsMaxFileBytes;
+            const restoreSizeLimit = () => storage.setState(state => ({
+                ...state, settings: { ...state.settings, attachmentsUploadsMaxFileBytes: originalSizeLimit },
+            }));
+            vi.stubGlobal('__TAURI_INTERNALS__', undefined);
             try {
-                // This journey uses the browser Home route. The setup bridge only opens the local draft store.
-                const desktopHost = Reflect.get(globalThis, '__TAURI_INTERNALS__');
                 const play = async () => {
-                    vi.stubGlobal('__TAURI_INTERNALS__', undefined);
-                    try {
-                        await screen.pressByTestIdAsync('machine-computer-recording-play');
-                        await vi.waitFor(() => expect(screen.tree.root.findAllByType(SessionChooser)).toHaveLength(1));
-                    } finally { vi.stubGlobal('__TAURI_INTERNALS__', desktopHost); }
+                    await screen.pressByTestIdAsync('machine-computer-recording-play');
+                    await vi.waitFor(() => expect(screen.tree.root.findAllByType(SessionChooser)).toHaveLength(1));
                     return screen.tree.root.findByType(SessionChooser);
                 };
+                storage.setState(state => ({ ...state, settings: { ...state.settings, attachmentsUploadsMaxFileBytes: 1024 } }));
                 const chooser = await play();
                 expect(chooser.props.readPage({ query: '', offset: 0, limit: 2 }).rows).toEqual(expect.arrayContaining([
                     expect.objectContaining({ address: { serverId: scope.serverId, sessionId: destination.id }, machineId: destination.metadata?.machineId }),
@@ -780,6 +781,13 @@ describe('reviewed Machine recording', () => {
                 expect(carrier).toHaveBeenCalled();
                 expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
                 await act(async () => { chooser.props.onSelect(secondTarget); });
+                const oversized = screen.tree.root.findAllByProps({ title: t('screenCapture.window.addToDraft') })
+                    .find(button => typeof button.props.onPress === 'function');
+                if (!oversized) throw new Error('Expected the Add to Draft control');
+                await act(async () => { oversized.props.onPress(); });
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.transfers.failureReasons.tooLarge')));
+                expect(readSessionAttachmentDrafts(secondScope)).toHaveLength(0);
+                restoreSizeLimit();
                 const close = screen.tree.root.findAllByProps({ title: t('common.close') })
                     .find(button => typeof button.props.onPress === 'function');
                 if (!close) throw new Error('Expected the review Close control');
@@ -806,14 +814,18 @@ describe('reviewed Machine recording', () => {
                 const { readAttachmentDraftRecord } = await import('../attachments/attachmentDraftPersistence');
                 const saved = await readAttachmentDraftRecord(draftKey, attachmentScope);
                 expect(saved).toMatchObject([{ status: 'pending', source: {
-                    kind: 'memory', bytes: new Uint8Array(mp4HeaderFixture), mimeType: 'video/mp4',
+                    kind: 'memory', bytes: new Uint8Array(recordingBytes), mimeType: 'video/mp4',
                 } }]);
                 expect(await readAttachmentDraftRecord(secondKey, secondScope)).toMatchObject([{ status: 'pending', source: {
-                    kind: 'memory', bytes: new Uint8Array(mp4HeaderFixture), mimeType: 'video/mp4',
+                    kind: 'memory', bytes: new Uint8Array(recordingBytes), mimeType: 'video/mp4',
                 } }]);
                 expect(readComposerPresentationSnapshot(ref)?.text).toContain('Existing words');
                 expect(storage.getState().sessionMessages).toBe(transcript);
-            } finally { await screen.unmount(); }
+            } finally {
+                restoreSizeLimit();
+                vi.stubGlobal('__TAURI_INTERNALS__', desktopHost);
+                await screen.unmount();
+            }
         } finally {
             abort.abort();
             carrier.mockRestore();

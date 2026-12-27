@@ -1,3 +1,6 @@
+import * as React from 'react';
+import type { RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
+
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -14,6 +17,15 @@ import { t } from '@/text';
  */
 export function presentRecordingStartRefusal(reasonCode: string): void {
     Modal.alert(t('browserRecording.failure.startTitle'), describeRecordingStartRefusal(reasonCode));
+}
+
+export function usePresentAutomaticRecordingFailure(failure: RecordingAutomaticFailureV1 | undefined): void {
+    const shown = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!failure || shown.current === failure.recordingId) return;
+        shown.current = failure.recordingId;
+        presentRecordingStopOutcome(failure);
+    }, [failure]);
 }
 
 function describeRecordingStartRefusal(reasonCode: string): string {

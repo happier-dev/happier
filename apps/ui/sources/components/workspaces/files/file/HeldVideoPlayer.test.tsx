@@ -79,6 +79,46 @@ it('reports an already-failed player when the error preceded subscription', asyn
     expect(onError).toHaveBeenCalledWith(expect.any(String));
 });
 
+it.each(['before', 'after'] as const)('shows the large player failure when the web element errors %s subscription without statusChange', async (when) => {
+    const video = document.createElement('video');
+    native.video = video;
+    if (when === 'before') Object.defineProperty(video, 'error', { value: { code: 3 } });
+    setReducedMotionPreferenceOverride(true);
+    try {
+        const screen = await renderScreen(<MediaStage initialIndex={0} onClose={() => {}} items={[
+            { kind: 'video', title: 'recording.mp4', source: { enabled: true, source: { kind: 'uri', uri: 'blob:recording' } } },
+        ]} />);
+        if (when === 'after') {
+            await vi.waitFor(() => expect(screen.findByTestId('file-video-player')).not.toBeNull());
+            await act(async () => video.dispatchEvent(new Event('error')));
+        }
+        const { t } = await import('@/text');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.viewer.videoCantPlayTitle')));
+        expect(screen.findByTestId('file-video-player')).toBeNull();
+    } finally {
+        setReducedMotionPreferenceOverride(null);
+    }
+});
+
+it('downloads a video using its filename when its display title differs', async () => {
+    let downloadedName: string | undefined;
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedName = this.download;
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['video'], { type: 'video/mp4' }))));
+    setReducedMotionPreferenceOverride(true);
+    try {
+        const item = { kind: 'video', title: 'Recording', fileName: 'clip.mp4',
+            source: { enabled: true, source: { kind: 'uri', uri: 'blob:recording' } } } as const;
+        const screen = await renderScreen(<MediaStage initialIndex={0} onClose={() => {}} items={[item]} />);
+        await vi.waitFor(() => expect(screen.findByTestId('media-stage-save')).not.toBeNull());
+        await screen.pressByTestIdAsync('media-stage-save');
+        await vi.waitFor(() => expect(downloadedName).toBe('clip.mp4'));
+    } finally {
+        setReducedMotionPreferenceOverride(null);
+    }
+});
+
 it('settles explicit Pause on the held picture when a short track supplies neither another frame callback nor ended', async () => {
     const video = document.createElement('video');
     native.video = video;

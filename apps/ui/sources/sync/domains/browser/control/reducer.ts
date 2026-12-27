@@ -408,8 +408,13 @@ export function applyBrowserControlEvent(state: BrowserControlState, input: Brow
         }
         case 'recordingChanged': {
             const view = state.viewsById[event.viewId];
-            if (!view || sameStrictJsonValue(view.activeRecording ?? null, event.activeRecording)) return state;
-            return { ...state, viewsById: { ...state.viewsById, [event.viewId]: { ...view, activeRecording: event.activeRecording } } };
+            if (!view) return state;
+            const recordingFailure = event.failure ?? view.recordingFailure;
+            if (sameStrictJsonValue(view.activeRecording ?? null, event.activeRecording)
+                && recordingFailure?.recordingId === view.recordingFailure?.recordingId) return state;
+            return { ...state, viewsById: { ...state.viewsById, [event.viewId]: {
+                ...view, activeRecording: event.activeRecording, recordingFailure,
+            } } };
         }
         case 'faviconChanged': {
             const view = state.viewsById[event.viewId];

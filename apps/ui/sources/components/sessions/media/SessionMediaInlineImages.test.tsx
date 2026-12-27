@@ -348,17 +348,17 @@ describe('SessionMediaInlineImages', () => {
         expect(onOpenPath).toHaveBeenCalledWith('.happier/uploads/artifacts/session-1/message-1/browser-recording.webm');
     });
 
-    it('reads a browser recording whose preview cannot load as the recording, not a broken raw file (RU2 J2)', async () => {
+    it('keeps the neutral recording label and the original filename when the preview cannot load', async () => {
         rejectDownloads = true;
         const { t } = await import('@/text');
-        const path = '.happier/uploads/artifacts/session-1/message-1/0ea07d-browser-recording-browser_recording_87a6e3e2.webm';
+        const path = '.happier/uploads/artifacts/session-1/message-1/0ea07d-browser-recording-browser_recording_87a6e3e2.mp4';
         const screen = await renderScreen(
             <SessionMediaInlineImages
                 sessionId="s1"
                 media={[{
                     id: 'recording-2', mediaKind: 'video', status: 'available',
-                    name: 'browser-recording-browser_recording_87a6e3e2.webm', path,
-                    mimeType: 'video/webm', sizeBytes: 2048, category: 'tool-artifact', role: 'output',
+                    name: 'browser-recording-browser_recording_87a6e3e2.mp4', path,
+                    mimeType: 'video/mp4', sizeBytes: 2048, category: 'tool-artifact', role: 'output',
                     browserRecording: { outcomeReason: 'user_stopped' },
                 }]}
                 onOpenPath={() => {}}
@@ -374,13 +374,14 @@ describe('SessionMediaInlineImages', () => {
         expect(text).toContain(t('files.sessionMedia.noPreview'));
         expect(text).not.toContain('browser_recording_87a6e3e2');
         expect(screen.findByTestId(tileId)?.props.accessibilityLabel)
-            .toBe(t('files.sessionMedia.toolArtifactVideoA11y', { name: t('files.sessionMedia.browserRecording') }));
+            .toBe(t('files.sessionMedia.toolArtifactVideoA11y', { name: t('screenCapture.recording.title') }));
 
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.show).mockClear();
         screen.pressByTestId(tileId);
         const [config] = vi.mocked(Modal.show).mock.calls[0] ?? [];
-        expect(config?.props?.items[0]).toMatchObject({ kind: 'video', title: t('files.sessionMedia.browserRecording') });
+        expect(config?.props?.items[0]).toMatchObject({ kind: 'video', title: t('screenCapture.recording.title'),
+            fileName: 'browser-recording-browser_recording_87a6e3e2.mp4' });
     });
 
     it('renders unavailable media failure rows with translated accessible state', async () => {

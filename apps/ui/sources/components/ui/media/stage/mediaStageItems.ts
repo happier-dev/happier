@@ -19,6 +19,7 @@ export type StagePictureEdit = Readonly<{
 export type MediaStageItem = Readonly<{
     kind: 'image' | 'svg' | 'video' | 'pdf';
     title: string;
+    fileName?: string;
     /** Caller-owned context, kept visible alongside the media's original name. */
     subtitle?: string;
     source: UseFilePreviewSourceInput;

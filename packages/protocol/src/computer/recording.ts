@@ -34,11 +34,15 @@ export const ComputerRecordingStartInputV1Schema = lazyZodSchema(() => z.union([
   z.extend(ComputerRecordingStartFieldsV1Schema, { mediaTarget: BrowserRecordingSessionMediaTargetV1Schema }),
   z.extend(ComputerRecordingStartFieldsV1Schema, { destination: ComputerRecordingDestinationV1Schema }),
 ]));
+export const ComputerRecordingListInputV1Schema = ComputerTargetRequestV1Schema;
 export const ComputerRecordingTargetInputV1Schema = lazyZodSchema(() => z.extend(ComputerTargetRequestV1Schema, {
   sourceId: ComputerTargetRequestV1Schema.shape.machineId,
 }));
-export const ComputerRecordingIdInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingTargetInputV1Schema, {
+export const ComputerRecordingDiscardInputV1Schema = lazyZodSchema(() => z.extend(ComputerTargetRequestV1Schema, {
   recordingId: RecordingSessionFieldsV1Schema.shape.recordingId,
+}));
+export const ComputerRecordingIdInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingDiscardInputV1Schema, {
+  sourceId: ComputerRecordingTargetInputV1Schema.shape.sourceId,
 }));
 export const ComputerRecordingStopInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingIdInputV1Schema, {
   expiresAtMs: RecordingSessionFieldsV1Schema.shape.expiresAtMs,
@@ -46,7 +50,7 @@ export const ComputerRecordingStopInputV1Schema = lazyZodSchema(() => z.extend(C
 export const ComputerRecordingSessionAttachInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingIdInputV1Schema, {
   sessionId: z.optional(BrowserRecordingSessionMediaTargetV1Schema.shape.sessionId),
 }));
-export const ComputerRecordingDraftAttachInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingIdInputV1Schema, {
+export const ComputerRecordingDraftAttachInputV1Schema = lazyZodSchema(() => z.extend(ComputerRecordingDiscardInputV1Schema, {
   destination: z.strictObject({ kind: z.literal('draft') }),
 }));
 export const ComputerRecordingAttachInputV1Schema = lazyZodSchema(() => z.union([

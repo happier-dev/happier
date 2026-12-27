@@ -453,7 +453,10 @@ describe('session browser recording runtime', () => {
     it.each([
         ['encoder_unavailable', 'browserRecording.failure.encoderUnavailable'],
         ['encoder_failed', 'browserRecording.failure.encoderFailed'],
-    ] as const)('says what the Machine answered when its encoder cannot record (%s)', async (code, bodyKey) => {
+        ['recording_session_not_owned', 'browserRecording.failure.sessionNotOwned'],
+        ['recording_session_unavailable', 'browserRecording.failure.sessionUnavailable'],
+        ['browser_recording_disabled', 'browserRecording.status.turnedOff'],
+    ] as const)('shows the specific Start refusal returned by the Machine (%s)', async (code, bodyKey) => {
         await registerNativeCaptureHandler();
         daemonMock.start.mockResolvedValueOnce({ ok: true, result: {
             status: 'unavailable', reason: { code, message: code },

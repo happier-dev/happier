@@ -31,6 +31,8 @@ import {
 } from './server';
 import {
     createAndroidScrcpyServerRestartFrameProducer,
+    type AndroidScrcpyRestartFrame,
+    type AndroidScrcpyRestartStartInput,
     type AndroidScrcpyServerRestartEnsureResult,
 } from './restartProducer';
 
@@ -244,8 +246,8 @@ function createRestartCaptureProducer(
         return toRestartEnsureResult(result);
     };
 
-    return {
-        start: async (startInput) => {
+    const source = {
+        start: async (startInput: AndroidScrcpyRestartStartInput) => {
             // Adaptive bitrate driver: aggregate delivered bytes per ~1s window keyed on keyframes;
             // when sustained throughput moves the controller's target across the significant-change
             // threshold, drive a `set_quality` restart through the session. The session reference is
@@ -326,6 +328,82 @@ function createRestartCaptureProducer(
             });
             session = await baseProducer.start(startInput);
             return session;
+        },
+    };
+    type Subscriber = {
+        input: SimulatorCaptureFrameProducerStartInput;
+        paused: boolean;
+        needsKeyframe: boolean;
+    };
+    type Feed = {
+        subscribers: Set<Subscriber>;
+        session: Promise<SimulatorCaptureFrameProducerSession>;
+        stopping?: Promise<void>;
+    };
+    let active: Feed | undefined;
+
+    function startFeed(startInput: SimulatorCaptureFrameProducerStartInput): Feed {
+        const subscribers = new Set<Subscriber>();
+        let description: AndroidScrcpyRestartFrame | undefined;
+        const session = source.start({
+            ...startInput,
+            emitFrame: (frame) => {
+                if (frame.avccType === 'description') {
+                    description = frame;
+                    for (const subscriber of subscribers) subscriber.needsKeyframe = true;
+                    return;
+                }
+                for (const subscriber of subscribers) {
+                    if (subscriber.paused) continue;
+                    if (subscriber.needsKeyframe) {
+                        if (frame.avccType !== 'keyframe') continue;
+                        if (description) subscriber.input.emitFrame(description);
+                        subscriber.needsKeyframe = false;
+                    }
+                    subscriber.input.emitFrame(frame);
+                }
+            },
+            fail: (reason) => {
+                for (const subscriber of subscribers) subscriber.input.fail(reason);
+            },
+        });
+        return { subscribers, session };
+    }
+
+    return {
+        start: async (startInput) => {
+            while (active?.stopping) await active.stopping;
+            // The tunnel owner supplies one raw socket per device. Preview and recording
+            // subscribe here, after the single reader has converted the stream to AVCC.
+            const feed = active ??= startFeed(startInput);
+            const subscriber = { input: startInput, needsKeyframe: true, paused: false };
+            feed.subscribers.add(subscriber);
+            let session: SimulatorCaptureFrameProducerSession;
+            try {
+                session = await feed.session;
+            } catch (error) {
+                if (active === feed) active = undefined;
+                throw error;
+            }
+            return {
+                ...session,
+                stop: () => {
+                    if (!feed.subscribers.delete(subscriber) || feed.subscribers.size > 0) return;
+                    feed.stopping = Promise.resolve(session.stop()).finally(() => {
+                        if (active === feed) active = undefined;
+                    });
+                    return feed.stopping;
+                },
+                pause: () => {
+                    subscriber.paused = true;
+                    return { ok: true };
+                },
+                resume: () => {
+                    subscriber.paused = false;
+                    subscriber.needsKeyframe = true;
+                    return { ok: true };
+                },
+            };
         },
     };
 }

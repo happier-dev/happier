@@ -48,6 +48,7 @@ export type BrowserControlViewState = Readonly<{
     automationController?: BrowserAutomationControllerStateV1;
     /** The recording that runs on this daemon-owned view, whoever started it, as the daemon last reported it. */
     activeRecording?: Extract<BrowserEventV1, { kind: 'recordingChanged' }>['activeRecording'];
+    recordingFailure?: Extract<BrowserEventV1, { kind: 'recordingChanged' }>['failure'];
     /** The agent's latest pointer action on this daemon-owned view; see `BrowserAgentPoint`. */
     agentPoint?: BrowserAgentPoint;
 }>;

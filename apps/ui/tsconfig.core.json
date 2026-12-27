@@ -4753,6 +4753,7 @@
     "sources/components/ui/media/annotation/useImageAnnotator.ts",
     "sources/components/ui/media/catalogBrandMark.ts",
     "sources/components/ui/media/imageBacking.tsx",
+    "sources/components/ui/media/listenForWebVideoError.ts",
     "sources/components/ui/media/pdf/PdfPasswordPrompt.tsx",
     "sources/components/ui/media/pdf/PdfViewer.tsx",
     "sources/components/ui/media/pdf/PdfViewerStates.tsx",

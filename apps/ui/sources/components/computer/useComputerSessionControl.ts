@@ -315,9 +315,11 @@ export function useComputerSessionControl(input: Readonly<{
         && grants?.input === 'granted' && Boolean(status && !status.stopping && !status.uncertain);
     const inputDenied = canRead && grants?.input === 'denied';
 
+    const recordingStatus = status?.recording;
+    const recordingFailure = status?.recordingFailure;
     return React.useMemo(() => ({
-        selection, presence, agentActing, targetTitle, appName, machineName, busy, failure: currentFailure, actionFailure: currentActionFailure, stopFailed: stopFailedNow, canRead, canInput, inputDenied,
+        selection, presence, recordingStatus, recordingFailure, agentActing, targetTitle, appName, machineName, busy, failure: currentFailure, actionFailure: currentActionFailure, stopFailed: stopFailedNow, canRead, canInput, inputDenied,
         grants, openSettings, openSettingsFailure, requestSettings,
         takeControl, handBack, checkAgain, stopSharing, refresh, applySelection, clipboard,
-    }), [agentActing, appName, applySelection, busy, canInput, canRead, inputDenied, checkAgain, clipboard, currentActionFailure, currentFailure, grants, handBack, machineName, openSettings, openSettingsFailure, presence, refresh, requestSettings, selection, stopFailedNow, stopSharing, takeControl, targetTitle]);
+    }), [agentActing, appName, applySelection, busy, canInput, canRead, inputDenied, checkAgain, clipboard, currentActionFailure, currentFailure, grants, handBack, machineName, openSettings, openSettingsFailure, presence, recordingFailure, recordingStatus, refresh, requestSettings, selection, stopFailedNow, stopSharing, takeControl, targetTitle]);
 }

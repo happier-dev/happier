@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 
 import { SessionMediaTileState } from '@/components/sessions/media/SessionMediaTileState';
+import { listenForWebVideoError } from '@/components/ui/media/listenForWebVideoError';
 import { t } from '@/text';
 
 /**
@@ -30,15 +30,11 @@ export const SessionMediaVideoPreview = React.memo(function SessionMediaVideoPre
         const subscription = player.addListener('statusChange', (event) => {
             if (event.status === 'error') setFailedPlayer(player);
         });
-        // On web src is attached before the adapter installs its error handler. A failed
-        // decode can therefore live only on the element, with no statusChange/loadeddata.
-        const video = Platform.OS === 'web' ? view.current?.nativeRef.current as HTMLVideoElement | null : null;
-        const reject = () => setFailedPlayer(player);
-        video?.addEventListener('error', reject);
-        if (video?.error || player.status === 'error') reject();
+        const unlisten = listenForWebVideoError(view.current, () => setFailedPlayer(player));
+        if (player.status === 'error') setFailedPlayer(player);
         return () => {
             subscription.remove();
-            video?.removeEventListener('error', reject);
+            unlisten?.();
         };
     }, [player]);
 

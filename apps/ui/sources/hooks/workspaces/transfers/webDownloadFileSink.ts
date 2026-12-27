@@ -1,7 +1,7 @@
 import { WEB_FILE_BUFFER_MAX_BYTES } from '@/sync/runtime/files/webFileBufferBudget';
 export { WEB_FILE_BUFFER_MAX_BYTES as WEB_DOWNLOAD_MEMORY_FALLBACK_MAX_BYTES } from '@/sync/runtime/files/webFileBufferBudget';
 
-const WEB_DOWNLOAD_SIZE_LIMIT_ERROR = 'File exceeds the web download size limit';
+export const WEB_DOWNLOAD_SIZE_LIMIT_ERROR = 'File exceeds the web download size limit';
 
 type OpfsWritable = Readonly<{
     write: (bytes: Uint8Array) => Promise<void>;

@@ -58,6 +58,7 @@ export function SimulatorPreviewPane(props: Readonly<{
     actions: Partial<SimulatorPreviewActions>;
     /** The Session this viewer belongs to: where a screenshot lands. */
     sessionId?: string;
+    recording?: React.ComponentProps<typeof SimulatorToolbar>['recording'];
     testID: string;
 }>): React.ReactElement {
     const { viewModel, actions } = props;
@@ -216,6 +217,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                     actions={actions}
                                     operations={operations}
                                     sessionId={props.sessionId}
+                                    recording={props.recording}
                                     orientation={stacked ? 'horizontal' : 'vertical'}
                                     testID={`${props.testID}-toolbar`}
                                 />

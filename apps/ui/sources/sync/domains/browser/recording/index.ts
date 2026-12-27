@@ -5,7 +5,6 @@ export {
     resolveBrowserRecordingAvailability,
 } from './state';
 export type {
-    BrowserRecordingAttachResult,
     BrowserRecordingAvailabilityInput,
     BrowserRecordingState,
     BrowserRecordingUnavailableReason,

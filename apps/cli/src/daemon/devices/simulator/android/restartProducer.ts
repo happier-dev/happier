@@ -4,13 +4,17 @@ import type {
 
 import type { MachineLiveStreamControlApplyResult } from '../../../peer/mediation/stream/captureAdapter';
 import type {
-    SimulatorCaptureFrameProducer,
+    SimulatorCaptureFramePayload,
     SimulatorCaptureFrameProducerSession,
     SimulatorCaptureFrameProducerStartInput,
 } from '../capture/adapter';
 
 import type { AndroidScrcpyServerEncoderParamsV1 } from './server';
-import { AndroidScrcpyStreamError, createAndroidScrcpyAvccConverter } from './stream';
+import {
+    AndroidScrcpyStreamError,
+    createAndroidScrcpyAvccConverter,
+    type AndroidScrcpyAvccChunk,
+} from './stream';
 
 /**
  * Server-restart producer for the Android scrcpy raw stream.
@@ -78,6 +82,14 @@ export type AndroidScrcpyServerRestartFrameProducerInput = Readonly<{
     adaptive?: AndroidScrcpyServerRestartAdaptiveBitrateHooks;
 }>;
 
+export type AndroidScrcpyRestartFrame = SimulatorCaptureFramePayload & Readonly<{
+    avccType: AndroidScrcpyAvccChunk['type'];
+}>;
+
+export type AndroidScrcpyRestartStartInput = Omit<SimulatorCaptureFrameProducerStartInput, 'emitFrame'> & Readonly<{
+    emitFrame: (frame: AndroidScrcpyRestartFrame) => void;
+}>;
+
 type LastForwardedFrame = Readonly<{
     payload: Uint8Array;
     keyframe: boolean;
@@ -110,11 +122,11 @@ function mergeEncoder(
 
 export function createAndroidScrcpyServerRestartFrameProducer(
     input: AndroidScrcpyServerRestartFrameProducerInput,
-): SimulatorCaptureFrameProducer {
+) {
     const maxBufferedBytes = input.maxBufferedBytes ?? 1024 * 1024;
 
     return {
-        start: async (startInput: SimulatorCaptureFrameProducerStartInput): Promise<SimulatorCaptureFrameProducerSession> => {
+        start: async (startInput: AndroidScrcpyRestartStartInput): Promise<SimulatorCaptureFrameProducerSession> => {
             if (startInput.negotiatedCodecId !== 'h264.avcc') {
                 throw new AndroidScrcpyStreamError('android_scrcpy_raw_stream_codec_unsupported');
             }
@@ -195,11 +207,19 @@ export function createAndroidScrcpyServerRestartFrameProducer(
                                 keyframe: frame.keyframe,
                             });
                             startInput.emitFrame({
+                                avccType: frame.type,
                                 codecId: 'h264.avcc',
                                 payload: frame.payload,
                                 keyframe: frame.keyframe,
                             });
                         }
+                    }
+                } catch (error) {
+                    if (!stopped && drainInput.generation === restartGeneration) {
+                        startInput.fail(error instanceof AndroidScrcpyStreamError
+                            ? error.reasonCode
+                            : 'android_scrcpy_raw_stream_failed');
+                        stopped = true;
                     }
                 } finally {
                     await iterator.return?.();

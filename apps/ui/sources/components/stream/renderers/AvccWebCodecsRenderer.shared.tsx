@@ -5,7 +5,7 @@ import {
     createLiveStreamPlayerDiagnostic,
     type LiveStreamPlayerDiagnostic,
 } from '@/sync/domains/machines/peer/mediation/stream/diagnostics';
-import { demuxMachineLiveStreamAvccPayload } from '@/sync/domains/machines/peer/mediation/stream/frames';
+import { demuxMachineLiveStreamAvccPayload } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import type { LiveStreamPlayerRenderEvent } from '@/sync/domains/machines/peer/mediation/stream/player';
 import {
     createBrowserLiveStreamWebCodecsAdapter,

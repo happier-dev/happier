@@ -9,6 +9,7 @@ import {
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
+import { listenForWebVideoError } from '@/components/ui/media/listenForWebVideoError';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 
 import type { FilePageMediaInfo } from './filePageMediaFacts';
@@ -91,7 +92,11 @@ export function HeldVideoPlayer(
     });
     setStatus(player.status);
     if (player.status === 'error') onError('video_decode_failed');
-    return () => subscription.remove();
+    const unlisten = listenForWebVideoError(view.current, () => onError('video_decode_failed'));
+    return () => {
+      subscription.remove();
+      unlisten?.();
+    };
   }, [onError, player]);
   // Once loaded, the player knows the length; the frame size only where the platform reports its track (not web).
   React.useEffect(() => {

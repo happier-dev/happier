@@ -1281,34 +1281,19 @@ describe('browser runtime action executor', () => {
         expect(applyDispatchResult).not.toHaveBeenCalled();
     });
 
-    it('dispatches browser.recording.attachToComposer to the recording-attach adapter', async () => {
-        const realMod = await import('./runtimeActionExecutor');
-        const attach = vi.fn(async () => ({
-            status: 'attached' as const,
-            state: {
-                sessionsById: {},
-                sessionOrder: [],
-                activeRecordingIdByViewId: {},
-                attachmentsById: {},
-                attachmentOrder: [],
-            },
-            attachmentId: 'attachment_1',
-        }));
-        const execute = realMod.createBrowserRuntimeActionExecutor({ recordingAttach: { attach } });
+    it('returns the daemon attachment ID for a Machine-targeted recording Action', async () => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const attached = { v: 1, actionId: 'browser.recording.attachToComposer', status: 'attached', attachmentId: 'attachment_1' };
+        const execute = createBrowserRuntimeActionExecutor({ executeOnMachine: async () => attached });
 
         await expect(execute(runtimeArgs({
             actionId: 'browser.recording.attachToComposer',
             input: { recordingId: 'browser_recording_1', sessionId: 'session_1' },
-        }))).resolves.toMatchObject({
-            v: 1,
-            actionId: 'browser.recording.attachToComposer',
-            status: 'attached',
-            attachmentId: 'attachment_1',
-        });
-        expect(attach).toHaveBeenCalledWith({ recordingId: 'browser_recording_1', sessionId: 'session_1' });
+            context: { externalActionTarget: { kind: 'machine', machineId: 'machine_1' } },
+        }))).resolves.toEqual(attached);
     });
 
-    it('fails closed for browser.recording.attachToComposer when no attach adapter exists', async () => {
+    it('fails closed for browser.recording.attachToComposer without a Machine target', async () => {
         const realMod = await import('./runtimeActionExecutor');
         const execute = realMod.createBrowserRuntimeActionExecutor({});
 

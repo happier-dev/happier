@@ -61,7 +61,9 @@ export function useDesktopBrowserRecordingReverseCaptureHandler(
     );
 }
 
-export function browserViewCanUseNativeViewCapture(view: BrowserControlViewState): boolean {
+type NativeViewCaptureCandidate = Pick<BrowserControlViewState, 'target' | 'adapterKind' | 'engineKind'>;
+
+export function browserViewCanUseNativeViewCapture(view: NativeViewCaptureCandidate): boolean {
     return browserNativeViewCaptureShapeSupported({
         targetKind: view.target.kind,
         adapterKind: view.adapterKind,
@@ -70,7 +72,7 @@ export function browserViewCanUseNativeViewCapture(view: BrowserControlViewState
 }
 
 export function isBrowserRecordingCaptureSourceAvailable(input: Readonly<{
-    view: BrowserControlViewState;
+    view: NativeViewCaptureCandidate;
     captureKind: BrowserRecordingCaptureKindV1;
     nativeViewCaptureHandlerRegistered: boolean;
 }>): boolean {

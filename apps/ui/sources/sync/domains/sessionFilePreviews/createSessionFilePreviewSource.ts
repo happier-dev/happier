@@ -56,7 +56,7 @@ type PreviewByteLoader = (input: Readonly<{
     onProgress: PreviewLoadProgressListener | null;
 }>) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: string; errorCode?: string }>>;
 
-async function createPreviewSource(input: Readonly<{
+export async function createPreviewSource(input: Readonly<{
     filePath: string;
     mimeType: string;
     maxBytes: number | null;
@@ -65,6 +65,7 @@ async function createPreviewSource(input: Readonly<{
     onProgress?: PreviewLoadProgressListener | null;
     load: PreviewByteLoader;
     retainBytes?: boolean;
+    fileBacked?: boolean;
 }>): Promise<CreateSessionFilePreviewSourceResult> {
     const viewer = resolveFileViewerKind({ path: input.filePath, mimeType: input.mimeType });
     const mimeType = viewer.mimeType;
@@ -73,7 +74,7 @@ async function createPreviewSource(input: Readonly<{
     }
 
     const requestedMaxBytes = input.maxBytes === null ? null : Number.isFinite(input.maxBytes) ? Math.max(0, Math.floor(input.maxBytes)) : 0;
-    const maxBytes = Platform.OS === 'web'
+    const maxBytes = Platform.OS === 'web' && !input.fileBacked
         ? Math.min(requestedMaxBytes ?? Infinity, resolveWebFileBufferMaxBytes())
         : requestedMaxBytes;
     if (maxBytes !== null && maxBytes <= 0) {
@@ -86,6 +87,35 @@ async function createPreviewSource(input: Readonly<{
             : null;
     if (maxBytes !== null && expectedSizeBytes != null && expectedSizeBytes > maxBytes) {
         return previewFailure(PREVIEW_TOO_LARGE_ERROR);
+    }
+
+    if (Platform.OS === 'web' && input.fileBacked && expectedSizeBytes !== null) {
+        const { createWebDownloadFileSink, WEB_DOWNLOAD_SIZE_LIMIT_ERROR } = await import('@/hooks/workspaces/transfers/webDownloadFileSink');
+        const { sink, error } = await createWebDownloadFileSink({
+            expectedSizeBytes, maxBytes: maxBytes ?? expectedSizeBytes,
+        }).then(sink => ({ sink, error: null }), (error: unknown) => ({ sink: null, error }));
+        if (!sink) {
+            const message = error instanceof Error ? error.message : 'Failed to open a local preview file';
+            return previewFailure(message === WEB_DOWNLOAD_SIZE_LIMIT_ERROR ? PREVIEW_TOO_LARGE_ERROR : message);
+        }
+        let uri: string | null = null;
+        try {
+            const loaded = await input.load({ maxBytes, destination: sink, signal: input.signal ?? null, onProgress: input.onProgress ?? null });
+            if (!loaded.ok) return previewFailure(loaded.error, loaded.errorCode);
+            input.signal?.throwIfAborted();
+            const file = await sink.getFile();
+            input.signal?.throwIfAborted();
+            const previewUri = URL.createObjectURL(file.slice(0, file.size, mimeType));
+            uri = previewUri;
+            return { ok: true, source: { kind: 'object-url', uri: previewUri, byteLength: file.size, mimeType,
+                revoke: () => { URL.revokeObjectURL(previewUri); void sink.cleanup(); },
+            } };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to open a local preview file';
+            return previewFailure(message === WEB_DOWNLOAD_SIZE_LIMIT_ERROR ? PREVIEW_TOO_LARGE_ERROR : message);
+        } finally {
+            if (uri === null) await sink.cleanup().catch(() => {});
+        }
     }
 
     let byteLength = 0;

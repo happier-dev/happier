@@ -20,7 +20,7 @@ import { useEscapeTakesControl } from './useEscapeTakesControl';
 import { createRemoteViewerClipboardShortcut } from '@/components/stream/remoteViewerClipboard';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import type { ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerControlStatusResponseV1, ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 
 /**
  * The controlled Computer body model, currently consumed by the Details pane. A shared
@@ -48,6 +48,8 @@ export function useComputerScreen(props: Readonly<{
     /** The shared source, for the Session's recorder. */
     sourceId: string | null;
     selection: ComputerSelectedTargetResponseV1 | null;
+    recordingStatus?: ComputerControlStatusResponseV1['recording'];
+    recordingFailure?: ComputerControlStatusResponseV1['recordingFailure'];
 }> {
     const { scope, accountLifetime } = props;
     const commandBridge = useCurrentUiContextCommandBridge();
@@ -134,6 +136,8 @@ export function useComputerScreen(props: Readonly<{
         shared: Boolean(control.selection?.sourceId),
         sourceId: control.selection?.sourceId ?? null,
         selection: control.selection,
+        recordingStatus: control.recordingStatus,
+        recordingFailure: control.recordingFailure,
         selectionPending: control.selection === null && control.failure === null,
         inputDenied: control.inputDenied,
         machineOnline,

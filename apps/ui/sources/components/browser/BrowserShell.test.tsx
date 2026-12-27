@@ -3071,6 +3071,19 @@ describe('BrowserShell', () => {
     expect(onViewAttached).toHaveBeenCalledTimes(2);
     await report('ended', null);
     expect(onViewAttached).toHaveBeenCalledTimes(3);
+    const alert = vi.mocked(Modal.alert);
+    alert.mockClear();
+    const failure = { recordingId: 'recording_1', status: 'failed' as const,
+      reason: 'media_persistence_failed' as const, saveFailure: 'workspace_write_failed' as const };
+    for (const eventId of ['failed', 'duplicate']) {
+      state = applyBrowserControlEvent(state, { kind: 'recordingChanged', eventId, occurredAt: 1,
+        browserSessionId: 'browser_session_1', viewId: 'view_1', activeRecording: null, failure });
+      await screen.update(shell());
+    }
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(alert.mock.calls.flat()).toEqual(expect.arrayContaining([
+      'browserRecording.failure.notSavedTitle', 'browserRecording.failure.notSavedGone',
+    ]));
   });
 
   it('delegates recording starts with the focused browser target for source resolution', async () => {

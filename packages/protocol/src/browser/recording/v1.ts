@@ -1,4 +1,4 @@
-import { createRecordingResultSchemas } from '../../recording/results.js';
+import { createRecordingResultSchemas, RecordingSaveFailureV1Schema } from '../../recording/results.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -25,6 +25,14 @@ export {
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
+
+export const RecordingAutomaticFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  recordingId: IdSchema,
+  status: z.literal('failed'),
+  reason: BrowserRecordingOutcomeReasonV1Schema,
+  saveFailure: z.optional(RecordingSaveFailureV1Schema),
+}));
+export type RecordingAutomaticFailureV1 = z.infer<typeof RecordingAutomaticFailureV1Schema>;
 
 export const BrowserRecordingRedactionLevelV1Schema = lazyZodSchema(() => z.enum([
   'none',

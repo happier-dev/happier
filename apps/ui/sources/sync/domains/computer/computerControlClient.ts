@@ -254,7 +254,11 @@ function createComputerSessionProjection(scope: ComputerScope, execute: Computer
         if (status.sourceId !== snapshot.selection?.sourceId) return;
         // Metadata carries control only; native status reads additionally refresh OS grants.
         const { grants, ...control } = status;
-        publish({ ...snapshot, status: control, ...(grants ? readinessPatch(grants) : {}) });
+        const recording = control.recording ?? snapshot.status?.recording;
+        const recordingFailure = control.recordingFailure ?? snapshot.status?.recordingFailure;
+        publish({ ...snapshot, status: { ...control, ...(recording ? { recording } : {}),
+            ...(recordingFailure ? { recordingFailure } : {}) },
+            ...(grants ? readinessPatch(grants) : {}) });
     }
     function refresh(invalidate = false): Promise<void> {
         if (!hasDemand()) return Promise.resolve();

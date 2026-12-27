@@ -88,8 +88,8 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
         published, publish: registration?.feature.publishComputerRecording,
         capture: true, machineId: props.scope.machineId, serverId: props.accountLifetime.scope.serverId,
         sourceId: model.shared && !computerCaptureNeedsPermission(model) ? model.sourceId : null,
-        // Keep a started clip stoppable when Voice ends, without reading recordings before its first admission.
-        enabled: mounted.ready && registration !== null, execute: mounted.execute,
+        reported: model.recordingStatus, automaticFailure: model.recordingFailure,
+        enabled: mounted.ready, execute: mounted.execute,
     });
     return (
         <>
@@ -99,11 +99,11 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
                 onStopSharing={() => { voice.stopVoiceSharing(); return model.onStopSharing(); }}
                 recording={visualReady || recording?.recording ? recording : null} />
             {voice.controls}
-            {registration && recording?.finishedCapture && recording.onDiscardCapture ? (
-                <MachineComputerRecordingReview key={recording.finishedCapture.recordingId}
-                    feature={registration.feature} accountLifetime={props.accountLifetime} recording={recording.finishedCapture}
-                    execute={mounted.execute} onDiscard={recording.onDiscardCapture} />
-            ) : null}
+            {recording?.finishedCaptures?.map(clip => (
+                <MachineComputerRecordingReview key={clip.recordingId}
+                    accountLifetime={props.accountLifetime} recording={clip}
+                    execute={mounted.execute} onDiscard={() => recording.onDiscardCapture?.(clip.recordingId)} />
+            ))}
         </>
     );
 }

@@ -2,16 +2,16 @@ import * as React from 'react';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as ids } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import type { ComputerControlStatusResponseV1 } from '@happier-dev/protocol/computer/v1';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import { DaemonBrowserRecordingUnavailableReasonV1Schema } from '@happier-dev/protocol/browser/recording/v1';
 
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { presentBrowserRecordingActionFailure, presentRecordingStartRefusal, presentRecordingStopOutcome } from '@/components/browser/recording/recordingActions';
+import { presentBrowserRecordingActionFailure, presentRecordingStartRefusal, presentRecordingStopOutcome, usePresentAutomaticRecordingFailure } from '@/components/browser/recording/recordingActions';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
 import { isFinishedComputerCapture, isRunningComputerRecording, readAnsweredComputerRecording, readComputerRecordings } from '@/sync/domains/computer/computerRecording';
-import { findLast } from '@/utils/findLast';
 
 /** The person's recorder for the shared source; the viewer's menu and capsule, and the pane's bar, read this one control. */
 export type ComputerRecordingControl = Readonly<{
@@ -22,8 +22,8 @@ export type ComputerRecordingControl = Readonly<{
     onStart: () => void;
     onStop: (recording: ComputerRecordingSessionV1) => void;
     onDiscard: () => void;
-    finishedCapture?: ComputerRecordingSessionV1;
-    onDiscardCapture?: () => void;
+    finishedCaptures?: readonly ComputerRecordingSessionV1[];
+    onDiscardCapture?: (recordingId: string) => void;
 }>;
 
 function readRecording(result: ActionExecuteResult): ComputerRecordingSessionV1 | null {
@@ -48,6 +48,8 @@ export function useSessionComputerRecording(input: Readonly<{
     /** The shared source; null while nothing is shared. */
     sourceId: string | null;
     enabled: boolean;
+    reported?: ComputerControlStatusResponseV1['recording'];
+    automaticFailure?: ComputerControlStatusResponseV1['recordingFailure'];
     execute?: ComputerActionExecute;
     /** The recording Voice last heard of, and how it hears what the person does to one here. */
     published?: ComputerRecordingSessionV1 | null;
@@ -59,25 +61,65 @@ export function useSessionComputerRecording(input: Readonly<{
     // The executor is re-derived on the approval lifecycle; a run in flight must keep its signal through that.
     const execute = React.useRef<ComputerActionExecute>(input.execute ?? mounted.execute);
     execute.current = input.execute ?? mounted.execute;
-    const active = input.enabled && sourceId !== null && (input.execute !== undefined || mounted.ready);
+    const ready = input.enabled && (input.execute !== undefined || mounted.ready);
+    const active = ready && sourceId !== null;
+    const review = ready && input.capture === true;
+    const reportedId = input.reported?.recordingId;
+    const reportedStatus = input.reported?.status;
+    const reportedClip = reportedStatus === 'finalized' || reportedStatus === 'completed' ? reportedId : undefined;
+    usePresentAutomaticRecordingFailure(active ? input.automaticFailure : undefined);
+    const [finishedCaptures, setFinishedCaptures] = React.useState<readonly ComputerRecordingSessionV1[]>([]);
+    const reviewScope = React.useRef<AbortController | null>(null);
     const [owned, setOwned] = React.useState<Readonly<{
         sourceId: string; recording: ComputerRecordingSessionV1 | null;
-        finishedCapture?: ComputerRecordingSessionV1; failure?: ActionExecuteFailure;
+        failure?: ActionExecuteFailure;
     }> | null>(null);
     const startPending = React.useRef(false);
     const requestScope = React.useRef<AbortController | null>(null);
+
+    React.useEffect(() => {
+        if (!review) return undefined;
+        const controller = new AbortController();
+        // Keep clip actions usable while the live source changes.
+        reviewScope.current = controller;
+        return () => {
+            controller.abort();
+            reviewScope.current = null;
+        };
+    }, [machineId, review]);
+
+    React.useEffect(() => {
+        if (!review) return undefined;
+        const controller = new AbortController();
+        void execute.current(ids.list, { machineId }, {
+            signal: controller.signal, defaultSessionId: null, externalActionTarget: { kind: 'machine', machineId },
+        }).then(result => {
+            if (controller.signal.aborted || !result.ok) return;
+            setFinishedCaptures(readComputerRecordings(result.result).filter(isFinishedComputerCapture));
+        }, () => {});
+        return () => controller.abort();
+    }, [machineId, review, sourceId, reportedClip]);
 
     React.useEffect(() => {
         if (!active || !sourceId) return undefined;
         const controller = new AbortController();
         requestScope.current = controller;
         startPending.current = false;
+        return () => {
+            controller.abort();
+            if (requestScope.current === controller) requestScope.current = null;
+        };
+    }, [active, sourceId, machineId, sessionId]);
+
+    React.useEffect(() => {
+        if (!active || !sourceId) return undefined;
+        const controller = new AbortController();
         const retainFailure = (value: unknown) => {
             const failure = readActionFailureEnvelope(value);
             if (controller.signal.aborted || !failure) return;
             setOwned(current => ({ ...(current?.sourceId === sourceId ? current : { sourceId, recording: null }), failure }));
         };
-        // One read per shared source: a recording started before this viewer opened stays stoppable.
+        // Read on open and when this source's existing stream reports a recording change.
         void execute.current(ids.list, { machineId, sourceId }, {
             signal: controller.signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId },
         }).then((result) => {
@@ -85,16 +127,12 @@ export function useSessionComputerRecording(input: Readonly<{
             if (!result.ok) { retainFailure(result); return; }
             if (!Array.isArray(result.result)) return;
             const recordings = readComputerRecordings(result.result);
-            const finishedCapture = findLast(recordings, isFinishedComputerCapture);
             // A slower list never replaces what this viewer just started: the read can predate the start.
-            setOwned(current => current?.sourceId === sourceId && (current.recording || current.finishedCapture) ? current
-                : { sourceId, recording: recordings.find(isRunningComputerRecording) ?? null, ...(finishedCapture ? { finishedCapture } : {}) });
+            setOwned(current => !reportedStatus && current?.sourceId === sourceId && current.recording ? current
+                : { sourceId, recording: recordings.find(isRunningComputerRecording) ?? null });
         }, retainFailure);
-        return () => {
-            controller.abort();
-            if (requestScope.current === controller) requestScope.current = null;
-        };
-    }, [active, machineId, sessionId, sourceId]);
+        return () => controller.abort();
+    }, [active, machineId, sessionId, sourceId, reportedId, reportedStatus]);
 
     const reopenApproval = approvalReview.reopen;
     const onStart = React.useCallback(async () => {
@@ -127,20 +165,26 @@ export function useSessionComputerRecording(input: Readonly<{
         }
     }, [machineId, publish, reopenApproval, sessionId, sourceId]);
 
-    const applyRecording = React.useCallback((sourceId: string, recording: ComputerRecordingSessionV1) => setOwned(current => {
-        const previous = current?.sourceId === sourceId ? current : null;
-        const { recordingId } = recording;
-        // An older clip can be told again when the call that recorded it ends; the newest one stays on offer.
-        const isNewest = !previous?.finishedCapture || previous.finishedCapture.startedAtMs <= recording.startedAtMs;
-        const finishedCapture = isFinishedComputerCapture(recording) && isNewest ? recording :
-            previous?.finishedCapture?.recordingId === recordingId ? undefined : previous?.finishedCapture;
-        return { sourceId, recording: isRunningComputerRecording(recording) ? recording :
-            previous?.recording?.recordingId === recordingId ? null : previous?.recording ?? null,
-            ...(finishedCapture ? { finishedCapture } : {}) };
-    }), []);
+    const applyRecording = React.useCallback((sourceId: string, recording: ComputerRecordingSessionV1) => {
+        if (input.capture) {
+            if (isFinishedComputerCapture(recording)) {
+                setFinishedCaptures(current => [
+                    ...current.filter(clip => clip.recordingId !== recording.recordingId),
+                    recording,
+                ]);
+            } else if (recording.status === 'discarded') {
+                setFinishedCaptures(current => current.filter(clip => clip.recordingId !== recording.recordingId));
+            }
+        }
+        setOwned(current => {
+            const previous = current?.sourceId === sourceId ? current.recording : null;
+            return { sourceId, recording: isRunningComputerRecording(recording) ? recording :
+                previous?.recordingId === recording.recordingId ? null : previous };
+        });
+    }, [input.capture]);
 
     const settle = React.useCallback(async (
-        actionId: typeof ids.stop | typeof ids.cancel | typeof ids.discard,
+        actionId: typeof ids.stop | typeof ids.cancel,
         recordingId: string,
         failure: 'stop' | 'discard',
     ) => {
@@ -163,9 +207,10 @@ export function useSessionComputerRecording(input: Readonly<{
         }
     }, [applyRecording, machineId, publish, sessionId, sourceId]);
 
-    const recording = owned?.sourceId === sourceId ? owned.recording : null;
-    const finishedCapture = owned?.sourceId === sourceId ? owned.finishedCapture : undefined;
-    const finishedCaptureId = finishedCapture?.recordingId;
+    const currentRecording = owned?.sourceId === sourceId ? owned.recording : null;
+    const recording = currentRecording && currentRecording.recordingId === reportedId
+        && input.reported && !isRunningComputerRecording(input.reported)
+        ? null : currentRecording;
     const failure = owned?.sourceId === sourceId ? owned.failure : undefined;
     const onStop = React.useCallback((target: ComputerRecordingSessionV1) => {
         void settle(ids.stop, target.recordingId, 'stop');
@@ -174,9 +219,21 @@ export function useSessionComputerRecording(input: Readonly<{
     const onDiscard = React.useCallback(() => {
         if (recordingId) void settle(ids.cancel, recordingId, 'discard');
     }, [recordingId, settle]);
-    const onDiscardCapture = React.useCallback(() => {
-        if (finishedCaptureId) void settle(ids.discard, finishedCaptureId, 'discard');
-    }, [finishedCaptureId, settle]);
+    const onDiscardCapture = React.useCallback((recordingId: string) => {
+        const signal = reviewScope.current?.signal;
+        if (!signal) return;
+        void execute.current(ids.discard, { machineId, recordingId },
+            { signal, defaultSessionId: null, externalActionTarget: { kind: 'machine', machineId } }).then(result => {
+            if (signal.aborted) return;
+            if (readRecording(result)?.status === 'discarded') {
+                setFinishedCaptures(current => current.filter(clip => clip.recordingId !== recordingId));
+            } else {
+                presentBrowserRecordingActionFailure('discard', result);
+            }
+        }, error => {
+            if (!signal.aborted) presentBrowserRecordingActionFailure('discard', error);
+        });
+    }, [machineId]);
     const start = React.useCallback(() => { void onStart(); }, [onStart]);
 
     // Only an answer that arrives while this source is on screen is news; the list read on opening covers earlier ones.
@@ -191,8 +248,8 @@ export function useSessionComputerRecording(input: Readonly<{
     }, [applyRecording, machineId, published, shownSource]);
 
     return React.useMemo(
-        () => (active ? { recording, ...(failure ? { failure } : {}), onStart: start, onStop, onDiscard,
-            ...(finishedCapture ? { finishedCapture, onDiscardCapture } : {}) } : null),
-        [active, failure, finishedCapture, onDiscard, onDiscardCapture, onStop, recording, start],
+        () => (active || review ? { recording, ...(failure ? { failure } : {}), onStart: start, onStop, onDiscard,
+            ...(review ? { finishedCaptures, onDiscardCapture } : {}) } : null),
+        [active, failure, finishedCaptures, onDiscard, onDiscardCapture, onStop, recording, review, start],
     );
 }

@@ -16,7 +16,7 @@ import { native, target, captureResult } from './driver/nativeComputerBoundary.t
 import { createMachineLiveStreamCaptureRegistry } from '../peer/mediation/stream/captureRegistry';
 import { createDaemonRuntimeActionExecutor } from '../runtimeActionExecutor';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../recording/ffmpegStreamEncoder';
-import { combineRecordingStorageOwners } from '../recording/service';
+import { combineRecordingStorageOwners, RecordingSaveError } from '../recording/service';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 
 import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
@@ -29,13 +29,18 @@ vi.mock('node:child_process', async importOriginal => {
 afterEach(() => { vi.restoreAllMocks(); });
 
 async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available',
-  beforeEncoderFinish: () => Promise<void> = async () => {}) {
+  beforeEncoderFinish: () => Promise<void> = async () => {}, singleFrame = false, failSave = false) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-computer-recording-'));
   const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
   const binary = encoder === 'unavailable' ? null : await writeH264EncoderProbeFixture(directory);
   const registry = createMachineLiveStreamCaptureRegistry();
   const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/cua-driver' });
-  registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
+  registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source,
+    adapter: singleFrame ? { start: async input => {
+      input.offerFrame({ v: 1, streamId: input.streamId, sequence: 1, timestampMs: input.nowMs(),
+        payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3 });
+      return { ok: true, session: { stop() {} } };
+    } } : source.adapter,
     capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
       inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
   native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? captureResult()
@@ -43,12 +48,14 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
     : { structuredContent: { x11: true, xsend_event: true } });
   const commits: Record<string, unknown>[] = [];
   let encodedFrames = 0;
+  let encoderProcess: EventEmitter | undefined;
   // Only the encoder process is replaced; real stream capture, lifecycle, file persistence and Action dispatch run.
   const encoderFactory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: directory,
     resolveFfmpegBinaryPath: async () => binary,
     spawnFfmpeg: (_binary, args) => {
       expect(args).toContain('image2pipe');
       const child = new EventEmitter();
+      encoderProcess = child;
       const stdin = new Writable({ write(_chunk, _encoding, callback) { encodedFrames++; callback(); },
         final(callback) { void beforeEncoderFinish().then(() => writeFile(args.at(-1)!, mp4HeaderFixture))
           .then(() => { callback(); child.emit('close', encoder === 'stop-failed' ? 1 : 0, null); }, callback); } });
@@ -61,7 +68,10 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
   const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: target.displayId,
     recording: { workingDirectory: directory, encoderFactory,
       readTransferLifecycle: () => transfers,
-      commitAttachment: async ({ meta }) => { commits.push(JSON.parse(JSON.stringify(meta))); } } });
+      commitAttachment: async ({ meta }) => {
+        if (failSave) throw new RecordingSaveError('workspace_write_failed');
+        commits.push(JSON.parse(JSON.stringify(meta)));
+      } } });
   const runtimeActionExecute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
     resolveRouteOwners: () => ({ computer: routes }), resolveServerFeaturesSnapshot: () => undefined });
   const executor = createActionExecutor({ runtimeActionExecute });
@@ -71,10 +81,95 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
     { machineId: 'machine', sourceId: source.sourceId, ...input }, agent
       ? { ...context, authority: 'account_automation', surface: 'agent', bypassApprovals: true } : context);
   return { routes, source, registry, encoderFactory, commits, directory, invoke, executor, runtimeActionExecute, transfers, frames: () => encodedFrames,
+    exitEncoder: () => encoderProcess?.emit('close', 1, null),
     async close() { await transfers.stop(); await routes.dispose(); await rm(directory, { recursive: true, force: true }); } };
 }
 
 describe('Computer recording through the real Action entry', () => {
+  it('updates an already-open Computer viewer when the Agent starts and stops recording', async () => {
+    const fixture = await setup();
+    const statuses: Record<string, unknown>[] = [];
+    try {
+      const stream = await fixture.source.adapter.start({ streamId: 'viewer', streamFamily: 'screen',
+        sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+        startRequest: { v: 1, streamId: 'viewer', streamFamily: 'screen', sourceId: fixture.source.sourceId,
+          codecId: 'image.frame.v1', routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+        startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+        offerFrame(frame) {
+          if (frame.payloadKind === 'metadata') statuses.push(JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString()));
+          return { ok: true };
+        }, applyControl: () => ({ ok: true }), emitReceipt() {} });
+      if (!stream.ok) throw new Error(stream.reasonCode);
+      try {
+        expect(statuses.at(-1)?.recording).toBeUndefined();
+        const started = await fixture.invoke(recordingIds.start, { mediaTarget: { sessionId: 'session', messageLocalId: 'agent-recording' } }, true);
+        expect(started).toMatchObject({ ok: true, result: { status: 'started' } });
+        const recording = statuses.at(-1)?.recording;
+        expect(recording).toMatchObject({ recordingId: expect.any(String), status: 'recording' });
+        const recordingId = (recording as { recordingId: string }).recordingId;
+        expect(await fixture.invoke(recordingIds.stop, { recordingId }, true)).toMatchObject({ ok: true, result: { status: 'finalized' } });
+        expect(statuses.at(-1)?.recording).toMatchObject({ recordingId, status: 'finalized' });
+      } finally { await stream.session.stop(); }
+    } finally { await fixture.close(); }
+  });
+
+  it('delivers one save failure before the Computer viewer loses a closed window', async () => {
+    const fixture = await setup('available', undefined, false, true);
+    const events: Array<{ recordingFailure?: unknown; terminal?: boolean }> = [];
+    let windowClosed = false;
+    try {
+      await fixture.routes.closeSession('session');
+      await expect(fixture.routes.dispatch('computer.target.select', { machineId: 'machine', target },
+        { authority: 'present_user', surface: 'ui', defaultSessionId: 'session' })).resolves.toMatchObject({ selectedTarget: target });
+      const source = fixture.registry.list().find(entry => entry.computer?.sourceId !== fixture.source.sourceId)?.computer;
+      if (!source) throw new Error('Expected the selected source');
+      const readNative = native.call.getMockImplementation();
+      native.call.mockImplementation(async (...args) => windowClosed && args[0].name === 'get_window_state'
+        ? { isError: true, structuredContent: { code: 'target_not_found' } } : await readNative?.(...args));
+      const stream = await source.adapter.start({ streamId: 'viewer', streamFamily: 'screen',
+        sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+        startRequest: { v: 1, streamId: 'viewer', streamFamily: 'screen', sourceId: source.sourceId,
+          codecId: 'image.frame.v1', routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+        startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+        offerFrame(frame) {
+          if (frame.payloadKind === 'metadata') events.push(JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString()));
+          return { ok: true };
+        }, applyControl: () => ({ ok: true }), emitReceipt(receipt) { if (receipt.terminal) events.push({ terminal: true }); } });
+      if (!stream.ok) throw new Error(stream.reasonCode);
+      try {
+        const started = await fixture.invoke(recordingIds.start, { sourceId: source.sourceId,
+          mediaTarget: { sessionId: 'session', messageLocalId: 'window-closed' } });
+        expect(started).toMatchObject({ ok: true, result: { status: 'started' } });
+        windowClosed = true;
+        await vi.waitFor(() => expect(events.at(-1)).toEqual({ terminal: true }));
+        expect(events.flatMap(event => event.recordingFailure ? [event.recordingFailure] : [])).toEqual([
+          { recordingId: expect.any(String), status: 'failed', reason: 'media_persistence_failed', saveFailure: 'transcript_attach_failed' },
+        ]);
+      } finally { await stream.session.stop(); }
+    } finally { await fixture.close(); }
+  });
+
+  it('ends a recording when its encoder exits without another frame and allows a new start', async () => {
+    const fixture = await setup('available', undefined, true);
+    try {
+      const mediaTarget = { sessionId: 'session', messageLocalId: 'encoder-exited' };
+      const start = () => fixture.invoke(recordingIds.start, { mediaTarget });
+      const started = await start();
+      expect(started).toMatchObject({ ok: true, result: { status: 'started' } });
+      fixture.exitEncoder();
+      await vi.waitFor(async () => {
+        expect(await fixture.invoke(recordingIds.list, {})).toMatchObject({
+          ok: true, result: [{ status: 'failed', outcomeReason: 'capture_failed' }],
+        });
+      });
+      expect(await fixture.invoke(recordingIds.list, {})).toMatchObject({
+        ok: true, result: [{ status: 'failed', outcomeReason: 'capture_failed' }],
+      });
+      expect(fixture.commits).toEqual([]);
+      expect(await start()).toMatchObject({ ok: true, result: { status: 'started' } });
+    } finally { await fixture.close(); }
+  });
+
   it('prepares private standalone capture bytes for the same requester through the existing transfer', async () => {
     const fixture = await setup();
     const person = (actorAccountId: string) => buildActionExecutorContextForRpc({
@@ -96,11 +191,20 @@ describe('Computer recording through the real Action entry', () => {
       expect(await fixture.routes.dispatch(recordingIds.attachToComposer, request, requester)).toMatchObject({
         ok: false, error: 'runtime_action_disabled:browser:browser_recording_not_finalized',
       });
-      expect(await fixture.routes.dispatch(recordingIds.stop, clip, requester)).toMatchObject({ status: 'finalized' });
-      expect(await fixture.routes.dispatch(recordingIds.attachToComposer, request, person('owner'))).toMatchObject({
-        ok: false, errorCode: 'computer_recording_missing',
+      await fixture.routes.dispatch('computer.target.close', selection, requester);
+      const machine = { machineId: 'machine' };
+      const kept = { ...machine, recordingId };
+      const keptRequest = { ...kept, destination: { kind: 'draft' } };
+      expect(await fixture.executor.execute(recordingIds.list, machine, requester)).toMatchObject({
+        ok: true, result: [{ recordingId, status: 'finalized' }],
       });
-      const published = await fixture.executor.execute(recordingIds.attachToComposer, request, requester);
+      expect(await fixture.executor.execute(recordingIds.list, machine, person('owner')))
+        .toMatchObject({ ok: true, result: [] });
+      for (const [actionId, request] of [[recordingIds.attachToComposer, keptRequest], [recordingIds.discard, kept]] as const) {
+        expect(await fixture.routes.dispatch(actionId, request, person('owner')))
+          .toMatchObject({ ok: false, errorCode: 'computer_recording_missing' });
+      }
+      const published = await fixture.executor.execute(recordingIds.attachToComposer, keptRequest, requester);
       expect(published).toMatchObject({ ok: true, result: { ok: true, status: 'capturePrepared', mimeType: 'video/mp4',
         prepared: { name: 'Computer recording.mp4', sizeBytes: mp4HeaderFixture.byteLength } } });
       if (!published.ok) throw new Error(published.error);
@@ -137,9 +241,10 @@ describe('Computer recording through the real Action entry', () => {
       await expect(receive('requester')).rejects.toThrow();
       expect(JSON.stringify(published)).not.toContain(fixture.directory);
       expect(fixture.commits).toEqual([]);
-      expect(await fixture.routes.dispatch(recordingIds.discard, clip, requester)).toMatchObject({ status: 'discarded' });
-      expect(await fixture.routes.dispatch(recordingIds.attachToComposer, request, requester)).toMatchObject({
-        ok: false, error: 'runtime_action_disabled:browser:browser_recording_not_finalized',
+      expect(await fixture.routes.dispatch(recordingIds.discard, kept, requester)).toMatchObject({ status: 'discarded' });
+      expect(await fixture.executor.execute(recordingIds.list, machine, requester)).toMatchObject({ ok: true, result: [] });
+      expect(await fixture.routes.dispatch(recordingIds.attachToComposer, keptRequest, requester)).toMatchObject({
+        ok: false, errorCode: 'computer_recording_missing',
       });
     } finally { await fixture.close(); }
   });

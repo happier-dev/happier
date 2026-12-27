@@ -144,6 +144,8 @@ function SessionComputerScreenBody(
     machineId: props.machineId,
     serverId: props.serverId ?? null,
     sourceId: model.shared && !computerCaptureNeedsPermission(model) ? model.sourceId : null,
+    reported: model.recordingStatus,
+    automaticFailure: model.recordingFailure,
     enabled,
   });
   const personInControl = model.presence.kind === 'human';
@@ -211,7 +213,7 @@ function SessionComputerScreenBody(
   );
   usePublishSessionViewerPresence('computer', presence);
 
-  const { resolveChooseWindow: _anchoredPicker, sourceId: _recordingSource, ...viewerModel } = model;
+  const { resolveChooseWindow: _anchoredPicker, sourceId: _recordingSource, recordingStatus: _recordingStatus, recordingFailure: _recordingFailure, ...viewerModel } = model;
   // Docked in the desktop pane: the person can float it again.
   const onFloat = useSessionViewerFloatFromDock('computer', !viewer);
   const screen = (

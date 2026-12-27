@@ -3,6 +3,7 @@ import type {
     BrowserRecordingCapabilities} from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 import type {
     BrowserRecordingCaptureSourceV1,
+    BrowserRecordingPolicyStateV1,
     DaemonBrowserRecordingUnavailableReasonV1,
     BrowserRecordingSessionV1,
 } from '@happier-dev/protocol/browser/recording/v1';
@@ -29,7 +30,6 @@ import {
     replaceBrowserRecordingViewSnapshot,
     createBrowserRecordingState,
     type BrowserRecordingState,
-    type BrowserRecordingUnavailableReason,
 } from '@/sync/domains/browser/recording';
 import {
     isBrowserRecordingCaptureSourceAvailable,
@@ -98,7 +98,11 @@ function readRecordingFromDaemonResult(result: unknown): BrowserRecordingSession
 
 function mapDaemonUnavailableReasonToUi(
     reason: DaemonBrowserRecordingUnavailableReasonV1,
-): BrowserRecordingUnavailableReason {
+): Readonly<{
+    reasonCode: DaemonBrowserRecordingUnavailableReasonV1['code'];
+    policyState: BrowserRecordingPolicyStateV1;
+    message: string;
+}> {
     if (reason.code === 'browser_recording_retention_unavailable') {
         return {
             reasonCode: 'browser_recording_retention_unavailable',
@@ -116,21 +120,8 @@ function mapDaemonUnavailableReasonToUi(
             message: reason.message,
         };
     }
-    const reasonCode: BrowserRecordingUnavailableReason['reasonCode'] = (() => {
-        switch (reason.code) {
-            case 'browser_recording_adapter_unavailable':
-            case 'browser_recording_capture_unavailable':
-            case 'browser_recording_mime_unavailable':
-            case 'browser_recording_capability_unavailable':
-            case 'encoder_unavailable':
-            case 'encoder_failed':
-                return reason.code;
-            default:
-                return 'browser_recording_capture_unavailable';
-        }
-    })();
     return {
-        reasonCode,
+        reasonCode: reason.code,
         policyState: 'captureUnavailable',
         message: reason.message,
     };

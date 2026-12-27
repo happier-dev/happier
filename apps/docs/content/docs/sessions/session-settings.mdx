@@ -382,12 +382,14 @@ sensitive fields omits screenshot media. If field eligibility
 cannot be established, values are omitted and the result reports incompleteness.
 Separate diagnostic summaries may still be shortened and marked incomplete.
 
-Recording has no duration or recording-size cap and uses a default cadence of
-12 frames per second. Video capture continues until **Stop** or the source's
-lifetime ends. Managed Chromium, including its streamed view in the app, uses
-CDP capture; a stream-backed browser or simulator can record its actual live
-source. A supported desktop WebView offers a still PNG capture through its
-native handler, not a continuous video. Ordinary preview iframes do not acquire
+Recording has no duration or recording-size cap. Video capture continues until
+**Stop** or the source's lifetime ends. Managed Chromium, including its streamed
+view in the app, uses CDP capture. Other stream-backed browsers can record their
+live source. In 0.3 development builds, use **Start recording** in the Session
+Simulator toolbar to save its live preview to the Session. Android recordings
+retain the source frame cadence. Image-based video recording uses a default
+cadence of 12 frames per second. A supported desktop WebView offers a still PNG
+capture through its native handler. Ordinary preview iframes do not acquire
 recording support just by displaying a page. Missing capture or Session media
 storage support leaves recording unavailable; Session media storage budgets
 still apply. Finished media is saved by reference in the Session rather than

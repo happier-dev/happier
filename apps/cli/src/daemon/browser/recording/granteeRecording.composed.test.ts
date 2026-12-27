@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -7,6 +9,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { expect, it, vi } from 'vitest';
 import { createActionExecutor, createPlainSessionOwnerMetadataEnvelopeV1, FeaturesResponseSchema,
     type ActionId, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
+import { BROWSER_RECORDING_ACTION_IDS_V1 as RECORDING } from '@happier-dev/protocol/actions/recordingActionIds';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -23,6 +26,11 @@ import type { BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter
 import type { BrowserDaemonControlRoutes } from '../control/routes';
 import type { BrowserRecordingDaemonRuntime } from './runtime';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../../recording/ffmpegStreamEncoder';
+import { simulatorCaptureStreamFamilyV1 } from '@happier-dev/protocol/devices/simulator/v1';
+import { createAndroidScrcpyAvccConverter } from '@/daemon/devices/simulator/android/stream';
+import { createSimulatorFrameProducerCaptureAdapter } from '@/daemon/devices/simulator/capture/adapter';
+import { createMachineLiveStreamCaptureRegistry } from '@/daemon/peer/mediation/stream/captureRegistry';
+import { resolveFfmpegStaticBinaryPath } from '@/daemon/runtime/ffmpegStatic';
 import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
 
 vi.mock('node:child_process', async importOriginal => {
@@ -41,11 +49,24 @@ vi.mock('@/configuration', async importOriginal => {
     } }) };
 });
 
-it.each([
+it.for([
     { account: 'owner', surface: 'ui', explicitTarget: true },
     { account: 'grantee', surface: 'ui', explicitTarget: true },
     { account: 'owner', surface: 'agent', explicitTarget: false },
-] as const)('finalizes $account Browser frames from $surface into that Account’s own Session', async ({ account, surface, explicitTarget }) => {
+    { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'stop' },
+    { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'device close' },
+] as const)('finalizes $account frames from $surface into their own Session ($simulator)', async (scenario, { skip }) => {
+    const { account, surface, explicitTarget } = scenario;
+    const simulator = 'simulator' in scenario ? scenario.simulator : null;
+    const run = promisify(execFile);
+    const ffmpeg = simulator ? await resolveFfmpegStaticBinaryPath() ?? '/usr/bin/ffmpeg' : null;
+    if (ffmpeg && !(await run(ffmpeg, ['-version']).then(() => true, () => false))) {
+        return skip(true, 'FFmpeg is required for playback verification');
+    }
+    const encoded = ffmpeg && (await run(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=32x32:r=12',
+        '-frames:v', '8', '-c:v', 'libx264', '-tune', 'zerolatency', '-f', 'h264', 'pipe:1'], { encoding: 'buffer' })).stdout;
+    const chunks = encoded ? createAndroidScrcpyAvccConverter({ maxBufferedBytes: encoded.length }).push(encoded).chunks : [];
+    if (simulator) expect(chunks.map(chunk => chunk.type)).toEqual(expect.arrayContaining(['description', 'keyframe', 'delta']));
     const root = await mkdtemp(join(tmpdir(), 'recording-grantee-'));
     environment.home = root;
     const sessionId = `${account}-recording-session`;
@@ -125,6 +146,26 @@ it.each([
             queueMicrotask(() => child.emit('spawn'));
             return Object.assign(child, { stdin, kill: () => { child.emit('close', null, 'SIGKILL'); return true; } });
         } });
+    const sourceId = 'android-emulator-test';
+    const streamFamily = simulatorCaptureStreamFamilyV1(sourceId)!;
+    const captureRegistry = createMachineLiveStreamCaptureRegistry();
+    let loseDevice: () => void = () => { throw new Error('device was not started'); };
+    if (simulator) captureRegistry.register({
+        sourceId, streamFamily,
+        capabilities: { v: 1, sourceId, sourceKind: 'simulator', supportedCodecs: ['h264.avcc'], maxFramesPerSecond: 30,
+            inputMode: 'none', sidebands: [], health: { status: 'available' } },
+        adapter: createSimulatorFrameProducerCaptureAdapter({ sourceId, sourceCodecs: ['h264.avcc'],
+            producer: { async start(input) {
+                const startedAtMs = Date.now();
+                chunks.forEach((chunk, index) => input.emitFrame({
+                    codecId: 'h264.avcc', payload: chunk.payload, keyframe: chunk.keyframe,
+                    timestampMs: startedAtMs + Math.round(index * 1000 / 12),
+                }));
+                loseDevice = () => input.fail('android_scrcpy_raw_stream_ended');
+                return { stop: async () => {} };
+            } },
+        }),
+    });
     let recording: BrowserRecordingDaemonRuntime | null = null;
     let control: BrowserDaemonControlRoutes | null = null;
     const ownerCustody = createDaemonSessionMutationCustody({ credentials: { token: 'owner-fixture', encryption: null } });
@@ -135,7 +176,10 @@ it.each([
         machineId: 'machine', credentials: { token: 'owner-fixture', encryption: null }, serverBaseUrl,
         currentMachineHost: metadata.host, currentMachineHomeDir: metadata.homeDir,
         processEnv: {}, getApiMachineForSessions: () => null, browserSidecarControlAdapterFactory: factory,
-        browserRecordingStreamFrameEncoderFactory: encoder,
+        browserRecordingStreamFrameEncoderFactory: ffmpeg ? createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+            workingDirectory: root, resolveFfmpegBinaryPath: async () => ffmpeg,
+        }) : encoder,
+        liveStreamCaptureRegistry: captureRegistry,
         daemonSessionMutationCustody: ownerCustody,
         onBrowserControlRoutesReady: value => { control = value; },
         onBrowserRecordingRuntimeReady: value => { recording = value; },
@@ -159,6 +203,40 @@ it.each([
     }));
     try {
         await publication.refreshBrowserRouteOwners();
+        if (simulator) {
+            const start = { browserSessionId: sessionId, viewId: sourceId, profileId: sourceId,
+                targetKind: 'simulatorPreview', adapterKind: 'simulatorPreview', renderEngineKind: 'streamedSurface',
+                captureKind: 'streamFrameCapture', fidelity: 'streamFrame', navigationGeneration: 0,
+                mimeType: 'video/mp4', retentionClass: 'preSend', recordingId: 'simulator-recording',
+                mediaTarget: { sessionId, messageLocalId: 'simulator-recording' },
+                captureSource: { kind: 'machineLiveStream', streamFamily, sourceId },
+            };
+            const outsider = createActionExecutor({ runtimeActionExecute: args => dispatch({ ...args, context: {
+                ...args.context, machineAdmission: { actorAccountId: 'outsider', custodianAccountId: 'owner', role: 'use' },
+            } }) });
+            const refused = await runWithServerHttpBaseUrl(serverBaseUrl, () => outsider.execute(RECORDING.start, start, {
+                authority: 'present_user', surface: 'ui', defaultSessionId: sessionId, bypassApprovals: true,
+            }));
+            expect(refused).toMatchObject({ ok: false, errorCode: 'profile_policy_denied' });
+            expect(messages).toHaveLength(0);
+            expect(await invoke(RECORDING.start, start)).toMatchObject({ ok: true, result: { status: 'started' } });
+            if (simulator === 'device close') {
+                runWithServerHttpBaseUrl(serverBaseUrl, loseDevice);
+            } else {
+                expect(await invoke(RECORDING.stop, { recordingId: start.recordingId, navigationGenerationEnd: 0 }))
+                    .toMatchObject({ ok: true, result: { status: 'finalized' } });
+            }
+            await vi.waitFor(() => expect(messages).toHaveLength(1));
+            const list = await invoke(RECORDING.list, { browserSessionId: sessionId, viewId: sourceId });
+            expect(list).toMatchObject({ ok: true, result: [{ status: 'finalized', mediaRef: { mediaKind: 'video' } }] });
+            const files = await import('node:fs/promises').then(fs => fs.readdir(root, { recursive: true }));
+            const clip = files.find(file => String(file).endsWith('.mp4'));
+            if (!clip || !ffmpeg) throw new Error('Session MP4 was not saved');
+            const playback = await run(ffmpeg, ['-v', 'error', '-xerror', '-i', resolve(root, String(clip)),
+                '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { encoding: 'buffer' });
+            expect(playback.stdout.length).toBe(chunks.filter(chunk => chunk.type !== 'description').length * 32 * 32 * 3);
+            return;
+        }
         const opened = await invoke('browser.view.open', { kind: 'openView', commandId: 'open', browserSessionId: sessionId,
             viewId: 'view', platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' } });
         expect(opened).toMatchObject({ ok: true, result: { status: 'dispatched' } });
@@ -194,6 +272,18 @@ it.each([
         const video = files.find(file => String(file).endsWith('.mp4'));
         expect(video).toBeDefined();
         expect(await readFile(resolve(root, String(video)))).toEqual(mp4HeaderFixture);
+        if (account === 'owner') {
+            expect(await invoke('browser.recording.start', { ...startRequest, recordingId: 'deleting',
+                ...(explicitTarget ? { mediaTarget: { sessionId, messageLocalId: 'deleting-message' } } : {}) }))
+                .toMatchObject({ ok: true, result: { status: 'started' } });
+            await publication.purgeBrowserStorageForSessionDeleted(sessionId);
+            const runtime = recording as BrowserRecordingDaemonRuntime | null;
+            expect(await runtime?.routes.getRecordingStatus({ recordingId: 'deleting' }))
+                .toMatchObject({ status: 'discarded', outcomeReason: 'session_closed' });
+            expect(messages).toHaveLength(1);
+            const afterDeletion = await import('node:fs/promises').then(fs => fs.readdir(root, { recursive: true }));
+            expect(afterDeletion.filter(file => file.endsWith('.mp4'))).toEqual([video]);
+        }
         if (account === 'grantee') {
             expect(await invoke('browser.recording.start', { ...startRequest, recordingId: 'retired' }))
                 .toMatchObject({ ok: true, result: { status: 'started' } });

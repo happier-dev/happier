@@ -43,6 +43,7 @@ import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/conne
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
+import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
@@ -286,6 +287,7 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     const authorship = describeSavedContentAuthorshipRefusal(code, record.details);
     if (authorship) return authorship;
+    if (code === 'attachment_too_large') return describeUploadFailure('tooLarge', '');
     if (code === 'session_crew_unavailable') return t('crews.sessionEditUnavailable');
     if (code === SESSION_ROLE_NOT_SAVED_V1) return t('crews.roleNotSaved');
     if (code === SESSION_MODEL_NOT_SAVED_V1) return t('session.modelTransitionFailure.notSaved');

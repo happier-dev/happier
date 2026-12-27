@@ -2,6 +2,8 @@ import * as React from 'react';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import type { ComponentProps } from 'react';
+import type { SimulatorToolbar } from './SimulatorToolbar';
 import type { SimulatorPreviewControls, SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 
 vi.mock('@/text', async () => {
@@ -27,7 +29,7 @@ function viewModel(controls: Partial<SimulatorPreviewControls>): SimulatorPrevie
 
 async function renderRail(
     controls: Partial<SimulatorPreviewControls>,
-    options: Readonly<{ actions?: Record<string, unknown>; sessionId?: string; run?: Mock }> = {},
+    options: Readonly<{ actions?: Record<string, unknown>; sessionId?: string; run?: Mock; recording?: ComponentProps<typeof SimulatorToolbar>['recording'] }> = {},
 ) {
     const { SimulatorToolbar } = await import('./SimulatorToolbar');
     const run = options.run ?? vi.fn(async () => ({ ok: true }));
@@ -37,6 +39,7 @@ async function renderRail(
             actions={options.actions ?? {}}
             operations={{ pending: null, run }}
             sessionId={options.sessionId}
+            recording={options.recording}
             testID="rail"
         />,
     );
@@ -77,6 +80,16 @@ describe('SimulatorToolbar (device controls rail)', () => {
         expect(actions.requestKeyframe).toHaveBeenCalledTimes(1);
 
         expect((await renderRail({})).screen.findByTestId('rail-request-keyframe')).toBeNull();
+    });
+
+    it('offers Start recording when recording is the only available device action', async () => {
+        const onStart = vi.fn();
+        const { screen } = await renderRail({ hardwareButtons: [], deviceOperations: [] }, {
+            recording: { onStart },
+        });
+
+        await screen.pressByTestIdAsync('rail-recording-start');
+        expect(onStart).toHaveBeenCalledOnce();
     });
 
     it('renders nothing when the device offers no rail actions', async () => {

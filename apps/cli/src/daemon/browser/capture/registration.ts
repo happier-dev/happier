@@ -1,3 +1,4 @@
+import type { RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BrowserEventBatchV1Schema, type BrowserEventBatchV1 } from '@happier-dev/protocol/browser/events/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
@@ -22,11 +23,11 @@ export function registerBrowserLiveCapture(input: Readonly<{
     recordings?: () => Pick<BrowserRecordingDaemonService, 'listRecordingsForView'> | null;
 }>): Readonly<{
     /** The recording owner's change signal: open streams tell their viewer when this view's recording changed. */
-    recordingsChanged(): void;
+    recordingsChanged(failure?: RecordingAutomaticFailureV1): void;
     dispose(): void;
 }> {
     const registered = new Set<string>();
-    const recordingObservers = new Set<() => void>();
+    const recordingObservers = new Set<(failure?: RecordingAutomaticFailureV1) => void>();
     function register(identity: BrowserCaptureView): void {
         const view = { browserSessionId: identity.browserSessionId, viewId: identity.viewId };
         const viewportOwner = input.contextCapture.resolveViewportOwner?.(view);
@@ -94,20 +95,22 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             controlEpoch,
                         } : undefined;
                         let sentRecording: string | undefined;
-                        const readRecordingChange = (): BrowserEventV1 | null => {
+                        const readRecordingChange = (failure?: RecordingAutomaticFailureV1): BrowserEventV1 | null => {
                             const recordings = humanViewer ? input.recordings?.()?.listRecordingsForView(view) : undefined;
                             if (!recordings) return null;
                             const active = recordings.find(recording => isActiveRecordingStatus(recording.status));
                             const activeRecording = active ? { recordingId: active.recordingId, status: active.status } : null;
                             const current = JSON.stringify(activeRecording);
-                            if (current === sentRecording) return null;
+                            const viewFailure = failure && recordings.some(recording => recording.recordingId === failure.recordingId)
+                                ? failure : undefined;
+                            if (current === sentRecording && !viewFailure) return null;
                             sentRecording = current;
                             const occurredAt = Date.now();
-                            return { kind: 'recordingChanged', ...view, activeRecording, occurredAt,
+                            return { kind: 'recordingChanged', ...view, activeRecording, occurredAt, ...(viewFailure ? { failure: viewFailure } : {}),
                                 eventId: `recording:${startInput.streamId}:${occurredAt}` };
                         };
-                        const emitRecordingChange = () => {
-                            const event = readRecordingChange();
+                        const emitRecordingChange = (failure?: RecordingAutomaticFailureV1) => {
+                            const event = readRecordingChange(failure);
                             if (event) emitMetadata({ events: [event] });
                         };
                         const emitSnapshot = () => {
@@ -279,8 +282,8 @@ export function registerBrowserLiveCapture(input: Readonly<{
         if (event.type === 'bound') register(event);
         else { input.registry.unregister(sourceId); registered.delete(sourceId); }
     });
-    return { recordingsChanged() {
-        for (const observe of recordingObservers) observe();
+    return { recordingsChanged(failure) {
+        for (const observe of recordingObservers) observe(failure);
     }, dispose() {
         unsubscribe?.();
         for (const sourceId of registered) input.registry.unregister(sourceId);

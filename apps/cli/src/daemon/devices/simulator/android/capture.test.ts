@@ -490,6 +490,87 @@ describe('Android scrcpy raw-stream capture bridge', () => {
         expect(stopServer).toHaveBeenCalledTimes(1);
     });
 
+    it('shares an active scrcpy stream with a late recording capture and leaves preview running after Stop', async () => {
+        const { createAndroidScrcpyServerCaptureAdapter } = await import('./capture');
+        const { demuxMachineLiveStreamAvccPayload } = await import('@happier-dev/protocol/machines/peer/mediation/stream/codecsV1');
+        const rawStream = createPushableRawStream([
+            bytes(
+                ...startCode(), 0x67, 0x64, 0x00, 0x1f,
+                ...startCode(), 0x68, 0xeb, 0xec,
+                ...startCode(), 0x65, 0x80, 0x84,
+                ...startCode(), 0x41, 0x80, 0x9a,
+                ...startCode(), 0x41, 0x80, 0x9b,
+            ),
+        ]);
+        const stopServer = vi.fn(async () => {
+            rawStream.close();
+            return { status: 'stopped' as const, diagnostics: [] };
+        });
+        const state = {
+            serial: 'emulator-5554',
+            artifact: {
+                path: '/tmp/scrcpy-server.jar',
+                version: '3.2',
+                digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            },
+            remotePath: '/data/local/tmp/happier/scrcpy-server.jar',
+            transportStatus: 'running' as const,
+        };
+        // The tunnel owner returns the existing socket when capture is requested for this serial.
+        const ensureServer = async (): Promise<AndroidScrcpyServerHandleResult> => ({
+            ok: true,
+            handle: { state, readState: () => state, stop: stopServer, rawVideoStream: rawStream.stream },
+        });
+        const adapter = createAndroidScrcpyServerCaptureAdapter({
+            serial: state.serial,
+            sourceId: 'simulator:android:emulator-5554:screen',
+            ensureServer,
+            restartServer: ensureServer,
+        });
+        const payloadTypes = (frames: MachineLiveStreamFrameV1[]) => frames.flatMap((frame) =>
+            demuxMachineLiveStreamAvccPayload(Buffer.from(frame.payloadBase64, 'base64')).chunks.map((chunk) => chunk.type));
+        const start = (streamId: string, frames: MachineLiveStreamFrameV1[]) => adapter.start(startInput({
+            startRequest: startRequest({ streamId, codecId: 'h264.avcc' }),
+            offerFrame: (frame) => {
+                frames.push(frame);
+                return { ok: true };
+            },
+        }));
+        const previewFrames: MachineLiveStreamFrameV1[] = [];
+        const recordingFrames: MachineLiveStreamFrameV1[] = [];
+        const preview = await start('preview', previewFrames);
+        if (!preview.ok) throw new Error(preview.reasonCode);
+        try {
+            await vi.waitFor(() => expect(payloadTypes(previewFrames)).toEqual(['description', 'keyframe']));
+            const recording = await start('recording', recordingFrames);
+            if (!recording.ok) throw new Error(recording.reasonCode);
+            try {
+                rawStream.push(bytes(
+                    ...startCode(), 0x65, 0x80, 0x85,
+                    ...startCode(), 0x41, 0x80, 0x9c,
+                    ...startCode(), 0x41, 0x80, 0x9d,
+                    ...startCode(), 0x41, 0x80, 0x9e,
+                ));
+                await vi.waitFor(() => {
+                    expect(payloadTypes(recordingFrames)).toEqual(['description', 'keyframe', 'delta']);
+                    expect(recordingFrames[1]?.payloadBase64).toBe(previewFrames.findLast((frame) =>
+                        frame.payloadKind === 'image_keyframe')?.payloadBase64);
+                });
+            } finally {
+                await recording.session.stop();
+            }
+
+            expect(stopServer).not.toHaveBeenCalled();
+            const before = previewFrames.length;
+            rawStream.push(bytes(...startCode(), 0x41, 0x80, 0x9f, ...startCode(), 0x41, 0x80, 0xa0));
+            await vi.waitFor(() => expect(previewFrames.length).toBeGreaterThan(before));
+        } finally {
+            await preview.session.stop();
+            rawStream.close();
+        }
+        expect(stopServer).toHaveBeenCalledTimes(1);
+    });
+
     it('fails closed when scrcpy starts without exposing a raw video stream', async () => {
         const mod = await import('./capture').catch((error: unknown) => ({ importError: error }));
 

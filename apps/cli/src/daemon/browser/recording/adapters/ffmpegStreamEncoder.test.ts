@@ -7,7 +7,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 import type {
-  BrowserRecordingMachineLiveStreamCaptureSourceV1,
   BrowserRecordingSessionV1,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
@@ -18,8 +17,6 @@ vi.mock('node:child_process', async importOriginal => {
   const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
   return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
 });
-
-import type { MachineLiveStreamRegisteredCaptureSource } from '../../../peer/mediation/stream/captureRegistry';
 
 function createRecording(): BrowserRecordingSessionV1 {
   return {
@@ -48,30 +45,6 @@ function createRecording(): BrowserRecordingSessionV1 {
     relatedReferences: [],
   };
 }
-
-const captureSource: BrowserRecordingMachineLiveStreamCaptureSourceV1 = {
-  kind: 'machineLiveStream',
-  streamFamily: 'simulator.preview',
-  sourceId: 'source_1',
-};
-
-const registeredSource = {
-  sourceId: 'source_1',
-  streamFamily: 'simulator.preview',
-  capabilities: {
-    v: 1,
-    sourceId: 'source_1',
-    sourceKind: 'simulator',
-    supportedCodecs: ['image.mjpeg'],
-    maxFramesPerSecond: 30,
-    inputMode: 'none',
-    sidebands: [],
-    health: { status: 'available' },
-  },
-  adapter: {
-    start: vi.fn(),
-  },
-} satisfies MachineLiveStreamRegisteredCaptureSource;
 
 class FakeFfmpegProcess extends EventEmitter {
   readonly chunks: Buffer[] = [];
@@ -130,7 +103,7 @@ describe('browser recording ffmpeg stream encoder', () => {
       const frame = async (color: string, frameWidth: number, frameHeight: number) => (await run(binary, ['-f', 'lavfi', '-i', `color=c=${color}:s=${frameWidth}x${frameHeight},format=rgb24`,
         '-frames:v', '1', '-pix_fmt', 'yuvj444p', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { encoding: 'buffer' })).stdout;
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory });
-      const encoder = await factory({ recording: createRecording(), captureSource, registeredSource });
+      const encoder = await factory({ recording: createRecording(), codecId: 'image.mjpeg' });
       encoder.appendFrame({ sequence: 1, timestampMs: 1_000, payloadKind: 'image_keyframe', payload: await frame('red', width, height) });
       encoder.appendFrame({ sequence: 2, timestampMs: 1_500, payloadKind: 'image_keyframe', payload: await frame('blue', nextWidth, nextHeight) });
       const output = await encoder.finish({ recording: createRecording(), frameCount: 2, durationMs: 1_000 });
@@ -176,8 +149,7 @@ describe('browser recording ffmpeg stream encoder', () => {
 
       const encoder = await factory({
         recording: createRecording(),
-        captureSource,
-        registeredSource,
+        codecId: 'image.mjpeg',
       });
       encoder.appendFrame({
         sequence: 1,
@@ -242,8 +214,7 @@ describe('browser recording ffmpeg stream encoder', () => {
 
       await expect(factory({
         recording: createRecording(),
-        captureSource,
-        registeredSource,
+        codecId: 'image.mjpeg',
       })).rejects.toMatchObject({ code: 'encoder_unavailable' });
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });
@@ -284,8 +255,7 @@ describe('browser recording ffmpeg stream encoder', () => {
       });
       const encoder = await factory({
         recording: createRecording(),
-        captureSource,
-        registeredSource,
+        codecId: 'image.mjpeg',
       });
       encoder.appendFrame({
         sequence: 1,
@@ -325,8 +295,7 @@ describe('browser recording ffmpeg stream encoder', () => {
       });
       const encoder = await factory({
         recording: createRecording(),
-        captureSource,
-        registeredSource,
+        codecId: 'image.mjpeg',
       });
 
       expect(() => encoder.appendFrame({

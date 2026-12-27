@@ -1149,6 +1149,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   ): Promise<void> => {
     const trimmed = sessionId.trim();
     if (!trimmed) return;
+    // Discard active capture before engine retirement can finish it as a save.
+    await browserRecordingRuntime?.service.endActiveRecordings(recording => recording.browserSessionId === trimmed);
     // Engine custody is Session-scoped even when its profile storage is retained.
     // Retire through the launch owner without depending on a discoverable view.
     await stopBrowserSidecarSession?.(trimmed);

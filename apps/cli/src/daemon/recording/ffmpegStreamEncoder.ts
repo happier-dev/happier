@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
 import { resolveFfmpegStaticBinaryPath } from '@/daemon/runtime/ffmpegStatic';
+import { createAvccFfmpegInput } from './avccFfmpegInput';
 import { RecordingEncoderUnavailableError } from './encoderFailure';
 
 import type {
@@ -59,7 +60,7 @@ function defaultSpawnFfmpeg(
 export const RECORDING_VIDEO_MIME_TYPE = 'video/mp4';
 
 export type RecordingOutputFormat = Readonly<{
-  encoder: (typeof H264_ENCODERS)[number];
+  encoder: (typeof H264_ENCODERS)[number] | 'copy';
   mimeType: typeof RECORDING_VIDEO_MIME_TYPE;
   container: 'mp4';
 }>;
@@ -70,6 +71,7 @@ const RECORDING_FRAME_FILTER = 'crop=floor(iw/2)*2:floor(ih/2)*2:0:0';
 // These encoders accept software yuv420p frames without a separate device/filter graph.
 // Hardware availability is established by the executable, never by the host OS name.
 const H264_ENCODERS = ['libx264', 'libopenh264', 'h264_videotoolbox', 'h264_mf', 'h264_nvenc', 'h264_amf'] as const;
+const COPY_H264: RecordingOutputFormat = { encoder: 'copy', mimeType: RECORDING_VIDEO_MIME_TYPE, container: 'mp4' };
 const formatsByExecutable = new Map<string, { identity: string; format: Promise<RecordingOutputFormat> }>();
 
 /** The resolver revalidates the managed path; replacement changes its filesystem identity. */
@@ -110,12 +112,9 @@ export async function resolveRecordingOutputFormat(binaryPath: string): Promise<
 function buildFfmpegOutputArgs(format: RecordingOutputFormat): readonly string[] {
   return [
     '-an',
-    '-vf',
-    RECORDING_FRAME_FILTER,
+    ...(format.encoder === 'copy' ? [] : ['-vf', RECORDING_FRAME_FILTER, '-pix_fmt', 'yuv420p']),
     '-c:v',
     format.encoder,
-    '-pix_fmt',
-    'yuv420p',
     // Fragmented MP4 writes initialization metadata before media, rather than
     // depending on a final moov. Nonzero/signaled exits still fail and unlink.
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
@@ -127,11 +126,12 @@ function buildFfmpegOutputArgs(format: RecordingOutputFormat): readonly string[]
 function buildFfmpegArgs(input: Readonly<{
   fps: number;
   outputPath: string;
-  inputFormat: 'mjpeg' | 'image2pipe';
+  inputFormat: 'mjpeg' | 'image2pipe' | 'flv';
   format: RecordingOutputFormat;
 }>): readonly string[] {
   return ['-y', '-hide_banner', '-loglevel', 'error', '-f', input.inputFormat,
-    '-r', String(input.fps), '-i', 'pipe:0', ...buildFfmpegOutputArgs(input.format), input.outputPath];
+    ...(input.inputFormat === 'flv' ? [] : ['-r', String(input.fps)]),
+    '-i', 'pipe:0', ...buildFfmpegOutputArgs(input.format), input.outputPath];
 }
 
 function killFfmpeg(child: BrowserRecordingFfmpegProcess): void {
@@ -187,6 +187,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
   private pendingFrame: Readonly<{ index: number; payload: Buffer }> | null = null;
   readonly ready: Promise<void>;
   private readonly outcome: EncoderProcessOutcome;
+  private readonly appendAvcc: ReturnType<typeof createAvccFfmpegInput> | undefined;
 
   constructor(
     private readonly child: BrowserRecordingFfmpegProcess,
@@ -195,7 +196,9 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
     private readonly startedAtMs: number,
     private readonly fps: number,
     private readonly format: RecordingOutputFormat,
+    onFailure?: (error: Error) => void,
   ) {
+    this.appendAvcc = format.encoder === 'copy' ? createAvccFfmpegInput(child.stdin) : undefined;
     this.outcome = { format, exitCode: null, signal: null, stderrClass: 'unclassified' };
     if (child.stderr) {
       const lines = createInterface({ input: child.stderr });
@@ -219,9 +222,11 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
         this.outcome.exitCode = code;
         this.outcome.signal = signal;
         this.childPhase = 'closed';
-        if ((code !== 0 || signal) && !this.state.discarded) this.fail();
+        const unexpected = !this.state.finished && !this.state.discarded;
+        if ((unexpected || code !== 0 || signal) && !this.state.discarded) this.fail();
         if (this.state.failure) logger.warn('[recording] encoder failed', this.outcome);
         resolve();
+        if (unexpected && this.state.failure) onFailure?.(this.state.failure);
       });
     });
     child.once('error', error => { this.fail(error); this.stopChild(); });
@@ -239,11 +244,11 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
       throw this.state.failure;
     }
 
-    // MJPEG has no timestamps. Sample its fixed-rate slots on the capture clock,
-    // keeping the last picture across gaps rather than stretching every arrival
-    // into a frame interval. Retain at most the held picture and one admitted one.
-    if (this.child.stdin.writableNeedDrain) return false;
     try {
+      if (this.appendAvcc) return this.appendAvcc(input);
+      // JPEG has no timestamps. Sample its fixed-rate slots on the capture clock,
+      // keeping the last picture across gaps. Retain only the held and pending pictures.
+      if (this.child.stdin.writableNeedDrain) return false;
       this.flushPendingFrame();
       if (this.pendingFrame || this.child.stdin.writableNeedDrain) return false;
       const index = Math.max(0, Math.floor((input.timestampMs - this.startedAtMs) * this.fps / 1_000));
@@ -270,7 +275,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
         if (!this.state.failure) this.outcome.stderrClass = 'no_frames_captured';
         throw this.fail();
       }
-      const targetFrames = Math.max(1, Math.ceil(input.durationMs * this.fps / 1_000));
+      const targetFrames = this.appendAvcc ? 0 : Math.max(1, Math.ceil(input.durationMs * this.fps / 1_000));
       while (this.pendingFrame || this.writtenFrames < targetFrames) {
         if (this.state.failure || this.child.stdin.destroyed) throw this.fail();
         if (this.child.stdin.writableNeedDrain) {
@@ -378,7 +383,7 @@ export function createFfmpegBrowserRecordingStreamFrameEncoderFactory(
   const randomId = options.randomId ?? randomUUID;
   const paths = resolveCliHomeStoragePaths(options.workingDirectory);
 
-  return async ({ recording, registeredSource }) => {
+  return async ({ recording, codecId, onFailure }) => {
     const outputDirectory = recording.destination?.kind === 'capture'
       ? paths.privateCaptureRecordingsDir
       : options.outputDirectory ?? paths.recordingsDir;
@@ -386,14 +391,14 @@ export function createFfmpegBrowserRecordingStreamFrameEncoderFactory(
     if (!ffmpegBinaryPath) {
       throw new RecordingEncoderUnavailableError();
     }
-    const format = await resolveRecordingOutputFormat(ffmpegBinaryPath);
+    const format = codecId === 'h264.avcc' ? COPY_H264 : await resolveRecordingOutputFormat(ffmpegBinaryPath);
     await mkdir(outputDirectory, { recursive: true });
     // The existing opaque UUID is a portable filename; recording IDs need no filename cutoff.
     const fileNameHint = `browser-recording-${randomId()}.${format.container}`;
     const outputPath = join(outputDirectory, fileNameHint);
     const fps = Math.max(1, Math.floor(recording.fps));
     const args = buildFfmpegArgs({
-      inputFormat: registeredSource?.capabilities.supportedCodecs.includes('image.frame.v1') ? 'image2pipe' : 'mjpeg',
+      inputFormat: codecId === 'h264.avcc' ? 'flv' : codecId === 'image.frame.v1' ? 'image2pipe' : 'mjpeg',
       fps,
       format,
       outputPath,
@@ -410,6 +415,7 @@ export function createFfmpegBrowserRecordingStreamFrameEncoderFactory(
       recording.startedAtMs,
       fps,
       format,
+      onFailure,
     );
     try {
       await encoder.ready;

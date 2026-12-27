@@ -1,3 +1,4 @@
+import type { RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
 import { logger } from '@/ui/logger';
 import { readActionFailureCauseV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -94,6 +95,7 @@ export type BrowserRecordingStorageRecord = Readonly<{
 
 export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRecordingSessionV1, S extends RecordingStartInput = BrowserRecordingRuntimeStartInput, Q = BrowserRecordingTarget> = Readonly<{
   dispose(): Promise<void>;
+  endActiveRecordings(matches: (recording: R) => boolean): Promise<void>;
   startRecording(input: S, context?: RecordingOperationContext): Promise<BrowserRecordingRuntimeStartResult<R>>;
   stopRecording(input: BrowserRecordingRuntimeStopInput, context?: RecordingStopContext): Promise<BrowserRecordingRuntimeStopResult<R>>;
   cancelRecording(input: BrowserRecordingRuntimeCancelInput): Promise<BrowserRecordingRuntimeTerminalResult<R>>;
@@ -103,13 +105,16 @@ export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRe
     discardedRecordingIds: readonly string[];
     failedRecordingIds: readonly string[];
   }>>;
+  getActiveRecordingForView(query: Q): R | null;
   getRecordingStatus(recordingId: string): R | null;
   readCaptureRequesterAccountId(recordingId: string): string | undefined;
   listRecordingsForView(input: Q): readonly R[];
+  readRetainedCaptureForRequester(recordingId: string, requesterAccountId: string): R | null;
+  listRetainedCapturesForRequester(requesterAccountId: string): readonly R[];
   getStorageRecording(recordingId: string): BrowserRecordingStorageRecord | null;
   listStorageRecordings(): readonly BrowserRecordingStorageRecord[];
   discardStorageRecording(input: Readonly<{ recordingId: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
-  subscribeStorageChanges(listener: () => void): () => void;
+  subscribeStorageChanges(listener: (failure: RecordingAutomaticFailureV1 | undefined, recordingId: string) => void): () => void;
   nextExpiryAtMs(): number | null;
 }>;
 /** A save step that failed after capture stopped, named by the recording file's fate. */
@@ -211,6 +216,7 @@ export type BrowserRecordingRuntimeStopInput = Readonly<{
   stoppedAtMs?: number;
   navigationGenerationEnd?: number;
   expiresAtMs?: number;
+  automatic?: true;
 }>;
 
 export type BrowserRecordingRuntimeCancelInput = Readonly<{
@@ -286,7 +292,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   );
   type RetainedCapture = Readonly<{ path: string; cleanup: () => Promise<void>; requesterAccountId: string }>;
   const sessionsById = new Map<string, Readonly<{ recording: R; capture?: RetainedCapture; captureRequesterAccountId?: string }>>();
-  const storageChangeListeners = new Set<() => void>();
+  const storageChangeListeners = new Set<(failure: RecordingAutomaticFailureV1 | undefined, recordingId: string) => void>();
   const sessionOrder: string[] = [];
   const activeRecordingIdByView = new Map<string, string>();
   const activeAdapterByRecordingId = new Map<string, {
@@ -312,7 +318,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   }
 
   async function putRecording(recording: R, activeForView: boolean, capture?: RetainedCapture,
-    captureRequesterAccountId?: string): Promise<void> {
+    captureRequesterAccountId?: string, failure?: RecordingAutomaticFailureV1): Promise<void> {
     const current = sessionsById.get(recording.recordingId);
     if (!current) sessionOrder.push(recording.recordingId);
     sessionsById.set(recording.recordingId, {
@@ -331,7 +337,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       activeAdapterByRecordingId.delete(recording.recordingId);
       await active?.releaseCustody?.();
     }
-    for (const listener of storageChangeListeners) listener();
+    for (const listener of storageChangeListeners) listener(failure, recording.recordingId);
   }
 
   function readRecording(recordingId: string): R | null {
@@ -340,6 +346,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
 
   function readCaptureRequesterAccountId(recordingId: string): string | undefined {
     return sessionsById.get(recordingId)?.captureRequesterAccountId;
+  }
+
+  function readRetainedCaptureForRequester(recordingId: string, requesterAccountId: string): R | null {
+    const entry = sessionsById.get(recordingId);
+    if (!entry?.capture || entry.captureRequesterAccountId !== requesterAccountId) return null;
+    const { recording } = entry;
+    return recording.expiresAtMs === undefined || recording.expiresAtMs > Date.now() ? recording : null;
   }
 
   function projectStorageRecording(recording: R | null): BrowserRecordingStorageRecord | null {
@@ -437,7 +450,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   }
 
   const failedStopResults = new Map<string, BrowserRecordingRuntimeStopResult<R>>();
-  type FinalizeInput = Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs' | 'navigationGenerationEnd'>
+  type FinalizeInput = Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs' | 'navigationGenerationEnd' | 'automatic'>
     & Readonly<{ sourceEnded?: true }>;
 
   function finalizeRecording(
@@ -531,10 +544,12 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         durationMs: durationFrom(recording, stopInput.stoppedAtMs ?? now()),
         mediaRef: undefined,
       });
-      await putRecording(failed, false);
       const result = { status: 'failed' as const, recording: failed, reason, ...(saveFailure ? { saveFailure } : {}),
         ...diagnostic };
       failedStopResults.set(recording.recordingId, result);
+      const automaticFailure = stopInput.sourceEnded || stopInput.automatic ? { recordingId: recording.recordingId,
+        status: result.status, reason, ...(saveFailure ? { saveFailure } : {}) } : undefined;
+      await putRecording(failed, false, undefined, undefined, automaticFailure);
       return result;
     } finally {
       if (artifact?.cleanup) await artifact.cleanup().catch(error => {
@@ -543,15 +558,21 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     }
   }
 
+  async function endActiveRecordings(matches: (recording: R) => boolean): Promise<void> {
+    for (const [recordingId, active] of activeAdapterByRecordingId) {
+      const recording = readRecording(recordingId);
+      if (!recording || !matches(recording)) continue;
+      // Let an admitted save settle. Discard clips still being captured.
+      if (active.stop) await active.stop;
+      else await terminalOutcome(recording, 'session_closed', now());
+    }
+  }
+
   const service: BrowserRecordingDaemonService<R, S, Q> = {
+    endActiveRecordings,
+
     async dispose() {
-      for (const recordingId of activeAdapterByRecordingId.keys()) {
-        const recording = readRecording(recordingId);
-        // A clip that is already being saved is finished, not thrown away.
-        const stopping = activeAdapterByRecordingId.get(recordingId)?.stop;
-        if (stopping) await stopping;
-        else if (recording) await terminalOutcome(recording, 'session_closed', now());
-      }
+      await endActiveRecordings(() => true);
       for (const { recording, capture } of sessionsById.values()) {
         if (!capture) continue;
         const discarded = await discardFinalizedStoredMedia(recording, 'session_closed', now());
@@ -709,7 +730,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
               active.durationTimer = setTimeout(onDuration, Math.min(Math.ceil(remainingMs), 2_147_483_647));
               return;
             }
-            void service.stopRecording({ recordingId }).catch(error => {
+            void service.stopRecording({ recordingId, automatic: true }).catch(error => {
               logger.warn('[recording] timed stop failed', {
                 failureCause: projectActionFailureCauseV1(error, 'recording.capture_stop'),
               });
@@ -841,11 +862,20 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       return { discardedRecordingIds, failedRecordingIds };
     },
 
+    getActiveRecordingForView(query) {
+      const recordingId = activeRecordingIdByView.get(input.model.targetKey(query));
+      return recordingId === undefined ? null : readRecording(recordingId);
+    },
     getRecordingStatus(recordingId) {
       return readRecording(recordingId);
     },
 
     readCaptureRequesterAccountId,
+    readRetainedCaptureForRequester,
+
+    listRetainedCapturesForRequester(requesterAccountId) {
+      return sessionOrder.flatMap(recordingId => readRetainedCaptureForRequester(recordingId, requesterAccountId) ?? []);
+    },
 
     listRecordingsForView(viewInput) {
       const viewKey = input.model.targetKey(viewInput);

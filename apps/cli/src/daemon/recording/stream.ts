@@ -1,7 +1,7 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
-import { MACHINE_LIVE_STREAM_BASELINE_CODEC_V1 } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
-import type { BrowserRecordingMachineLiveStreamCaptureSourceV1, BrowserRecordingOutcomeReasonV1, MachineLiveStreamCaptureSourceV1, MachineLiveStreamFrameV1, MachineLiveStreamReceiptV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
+import { negotiateMachineLiveStreamCodecV1, type MachineLiveStreamCodecIdV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+import type { BrowserRecordingMachineLiveStreamCaptureSourceV1, BrowserRecordingOutcomeReasonV1, MachineLiveStreamFrameV1, MachineLiveStreamReceiptV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
 
 import type {
   BrowserRecordingCaptureAdapter,
@@ -10,10 +10,7 @@ import type {
   RecordingSession,
 } from './service';
 import type { MachineLiveStreamCaptureSession } from '../peer/mediation/stream/captureAdapter';
-import type {
-  MachineLiveStreamCaptureRegistry,
-  MachineLiveStreamRegisteredCaptureSource,
-} from '../peer/mediation/stream/captureRegistry';
+import type { MachineLiveStreamCaptureRegistry } from '../peer/mediation/stream/captureRegistry';
 import { startMachineLiveStreamFramePump } from '../peer/mediation/stream/framePump';
 import { recordingEncoderFailure } from './encoderFailure';
 
@@ -31,7 +28,7 @@ export type BrowserRecordingStreamFrameEncoderOutput = Readonly<{
 }>;
 
 export type BrowserRecordingStreamFrameEncoder = Readonly<{
-  /** false skips an incoming frame while the OS pipe is draining; no caller queues it. */
+  /** false means this input did not contribute a video frame. */
   appendFrame(input: BrowserRecordingStreamFrameEncoderFrame): false | void;
   finish(input: Readonly<{
     recording: RecordingSession;
@@ -44,25 +41,14 @@ export type BrowserRecordingStreamFrameEncoder = Readonly<{
   }>): Promise<void>;
 }>;
 
-type BrowserRecordingStreamRegisteredCaptureSource = MachineLiveStreamRegisteredCaptureSource & Readonly<{
-  capabilities: MachineLiveStreamCaptureSourceV1;
-}>;
-
-function hasRecordingFrameCodec(
-  source: MachineLiveStreamRegisteredCaptureSource,
-): source is BrowserRecordingStreamRegisteredCaptureSource {
-  return source.capabilities?.supportedCodecs.some(codec => codec === MACHINE_LIVE_STREAM_BASELINE_CODEC_V1 || codec === 'image.frame.v1') === true;
-}
+const RECORDING_STREAM_CODECS = ['image.frame.v1', 'image.mjpeg', 'h264.avcc'] as const;
 
 export type BrowserRecordingStreamFrameEncoderFactory = (
   input: Readonly<{
     recording: RecordingSession;
-    // The PMS capture-source descriptors are only meaningful to the live-stream producer; the
-    // ffmpeg encoder ignores them. They are optional so the same canonical encoder factory can be
-    // reused by frame producers that have no machine-live-stream source (e.g. the CDP screencast
-    // producer feeds JPEG frames straight from Chromium).
-    captureSource?: BrowserRecordingMachineLiveStreamCaptureSourceV1;
-    registeredSource?: BrowserRecordingStreamRegisteredCaptureSource;
+    onFailure?: (error: Error) => void;
+    /** Direct JPEG producers such as CDP omit the stream codec. */
+    codecId?: MachineLiveStreamCodecIdV1;
   }>,
 ) => Promise<BrowserRecordingStreamFrameEncoder>;
 
@@ -103,6 +89,7 @@ function resolveCaptureSource(
 function buildStartRequest(input: Readonly<{
   recording: RecordingSession;
   captureSource: BrowserRecordingMachineLiveStreamCaptureSourceV1;
+  codecId: MachineLiveStreamCodecIdV1;
   sourceMachineId: string;
   targetMachineId: string;
 }>): MachineLiveStreamStartRequestV1 {
@@ -114,7 +101,9 @@ function buildStartRequest(input: Readonly<{
     routeKind: 'loopback_direct',
     sourceMachineId: input.captureSource.sourceMachineId ?? input.sourceMachineId,
     targetMachineId: input.captureSource.targetMachineId ?? input.targetMachineId,
-    maxFramesPerSecond,
+    codecId: input.codecId,
+    // Encoded inter frames must reach the muxer in order. The device producer owns its capture rate.
+    ...(input.codecId === 'h264.avcc' ? {} : { maxFramesPerSecond }),
   };
 }
 
@@ -180,22 +169,33 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
           ),
         };
       }
-      if (!hasRecordingFrameCodec(resolved.source)) {
+      const codec = negotiateMachineLiveStreamCodecV1({
+        sourceCodecs: capabilities?.supportedCodecs ?? [],
+        viewerCodecs: RECORDING_STREAM_CODECS,
+        preferredCodec: 'image.frame.v1',
+      });
+      if (!codec.ok) {
         return {
           status: 'unavailable',
           reason: unavailable(
             'browser_recording_capture_unavailable',
-            'Machine live-stream recording requires image capture frames.',
+            'Machine live-stream source has no supported recording codec.',
           ),
         };
       }
 
+      let fatalError: unknown = null;
+      const fail = (error: unknown) => {
+        if (fatalError) return;
+        fatalError = error;
+        input.onEnded?.();
+      };
       let encoder: BrowserRecordingStreamFrameEncoder;
       try {
         encoder = await options.encoderFactory({
           recording: input.recording,
-          captureSource,
-          registeredSource: resolved.source,
+          onFailure: fail,
+          codecId: codec.codecId,
         });
       } catch (error) {
         return {
@@ -205,23 +205,24 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
       }
 
       let frameCount = 0;
-      let fatalError: unknown = null;
       let sourceEnded = false;
+      const startRequest = buildStartRequest({
+        recording: input.recording,
+        captureSource,
+        codecId: codec.codecId,
+        sourceMachineId: options.sourceMachineId ?? 'local-machine',
+        targetMachineId: options.targetMachineId ?? options.sourceMachineId ?? 'local-machine',
+      });
       const pump = startMachineLiveStreamFramePump({
         streamId: input.recording.recordingId,
         routeKind: 'loopback_direct',
-        caps: buildStartRequest({
-          recording: input.recording,
-          captureSource,
-          sourceMachineId: options.sourceMachineId ?? 'local-machine',
-          targetMachineId: options.targetMachineId ?? options.sourceMachineId ?? 'local-machine',
-        }),
+        caps: startRequest,
         startedAtMs: input.recording.startedAtMs,
         nowMs,
         emitFrame: (frame) => {
           // The live source may remain admitted for the human viewer. Its recording consumer
           // follows the existing input owner's hold, including late frames during shutdown.
-          if (control?.isObservationHeld()) return;
+          if (fatalError || control?.isObservationHeld()) return;
           if (frame.payloadKind === 'metadata') return;
           const payload = Buffer.from(frame.payloadBase64, 'base64');
           try {
@@ -233,19 +234,12 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
             });
             if (accepted !== false) frameCount += 1;
           } catch (error) {
-            fatalError = error;
-            input.onEnded?.();
+            fail(error);
           }
         },
         emitReceipt: (receipt) => {
           options.emitReceipt?.(receipt);
         },
-      });
-      const startRequest = buildStartRequest({
-        recording: input.recording,
-        captureSource,
-        sourceMachineId: options.sourceMachineId ?? 'local-machine',
-        targetMachineId: options.targetMachineId ?? options.sourceMachineId ?? 'local-machine',
       });
 
       const capture = await resolved.source.adapter.start({

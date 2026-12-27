@@ -300,6 +300,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         if (conflictingSelection(sourceIdentity, provider, target)) return failure('computer_target_in_use');
         const source = createComputerCaptureSource({ sourceIdentity, target, title, appName, access, executablePath, provider,
           environment: connection.environment, desktopKey, holder: scope.holder, previousInputControl: existing?.inputControl,
+          onCaptureEnded: recording.closeSource,
           ...(scope.kind === 'personal' ? { createDriver: () => createDriver(connection) } : {}) });
         const sourceId = source.sourceId;
         input.registry.register({ sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,

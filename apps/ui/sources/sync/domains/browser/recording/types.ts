@@ -6,13 +6,6 @@ export type { BrowserRecordingAvailabilityInput } from '@happier-dev/protocol/br
 
 export type BrowserRecordingUnavailableReasonCode =
     | BrowserRecordingAvailabilityReason['reasonCode']
-    | 'browser_recording_missing'
-    | 'browser_recording_not_finalized'
-    | 'browser_recording_media_missing'
-    | 'browser_recording_attachments_disabled'
-    | 'browser_recording_attachment_uploads_disabled'
-    | 'browser_recording_session_media_policy_denied'
-    | 'browser_recording_context_policy_denied'
     // The Machine's video encoder, shared with Computer recording (daemon encoderFailure.ts).
     | 'encoder_unavailable'
     | 'encoder_failed';
@@ -28,15 +21,3 @@ export type BrowserRecordingState = Readonly<{
     sessionOrder: readonly string[];
     activeRecordingIdByViewId: Readonly<Record<string, string>>;
 }>;
-
-export type BrowserRecordingAttachResult =
-    | Readonly<{
-        status: 'attached';
-        state: BrowserRecordingState;
-        attachmentId: string;
-      }>
-    | Readonly<{
-        status: 'unavailable';
-        state: BrowserRecordingState;
-        reason: BrowserRecordingUnavailableReason;
-      }>;

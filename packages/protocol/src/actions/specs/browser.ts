@@ -410,7 +410,7 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.automation.download': 'Read the requested byte range of a completed browser download. Requires approval by default.',
   'browser.automation.getInteractionState': 'Read pending browser dialogs, file choosers and download progress.',
   'browser.automation.drag': 'Drag a browser element onto a drop target.',
-  'browser.recording.attachToComposer': 'Attach a captured browser recording to the message composer.',
+  'browser.recording.attachToComposer': 'Return the attachment ID for a browser recording already saved in the Session.',
   'browser.diagnostics.snapshot': 'Read what the browser view has logged so far: console messages, errors and network requests.',
   'browser.diagnostics.clear': 'Empty the collected console and network log of a browser view.',
   'browser.diagnostics.pause': 'Stop collecting console and network activity for a browser view for now.',

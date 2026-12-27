@@ -133,6 +133,7 @@ import {
     type BrowserRecordingControlInput,
     type BrowserRecordingStartControlRequest,
 } from './recording';
+import { usePresentAutomaticRecordingFailure } from './recording/recordingActions';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -564,6 +565,7 @@ export function BrowserShell(props: Readonly<{
     const recordingViewId = activeView?.viewId;
     // The view's own stream says when an Agent or another screen starts or ends a recording; that is when to read again.
     const reportedRecording = activeView?.activeRecording;
+    usePresentAutomaticRecordingFailure(activeView?.recordingFailure);
     const reportedRecordingKey = reportedRecording ? `${reportedRecording.recordingId}:${reportedRecording.status}` : null;
     React.useEffect(() => {
         if (recordingBrowserSessionId && recordingViewId) return onRecordingViewAttached?.({

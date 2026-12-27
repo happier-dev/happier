@@ -101,10 +101,19 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
           ),
         };
       }
+      const frames: ActiveScreencastRecording['frames'] = {
+        frameCount: 0, fatalError: null, sourceEnded: false, closed: false,
+      };
+      const fail = (error: unknown) => {
+        if (frames.fatalError) return;
+        frames.fatalError = error;
+        input.onEnded?.();
+      };
       let encoder: BrowserRecordingStreamFrameEncoder;
       try {
         encoder = await options.encoderFactory({
           recording: input.recording,
+          onFailure: fail,
         });
       } catch (error) {
         return {
@@ -114,9 +123,6 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
       }
 
       const recordingId = input.recording.recordingId;
-      const frames: ActiveScreencastRecording['frames'] = {
-        frameCount: 0, fatalError: null, sourceEnded: false, closed: false,
-      };
 
       // The shared page producer owns ACKs, including frames arriving during capture startup.
       const onFrame = (frame: BrowserRecordingCdpScreencastFrame): void => {
@@ -135,12 +141,10 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
               frames.frameCount += 1;
             }
           } catch (error) {
-            frames.fatalError = error;
-            input.onEnded?.();
+            fail(error);
           }
         } catch (error) {
-          frames.fatalError = error;
-          input.onEnded?.();
+          fail(error);
         }
       };
 

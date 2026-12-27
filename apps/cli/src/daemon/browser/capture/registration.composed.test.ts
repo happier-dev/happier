@@ -1,3 +1,4 @@
+import { RecordingSaveError } from '../../recording/service';
 import { createSnapshotCaptureTestRoutes, snapshotReadBoundaryFixture } from '../context/cdp/snapshotMasking.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import type { MachineLiveStreamFrameV1, MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol';
@@ -324,14 +325,15 @@ describe('browser live capture', () => {
         // The encoder and media storage are external process/storage boundaries.
         const recording = createBrowserRecordingDaemonService({
             captureAdapters: [{ captureKind: 'streamFrameCapture', start: async () => ({ status: 'started' }),
-                stop: async () => { throw new Error('not used'); }, discard: async () => {} }],
-            mediaWriter: { persistRecording: async () => { throw new Error('not used'); }, discardRecording: async () => {} },
+                stop: async () => ({ durationMs: 200, frameCount: 2, fps: 10, byteSize: 64, mimeType: 'video/mp4',
+                    source: { kind: 'local-file', path: '/synthetic/recording.mp4' } }), discard: async () => {} }],
+            mediaWriter: { persistRecording: async () => { throw new RecordingSaveError('workspace_write_failed'); }, discardRecording: async () => {} },
         });
         const registry = createMachineLiveStreamCaptureRegistry();
         const producer = createBrowserCdpScreencastProducer({ contextCapture });
         const registration = registerBrowserLiveCapture({ registry, contextCapture, producer, automation: () => null,
             recordings: () => recording });
-        const unsubscribeRecordings = recording.subscribeStorageChanges(() => registration.recordingsChanged());
+        const unsubscribeRecordings = recording.subscribeStorageChanges(change => registration.recordingsChanged(change));
         const stops: Array<() => void | Promise<void>> = [];
         const sourceId = browserViewKey(view);
         // Each screen reads its own stream through the App's real reducer.
@@ -343,6 +345,7 @@ describe('browser live capture', () => {
             if (!opened) throw new Error('fixture view missing');
             state = applyBrowserControlEvent(state, opened);
             let recordingEvents = 0;
+            const failures: unknown[] = [];
             const started = await source.source.adapter.start({ streamId, callerAuthority: 'present_user',
                 startRequest: MachineLiveStreamStartRequestV1Schema.parse({ v: 1, streamId, sourceId, streamFamily: 'browser.streamed',
                     sourceMachineId: 'machine', targetMachineId: 'viewer', routeKind: 'loopback_direct' }),
@@ -351,14 +354,17 @@ describe('browser live capture', () => {
                 offerFrame: frame => {
                     if (frame.payloadKind === 'metadata') for (const event of BrowserEventBatchV1Schema.parse(
                         JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString('utf8'))).events) {
-                        if (event.kind === 'recordingChanged') recordingEvents += 1;
+                        if (event.kind === 'recordingChanged') {
+                            recordingEvents += 1;
+                            if ('failure' in event) failures.push(event.failure);
+                        }
                         state = applyBrowserControlEvent(state, event);
                     }
                     return { ok: true };
                 }, applyControl: () => ({ ok: true }), emitReceipt: () => {} });
             if (!started.ok) throw new Error('fixture capture failed');
             stops.push(() => started.session.stop());
-            return { active: () => state.viewsById.view?.activeRecording ?? null, events: () => recordingEvents };
+            return { active: () => state.viewsById.view?.activeRecording ?? null, events: () => recordingEvents, failures };
         };
         const start = (viewId: string) => recording.startRecording({ browserRecordingEnabled: true,
             recordingCapabilities: { enabled: true, attachmentsEnabled: true, available: true, supportedCaptureKinds: ['streamFrameCapture'],
@@ -387,9 +393,14 @@ describe('browser live capture', () => {
             expect(await start('other-view')).toMatchObject({ status: 'started' });
             expect(first.events()).toBe(before);
 
-            await recording.cancelRecording({ recordingId, reason: 'user_canceled' });
+            await recording.endRecordingWithSource(recordingId);
             expect(first.active()).toBeNull();
             expect(second.active()).toBeNull();
+            const failure = { recordingId, status: 'failed', reason: 'media_persistence_failed', saveFailure: 'workspace_write_failed' };
+            expect(first.failures).toEqual([failure]);
+            expect(second.failures).toEqual([failure]);
+            expect((await openScreen('later')).failures).toEqual([]);
+            expect(await start(view.viewId)).toMatchObject({ status: 'started' });
         } finally {
             unsubscribeRecordings();
             for (const stop of stops) await stop();

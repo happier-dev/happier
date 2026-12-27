@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { logger } from '@/ui/logger';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { computerTargetKeyV1, resolveComputerAccess, withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import { normalizeBrowserActiveTargetRect, BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
@@ -48,12 +49,13 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   holder?: ComputerSelectionHolder;
   createDriver?: () => ReturnType<typeof createManagedComputerDriver>;
   previousInputControl?: SurfaceInputControl;
+  onCaptureEnded?(sourceId: string): Promise<void>;
 }>) {
   const sourceIdentity: ComputerSourceIdentityV1 = input.sourceIdentity ?? { kind: 'session', sessionId: input.sessionId };
   // A stream source is one selection lifetime; revoked approvals cannot bind a later reselection.
   const sourceId = `computer:${randomUUID()}`;
   const provider = input.provider ?? 'cua';
-  const control = createSurfaceInputControl({ requireObservation: true, onStatusChange: publishStatus,
+  const control = createSurfaceInputControl({ requireObservation: true, onStatusChange: () => publishStatus(),
     previousControl: previousInputControl });
   let driver: ReturnType<typeof createManagedComputerDriver> | null = null;
   const getDriver = () => driver ??= input.createDriver?.()
@@ -65,6 +67,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   let agentCaptures = 0;
   let inputActivity: ComputerControlStatusResponseV1['activity'];
   let activeTarget: BrowserActiveTargetV1 | undefined;
+  let recordingStatus: ComputerControlStatusResponseV1['recording'];
   const access = resolveComputerAccess(input.access);
   let closed = false;
   let consentGranted = false;
@@ -138,8 +141,19 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     if (delay === 0) {
       void observeFrame().then(schedule, error => {
         const reason = captureFailureReason(error);
-        for (const viewer of viewers) viewer.fail(reason);
-        viewers.clear();
+        // The recording owner can publish its final result on this stream before the terminal receipt.
+        const finishCapture = async () => {
+          try {
+            await input.onCaptureEnded?.(sourceId);
+          } catch {
+            logger.warn('[computer] ending the recording after capture failed');
+          } finally {
+            for (const viewer of viewers) viewer.fail(reason);
+            viewers.clear();
+            framePending = null;
+          }
+        };
+        framePending = finishCapture();
       });
     } else {
       // Only an explicit admitted FPS cap supplies a deadline.
@@ -213,6 +227,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
           viewers.add(activeViewer);
           try { await observeFrame(); } catch (error) { viewers.delete(activeViewer); throw { reasonCode: captureFailureReason(error) }; }
           activeViewer.emitStatus(JSON.stringify(status()));
+          if (recordingStatus) activeViewer.emitStatus(JSON.stringify({ ...status(), recording: recordingStatus }));
           schedule();
           return {
             stop() { stopped = true; viewers.delete(activeViewer); if (!viewers.size && timer) { clearTimeout(timer); timer = null; } },
@@ -312,6 +327,15 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       return result.ok ? result.value : { ok: false, code: result.errorCode };
     },
     status,
+    publishRecordingStatus(recording: NonNullable<ComputerControlStatusResponseV1['recording']>,
+      failure?: ComputerControlStatusResponseV1['recordingFailure']) {
+      if (closed || (!failure && recordingStatus?.recordingId === recording.recordingId
+        && recordingStatus.status === recording.status)) return;
+      recordingStatus = recording;
+      // Preserve the plain control status for readers whose strict schema predates recording fields.
+      const serialized = JSON.stringify({ ...status(), recording, ...(failure ? { recordingFailure: failure } : {}) });
+      for (const viewer of viewers) viewer.emitStatus(serialized);
+    },
     async readStatus(): Promise<ComputerControlStatusResponseV1> {
       // Retired/quarantined sources cannot read fresh OS grants. Their control
       // fact remains readable without starting or reviving a native process.

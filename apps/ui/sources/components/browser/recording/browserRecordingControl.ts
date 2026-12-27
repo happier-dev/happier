@@ -34,8 +34,14 @@ export type BrowserRecordingStartControlRequest = Readonly<{
     policyState: BrowserRecordingPolicyStateV1;
 }>;
 
+export type BrowserRecordingControlView = Pick<BrowserControlViewState,
+    'browserSessionId' | 'viewId' | 'target' | 'adapterKind' | 'engineKind' | 'navigationGeneration'
+> & Readonly<{
+    adapterCapabilities?: Pick<BrowserControlViewState['adapterCapabilities'], 'diagnosticsFidelityByFamily'>;
+}>;
+
 export type BrowserRecordingControlInput = Readonly<{
-    view: BrowserControlViewState | null;
+    view: BrowserRecordingControlView | null;
     profileId: string | null;
     state: BrowserRecordingState;
     recordingCapabilities: BrowserRecordingCapabilities;
@@ -46,7 +52,7 @@ export type BrowserRecordingControlInput = Readonly<{
     mimeType?: string;
     retentionClass?: BrowserRecordingRetentionClassV1;
     isCaptureSourceAvailable?: (input: Readonly<{
-        view: BrowserControlViewState;
+        view: BrowserRecordingControlView;
         captureKind: BrowserRecordingCaptureKindV1;
     }>) => boolean;
 }>;
@@ -67,7 +73,7 @@ export type BrowserRecordingControl = Readonly<{
 
 function findActiveRecording(
     state: BrowserRecordingState,
-    view: BrowserControlViewState | null,
+    view: BrowserRecordingControlView | null,
 ): BrowserRecordingSessionV1 | null {
     if (!view) return null;
     const recordingId = state.activeRecordingIdByViewId[view.viewId];
@@ -105,7 +111,7 @@ export function resolveBrowserRecordingControl(input: BrowserRecordingControlInp
     const retentionClass = captureProfile?.retentionClass ?? input.retentionClass ?? 'preSend';
     const fidelity = input.fidelity
         ?? captureProfile?.fidelity
-        ?? view?.adapterCapabilities.diagnosticsFidelityByFamily.screenshot
+        ?? view?.adapterCapabilities?.diagnosticsFidelityByFamily.screenshot
         ?? 'unavailable';
     const policyState = input.policyState ?? 'allowed';
     const unavailable: BrowserRecordingUnavailableReason | null = view && input.profileId

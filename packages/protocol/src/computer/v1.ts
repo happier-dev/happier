@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { SessionImageMediaReferenceV1Schema } from '../sessions/media/imageReferenceV1.js';
+import { BrowserRecordingStatusV1Schema, RecordingAutomaticFailureV1Schema } from '../browser/recording/v1.js';
 import { BrowserActiveTargetV1Schema } from '../browser/events/activeTarget.js';
 import { COMPUTER_CUA_DRIVER_INSTALLABLE_KEY } from '../installables/definitions/computerCuaDriver.js';
 import { COMPUTER_AGENT_DESKTOP_INSTALLABLE_KEY } from '../installables/definitions/computerAgentDesktop.js';
@@ -292,6 +293,8 @@ export const ComputerControlStatusResponseV1Schema = lazyZodSchema(() => z.stric
   grants: z.optional(ComputerGrantStatusV1Schema),
   activity: z.optional(z.strictObject({ kind: z.enum(['capture', 'move', 'click', 'type', 'press', 'drag', 'wheel', 'element']), targetLabel: TargetLabelSchema })),
   activeTarget: z.optional(BrowserActiveTargetV1Schema),
+  recording: z.optional(z.strictObject({ recordingId: IdSchema, status: BrowserRecordingStatusV1Schema })),
+  recordingFailure: z.optional(RecordingAutomaticFailureV1Schema),
 }));
 export type ComputerControlStatusResponseV1 = z.infer<typeof ComputerControlStatusResponseV1Schema>;
 

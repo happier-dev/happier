@@ -226,7 +226,8 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
         ? `${props.source.cacheKey}:retry:${attempt}`
         : props.source.cacheKey,
   });
-  React.useEffect(() => setPlaybackError(null), [attempt, preview.uri]);
+  // Reset the old source before the mounted player can report a decode failure in its effect.
+  React.useLayoutEffect(() => setPlaybackError(null), [attempt, preview.uri]);
   React.useEffect(() => {
     props.onPreviewChange?.(preview);
   }, [props.onPreviewChange, preview.status, preview.uri, preview.error]);

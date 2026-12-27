@@ -128,7 +128,7 @@ function isInlineVideo(
 
 /** A browser recording reads as what it is; its generated file name is never its title (RU2 J2). */
 function displayName(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string {
-    return isInlineVideo(media) && media.browserRecording ? t('files.sessionMedia.browserRecording') : media.name;
+    return isInlineVideo(media) && media.browserRecording ? t('screenCapture.recording.title') : media.name;
 }
 
 function recordingStatus(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string | undefined {
@@ -415,6 +415,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
                 stageItem: {
                     kind: isInlineVideo(media) ? 'video' : 'image',
                     title: displayName(media),
+                    fileName: media.name,
                     subtitle: recordingStatus(media),
                     source: resolvePreviewInput(media),
                     sizeBytes: media.sizeBytes ?? null,

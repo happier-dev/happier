@@ -3,35 +3,27 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
-import type { VoiceVisualDraftReceipt, VoiceVisualHandoff } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { readAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { appendToSessionDraft } from '@/components/sessions/composer/appendToSessionDraft';
 import { SessionChooser } from '@/components/sessions/selection/SessionChooser';
 import { readSessionChooserPage, readSessionSelectionSnapshot, type SessionChooserPageRequest } from '@/components/sessions/selection/readSessionChooserPage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { useFilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPlayer';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
-import { openComputerRecording } from '@/sync/domains/computer/computerRecording';
+import { openComputerRecording, previewComputerRecording } from '@/sync/domains/computer/computerRecording';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { SessionFilePreviewSource } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
-type Capture = Readonly<{
-    kind: 'recording';
-    source: Extract<Awaited<ReturnType<typeof openComputerRecording>>, { ok: true }>['source'];
-}>;
 type Refusal = Readonly<{ ok: false; errorCode: string; error: string }>;
-type Handoff = VoiceVisualHandoff<Capture, Refusal>;
-type Review = NonNullable<ReturnType<Handoff['offer']>>;
 
 const styles = StyleSheet.create(theme => ({
     review: { gap: theme.space.s8, paddingVertical: theme.space.s8 },
@@ -43,43 +35,41 @@ function refuse(errorCode: string): Refusal {
     return { ok: false, errorCode, error: errorCode };
 }
 
-function RecordingPreview({ source }: Pick<Capture, 'source'>) {
-    const preview = useFilePreviewSource({
-        source: { kind: 'bytes', name: source.name, bytes: source.bytes }, mimeType: source.mimeType, enabled: true,
-    });
+function releasePreview(source: SessionFilePreviewSource): void {
+    if (source.kind === 'object-url') source.revoke();
+    else void source.delete();
+}
+
+function RecordingPreview({ source }: { source: SessionFilePreviewSource }) {
     const [decodeFailed, setDecodeFailed] = React.useState(false);
     const onDecodeError = React.useCallback(() => setDecodeFailed(true), []);
     return (
         <View style={styles.video}>
-            {preview.status === 'loaded' && !decodeFailed ? (
-                <HeldVideoPlayer uri={preview.uri} title={t('screenCapture.recording.title')} isActive onError={onDecodeError} />
-            ) : (
-                <SurfaceStateCard kind={preview.status === 'error' || decodeFailed ? 'error' : 'loading'}
-                    title={t(preview.status === 'error' || decodeFailed ? 'screenCapture.recording.mediaFailed' : 'screenCapture.recording.openingTitle')} />
-            )}
+            {decodeFailed ? <SurfaceStateCard kind="error" title={t('screenCapture.recording.mediaFailed')} />
+                : <HeldVideoPlayer uri={source.uri} title={t('screenCapture.recording.title')} isActive onError={onDecodeError} />}
         </View>
     );
 }
 
 export function MachineComputerRecordingReview(props: Readonly<{
-    feature: Extract<VoiceVisualFeatureRegistration, { available: true }> | null;
     accountLifetime: ServerAccountScopeLifetime;
     recording: ComputerRecordingSessionV1;
     execute: ComputerActionExecute;
     onDiscard: () => void;
 }>) {
-    const { accountLifetime, recording, execute, feature } = props;
+    const { accountLifetime, recording, execute } = props;
     const { serverId, accountId } = accountLifetime.scope;
     const lifetime = React.useRef<AbortController | null>(null);
+    const [active, setActive] = React.useState<SessionFilePreviewSource | null>(null);
+    React.useEffect(() => active ? () => releasePreview(active) : undefined, [active]);
     React.useEffect(() => {
         const controller = new AbortController();
         lifetime.current = controller;
-        const retirement = accountLifetime.onRetire(() => controller.abort());
+        const retirement = accountLifetime.onRetire(() => { controller.abort(); setActive(null); });
         return () => { controller.abort(); retirement.dispose(); };
     }, [accountLifetime]);
 
-    const [active, setActive] = React.useState<Readonly<{ handoff: Handoff; review: Review }> | null>(null);
-    const [attached, setAttached] = React.useState<VoiceVisualDraftReceipt | null>(null);
+    const [attached, setAttached] = React.useState<SessionAddress | null>(null);
     const [destination, setDestination] = React.useState<Readonly<{ address: SessionAddress; label: string }> | null>(null);
     const [choosing, setChoosing] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
@@ -91,27 +81,17 @@ export function MachineComputerRecordingReview(props: Readonly<{
     }), [serverId]);
 
     async function openReview(signal: AbortSignal): Promise<Refusal | void> {
-        if (!feature?.available || signal.aborted) return refuse('target_unavailable');
-        const opened = await openComputerRecording({ recording, execute, accountLifetime, signal,
-            maxBytes: readAttachmentsUploadConfig().maxFileBytes });
+        const opened = await previewComputerRecording({
+            recording: { machineId: recording.machineId, recordingId: recording.recordingId },
+            execute, accountLifetime, signal,
+        });
         if (!opened.ok) return opened;
-        const handoff = feature.createVisualHandoff<Capture, Refusal>({
-            async attach(capture, destination, attachSignal) {
-                if (destination.serverId !== serverId || !accountLifetime.isCurrent()) return refuse('action_account_scope_changed');
-                attachSignal.throwIfAborted();
-                const result = await appendToSessionDraft({
-                    sessionTarget: { ...destination, accountId }, items: [{ kind: 'video', source: capture.source }],
-                });
-                if (result.status !== 'applied') {
-                    return refuse(result.status === 'invalidOperation' ? result.reason : result.status);
-                }
-                return { ok: true, receipt: { destination, attachmentIds: result.attachmentIds } };
-            },
-        }, signal);
-        const review = handoff.offer({ kind: 'recording', source: opened.source }, signal);
-        if (!review) return refuse('tool_cancelled');
+        if (signal.aborted) {
+            releasePreview(opened.source);
+            return;
+        }
         setDestination(null);
-        setActive({ handoff, review });
+        setActive(opened.source);
     }
 
     async function run(operation: (signal: AbortSignal) => Promise<Refusal | void>) {
@@ -129,7 +109,7 @@ export function MachineComputerRecordingReview(props: Readonly<{
 
     return (
         <View style={styles.review} testID="machine-computer-recording-review">
-            {active ? <RecordingPreview source={active.review.capture.source} /> : null}
+            {active ? <RecordingPreview source={active} /> : null}
             {failure ? <SurfaceStateCard kind="error" title={resolveActionExecutionFailureMessage(failure, t('common.requestFailed')) ?? t('common.requestFailed')} /> : null}
             <View style={styles.controls}>
                 <Text variant="label" testID="machine-computer-recording-name">{joinHappierFacts(t('screenCapture.recording.title'),
@@ -156,22 +136,36 @@ export function MachineComputerRecordingReview(props: Readonly<{
                                 setChoosing(false);
                             }} onClose={() => setChoosing(false)} />
                         <RoundButton size="small" title={t('screenCapture.window.addToDraft')} loading={busy}
-                            disabled={!destination} onPress={() => void run(async () => {
+                            disabled={!destination} onPress={() => void run(async signal => {
                                 if (!destination) return;
-                                const result = await active.handoff.attach(active.review, destination.address);
-                                if (!result.ok) return result;
+                                if (destination.address.serverId !== serverId || !accountLifetime.isCurrent()) {
+                                    return refuse('action_account_scope_changed');
+                                }
+                                const opened = await openComputerRecording({
+                                    recording: { machineId: recording.machineId, recordingId: recording.recordingId },
+                                    execute, accountLifetime, signal, maxBytes: readAttachmentsUploadConfig().maxFileBytes,
+                                });
+                                if (!opened.ok) return opened;
+                                signal.throwIfAborted();
+                                const result = await appendToSessionDraft({
+                                    sessionTarget: { ...destination.address, accountId }, items: [{ kind: 'video', source: opened.source }],
+                                });
+                                if (result.status !== 'applied') {
+                                    return refuse(result.status === 'invalidOperation' ? result.reason : result.status);
+                                }
+                                signal.throwIfAborted();
                                 setActive(null);
-                                setAttached(result.receipt);
+                                setAttached(destination.address);
                             })} />
                         <RoundButton size="small" display="secondary" title={t('common.close')} disabled={busy}
-                            onPress={() => { active.handoff.dismiss(active.review); setActive(null); }} />
+                            onPress={() => setActive(null)} />
                     </>
                 ) : null}
                 {attached && !active ? (
                     <RoundButton size="small" title={t('screenCapture.chooser.openInHappier')}
                         onPress={() => {
                             if (accountLifetime.isCurrent()) {
-                                void navigateToSession(attached.destination.sessionId, { serverId: attached.destination.serverId });
+                                void navigateToSession(attached.sessionId, { serverId: attached.serverId });
                             }
                         }} />
                 ) : null}

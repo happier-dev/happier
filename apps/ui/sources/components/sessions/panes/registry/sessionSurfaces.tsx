@@ -155,6 +155,10 @@ function SessionSimulatorSurface(props: Readonly<{
     }
     return <SessionSimulatorPreviewPane
         sessionId={props.sessionId}
+        machineId={props.machineId}
+        serverId={props.serverId}
+        scopeKey={props.scopeId}
+        nowMs={props.nowMs}
         viewModel={viewModel}
         actions={actions}
     />;

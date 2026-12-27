@@ -36,11 +36,6 @@ import type { BrowserControlState } from '../control/state';
 import type { BrowserControlViewState } from '../control/state';
 import { selectBrowserOpenExternalAddress, selectBrowserOpenExternalAvailability, type BrowserOpenExternalUrlResult } from './openExternal';
 import {
-    createBrowserRecordingAttachExecutor,
-    type BrowserRecordingAttachAdapter,
-    type BrowserRecordingAttachExecutorInput,
-} from '../recording/runtimeAttachExecutor';
-import {
     createBrowserAnnotationRuntimeExecutor,
     isBrowserAnnotationRuntimeAction,
     type BrowserContextAnnotationAdapter,
@@ -117,10 +112,6 @@ export type CreateBrowserRuntimeActionExecutorInput = Readonly<{
         input: Readonly<{ browserSessionId: string; viewId?: string }>,
         scope?: ServerAccountScope,
     ) => BrowserRuntimeAutomationAdapter | null | undefined;
-    recordingAttach?: BrowserRecordingAttachAdapter;
-    resolveRecordingAttach?: (
-        input: BrowserRecordingAttachExecutorInput,
-    ) => BrowserRecordingAttachAdapter | null | undefined;
     annotation?: BrowserContextAnnotationAdapter;
     resolveAnnotation?: (
         input: Readonly<{ browserSessionId: string; viewId: string; scope: ServerAccountScope }>,
@@ -636,16 +627,6 @@ export function createBrowserRuntimeActionExecutor(
             });
             return await annotationExecutor(args.actionId, parsed.input, args.context.signal);
         }
-        if (args.actionId === 'browser.recording.attachToComposer') {
-            const parsed = parseRuntimeActionInput(args);
-            if (!parsed.ok) return parsed.result;
-            const attachExecutor = createBrowserRecordingAttachExecutor({
-                ...(input.recordingAttach ? { adapter: input.recordingAttach } : {}),
-                ...(input.resolveRecordingAttach ? { resolveAdapter: input.resolveRecordingAttach } : {}),
-            });
-            return await attachExecutor(parsed.input);
-        }
-
         if (args.actionId === 'browser.context.captureSelectedElement') {
             const parsed = PUBLIC_ACTION_INPUT_SCHEMAS['browser.context.captureSelectedElement'].safeParse(args.input ?? {});
             if (!parsed.success) return invalidParametersResult;

@@ -1,6 +1,6 @@
 import { ComputerRecordingSessionV1Schema, ComputerRecordingStartInputV1Schema, ComputerRecordingIdInputV1Schema,
-  ComputerRecordingStopInputV1Schema, ComputerRecordingAttachInputV1Schema, ComputerRecordingTargetInputV1Schema,
-  ComputerRecordingSessionAttachInputV1Schema, ComputerRecordingDraftAttachInputV1Schema,
+  ComputerRecordingStopInputV1Schema, ComputerRecordingAttachInputV1Schema, ComputerRecordingListInputV1Schema, ComputerRecordingTargetInputV1Schema,
+  ComputerRecordingDiscardInputV1Schema, ComputerRecordingSessionAttachInputV1Schema, ComputerRecordingDraftAttachInputV1Schema,
   ComputerRecordingCapturePreparedV1Schema } from '../../computer/recording.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
 import { createRecordingActionSpecFamily, RecordingAttachResultV1Schema } from './recording.js';
@@ -88,10 +88,9 @@ export const COMPUTER_TARGET_APPROVAL_REVIEWS: Readonly<Partial<Record<string, R
     lazyZodSchema(() => z.partial(ComputerRecordingIdInputV1Schema, narrowedTarget))),
   'computer.recording.status': reviewComputerTarget(ComputerRecordingIdInputV1Schema,
     lazyZodSchema(() => z.partial(ComputerRecordingIdInputV1Schema, narrowedTarget))),
-  'computer.recording.listForTarget': reviewComputerTarget(ComputerRecordingTargetInputV1Schema,
-    lazyZodSchema(() => z.partial(ComputerRecordingTargetInputV1Schema, narrowedTarget))),
-  'computer.recording.discard': reviewComputerTarget(ComputerRecordingIdInputV1Schema,
-    lazyZodSchema(() => z.partial(ComputerRecordingIdInputV1Schema, narrowedTarget))),
+  'computer.recording.listForTarget': reviewComputerTarget(ComputerRecordingListInputV1Schema),
+  'computer.recording.discard': reviewComputerTarget(ComputerRecordingDiscardInputV1Schema,
+    lazyZodSchema(() => z.partial(ComputerRecordingDiscardInputV1Schema, narrowedTarget))),
   'computer.recording.cleanupExpired': reviewComputerTarget(ComputerRecordingTargetInputV1Schema,
     lazyZodSchema(() => z.partial(ComputerRecordingTargetInputV1Schema, narrowedTarget))),
   'computer.recording.attachToComposer': reviewComputerTarget(ComputerRecordingAttachInputV1Schema,
@@ -108,7 +107,7 @@ const computerRecordingAttachOutput = lazyZodSchema(() => z.union([
 const computerRecording = createRecordingActionSpecFamily({ ids: COMPUTER_RECORDING_ACTION_IDS_V1, subject: 'computer', session: ComputerRecordingSessionV1Schema,
   inputs: { start: ComputerRecordingStartInputV1Schema, stop: ComputerRecordingStopInputV1Schema,
     cancel: ComputerRecordingIdInputV1Schema, status: ComputerRecordingIdInputV1Schema,
-    list: ComputerRecordingTargetInputV1Schema, discard: ComputerRecordingIdInputV1Schema,
+    list: ComputerRecordingListInputV1Schema, discard: ComputerRecordingDiscardInputV1Schema,
     cleanupExpired: ComputerRecordingTargetInputV1Schema, attachToComposer: ComputerRecordingAttachInputV1Schema },
 });
 
