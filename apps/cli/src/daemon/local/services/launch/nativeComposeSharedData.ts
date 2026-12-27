@@ -257,7 +257,20 @@ export async function seedNativeComposeSharedData(input: Readonly<{
     await input.assertCurrent();
     try { await mkdir(shared, { mode: 0o700 }); } catch (error) { if (!record(error) || error.code !== 'EEXIST') throw error; }
     if (!(await lstat(shared)).isDirectory() || await realpath(shared) !== shared) return refusal();
+    const orderedSeeds: Seed[] = [];
     for (const seed of input.plan.seeds) {
+        const { relativePath, sourcePath } = seed;
+        const firstChild = orderedSeeds.findIndex(previous => contained(relativePath, previous.relativePath));
+        // A child would create the parent before its staged copy can publish.
+        // Move the parent only across overlapping seeds it can supply itself.
+        if (firstChild >= 0 && sourcePath && orderedSeeds.slice(firstChild).every(previous => {
+            if (contained(previous.relativePath, relativePath)) return false;
+            if (!contained(relativePath, previous.relativePath)) return true;
+            return previous.sourcePath === resolve(sourcePath, relative(relativePath, previous.relativePath));
+        })) orderedSeeds.splice(firstChild, 0, seed);
+        else orderedSeeds.push(seed);
+    }
+    for (const seed of orderedSeeds) {
         const target = resolveContainedWorkspaceMaterializationPath({ workspaceRoot: shared, candidatePath: seed.relativePath,
             errorMessage: 'Shared deployment bind escaped its owner' });
         let parent = shared;
