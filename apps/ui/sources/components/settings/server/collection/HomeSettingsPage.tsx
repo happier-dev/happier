@@ -170,6 +170,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
                     action={repairCertificate
                         ? { label: repairCertificate.label, onPress: () => fireAndForget(repairCertificate.onPress(), { tag: 'HomeSettingsPage.certificate' }) }
                         : { label: t('common.retry'), onPress: retry }}
+                    secondaryAction={repairCertificate && certificateProblem.retryAlongsideRepair ? { label: t('common.retry'), onPress: retry } : undefined}
                 />
             ) : attention ? (
                 <AttentionBanner

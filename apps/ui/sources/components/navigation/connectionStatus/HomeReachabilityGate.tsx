@@ -209,7 +209,7 @@ export function useSessionHomeUnusableNotice(serverId: string | null | undefined
 }
 
 /**
- * Why the Home this device uses can't be used, with its one way out: a refused certificate, another Home at its
+ * Why the Home this device uses can't be used, and how to recover: a refused certificate, another Home at its
  * address, or no answer. A list's notice and a Session's status line say the same words.
  */
 function useHomeNotice(serverId: string | null, shown: boolean) {
@@ -221,11 +221,13 @@ function useHomeNotice(serverId: string | null, shown: boolean) {
     if (!shown) return null;
     const home = resolveHomeNameOrHost(profile);
     const answeredAsOther = endpointReason === HOME_IDENTITY_MISMATCH_AUTH_CODE;
+    const retry = { label: t('common.retry'), testID: 'home-unreachable-retry', onPress: retryHome };
     return {
         profile, home, certificate, answeredAsOther,
         line: certificate?.title
             ?? (answeredAsOther ? t('errors.homeIdentityMismatch', { home }) : t('sidebarFooter.homeUnreachableLine', { home })),
-        action: certificate?.action ?? { label: t('common.retry'), testID: 'home-unreachable-retry', onPress: retryHome },
+        action: certificate?.action ?? retry,
+        secondaryAction: certificate?.action && certificate.retryAlongsideRepair ? retry : undefined,
     };
 }
 
@@ -262,14 +264,14 @@ export function HomeReachabilityGate(props: Readonly<{
     }, [onUnavailable, shown]);
 
     if (!notice) return <>{props.children}</>;
-    const { home, line, certificate, answeredAsOther, action } = notice;
+    const { home, line, certificate, answeredAsOther, action, secondaryAction } = notice;
     if (props.variant === 'line' && props.presentation === 'inline') {
         return (
             <SurfaceFreshnessLine
                 testID="home-unreachable"
                 glyph="cloud-slash"
                 reason={line}
-                action={action}
+                actions={secondaryAction ? [action, secondaryAction] : [action]}
                 presentation="inline"
                 {...(props.asOf !== undefined ? { asOf: props.asOf } : {})}
             />
@@ -285,11 +287,12 @@ export function HomeReachabilityGate(props: Readonly<{
                 title={line}
                 {...(certificate ? { reason: certificate.body, lineLayout: 'notice' as const } : {})}
                 action={action}
+                secondaryAction={secondaryAction}
             />
         );
     }
     return <HomeUnreachablePane home={home} onRetry={retryHome}
-        {...(certificate ? { title: certificate.title, body: certificate.body, repair: certificate.action }
+        {...(certificate ? { title: certificate.title, body: certificate.body, repair: certificate.action, retryAlongsideRepair: certificate.retryAlongsideRepair }
             : answeredAsOther ? { body: line } : { onStartHome: resolveStartHostedHome(notice.profile) })} />;
 }
 
@@ -418,7 +421,7 @@ function HomeRefusedPane({ serverId, code, home, refusal }: Readonly<{
     const certificate = useHomeCertificateProblem(getServerProfileById(serverId), code, retryHome);
     return certificate
         ? <HomeUnreachablePane home={home} presentation="screen" onRetry={retryHome}
-            title={certificate.title} body={certificate.body} repair={certificate.action} />
+            title={certificate.title} body={certificate.body} repair={certificate.action} retryAlongsideRepair={certificate.retryAlongsideRepair} />
         : refusal;
 }
 

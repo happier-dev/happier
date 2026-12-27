@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
-import { describeHomeCertificateProblem } from '@/components/homes/add/homeClientCertificatePresentation';
+import { canRetryHomeCertificateFailure, describeHomeCertificateProblem } from '@/components/homes/add/homeClientCertificatePresentation';
 import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import { useHomeClientCertificate } from '@/hooks/home/useHomeClientCertificate';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
@@ -46,6 +46,7 @@ export function useHomeCertificateProblem(profile: ServerProfile | null, reason:
     const problem = describeHomeCertificateProblem(remedy);
     if (!failure || (!problem && remedy?.action !== 'choose_certificate')) return null;
     return {
+        retryAlongsideRepair: canRetryHomeCertificateFailure(failure.code),
         title: problem?.title ?? t('welcome.homeUnreachableTitle', { home: address }),
         body: problem?.body ?? t('homesJourneys.homeUnreachable'),
         action: problem?.action === null ? undefined : createHomeCertificateRepairAction({

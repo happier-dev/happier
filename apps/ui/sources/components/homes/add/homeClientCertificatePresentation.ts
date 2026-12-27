@@ -5,6 +5,12 @@ import { splitHomeClientCertificateFailureCode, type HomeClientCertificateFailur
 import { t } from '@/text';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
+/** An inconclusive reply or a rejection may clear while the saved certificate remains usable. */
+export function canRetryHomeCertificateFailure(failure: HomeClientCertificateFailureCode): boolean {
+    const { code } = splitHomeClientCertificateFailureCode(failure);
+    return code === 'client_certificate_rejected' || code === 'http_bad_request';
+}
+
 type CertificateCopy = Readonly<{ title: string; body: string }>;
 
 /**

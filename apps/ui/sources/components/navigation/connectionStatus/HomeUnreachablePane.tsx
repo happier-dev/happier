@@ -30,6 +30,7 @@ export function HomeUnreachablePane(props: Readonly<{
     /** A known cause's own words and its one repair on this device, in place of "can't be reached" and Retry. */
     title?: string;
     repair?: SurfaceStateAction;
+    retryAlongsideRepair?: boolean;
     /** The requested Home's typed cause during Account startup. */
     startup?: Readonly<{ diagnosticCode: string; diagnosticDetail?: string }>;
     /** `screen`: drawn before the app's shell exists, so the page brings its own canvas. */
@@ -51,6 +52,7 @@ export function HomeUnreachablePane(props: Readonly<{
         testID: 'home-unreachable-use-another',
         onPress: onUseAnotherHome ?? openHomesChooser,
     }), [onUseAnotherHome]);
+    const canRetryBesideRepair = Boolean(props.repair && props.retryAlongsideRepair);
     const body = props.body ?? t('sidebarFooter.homeUnreachableBody');
     const screen = props.presentation === 'screen';
     // Before the shell, this page is the first destination drawn: the launch curtain leaves over it (its owner
@@ -66,7 +68,8 @@ export function HomeUnreachablePane(props: Readonly<{
             title={props.title ?? t('sidebarFooter.homeUnreachableTitle', { home: props.home })}
             subtitle={body}
             primaryAction={props.repair ?? retry}
-            secondaryAction={useAnother}
+            secondaryAction={canRetryBesideRepair ? retry : useAnother}
+            additionalAction={canRetryBesideRepair ? useAnother : undefined}
         />
     );
     return screen

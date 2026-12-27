@@ -83,6 +83,8 @@ type EmptyStateProps = Readonly<{
      * trigger), except in the `line` layout, where it is a second inline link.
      */
     secondaryAction?: EmptyStatePrimaryAction;
+    /** A way out beside a page or centred state’s two recovery actions. */
+    additionalAction?: EmptyStatePrimaryAction;
     /**
      * A quieter second door for someone who doesn't know which way to take yet ("Not sure where to start?" ·
      * Describe your app): the question, then one bordered button with a sparkle, a group's step beneath the action
@@ -256,16 +258,19 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
     const actionContent = leadAction && props.secondaryAction ? (
         <View style={stylesheet.actionRow}>
             {leadAction}
-            <RoundButton
-                testID={props.secondaryAction.testID}
-                size="normal"
-                display="secondary"
-                title={props.secondaryAction.label}
-                accessibilityLabel={props.secondaryAction.label}
-                disabled={props.secondaryAction.disabled}
-                loading={props.secondaryAction.busy}
-                action={() => Promise.resolve(props.secondaryAction!.onPress())}
-            />
+            {[props.secondaryAction, props.additionalAction].map((action) => action ? (
+                <RoundButton
+                    key={action.testID ?? action.label}
+                    testID={action.testID}
+                    size="normal"
+                    display="secondary"
+                    title={action.label}
+                    accessibilityLabel={action.label}
+                    disabled={action.disabled}
+                    loading={action.busy}
+                    action={() => Promise.resolve(action.onPress())}
+                />
+            ) : null)}
         </View>
     ) : primaryButton ? primaryButton : props.actionUnavailableReason ? (
         <Text style={stylesheet.unavailableReason}>{props.actionUnavailableReason}</Text>

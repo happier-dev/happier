@@ -128,6 +128,55 @@ it.each([true, false])('checks signed-in Action admission before probing (disabl
     expect(probes.sort()).toEqual(disabled ? [] : ['/health', '/v1/features']);
 });
 
+it('retries a rejected saved certificate without asking for another one', async () => {
+    const { serverId } = await account.restore({ machines: [], currentAccount: true, serverIdentityId: 'srv_certificate_retry' });
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const { HomeReachabilityGate } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
+    const { bindEndpointConnectivityStateToRealtimeStore } = await import('@/sync/runtime/connectivity/bindManagedConnectionStateToRealtimeStore');
+    const address = getServerProfileById(serverId)!.serverUrl;
+    nativePicker.savedOrigin = address;
+    let gatewayAccepts = false;
+    let attempts = 0;
+    nativePicker.choices.push({ status: 'cancelled' });
+    nativePicker.passwords.push({ status: 'cancelled' });
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.port !== '49152') return account.home.request(input, init);
+        if (url.pathname === '/v1/auth/ping') attempts += 1;
+        if (!gatewayAccepts) {
+            return new Response('<title>400 The SSL certificate error</title>', {
+                status: 400, headers: { 'content-type': 'text/html' },
+            });
+        }
+        return account.home.request(new URL(url.pathname + url.search, address), init);
+    });
+    const detach = bindEndpointConnectivityStateToRealtimeStore({
+        subscribe: publish => {
+            publish({ phase: 'offline', reason: 'server_unreachable', attempt: 1, nextRetryAt: null, lastConnectedAt: 1,
+                lastDisconnectedAt: 2, lastErrorMessage: null, failure: { code: 'client_certificate_rejected', retryable: false } });
+            return () => {};
+        },
+    });
+    try {
+        const screen = await renderScreen(<ModalProvider><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></ModalProvider>);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.rejectedTitle')));
+        expect(screen.findHostByTestId('home-unreachable-certificate')).not.toBeNull();
+        expect(screen.findHostByTestId('home-unreachable-retry')).not.toBeNull();
+        const refusedAttempts = attempts;
+        gatewayAccepts = true;
+        await screen.pressByTestIdAsync('home-unreachable-retry');
+        await vi.waitFor(() => {
+            expect(attempts).toBeGreaterThan(refusedAttempts);
+            expect(screen.findHostByTestId('home-unreachable')).toBeNull();
+        });
+        expect(screen.findHostByTestId('home-address-decision.choose-certificate')).toBeNull();
+        expect(nativePicker.choices).toHaveLength(1);
+        expect(nativePicker.passwords).toHaveLength(1);
+    } finally {
+        detach();
+    }
+});
+
 it('explains when a saved address now answers as another Home', async () => {
     await account.restore({ machines: [], currentAccount: true });
     const address = 'https://changed-home.test';

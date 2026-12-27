@@ -6554,6 +6554,8 @@ export function useSessionComposerController({
         const homeNoticeDetail = homeNotice?.certificate?.body;
         const homeNoticeActionLabel = homeNotice?.action.label ?? null;
         const recoverHome = useEventCallback(() => homeNotice?.action.onPress());
+        const homeNoticeRetryLabel = homeNotice?.secondaryAction?.label;
+        const retryHome = useEventCallback(() => homeNotice?.secondaryAction?.onPress());
         const permissionRequestsHeldByAwayMachine = React.useMemo(() => transcriptInteraction.machineOffline === true
             && autoResumeAdmission !== 'held_by_person' && session.access?.capabilities.approveRuntimePermissions === true
             ? listPermissionRequestsHeldByAwayMachine(session).length : 0,
@@ -6838,7 +6840,8 @@ export function useSessionComposerController({
                 ? connectionStatus.accountAction === 'sign_in'
                     ? { ...connectionStatus, action: { label: t('session.accountSignedOut.action'), onPress: () => router.push('/restore') } }
                 : connectionStatus.homeAction === 'recover' && homeNoticeActionLabel !== null
-                    ? { ...connectionStatus, action: { label: homeNoticeActionLabel, onPress: () => { void recoverHome(); } } }
+                    ? { ...connectionStatus, action: { label: homeNoticeActionLabel, onPress: () => { void recoverHome(); } },
+                        secondaryAction: homeNoticeRetryLabel ? { label: homeNoticeRetryLabel, onPress: () => { void retryHome(); } } : undefined }
                 : connectionStatus.machineAction === 'start' && machineStartLabel !== null
                     ? { ...connectionStatus, action: { label: machineStartLabel, onPress: () => { startSleepingMachine(); } } }
                 : connectionStatus.guardAction === 'keep_running' && guardMachineId
@@ -6870,7 +6873,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.

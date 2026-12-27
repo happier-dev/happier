@@ -38,7 +38,7 @@ import {
     HomeAddressCertificateLink,
     HomeAddressCertificatePanel,
 } from '../../add/HomeAddressCertificate';
-import { describeHomeCertificateProblem } from '../../add/homeClientCertificatePresentation';
+import { canRetryHomeCertificateFailure, describeHomeCertificateProblem } from '../../add/homeClientCertificatePresentation';
 import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import type { HomeClientCertificateFailure } from '@/hooks/home/useHomeClientCertificate';
 import { isAbortError } from '@/sync/http/abortError';
@@ -202,6 +202,16 @@ export function DirectHomePathPane(props: Readonly<{
             : Platform.OS === 'ios' ? 'homesJourneys.certificate.importCertificate' : 'homesJourneys.certificate.use')
         : null;
     const onPrimary = certificatePrimary ? onChooseCertificate : submitAddress;
+    const retryCertificate = certificatePrimary && certificateFailure && canRetryHomeCertificateFailure(certificateFailure.code) ? (
+        <RoundButton
+            testID="already-use-happier.certificate.retry"
+            size="normal"
+            display="secondary"
+            title={t('common.retry')}
+            disabled={!ready}
+            onPress={submitAddress}
+        />
+    ) : null;
     // A named problem has its own way out; an unclear answer keeps the phrase without claiming it is the cause.
     const certificateLink = !certificateProblem && canChooseHomeAddressCertificate(certificate)
         ? <HomeAddressCertificateLink testID="already-use-happier.certificate.use" onPress={onChooseCertificate} />
@@ -270,6 +280,7 @@ export function DirectHomePathPane(props: Readonly<{
                 {certificateLink}
                 {certificatePanel}
                 {remediationBlock}
+                {retryCertificate}
             </View>
         );
     }
@@ -385,6 +396,7 @@ export function DirectHomePathPane(props: Readonly<{
                             loading={addressState.kind === 'connecting'}
                             onPress={onPrimary}
                         />
+                        {retryCertificate}
                     </StepActions>
                 </>
             ) : <StepFieldGroup>
@@ -418,6 +430,7 @@ export function DirectHomePathPane(props: Readonly<{
                     <StepFieldHelp>{t(isStep ? 'setupOnboarding.homeAddressStep.pairingHelp' : 'homesJourneys.byAddressHelp')}</StepFieldHelp>
                 )}
                 {failureDetail ? <StepFieldHelp>{failureDetail}</StepFieldHelp> : null}
+                {retryCertificate}
                 {certificateLink}
                 {certificatePanel}
                 {remediation ? (

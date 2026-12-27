@@ -324,7 +324,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         title: certificate.action.label,
         action: certificate.action.onPress,
     } : null;
-    const repairAlongsideRetry = pairing.phase === 'target_failure' && pairing.certificateFailure?.code === 'http_bad_request';
+    const repairAlongsideRetry = certificate?.retryAlongsideRepair === true;
     const recoveryButton = certificateButton && !repairAlongsideRetry ? certificateButton : presentation.recoveryAction === 'retry_retained_home' && targetLabel
         ? {
             testID: 'restore-requester-retry-retained-home',
