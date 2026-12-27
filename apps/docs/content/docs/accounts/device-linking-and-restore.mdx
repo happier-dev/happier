@@ -99,6 +99,8 @@ After verification, the phone adds that Home with no comparison code or second a
 
 The QR invite identifies one specific Home and carries that Home's connection details. Every step goes to that Home without switching whichever Home happens to be focused, and adding it leaves your current Home, sidebar groups, and other saved credentials unchanged.
 
+In 0.3 development, either a pairing link or a recovery key lets you open the same encrypted Sessions and saved Documents. An unsent reply draft that already synced appears when you reopen its Session. To end the new device's sign-in, open **Settings → Account → Devices** on the first device and choose **Sign out** on the new device's row. The new device needs to sign in again the next time it connects. The first device stays signed in.
+
 From the Home host, `happier home pair-device` starts the same kind of short-lived, Home-bound pairing session. Each retry creates fresh invitation material; never reuse an expired or exposed QR or link. `happier home link-account` separately links the Home to your selected sign-in service for discovery without transferring Home authority to that service.
 
 To undo that link, use **Settings → Account → Homes → Stop delegated sign-in to this Home**, or run `happier home unlink-account [--home PROFILE]` on the Home host. Unlinking makes the Home refuse future delegated sign-ins from that service without revoking credentials already issued to signed-in devices.
@@ -222,7 +224,7 @@ Use this quick rule:
 - **QR invite expired or exposed:** Do not reuse it. Create a fresh QR from **Add your phone** or rerun `happier home pair-device`.
 - **Phone cannot reach a self-hosted server (`localhost`):** A phone cannot reach `localhost` on your computer. Publish an Iroh endpoint or configure `HAPPIER_PUBLIC_SERVER_URL` to a LAN IP, Tailscale HTTPS address, or public domain, then generate a new QR.
 - **“Older version of Happier” QR error:** Update Happier on the device that generated the QR, then create and scan a new QR.
-- **Camera unavailable or scanning fails:** In 0.3 development, choose **Copy link** on the signed-in device's **Add your phone** screen. On the new device, choose **I already use Happier** and enter the link in **Paste a pairing link** when offered. In released 0.2, choose **Show link** and paste it into **Enter URL manually**. You can also sign in with your recovery key.
+- **Camera unavailable or scanning fails:** In 0.3 development, choose **Copy link** on the signed-in device's **Add your phone** screen. On the new device, choose **I already use Happier**, then **Paste a pairing link**. If Happier opens the camera and reports it cannot use it, choose **Paste the link**. In released 0.2, choose **Show link** and paste it into **Enter URL manually**. You can also sign in with your recovery key.
 - **Terminal says it cannot work in a Team:** Approve a fresh `happier auth login` from a device signed in with the sign-in method that Team requires.
 
 ## Related
