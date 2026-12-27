@@ -3195,6 +3195,115 @@ describe('startDaemon automation wiring (integration)', () => {
     }
   });
 
+  it('delivers a rotated direct credential although an earlier pool session cannot acknowledge', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    harness.setAutoShutdownAfterAutomationStart(false);
+    const credentialRevisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    const credentialRevisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+    const credentialRevisionC = 'csr_cccccccccccccccccccccc';
+    try {
+      const { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } = await import(
+        './connectedServices/connectedServiceChildEnvironment'
+      );
+      const { ConnectedServiceRuntimeRegistry } = await import('./connectedServices/runtimeRegistry/registry');
+      const { ConnectedServiceRefreshCoordinator } = await import(
+        './connectedServices/refresh/ConnectedServiceRefreshCoordinator'
+      );
+      const originalSubscribe = ConnectedServiceRuntimeRegistry.prototype.onTargetRegistration;
+      vi.spyOn(ConnectedServiceRuntimeRegistry.prototype, 'onTargetRegistration').mockImplementation(function (
+        this: InstanceType<typeof ConnectedServiceRuntimeRegistry>,
+        listener,
+      ) {
+        const cleanup = originalSubscribe.call(this, listener);
+        // Registrations are reconciled in pid order. The pool of this first session no longer exists and
+        // its runner rejects the notification, so its pool truth stays unacknowledged on every pass.
+        this.registerTarget({
+          pid: 7410,
+          agentId: 'codex',
+          sessionId: 'unacknowledged-pool-target',
+          connectedServicesBindingsRaw: {
+            v: 1,
+            bindingsByServiceId: {
+              'openai-codex': { source: 'connected', selection: 'group', groupId: 'removed-pool', profileId: 'member' },
+            },
+          },
+        });
+        this.registerTarget({
+          pid: 7411,
+          agentId: 'codex',
+          sessionId: 'direct-runtime-target',
+          connectedServicesBindingsRaw: {
+            v: 1,
+            bindingsByServiceId: {
+              'openai-codex': { source: 'connected', selection: 'profile', profileId: 'direct' },
+            },
+          },
+          connectedServiceSelectionsEnv: {
+            [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+              kind: 'profile',
+              serviceId: 'openai-codex',
+              profileId: 'direct',
+              credentialRevision: credentialRevisionA,
+            }]),
+          },
+        });
+        return cleanup;
+      });
+      const applySpy = vi.spyOn(
+        ConnectedServiceRefreshCoordinator.prototype,
+        'handleExternalCredentialUpdate',
+      );
+      const { startDaemon } = await import('./startDaemon');
+      const run = startDaemon();
+      await waitForCondition(
+        () => harness.connectedServicesProjectionChangeListeners.length === 2,
+        'Expected connected-services projection composition',
+      );
+      const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
+      vi.mocked(callSessionRpc).mockRejectedValue(new Error('runner unreachable'));
+      applySpy.mockClear();
+      const signal = new AbortController().signal;
+      const project = async (credentialRevision: string) => (
+        await harness.connectedServicesProjectionChangeListeners[0]?.({
+          source: 'startup',
+          executionAuthority: 'passive_projection' as const,
+          signal,
+          connectedServicesV2: [],
+          connectedServiceCredentialRevisionsV1: [{
+            serviceId: 'openai-codex',
+            profileId: 'direct',
+            credentialRevision,
+          }],
+        })
+      );
+      const poolStillUnacknowledged = 'connected_service_generation_reconciliation_not_acknowledgeable';
+
+      await expect(project(credentialRevisionB)).rejects.toThrow(poolStillUnacknowledged);
+      expect(applySpy).toHaveBeenCalledTimes(1);
+
+      // The pool stays eligible for retry without re-applying the credential that already arrived.
+      await expect(project(credentialRevisionB)).rejects.toThrow(poolStillUnacknowledged);
+      expect(applySpy).toHaveBeenCalledTimes(1);
+
+      await expect(project(credentialRevisionC)).rejects.toThrow(poolStillUnacknowledged);
+      expect(applySpy).toHaveBeenCalledTimes(2);
+      expect(applySpy).toHaveBeenLastCalledWith({
+        serviceId: 'openai-codex',
+        profileId: 'direct',
+        credentialBoundary: {
+          status: 'present',
+          revisionSemantics: 'revisioned',
+          credentialRevision: credentialRevisionC,
+        },
+        executionAuthority: 'passive_projection',
+      });
+      harness.requestShutdown('happier-cli');
+      await run;
+    } finally {
+      exitSpy.mockRestore();
+    }
+  });
+
   it('retries a failed live projection application before advancing its reconciliation baseline', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     harness.setAutoShutdownAfterAutomationStart(false);
@@ -3697,7 +3806,8 @@ describe('startDaemon automation wiring (integration)', () => {
       expect(applySharedGenerationApplication).toHaveBeenCalledOnce();
       expect(unavailableProofCount).toBeGreaterThan(0);
       expect(harness.writeAccountChangesCursor).toHaveBeenCalledWith('account-f092', 268);
-      expect(directApplySpy).not.toHaveBeenCalled();
+      // The unavailable pool proof holds back the pool only. The direct credential arrives now, once.
+      expect(directApplySpy).toHaveBeenCalledOnce();
       expect(callSessionRpc).not.toHaveBeenCalled();
       expect(vi.mocked(spawnHappyCLI)).not.toHaveBeenCalled();
       expect(killSpy).not.toHaveBeenCalled();
