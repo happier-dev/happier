@@ -163,6 +163,7 @@ export function startPluginWebhookDaemonWorkerV1(params: Readonly<{
   enabled: () => boolean;
   logger: LoggerLike;
   intervalMs?: number;
+  readiness?: Promise<boolean>;
 }>): PluginWebhookDaemonWorkerHandleV1 {
   const transport = createPluginWebhookDaemonHttpTransportV1(params.credentials);
   const shutdownController = new AbortController();
@@ -173,6 +174,7 @@ export function startPluginWebhookDaemonWorkerV1(params: Readonly<{
   const mayClaim = readRestrictedMachineCredentialScope(params.credentials.token) === undefined;
   const loop = startSingleFlightIntervalLoop({
     intervalMs: params.intervalMs ?? 2_000,
+    startWhen: params.readiness,
     failureBackoffMs: 2_000,
     maxFailureBackoffMs: 60_000,
     unref: true,

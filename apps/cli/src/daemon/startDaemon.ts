@@ -5406,6 +5406,8 @@ export async function startDaemon(
               credentials,
               machineId: () => machineId,
               machineInstallationId: installationIdentity.installationId,
+              // A saved webhook can be claimed before its declaring Action has loaded.
+              readiness: mcpEventSourcesReady.then(() => true),
               enabled: () => {
                 const snapshot = serverFeaturesSnapshotStore.getSnapshot();
                 return snapshot?.status === 'ready'

@@ -313,6 +313,33 @@ describe('plugin webhook daemon HTTP transport', () => {
     }
   });
 
+  it('holds a reconnect wake until the declaring runtime is ready to receive webhooks', async () => {
+    vi.useFakeTimers();
+    const readiness = Promise.withResolvers<boolean>();
+    const worker = startPluginWebhookDaemonWorkerV1({
+      credentials,
+      machineId: () => machine.machineId,
+      machineInstallationId: machine.machineInstallationId,
+      enabled: () => true,
+      readiness: readiness.promise,
+      logger: { debug: vi.fn() },
+    });
+
+    try {
+      worker.trigger();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.post).not.toHaveBeenCalled();
+
+      readiness.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.post).toHaveBeenCalledTimes(1);
+      expect(mocks.post.mock.calls[0]?.[0]).toContain('/v1/daemon/plugins/webhooks/claim');
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('parks without polling while the server does not advertise webhook capability, then resumes on the features wake', async () => {
     // A daemon newer than its server sees no `plugins.webhooks` bit. The worker
     // must stay entirely off the wire and must not keep re-checking the cached
