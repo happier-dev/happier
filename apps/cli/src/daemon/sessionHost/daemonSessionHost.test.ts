@@ -2321,10 +2321,11 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     const respawn = createSessionRunnerRespawnManager({
       enabled: true, maxRestarts: 3, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0, random: () => 0,
       isSessionAlreadyRunning: () => false,
-      // The daemon spawn path: the adopt token travels in the Session environment (prepareDaemonSpawnChildEnvironment).
-      spawnSession: (options, predecessor) => {
-        const spawn = harness.spawnSession(predecessor.sessionId, options.adoptSessionHolder
-          ? { [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(options.adoptSessionHolder) } : {}).then(({ result }) => result);
+      // Model the daemon spawn adapter: read custody and pass the adopt token in the Session environment.
+      spawnSession: (_options, predecessor) => {
+        const heldAgent = spared.readAdoptableHeldAgent(predecessor.sessionId);
+        const environment = heldAgent ? { [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(heldAgent) } : {};
+        const spawn = harness.spawnSession(predecessor.sessionId, environment).then(({ result }) => result);
         respawned.push(spawn);
         return spawn;
       },
