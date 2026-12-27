@@ -9,8 +9,13 @@ import { standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
-installPromptRegistriesCommonModuleMocks({ storage: original => original(), modal: async () =>
-    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module });
+installPromptRegistriesCommonModuleMocks({
+    storage: original => original(),
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
+    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+        translate: (key, params) => typeof params?.machines === 'string' ? `${key}(${params.machines})` : key,
+    }),
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
@@ -412,8 +417,8 @@ it('offers first use when every compatible machine is offline, including a reque
     expect(onDraft.mock.lastCall?.[0].choice).toBe('firstUse');
 });
 
-it.each(['default', 'allow', 'decline'] as const)('updates a registry Agent using the saved Action policy (%s)', async (decision) => {
-    const definition = AcpBackendDefinitionV1Schema.parse({
+function registryAgentWithUpdate() {
+    return AcpBackendDefinitionV1Schema.parse({
         id: 'agent-0', name: 'agent-0', title: 'Agent 0',
         launch: { kind: 'npm', package: 'agent-0', version: '1.0.0', args: ['--acp'] },
         createdAt: 1, updatedAt: 1,
@@ -422,6 +427,60 @@ it.each(['default', 'allow', 'decline'] as const)('updates a registry Agent usin
             ref: { kind: 'version', version: '1.0.0' }, importedAt: 1,
         }, upstream: { state: 'update_available', latest: { kind: 'version', version: '1.2.3' } } },
     });
+}
+
+it('names only the affected computers beside the registry Agent Update button', async () => {
+    const definition = registryAgentWithUpdate();
+    const { fixture } = await setup('update-computers', [definition]);
+    const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+    const { buildConfiguredAcpAgentSelectionV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
+    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+    const { RegistryAgentDetailScreen } = await import('../detail/RegistryAgentDetailScreen');
+    const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+    const serverId = 'srv_agent_update_computers';
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, serverId);
+    const accountId = storage.getState().profileScope?.accountId;
+    if (!accountId) throw new Error('Expected the mounted Account');
+    const scope = { accountId, serverId };
+    const now = Date.now();
+    const defaultMetadata = createMachineFixture().metadata;
+    const computers = ['Studio', 'Laptop', 'Travel'].map(displayName => createHydratedPlainMachineFixture({
+        id: `agent-update-${displayName}`, accountId,
+        machine: { activeAt: displayName === 'Travel' ? 1 : now,
+            metadata: defaultMetadata && { ...defaultMetadata, displayName } },
+    }));
+    await act(async () => {
+        await publishMachineInventoryForTest(scope, computers);
+        for (const computer of computers) {
+            machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', computer.id), {
+                status: 'ready', lastCheckedAt: now, items: [{
+                    agentId: buildConfiguredAcpAgentSelectionV1(definition.id).agentId, definitionId: definition.id, title: definition.title,
+                    installed: computer.id !== 'agent-update-Laptop', version: '1.0.0', latestVersion: '1.2.3',
+                    update: { supported: true, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+                    platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+                    dependencies: [],
+                }],
+            });
+        }
+    });
+    const screen = await renderSettingsView(<RegistryAgentDetailScreen definition={definition} />);
+    const source = 'settings.agents.registryDetail.source';
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(`${source}:update`)).not.toBeNull();
+        expect(screen.findAll(node => typeof node.props.footnote === 'string'
+            && node.props.footnote.includes('Studio')).length).toBeGreaterThan(0);
+    });
+    const versionRow = screen.findAll(node => node.props.testID === `${source}:version`
+        && typeof node.props.subtitle === 'string')[0];
+    expect(versionRow?.props.subtitle).toContain('Studio');
+    expect(versionRow?.props.subtitle).not.toMatch(/Laptop|Travel/);
+});
+
+it.each(['default', 'allow', 'decline'] as const)('updates a registry Agent using the saved Action policy (%s)', async (decision) => {
+    const definition = registryAgentWithUpdate();
     const boundary = await setup(`update-${decision}`, [definition]);
     const { storage } = await import('@/sync/domains/state/storage');
     if (decision !== 'default') await act(async () => {

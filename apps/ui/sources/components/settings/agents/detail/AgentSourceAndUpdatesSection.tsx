@@ -73,6 +73,7 @@ export function AgentSourceAndUpdatesSection(
     onCheckNow: () => void;
     /** Present when the registry lists a newer version: re-adds it on the machines it's on. */
     onUpdate: ((version: string) => void) | null;
+    updateDescription?: string;
     updating: boolean;
     testID: string;
   }>,
@@ -168,7 +169,11 @@ export function AgentSourceAndUpdatesSection(
         titleAccessory={
           version ? <Text style={styles.version}>{version}</Text> : undefined
         }
-        subtitle={versionDescription}
+        subtitle={
+          latest && props.onUpdate && props.updateDescription
+            ? `${versionDescription}\n${props.updateDescription}`
+            : versionDescription
+        }
         subtitleLines={0}
         rightElement={
           latest && props.onUpdate ? (

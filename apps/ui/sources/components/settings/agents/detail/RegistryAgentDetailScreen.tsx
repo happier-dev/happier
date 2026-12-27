@@ -11,6 +11,7 @@ import { createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSetting
 import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { formatAgentNameList } from '@/components/capabilities/identity/agentNameList';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useAcpCatalogActionExecution } from '@/components/settings/acpCatalog/useAcpCatalogActionExecution';
@@ -293,6 +294,11 @@ export function RegistryAgentDetailScreen(
         onUpdate={(version) => {
           void update(version);
         }}
+        updateDescription={installedOnline.length > 0
+          ? t('capabilities.agentAdd.confirm.now', {
+              machines: formatAgentNameList(installedOnline.map(machine => machine.sentenceName)),
+            })
+          : undefined}
         updating={updating}
       />
       <ItemGroup header="none">
