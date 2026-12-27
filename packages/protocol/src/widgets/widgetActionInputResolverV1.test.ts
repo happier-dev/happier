@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecutor } from '../actions/actionExecutor.js';
+import { createWorkBoardArtifactBoundary } from '../boards/workBoardArtifactV1.testkit.js';
+import { WidgetSurfaceReadV1Schema } from './actionsV1.js';
+import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from './widgetSurfaceArtifactV1.js';
 import { createWidgetActionInputResolverV1 } from './widgetActionInputResolverV1.js';
 import type { WidgetInstanceRefV1, WidgetInstanceV1 } from './widgetInstanceV1.js';
 import { AccountProfileSchema } from '../account/profile.js';
@@ -6,6 +10,7 @@ import { resolveWidgetViewerPurposeValuesV1 } from './widgetViewerPurposeV1.js';
 import { isWidgetTargetHostableV1, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '../connect/connectedAccountPurposeBindings.js';
 import { readBuiltinWidgetDescriptorV1 } from './builtinWidgetDescriptorV1.js';
+import { USAGE_SESSION_WIDGET_AREA } from './usageWidgetPresetsV1.js';
 import { normalizeUsageQuery, readUsageGroupByOptions } from '../inputs/usageQuery.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
@@ -103,7 +108,7 @@ describe('current Widget field options admission', () => {
             instance: { v: 1, id: 'private', definition: { kind: 'builtin', id: 'usage_cost_facts' }, bindings: {} }, context: {} });
         expect(result).toMatchObject({ status: 'denied', fields: [{ reasonCode: 'widget_public_profile_presentation_unavailable' }] });
     });
-    it('can save Usage page followers before the page supplies their runtime values', async () => {
+    it.each(['main', USAGE_SESSION_WIDGET_AREA])('can save Usage %s followers before the page supplies their runtime values', async area => {
         const definition = { kind: 'builtin' as const, id: 'usage_cost_facts' };
         const descriptor = readBuiltinWidgetDescriptorV1(definition)!;
         const bindings = Object.fromEntries(descriptor.inputs!.fields.map(field => [
@@ -111,21 +116,43 @@ describe('current Widget field options admission', () => {
         ]));
         const request = {
             ref: { surface: { serverId: 'home', accountId: 'viewer',
-                owner: { kind: 'corePage' as const, pageId: 'usage', area: 'main', layoutId: 'qa-cost-facts' } },
+                owner: { kind: 'corePage' as const, pageId: 'usage', area, layoutId: 'qa-cost-facts' } },
             instanceId: 'cost-facts' },
             instance: { v: 1 as const, id: 'cost-facts', definition, bindings },
             context: {},
         };
+        let context: Record<string, readonly JsonValue[]> = {};
         const resolver = createWidgetActionInputResolverV1({
-            readDescriptor: async () => descriptor, readContext: async () => ({}),
+            readDescriptor: async () => descriptor, readContext: async () => context,
             readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }),
             resolveOptions: async () => ({ status: 'unavailable', reasonCode: 'inventory_unavailable' }),
         });
-        expect(await resolver.resolve({ ...request, admission: 'configuration' })).toMatchObject({ status: 'ready' });
+        expect(await resolver.resolve({ ...request, admission: 'configuration' })).toEqual({ status: 'ready', input: {} });
         expect(await resolver.resolve(request)).toMatchObject({ status: 'selection_required' });
         expect(await resolver.resolve({ ...request, admission: 'configuration',
             instance: { ...request.instance, bindings: { ...bindings, period: { kind: 'context', slot: 'unknown' } } } }))
             .toMatchObject({ status: 'selection_required', fields: [{ path: 'period', reasonCode: 'widget_context_missing' }] });
+
+        const { ref, instance } = request;
+        const { surface } = ref;
+        const transport = createWorkBoardArtifactBoundary().forAccount(surface.accountId);
+        const areaPort = createWidgetAreaActionPortV1(target => createWidgetSurfaceArtifactPortV1(transport, {
+            surface: target, presets: [{ id: surface.owner.layoutId, name: 'Usage', items: [] }], isCurrent: () => true,
+        }));
+        const executor = createActionExecutor({ widgetAccountScope: () => surface, widgetSurfaceActions: { corePage: areaPort },
+            widgetInputs: resolver });
+        const headless = { surface: 'cli' as const, bypassApprovals: true };
+        expect(await executor.execute('widgets.item.add', { surface, instance }, headless)).toMatchObject({ ok: true });
+        const saved = WidgetSurfaceReadV1Schema.parse(await areaPort.read(surface, {})).instances
+            .find(entry => entry.instance.id === instance.id)?.instance;
+        expect(saved?.bindings).toEqual(bindings);
+        expect(await executor.execute('widgets.item.inputs.validate', { ref, bindings: saved!.bindings }, headless))
+            .toMatchObject({ ok: true, result: { status: 'ready', input: {} } });
+
+        const query = normalizeUsageQuery({ period: { relative: 'today' }, session: area === USAGE_SESSION_WIDGET_AREA ? 'session-a' : null });
+        context = Object.fromEntries(Object.keys(bindings).map(path => [path, [StrictJsonValueSchema.parse(readInputPath(query, path))]]));
+        expect(await resolver.resolve({ ...request, instance: saved! }))
+            .toMatchObject({ status: 'ready', input: { period: query.period, session: query.session } });
     });
     it('admits a scoped own-input patch without a mount, retaining runtime and changed-scope refusals', async () => {
         const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_period_summary' })!;

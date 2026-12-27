@@ -3,7 +3,7 @@ import { resolveEffectiveInputFields } from '../inputs/inputFieldRuntime.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import type { WidgetActionInputResolverV1 } from './actionsV1.js';
-import { isUsageMainWidgetSurfaceV1, readUsagePageWidgetFollowBindingsV1 } from './usageWidgetPresetsV1.js';
+import { isUsageWidgetFollowSurfaceV1, readUsagePageWidgetFollowBindingsV1 } from './usageWidgetPresetsV1.js';
 import { isWidgetTargetHostableV1, resolveConfiguredWidgetInputs, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import { WidgetInstanceV1Schema, type WidgetBindingResolutionInputV1, type WidgetInputIssueV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
 import { readInputFieldOptionsConstraint, readInputFieldSelectedValues, validateInputFieldSchema, validateInputFieldValue, type ResolvedInputTypeV1 } from '../inputs/inputTypeRuntime.js';
@@ -137,7 +137,7 @@ export function createWidgetActionInputResolverV1(ports: WidgetActionInputResolv
         const viewerPaths = request.admission === 'configuration'
             ? Object.entries(savedInstance.bindings).filter(([, binding]) => binding.kind === 'viewer').map(([path]) => path) : [];
         const { configurationPatch } = request;
-        const usagePageFollowers = request.admission === 'configuration' && isUsageMainWidgetSurfaceV1(request.ref.surface)
+        const usagePageFollowers = request.admission === 'configuration' && isUsageWidgetFollowSurfaceV1(request.ref.surface)
             ? readUsagePageWidgetFollowBindingsV1(descriptor) : null;
         const contextPaths = request.admission === 'configuration' && (configurationPatch || usagePageFollowers)
             ? Object.entries(savedInstance.bindings).flatMap(([path, binding]) => {
