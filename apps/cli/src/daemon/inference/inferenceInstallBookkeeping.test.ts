@@ -55,6 +55,55 @@ describe('inferenceInstallBookkeeping', () => {
       .not.toContain('installing');
   });
 
+  it('keeps a sibling cancellation on disk when an older write finishes late', async () => {
+    let persisted = '{}';
+    let oldWriteStarted!: () => void;
+    const oldWrite = new Promise<void>(resolve => { oldWriteStarted = resolve; });
+    let finishOldWrite!: () => void;
+    const oldWriteGate = new Promise<void>(resolve => { finishOldWrite = resolve; });
+    let finishFirstInstall!: () => void;
+    const firstInstallGate = new Promise<void>(resolve => { finishFirstInstall = resolve; });
+    let finishSiblingInstall!: () => void;
+    const siblingGate = new Promise<void>(resolve => { finishSiblingInstall = resolve; });
+    const cancellation = new AbortController();
+    const disk = {
+      stateFilePath: '/virtual/installs.json',
+      readStateFile: async () => persisted,
+      ensureParentDir: async () => {},
+      writeStateFile: async (_path: string, contents: string) => {
+        const { modelsById } = JSON.parse(contents);
+        if (modelsById.first?.state === 'installed' && modelsById.sibling?.state === 'installing') {
+          oldWriteStarted();
+          await oldWriteGate;
+        }
+        persisted = contents;
+      },
+    };
+    const owner = createInferenceInstallBookkeeping(disk);
+    const install = { version: '1', manifestHash: 'a'.repeat(64) };
+    const first = owner.install({ ...install, modelId: 'first', performInstall: () => firstInstallGate });
+    const sibling = owner.install({ ...install, modelId: 'sibling', cancelSignal: cancellation.signal,
+      performInstall: async () => { await siblingGate; cancellation.signal.throwIfAborted(); } });
+    const siblingOutcome = sibling.catch(error => error);
+    try {
+      await vi.waitFor(async () => expect(await owner.status('sibling')).toMatchObject({ state: 'installing' }));
+      finishFirstInstall();
+      await oldWrite;
+      cancellation.abort();
+      finishSiblingInstall();
+      await new Promise<void>(resolve => setImmediate(resolve));
+    } finally {
+      finishFirstInstall();
+      finishSiblingInstall();
+      finishOldWrite();
+      await first;
+      await siblingOutcome;
+    }
+    const reopened = createInferenceInstallBookkeeping(disk);
+    await expect(reopened.status('first')).resolves.toMatchObject({ state: 'installed' });
+    await expect(reopened.status('sibling')).resolves.toMatchObject({ state: 'error' });
+  });
+
   it('shares one initialization read so concurrent status and install cannot observe or overwrite empty state', async () => {
     let releaseRead!: (contents: string) => void;
     const deferredRead = new Promise<string>((resolve) => { releaseRead = resolve; });
@@ -250,25 +299,16 @@ describe('inferenceInstallBookkeeping', () => {
     const bookkeeping = createInferenceInstallBookkeeping({
       stateFilePath: join(rootDir, 'installs.json'),
     });
-    const snapshots: Array<{ phase: string; message?: string | null }> = [];
 
     await bookkeeping.install({
       modelId: 'kokoro-82m',
       version: '1',
       manifestHash: 'a'.repeat(64),
-      onProgress: async (report) => {
-        snapshots.push({ phase: report.phase, message: report.message });
-      },
       performInstall: async (reportProgress) => {
         await reportProgress({ phase: 'downloading', progress: 0.5, message: privateProgress });
       },
     });
 
-    expect(snapshots).toEqual([
-      { phase: 'queued', message: undefined },
-      { phase: 'downloading', message: null },
-      { phase: 'complete', message: undefined },
-    ]);
     await expect(bookkeeping.status('kokoro-82m')).resolves.toMatchObject({
       state: 'installed',
       version: '1',

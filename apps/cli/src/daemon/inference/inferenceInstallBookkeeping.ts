@@ -68,7 +68,6 @@ export type InferenceInstallBookkeeping = Readonly<{
     manifestHash: string;
     kind?: string | null;
     model?: string | null;
-    onProgress?: (progress: InferenceInstallProgress) => Promise<void> | void;
     /** The requester's cancel signal; an install it aborted is recorded as cancelled, not failed. */
     cancelSignal?: AbortSignal | null;
     performInstall: (reportProgress: (progress: InferenceInstallProgress) => Promise<void>) => Promise<void>;
@@ -126,6 +125,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   let recoveryPromise: Promise<void> | undefined;
   let shouldRewriteSanitizedState = false;
   let state: PersistedInstallState = { modelsById: {} };
+  let stateWriteTail = Promise.resolve();
 
   async function ensureLoaded(): Promise<void> {
     initializationPromise ??= (async () => {
@@ -202,9 +202,15 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
     })();
   }
 
-  async function save(): Promise<void> {
-    await ensureParentDir(params.stateFilePath);
-    await writeStateFile(params.stateFilePath, JSON.stringify(state));
+  function save(): Promise<void> {
+    // All models share this file. Serialize its writes at the owner of the file.
+    const snapshot = state;
+    const write = stateWriteTail.then(async () => {
+      await ensureParentDir(params.stateFilePath);
+      await writeStateFile(params.stateFilePath, JSON.stringify(snapshot));
+    });
+    stateWriteTail = write.catch(() => {});
+    return write;
   }
 
   function readModel(modelId: string): InstalledInferenceModel {
@@ -239,14 +245,14 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       await ensureLoaded();
       return Object.values(state.modelsById);
     },
-    install: async ({ modelId, version, manifestHash, kind = null, model = null, onProgress, cancelSignal, performInstall }) => {
+    install: async ({ modelId, version, manifestHash, kind = null, model = null, cancelSignal, performInstall }) => {
       await recover();
       const previousModel = readModel(modelId);
       const preserveInstalledIdentity =
         previousModel.version !== null
         && previousModel.manifestHash !== null;
       let acceptingInstallerProgress = true;
-      let progressWriteTail = Promise.resolve();
+      let pendingProgressWrite = Promise.resolve();
       let progressWriteFailed = false;
       let progressWriteError: unknown;
       const progressPersistenceIntervalMs = Math.max(0, Math.trunc(params.progressPersistenceIntervalMs ?? 0));
@@ -263,34 +269,29 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
                 : null,
             }
             : progress;
-        progressWriteTail = progressWriteTail.then(async () => {
-          try {
-            await writeModel({
-              modelId,
-              state: publicProgress.phase === 'error' ? 'error' : publicProgress.phase === 'complete' ? 'installed' : 'installing',
-              version:
-                publicProgress.phase === 'complete' || !preserveInstalledIdentity
-                  ? version
-                  : previousModel.version,
-              manifestHash:
-                publicProgress.phase === 'complete' || !preserveInstalledIdentity
-                  ? manifestHash
-                  : previousModel.manifestHash,
-              kind: kind ?? previousModel.kind,
-              model: model ?? previousModel.model,
-              updatedAtMs: now(),
-              progress: publicProgress,
-              lastError: publicProgress.phase === 'error' ? publicProgress.message ?? null : null,
-            });
-            await onProgress?.(publicProgress);
-          } catch (error) {
-            if (!progressWriteFailed) {
-              progressWriteFailed = true;
-              progressWriteError = error;
-            }
+        pendingProgressWrite = writeModel({
+          modelId,
+          state: publicProgress.phase === 'error' ? 'error' : publicProgress.phase === 'complete' ? 'installed' : 'installing',
+          version:
+            publicProgress.phase === 'complete' || !preserveInstalledIdentity
+              ? version
+              : previousModel.version,
+          manifestHash:
+            publicProgress.phase === 'complete' || !preserveInstalledIdentity
+              ? manifestHash
+              : previousModel.manifestHash,
+          kind: kind ?? previousModel.kind,
+          model: model ?? previousModel.model,
+          updatedAtMs: now(),
+          progress: publicProgress,
+          lastError: publicProgress.phase === 'error' ? publicProgress.message ?? null : null,
+        }).catch(error => {
+          if (!progressWriteFailed) {
+            progressWriteFailed = true;
+            progressWriteError = error;
           }
         });
-        return progressWriteTail;
+        return pendingProgressWrite;
       };
 
       const throwIfProgressWriteFailed = (): void => {
@@ -342,7 +343,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       try {
         await performInstall(reportProgress);
         await flushPendingProgress();
-        await progressWriteTail;
+        await pendingProgressWrite;
         throwIfProgressWriteFailed();
         acceptingInstallerProgress = false;
         await persistProgress({ phase: 'complete', progress: 1 });
