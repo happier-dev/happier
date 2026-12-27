@@ -109,7 +109,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for archive in dist/release-assets/{server,cli}/*-v"$CLI_VERSION"-"$CLI_TARGET".tar.gz; do
+          for archive in dist/release-assets/{cli,server}/*-v"$CLI_VERSION"-"$CLI_TARGET".tar.gz; do
             node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
               import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
               await smokeTestArchive({ archivePath: process.argv[1] });

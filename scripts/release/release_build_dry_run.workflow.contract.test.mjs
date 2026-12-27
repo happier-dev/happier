@@ -85,7 +85,7 @@ for (const [name, file, job, program] of [
 
 test('the weekly build starts the Server program too', () => {
   const start = workflow('release-build-dry-run').jobs.cli.steps.find(({ run }) => run?.includes('smokeTestArchive'));
-  assert.match(start.run, /dist\/release-assets\/\{server,cli\}\//u);
+  assert.match(start.run, /dist\/release-assets\/\{cli,server\}\//u);
 });
 
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
