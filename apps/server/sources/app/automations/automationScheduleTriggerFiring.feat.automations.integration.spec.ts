@@ -831,6 +831,40 @@ describe("Automation schedule trigger firing (integration)", () => {
             .resolves.toEqual({ nextRunAt: dueAt });
     });
 
+    it("runs a healthy Account at its own deadline after another Account's admission throws", async () => {
+        await seedTwoScheduleTriggers();
+        const failedTriggerId = fastTriggerId;
+        const now = new Date();
+        await db.automationTrigger.update({ where: { id: failedTriggerId }, data: { nextRunAt: now } });
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { enabled: false } });
+        await seedTwoScheduleTriggers(false, `${MACHINE_ID}-healthy`);
+        const healthyDueAt = new Date(now.getTime() + 1_000);
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: healthyDueAt } });
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { enabled: false } });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        vi.setSystemTime(now);
+        const timers = spyScheduleWorkerTimers();
+        let failedReads = 0;
+        const release = observePrismaRequests(db, { before: request => {
+            const where = (request.args as { where?: { id?: string | { in?: readonly string[] } } }).where;
+            const targetsFastTrigger = where?.id === failedTriggerId
+                || (typeof where?.id === "object" && where.id !== null && Array.isArray(where.id.in) && where.id.in.includes(failedTriggerId));
+            if (request.model === "AutomationTrigger" && (request.action === "findFirst" || request.action === "findMany") && targetsFastTrigger) {
+                failedReads += 1;
+                throw new Error("Persistence boundary unavailable for this trigger");
+            }
+        } });
+        const worker = startAutomationScheduleWorker();
+        try {
+            await vi.waitFor(() => expect(timers.delays.some(delay => (delay > 0 && delay <= 1_000) || delay === 10_000)).toBe(true));
+            expect(failedReads).toBeGreaterThan(0);
+            await vi.advanceTimersByTimeAsync(Math.max(0, healthyDueAt.getTime() - Date.now()));
+            await vi.waitFor(async () => expect(await readRuns()).toMatchObject([
+                { triggerId: fastTriggerId, causeScheduledFor: healthyDueAt, state: "queued" },
+            ]));
+        } finally { await worker.stop(); release(); timers.restore(); vi.useRealTimers(); }
+    });
+
     it("stops before another admission and resumes the remaining valid work on the next pass", async () => {
         await seedTwoScheduleTriggers();
         await db.automationTrigger.updateMany({ where: { automationId }, data: { nextRunAt: dueAt } });

@@ -313,8 +313,8 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
         scanFailed = false;
         const webhookDeadline = await readNextWebhookRenewal();
         if (stopped) return;
-        const deadline = Math.min(webhookDeadline, failed
-            ? Date.now() + AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS : lastPass.nextDueAt?.getTime() ?? Infinity);
+        const deadline = Math.min(webhookDeadline, lastPass.nextDueAt?.getTime() ?? Infinity,
+            failed ? Date.now() + AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS : Infinity);
         if (deadline === Infinity) return;
         cancelTimer = armDeadlineTimer(deadline, () => {
             cancelTimer = null;
