@@ -85,6 +85,23 @@ describe('accepted Workflow selection bindings', () => {
     } });
   });
 
+  it.each([
+    { name: 'a later step of its own kind', later: { executionTarget: { kind: 'detached_run' } }, target: 'detached_run' },
+    { name: 'a later step that continues it in turn', target: 'session',
+      later: { conversation: { kind: 'from_step', producer: { blockId: 'first', scope: { kind: 'current' } } } } },
+  ])('starts a loop whose first step continues, from the previous round, $name', async ({ later, target }) => {
+    const accepted = await materialize({ definition: { ...definition, blocks: [{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [
+        { ...definition.blocks[0], id: 'first', execution: { conversation: { kind: 'from_step',
+          producer: { blockId: 'later', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } } } } },
+        { ...definition.blocks[0], id: 'later', execution: later },
+      ],
+    }] } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves.map(leaf => [leaf.blockId, leaf.executionTarget.kind]))
+      .toEqual([['first', target], ['later', target]]);
+  });
+
   it('leaves a composed Review starter to its concrete child materialization', async () => {
     const address = { serverId: 'home', sessionId: 'origin' };
     const result = await materialize({ definition: REVIEW_AND_CONVERGE_WORKFLOW_V1,

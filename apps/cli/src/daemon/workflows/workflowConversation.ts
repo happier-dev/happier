@@ -2,6 +2,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type {
   WorkflowConversationSelection,
   WorkflowProgressEnvelopeV1,
+  WorkflowScopeFrameV1,
   WorkflowStepExecutionSelection,
 } from '@happier-dev/protocol/workflows';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -32,8 +33,16 @@ export function resolveWorkflowConversationBinding(params: Readonly<{
   inheritedOwnerKey: string;
   rootOwnerKey: string;
   targetClass: WorkflowConversationTargetClass;
+  frame?: Pick<WorkflowScopeFrameV1, 'loop' | 'parent'>;
 }>): WorkflowConversationBinding {
   const choice = params.execution.conversation;
+  if (choice?.kind === 'from_step' && choice.producer.scope.kind === 'previous_iteration') {
+    const { loopBlockId } = choice.producer.scope;
+    let frame = params.frame;
+    while (frame && frame.loop?.blockId !== loopBlockId) frame = frame.parent;
+    // The first round has no earlier one to continue.
+    if (frame?.loop?.index === 0) return { kind: 'fresh' };
+  }
   if (choice && choice.kind !== 'shared_run') return choice;
   return {
     kind: 'shared',

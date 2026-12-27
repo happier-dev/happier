@@ -2576,7 +2576,7 @@ async function resolveRecordedConversationBinding(
       execution: leaf.selection,
       authoredConversation: leaf.authoredStep.execution?.conversation,
       inheritedOwnerKey: structure.inheritedConversationOwnerRecordId,
-      rootOwnerKey: structure.rootConversationOwnerRecordId, targetClass: 'detached_run',
+      rootOwnerKey: structure.rootConversationOwnerRecordId, targetClass: 'detached_run', frame: structure.frame,
     }),
     producerBinding: createWorkflowProducerBinding({ runId: context.runId, store, frame: structure.frame, inputs: structure.inputs }),
   };
@@ -4134,6 +4134,7 @@ async function executeStepBlock(
     inheritedOwnerKey: frame.conversationOwnerKey,
     rootOwnerKey: context.rootOwnerKey,
     targetClass: executionTarget.kind,
+    frame,
     });
   if (existing?.lifecycle === 'completed') {
     if (existing.execution && conversationBinding.kind === 'shared') {

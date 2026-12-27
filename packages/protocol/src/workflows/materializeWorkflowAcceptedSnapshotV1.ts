@@ -554,6 +554,28 @@ export function readWorkflowRunLeafStartRequestV1(leaf: MaterializedWorkflowLeaf
   return { kind: 'workflow_run_leaf', leaf };
 }
 
+/** The authored order, except that a later step comes before the one that continues its previous round. */
+function orderByConversationProducer(leaves: readonly WorkflowLeafV1[],
+  fallback: WorkflowDefinitionV1['defaults']['conversation']): readonly WorkflowLeafV1[] {
+  const producerOf = (leaf: WorkflowLeafV1) => {
+    const conversation = leaf.kind === 'step' ? leaf.execution?.conversation ?? fallback : undefined;
+    return conversation?.kind === 'from_step' ? conversation.producer : undefined;
+  };
+  if (!leaves.some(leaf => producerOf(leaf)?.scope.kind === 'previous_iteration')) return leaves;
+  const byId = new Map(leaves.map(leaf => [leaf.id, leaf]));
+  const ordered = new Set<WorkflowLeafV1>();
+  for (const leaf of leaves) {
+    // Each step continues at most one other, so its producers form one chain. A chain that comes back starts here.
+    const chain = new Set<WorkflowLeafV1>();
+    for (let next: WorkflowLeafV1 | undefined = leaf; next && !ordered.has(next); next = byId.get(producerOf(next)?.blockId ?? '')) {
+      if (chain.has(next)) { chain.clear(); chain.add(leaf); break; }
+      chain.add(next);
+    }
+    for (const entry of [...chain].reverse()) ordered.add(entry);
+  }
+  return [...ordered];
+}
+
 /** Freezes a frame's declared round bounds before its first leaf can admit input. */
 export function freezeWorkflowLoopLimitsV1(
   authored: WorkflowDefinitionV1,
@@ -1068,8 +1090,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       materializedLeaves.push(sidecar);
       materializedLeafByKey.set(`${sourceKey}\u0000${sidecar.blockId}`, sidecar);
     };
-    // Semantic validation already proves producer order and lexical visibility.
-    for (const leaf of leaves) {
+    // Semantic validation already proves lexical visibility. A step can continue a later step of the
+    // previous round, so that one is resolved first; leaves keep their authored order in the snapshot.
+    const firstLeafIndex = materializedLeaves.length;
+    const ordered = orderByConversationProducer(leaves, definition.defaults.conversation);
+    for (const leaf of ordered) {
       const leafKey = `${sourceKey}\u0000${leaf.id}`;
       const writesIntoExistingSession = ({ conversation }: WorkflowMaterializedLeafV1['selection']) => leaf.kind === 'step'
         && workflowStepWritesIntoExistingSessionV1(conversation, (producer) => existingSessionStepKeys.has(`${sourceKey}\u0000${producer}`));
@@ -1333,7 +1358,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             runExecutionTarget: input.context.executionTarget,
             ...(conversation?.kind === 'from_step' ? { producerExecutionTarget: producer
               ? resolveWorkflowAcceptedStepSelectionV1(producer, itemValue, inputs).executionTarget
-              : targetById.get(conversation.producer.blockId) } : {}),
+              : targetById.get(conversation.producer.blockId)
+                // Two steps that continue each other across rounds share the kind the first one starts with.
+                ?? (conversation.producer.scope.kind === 'previous_iteration'
+                  ? leaf.execution?.executionTarget ?? definition.defaults.executionTarget ?? input.context.executionTarget
+                  : undefined) } : {}),
             roleSelection: { ...roleSelection, workflowRoles: definition.roles, runOverrides: overrides.data },
           };
           const engine = resolveWorkflowEngineSelectionV1(selectionInput);
@@ -1668,6 +1697,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         leaf.execution = actionSelection;
       } else leaf.execution = execution;
       retainLeaf(sidecar);
+    }
+    if (ordered !== leaves) {
+      materializedLeaves.splice(firstLeafIndex, leaves.length, ...leaves.map(leaf => materializedLeafByKey.get(`${sourceKey}\u0000${leaf.id}`)!));
     }
     const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...defaults } = definition.defaults;
     concrete.set(sourceKey, { ...definition, defaults });

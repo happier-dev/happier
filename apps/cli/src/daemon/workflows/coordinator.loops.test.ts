@@ -53,6 +53,30 @@ describe('workflow loop outcomes', () => {
     ]);
   });
 
+  it('starts the first round fresh when a step continues the previous round, then continues it', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const continuing = { ...step('draft'), execution: { conversation: { kind: 'from_step' as const, producer: {
+      blockId: 'revise', scope: { kind: 'previous_iteration' as const, loopBlockId: 'rounds' } } } } };
+    const definition = workflow([{ kind: 'loop', id: 'rounds', body: [continuing, step('revise')],
+      repetition: { kind: 'count', count: { kind: 'literal', value: 3 } } }]);
+    expect(validateWorkflowDefinition(definition).issues).toEqual([]);
+    const conversations: string[] = [];
+    const coordinator = createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'draft') {
+        const binding = params.conversationBinding;
+        const continued = binding?.kind === 'from_step' ? await params.producerBinding?.resolve(binding.producer) : undefined;
+        conversations.push(continued ? `${binding?.kind} ${JSON.stringify(continued.path)}` : String(binding?.kind));
+      }
+      return { kind: 'completed', result: 'worked' };
+    }));
+
+    await expect(coordinator.run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(conversations).toEqual(['fresh', expect.stringContaining('from_step'), expect.stringContaining('from_step')]);
+    expect(conversations[1]).toContain('revise');
+    expect(conversations[2]).not.toBe(conversations[1]);
+  });
+
   it('includes Code and Session results in the next Agent prompt after a Parallel', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const definition = workflow([{
