@@ -6038,8 +6038,23 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     service: service.identity!, kind: 'runtime' as const };
                 expect(await reads.deploymentAction('deployments.logs.read', { ...logInput, deploymentId: receipt.deployment.id }, {}))
                     .toMatchObject({ ok: true, kind: 'runtime', logs: { kind: 'page' } });
-                // An earlier version has no containers left; the service itself is healthy.
                 const running = receipt.deployment;
+                // Home kept the previous head because another member failed. This member still serves the candidate.
+                environment.targetLinks[0].targetLink.activeDeploymentId = 'previous-head';
+                receipt.deployment = { ...running, state: 'failed' };
+                const dockerStatePath = join(root, 'docker', 'docker-state.json');
+                const dockerState = JSON.parse(await readFile(dockerStatePath, 'utf8')) as {
+                    containers: { Id: string; Config: { Labels: Record<string, string> } }[];
+                    logs?: Record<string, { stdout: string; stderr: string }>;
+                };
+                const runningApp = dockerState.containers.find(row => row.Config.Labels['com.docker.compose.service'] === 'app');
+                if (!runningApp) throw new Error('Expected the deployed container');
+                const marker = 'post-activation log from the healthy rollout member';
+                dockerState.logs = { ...dockerState.logs, [runningApp.Id]: { stdout: `${marker}\n`, stderr: '' } };
+                await writeFile(dockerStatePath, JSON.stringify(dockerState));
+                expect(await reads.deploymentAction('deployments.logs.read', { ...logInput, deploymentId: running.id }, {}))
+                    .toMatchObject({ ok: true, logs: { kind: 'page', page: { text: expect.stringContaining(marker) } } });
+                // An earlier version has no containers left; the service itself is healthy.
                 environment.targetLinks[0].targetLink.activeDeploymentId = running.id;
                 receipt.deployment = { ...running, id: 'earlier-deployment', state: 'succeeded' };
                 const earlier = await reads.deploymentAction('deployments.logs.read', { ...logInput, deploymentId: 'earlier-deployment' }, {});

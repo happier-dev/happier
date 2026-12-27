@@ -33,6 +33,17 @@ vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
     tryAcquireAuthoritativePluginRuntimeRegistryLease: () => ({
         registry: {
             projectManagedServices: {
+                resolveMachineServiceTarget: async () => ({
+                    handle: {
+                        kind: 'environment',
+                        environmentId: 'env-1',
+                        deploymentId: 'dep-1',
+                        actionScope: { kind: 'environment', environmentId: 'env-1' },
+                        isCurrent: () => true,
+                        retirementSignal: new AbortController().signal,
+                    },
+                    isMounted: () => true,
+                }),
                 resolveEnvironmentService: () => ({
                     deploymentId: 'dep-1',
                     isCurrent: () => true,
