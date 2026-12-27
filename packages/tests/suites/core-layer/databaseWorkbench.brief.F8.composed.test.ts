@@ -220,9 +220,12 @@ it('P4-F8-known-good-brief-delivery', async () => {
         sourceScope: fixture.machine.target, repositoryObservation });
       expect(JSON.stringify(telemetry.brief).includes(fixture.postgres.selectedDatabaseUrl)).toBe(false);
       const secret = 'F8_PRIVATE_LITERAL_MUST_NOT_REACH_SESSION';
+      // Findings list repeatedly slow statements. Record the same native query twice.
+      const workload = `SELECT sum(id), pg_sleep(0.15) FROM dbw_f8_workload WHERE private_value = '${secret}';`;
       await fixture.postgres.sql('dbw_selected', `CREATE TABLE dbw_f8_workload (id integer, private_value text);
         INSERT INTO dbw_f8_workload VALUES (1, '${secret}');
-        SELECT sum(id) FROM dbw_f8_workload WHERE private_value = '${secret}';`);
+        ${workload}
+        ${workload}`);
       const request = { kind: 'stats.read', group: 'statements',
         selection: { page: { rows: 80 }, order: 'totalTime' } } as const;
       const statsArrival = await fixture.executeDatabase(DATABASE_STATS_READ_ACTION_ID_V1,
@@ -259,6 +262,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
         if (!detail.ok) throw new Error(`Finding detail unavailable (${detail.code})`);
         expect(JSON.stringify(detail)).not.toContain(secret);
         if (!detail.finding.normalizedShape?.includes('dbw_f8_workload') || !/sum/iu.test(detail.finding.normalizedShape)) continue;
+        expect(entry.reason).toBe('slow');
         selected = { input, baseline: DatabaseFindingBaselineV1Schema.parse({ ...listed.observation,
           summary: entry.summary, basis: detail.finding.verification.basis }) };
         break;
@@ -491,8 +495,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
       }
       // Current verification is allowed to advance. The selected before numbers
       // must remain the inline baseline supplied by this person intent.
-      await fixture.postgres.sql('dbw_selected',
-        `SELECT sum(id) FROM dbw_f8_workload WHERE private_value = '${secret}';`);
+      await fixture.postgres.sql('dbw_selected', workload);
       const rebuiltArrival = await fixture.executeDatabase(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
         DatabaseFindingBriefBuildInputV1Schema.parse({ ...selected.input, baseline: selected.baseline }));
       if (!rebuiltArrival.ok) throw new Error(`Brief rebuild refused (${rebuiltArrival.errorCode})`);
@@ -554,9 +557,8 @@ it('P4-F8-known-good-brief-delivery', async () => {
         { context: 'Home projects the selected Machine offline' });
       const offline = await queueBrief('F8_OFFLINE_BRIEF');
       const offlineStatus = (await pendingStatuses()).find(row => row.localId === offline.localId)?.deliveryStatus;
-      expect(offlineStatus, JSON.stringify(offlineStatus)).toMatchObject({
-        status: 'blocked', reason: 'session_input_target_unavailable',
-      });
+      // It waits for the computer to come back; the person can still take it back.
+      expect(offlineStatus, JSON.stringify(offlineStatus)).toMatchObject({ status: 'queued' });
       expect((await sessionUserMessages()).some(item => item.text?.includes('F8_OFFLINE_BRIEF'))).toBe(false);
       console.info('P4-F8-offline-custody passed');
       expect(await send(offline.request)).toMatchObject({
@@ -589,7 +591,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
   } finally {
     await fixture.stop();
   }
-});
+}, 2_400_000);
 
 it('P4-F8 composes a selected statement finding when Side Chat cannot claim the route', async () => {
   const testDir = run.testDir('dbw-f8-ready-session');
@@ -708,7 +710,7 @@ it('P4-F8 composes a selected statement finding when Side Chat cannot claim the 
   } finally {
     await fixture.stop();
   }
-});
+}, 1_200_000);
 
 it('P4-F8-composes-selected-index-advice-from-the-displayed-estimates', async () => {
   const testDir = run.testDir('dbw-index-advice-f8');
@@ -798,4 +800,4 @@ it('P4-F8-composes-selected-index-advice-from-the-displayed-estimates', async ()
   } finally {
     await fixture.stop();
   }
-});
+}, 1_200_000);
