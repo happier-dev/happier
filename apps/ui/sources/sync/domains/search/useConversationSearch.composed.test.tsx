@@ -23,6 +23,7 @@ installHomeGovernanceBoundaries(homes);
 const scans: Array<{ machineId: string; signal: AbortSignal; cursor?: string; page: ReturnType<typeof createDeferred<unknown>> }> = [];
 const indexedPages: Array<{ cursor?: string; corpora?: readonly string[]; page: ReturnType<typeof createDeferred<unknown>> }> = [];
 let memoryEnabled = false;
+let externalIndexEnabled = false;
 let memoryStatusAvailable = true;
 let documentSearchSupported = false;
 const readyIndex = MemoryStatusV1Schema.parse({
@@ -34,7 +35,9 @@ const readyIndex = MemoryStatusV1Schema.parse({
 });
 installSessionActionRpcBoundary((request, context) => {
     if (request.method.endsWith(`:${RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET}`)) {
-        return { ...DEFAULT_MEMORY_SETTINGS, enabled: memoryEnabled };
+        return { ...DEFAULT_MEMORY_SETTINGS, enabled: memoryEnabled,
+            conversationSearch: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch,
+                indexExternal: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch.indexExternal, enabled: externalIndexEnabled } } };
     }
     if (request.method.endsWith(`:${RPC_METHODS.DAEMON_MEMORY_STATUS}`)) {
         if (!memoryStatusAvailable) throw Object.assign(new Error('Memory readiness is unavailable'), { code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
@@ -81,6 +84,7 @@ beforeEach(async () => {
     scans.length = 0;
     indexedPages.length = 0;
     memoryEnabled = false;
+    externalIndexEnabled = false;
     memoryStatusAvailable = true;
     documentSearchSupported = false;
     input = { query: { v: 1, query: 'amber orchard', scope: { type: 'global' }, mode: 'auto', corpora: ['external_transcripts'] },
@@ -235,6 +239,63 @@ describe('conversation search through real Account/store wiring', () => {
         });
         expect(hook!.getCurrent().result!.machines[0].documents).toBe('ready');
     });
+    it.each(['qualified', 'qualified with scan continuation', 'mixed'] as const)('keeps scan results current when paging a %s index', async scope => {
+        memoryEnabled = true;
+        externalIndexEnabled = true;
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const indexedHit = (sourceKey: string, nativeSessionId: string) => ({
+            type: 'external_transcript', source: { type: 'external_transcript', ...source, sourceKey, nativeSessionId },
+            sourceItemId: 'message', createdAtFromMs: 10, createdAtToMs: 10, summary: 'amber orchard', score: 0.5,
+        });
+        input = { ...input, mode: 'auto', query: { ...input.query,
+            ...(scope === 'mixed' ? {} : { externalSource: source }) } };
+        hook = await renderHook(useConversationSearch, { initialProps: input });
+        await vi.waitFor(() => expect(indexedPages).toHaveLength(1));
+        await act(async () => { indexedPages[0]!.page.resolve(MemorySearchResultV1Schema.parse({
+            v: 1, ok: true, hits: [indexedHit('native', 'obsolete-first')], hasMore: true, nextCursor: 'remaining',
+        })); });
+        await vi.waitFor(() => expect(scans).toHaveLength(1));
+        await act(async () => {
+            scans[0]!.page.resolve(scope === 'qualified with scan continuation'
+                ? ExternalSessionsCandidatesListResponseSchema.parse({
+                    ok: true, candidates: [], contentCoverage: 'partial', nextCursor: 'scan-more',
+                })
+                : completedPage());
+        });
+        await vi.waitFor(() => expect(hook!.getCurrent().loading).toBe(false));
+        if (scope === 'qualified with scan continuation') {
+            const scanCursor = hook.getCurrent().result!.continuations!.find(value => value.sourceKey === source.sourceKey)!;
+            let pending!: Promise<void>;
+            await act(async () => { pending = hook!.getCurrent().loadMore(scanCursor); });
+            await vi.waitFor(() => expect(scans).toHaveLength(2));
+            expect(scans[1]!.cursor).toBe('scan-more');
+            await act(async () => { scans[1]!.page.resolve(completedPage()); await pending; });
+        }
+        const first = hook.getCurrent().result!;
+        expect(first.hits).toMatchObject([{ mode: 'standard', candidate: { remoteSessionId: 'native-hit' } }]);
+        if (scope !== 'mixed') {
+            expect(first.continuations ?? []).toEqual([]);
+            expect(indexedPages).toHaveLength(1);
+            return;
+        }
+
+        let pending!: Promise<void>;
+        await act(async () => { pending = hook!.getCurrent().loadMore(first.continuations![0]!); });
+        await vi.waitFor(() => expect(indexedPages).toHaveLength(2));
+        expect(indexedPages[1]!.cursor).toBe('remaining');
+        await act(async () => {
+            indexedPages[1]!.page.resolve(MemorySearchResultV1Schema.parse({
+                v: 1, ok: true, hits: [indexedHit('native', 'obsolete-later'), indexedHit('archive', 'available')],
+            }));
+            await pending;
+        });
+        expect(hook.getCurrent().result?.hits).toEqual(expect.arrayContaining([
+            expect.objectContaining({ mode: 'standard', candidate: expect.objectContaining({ remoteSessionId: 'native-hit' }) }),
+            expect.objectContaining({ mode: 'indexed', hit: expect.objectContaining({ source: expect.objectContaining({ nativeSessionId: 'available' }) }) }),
+        ]));
+        expect(hook.getCurrent().result?.hits).toHaveLength(2);
+    });
+
     it('sends no index search to a Machine whose memory readiness cannot be read and never reports it ready', async () => {
         memoryEnabled = true;
         memoryStatusAvailable = false;

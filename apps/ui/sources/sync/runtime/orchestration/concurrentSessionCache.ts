@@ -784,7 +784,7 @@ async function refreshServerSnapshot(
     const encryption = await getOrCreateEncryption(entry);
     const machineIds = requestedMachineIds
         ?? (intent === 'machines' && entry.machineRefreshIds !== null ? [...entry.machineRefreshIds] : undefined);
-    if (!requestedMachineIds) entry.machineRefreshIds = new Set();
+    if (!requestedMachineIds && intent !== 'continue') entry.machineRefreshIds = new Set();
     const observeResponse = (response: Response) => {
         const contentLength = Number(response.headers.get('content-length'));
         if (Number.isFinite(contentLength) && contentLength > 0) {
@@ -943,6 +943,10 @@ async function refreshServerSnapshot(
         }
     };
     try {
+        if (intent === 'continue') {
+            await refreshSessions();
+            return;
+        }
         // A Session-list failure cannot suppress an independent Machine grant read.
         // Settle both readers before releasing this Home's refresh lifetime.
         const outcomes = await Promise.allSettled([refreshSessions(), refreshMachines()]);
@@ -1277,12 +1281,14 @@ async function runRefresh(
             // The exact-token reachability owner already retired this Account's
             // projections. Its signed-out fact outranks this request's rejection.
             if (entry.reachabilityState.phase === 'auth_failed') return;
-            const cachedMachines = storage.getState().machineListByServerId?.[entry.id] ?? null;
-            updateConcurrentMachineListCache({
-                serverId: entry.id,
-                machines: cachedMachines,
-                status: 'error',
-            });
+            if (intent !== 'continue') {
+                const cachedMachines = storage.getState().machineListByServerId?.[entry.id] ?? null;
+                updateConcurrentMachineListCache({
+                    serverId: entry.id,
+                    machines: cachedMachines,
+                    status: 'error',
+                });
+            }
             // Only this attempt's own failure is publishable. A Session-list success that landed
             // during it and the reachability owner's `offline` fact are both more current than a
             // stale error, so neither is overwritten. The last success time is preserved either

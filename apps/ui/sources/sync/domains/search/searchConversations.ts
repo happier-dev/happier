@@ -1,4 +1,4 @@
-import { isMemorySessionSearchHitV1, isMemoryExternalTranscriptSearchHitV1, type MemoryDocumentSearchCoverageV1, type MemorySearchHitV1, type MemorySearchQueryV1, type MemorySearchResultHitV1 } from '@happier-dev/protocol/memory/memorySearch';
+import { isMemorySessionSearchHitV1, isMemoryExternalTranscriptSearchHitV1, resolveMemorySearchCorporaV1, type MemoryDocumentSearchCoverageV1, type MemorySearchHitV1, type MemorySearchQueryV1, type MemorySearchResultHitV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExternalSessionCandidateV1, ExternalSessionsCandidatesListResponse, ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
@@ -33,8 +33,26 @@ export type ConversationSearchResult = Readonly<{
     completedStandardSources?: readonly Readonly<{ machineId: string; agentId: string; sourceKey: string }>[];
 }>;
 
-function conversationSourceKey(machineId: string | null, agentId: string, sourceKey: string): string {
+export function conversationSourceKey(machineId: string | null, agentId: string, sourceKey: string): string {
     return `${machineId === null ? '-' : `${machineId.length}:${machineId}`}|${agentId.length}:${agentId}|${sourceKey.length}:${sourceKey}`;
+}
+
+export function retireSupersededConversationIndex(
+    query: MemorySearchQueryV1,
+    completedSourceKeys: ReadonlySet<string>,
+    hits: readonly ConversationSearchHit[],
+    continuations: NonNullable<ConversationSearchResult['continuations']>,
+) {
+    if (completedSourceKeys.size === 0) return { hits, continuations };
+    const source = query.externalSource;
+    const scopedIndex = source && resolveMemorySearchCorporaV1(query).every(corpus => corpus === 'external_transcripts');
+    return {
+        hits: hits.filter(row => row.mode !== 'indexed' || !isMemoryExternalTranscriptSearchHitV1(row.hit)
+            || !completedSourceKeys.has(conversationSourceKey(row.machineId, row.hit.source.agentId, row.hit.source.sourceKey))),
+        // Mixed indexes may still hold results outside the completed scan.
+        continuations: scopedIndex ? continuations.filter(page => page.sourceKey !== undefined
+            || !completedSourceKeys.has(conversationSourceKey(page.machineId, source.agentId, source.sourceKey))) : continuations,
+    };
 }
 
 /** Unknown source coverage remains eligible for an explicit scan. */
@@ -221,16 +239,9 @@ export async function searchConversations(input: Readonly<{
                 }
             }
         }
-        // A complete current scan supersedes only its own stale indexed projection.
-        const currentHits = completedStandardSourceKeys.size === 0
-            ? hits
-            : hits.filter(row => {
-                if (row.mode !== 'indexed') return true;
-                const hit = row.hit;
-                return !isMemoryExternalTranscriptSearchHitV1(hit)
-                    || !completedStandardSourceKeys.has(conversationSourceKey(row.machineId, hit.source.agentId, hit.source.sourceKey));
-            });
-        const remainingContinuations = pendingContinuation ? [pendingContinuation, ...continuations] : continuations;
+        const { hits: currentHits, continuations: remainingContinuations } = retireSupersededConversationIndex(
+            query, completedStandardSourceKeys, hits, pendingContinuation ? [pendingContinuation, ...continuations] : continuations,
+        );
         const result = { machines, ...(failures.length ? { failures: [...failures] } : {}),
             ...(homeStatus ? { homeStatus } : {}), ...(sourcesResult.length ? { sources: [...sourcesResult] } : {}),
             ...(remainingContinuations.length ? { continuations: [...remainingContinuations] } : {}), ...(resetSources.length ? { resetSources: [...resetSources] } : {}),
