@@ -110,6 +110,7 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
         projectCensus.scope, workspaceRefs, initialSettings, ruleIds]);
     const [capturedDraft, setDraft] = React.useState<MakeCoordinatorDraft>(preparedDraft);
     const rulesChosen = React.useRef(false);
+    const managedByChosen = React.useRef(false);
     const draft = reconcileMakeCoordinatorProjectDraft(capturedDraft, preparedDraft, rulesChosen.current);
     const project = draft.project;
     // A name only from a readable path; never an id or a hash in its place.
@@ -117,6 +118,9 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
         ? inferProjectTitleFromPath(ownerMetadata.path) : null;
     const projectLabel = projectName ?? t('sessionCoordinator.make.thisProject');
     const currentManagerSessionId = readSessionManagerSessionIdV1(session);
+    const managedBySessionId = managedByChosen.current
+        ? draft.managedBySessionId
+        : currentManagerSessionId ?? draft.managedBySessionId;
     const name = session ? getSessionName(session, serverId) : '';
 
     // Capture setup choices for this open. Late Project hydration can supply the
@@ -127,18 +131,19 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     const ruleInputs = useSessionFollowRules(serverId, true);
     const census: Census = ruleInputs.snapshot === null ? (ruleInputs.loading ? 'loading' : null)
         : ruleInputs.snapshot.status === 'ready' ? { serverId, coverage: 'complete', rules: ruleInputs.snapshot.rules } : null;
-    const managedByChosen = React.useRef(false);
     React.useEffect(() => {
-        if (!ruleInputs.snapshot || managedByChosen.current) return;
+        if (!ruleInputs.snapshot || currentManagerSessionId !== null || managedByChosen.current || draft.managedBySessionId !== null) return;
         const next = ruleInputs.snapshot.status === 'ready'
             ? { serverId, coverage: 'complete' as const, rules: ruleInputs.snapshot.rules } : null;
         const suggested = buildMakeCoordinatorDraft({ serverId, sessionId, ownerMetadata, projectKey: session?.projectKey,
             workspaceRefsScope: projectCensus.scope,
             sessionAuthority: { ownerAccountId: session?.ownerAccountId, access: session?.access, accessLevel: session?.accessLevel },
             workspaceRefs, settings, ruleIds, ruleCensus: next }).managedBySessionId;
-        setDraft(current => current.managedBySessionId === suggested ? current : { ...current, managedBySessionId: suggested });
+        if (suggested === null) return;
+        setDraft(current => managedByChosen.current || current.managedBySessionId !== null
+            ? current : { ...current, managedBySessionId: suggested });
         // Setup choices were captured for this open; only its authoritative rule input changes this suggestion.
-    }, [ruleInputs.snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [ruleInputs.snapshot, currentManagerSessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const counts = useRulePreviews(serverId, sessionId, draft.rules, ruleInputs);
     const [submitting, setSubmitting] = React.useState(false);
@@ -149,7 +154,7 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     const submit = async () => {
         setSubmitting(true);
         setFootnote(null);
-        const result = await sessionCoordinatorActions.enable(sessionId, buildMakeCoordinatorEnableInput(draft, { currentManagerSessionId }), { serverId });
+        const result = await sessionCoordinatorActions.enable(sessionId, buildMakeCoordinatorEnableInput({ ...draft, managedBySessionId }, { currentManagerSessionId }), { serverId });
         setSubmitting(false);
         if (!result.ok) { setFootnote(t('sessionCoordinator.make.failed')); return; }
         if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
@@ -220,7 +225,7 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
                     sessionId={sessionId}
                     serverId={serverId}
                     census={census}
-                    value={draft.managedBySessionId}
+                    value={managedBySessionId}
                     onChange={(managedBySessionId) => { managedByChosen.current = true; setDraft({ ...draft, managedBySessionId }); }}
                 />
             </ItemGroup>

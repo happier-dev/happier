@@ -208,6 +208,43 @@ it.each([
 });
 
 
+it.each([false, true])('keeps the current manager until explicitly cleared (suggestion: %s)', async (suggestion) => {
+    const currentManagerId = 'current-lead';
+    const coordinator = { ...getStorage().getState().sessions.coordinator!, manager: { sessionId: currentManagerId } };
+    getStorage().setState(state => ({ sessions: { ...state.sessions, coordinator } }));
+    homes.answer(serverId, '/v2/sessions/coordinator', { body: createPlainSessionByIdResponseFixture(coordinator) });
+    const censusPath = '/v2/account/session-follow-rules';
+    homes.answer(serverId, censusPath, { body: { rules: suggestion ? [{
+        ruleId: 'other-lead-rule', version: 1, receiver: { kind: 'session', sessionId: 'other-lead' },
+        content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'important' },
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', homeServerIds: [serverId] }) } },
+    }] : [] } });
+    enableAction.mockResolvedValue({ ok: false });
+    const close = vi.fn();
+    function Host() {
+        const [chrome, setChrome] = React.useState<Parameters<NonNullable<CustomModalInjectedProps['setChrome']>>[0]>(null);
+        return <>
+            <MakeCoordinatorDialog serverId={serverId} sessionId="coordinator" onClose={close} setChrome={setChrome} />
+            {chrome?.kind === 'card' ? chrome.footer : null}
+        </>;
+    }
+    const screen = await renderScreen(<Host />);
+    const managed = () => screen.findAll(node => node.props.testID === 'make-coordinator-managed-by' && Array.isArray(node.props.items))[0];
+    await waitForHomeGovernance(() => {
+        const home = screen.findAll(node => node.props.testID === 'make-coordinator-rule-home' && node.props.subtitle !== undefined)[0];
+        expect(['sessionCoordinator.make.count', 'sessionCoordinator.make.countAtLeast']).toContain(home?.props.subtitle);
+    });
+    expect(managed()?.props.selectedId).toBe(currentManagerId);
+    await act(async () => screen.pressByTestId('make-coordinator-submit'));
+    expect(enableAction.mock.calls[0]?.[1]).not.toHaveProperty('managedBy');
+
+    await act(async () => managed()?.props.onSelect('__none__'));
+    await act(async () => screen.pressByTestId('make-coordinator-submit'));
+    expect(enableAction.mock.calls[1]?.[1]).toHaveProperty('managedBy', {
+        managerSessionId: null, expectedManagerSessionId: currentManagerId,
+    });
+});
+
 it('withholds private Managed by candidates and masks a retained manager without changing the selection', async () => {
     const receiver = createSessionFixture({ id: 'daily-coordinator', serverId, metadata: { name: 'Private daily coordinator', path: '/daily', host: 'test' } });
     const worker = createSessionFixture({ id: 'worker', serverId, origin: { kind: 'none' }, ownerAccountId: 'alice', projectKey: 'payments',
