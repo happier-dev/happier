@@ -96,6 +96,23 @@ export function selectStorageHeadlineVolume(summary: StorageSummary): StorageVol
     return best;
 }
 
+/** A single projection is meaningful only when every operand resolves to the same disk. */
+export function selectStorageVolumeForPaths(volumes: readonly StorageVolume[], paths: readonly string[]): StorageVolume | null {
+    const mounts = volumes.map(volume => ({ volume, path: volume.volume.mountPath.replaceAll('\\', '/').replace(/\/+$/u, '') || '/' }));
+    let shared: StorageVolume | null = null;
+    for (const rawPath of paths) {
+        const path = rawPath.replaceAll('\\', '/');
+        let best: (typeof mounts)[number] | undefined;
+        for (const mount of mounts) {
+            const prefix = mount.path === '/' ? '/' : `${mount.path}/`;
+            if ((path === mount.path || path.startsWith(prefix)) && (!best || mount.path.length > best.path.length)) best = mount;
+        }
+        if (!best || (shared && shared !== best.volume)) return null;
+        shared = best.volume;
+    }
+    return shared;
+}
+
 export type StorageSentenceFacts = Readonly<{
     /** Published disk attention wins over an otherwise tidy cleanup inventory. */
     diskAttention: Extract<MachineResourceReasonV1, { kind: 'disk_nearly_full' | 'disk_full' }> | null;

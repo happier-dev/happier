@@ -29,6 +29,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { selectStorageVolumeForPaths } from '@/components/machines/storage/storageViewModel';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -421,27 +422,10 @@ const ProposalVolume = React.memo(function ProposalVolume(
     machineId: props.machineId,
     serverId: props.serverId,
   });
-  const volume = React.useMemo(() => {
-    const volumes = storage.summary?.volumes ?? [];
-    let best: (typeof volumes)[number] | null = null;
-    for (const candidate of volumes) {
-      const mount = candidate.volume.mountPath;
-      if (
-        props.paths.some(
-          (path) =>
-            path === mount ||
-            path.startsWith(
-              mount.endsWith('/') || mount.endsWith('\\') ? mount : `${mount}/`,
-            ) ||
-            path.startsWith(`${mount}\\`),
-        )
-      ) {
-        if (!best || mount.length > best.volume.mountPath.length)
-          best = candidate;
-      }
-    }
-    return best;
-  }, [props.paths, storage.summary]);
+  const volume = React.useMemo(
+    () => selectStorageVolumeForPaths(storage.summary?.volumes ?? [], props.paths),
+    [props.paths, storage.summary],
+  );
   if (!volume) return null;
   return (
     <StorageVolumeRow

@@ -449,6 +449,32 @@ describe('MachineSuggestionWidget', () => {
     }));
   });
 
+  it.each([
+    { paths: ['/mnt/cache/one', '/mnt/cache/two'], expectedVolume: 'cache' },
+    { paths: ['/mnt/cache/one', '/mnt/cache-backup/two'], expectedVolume: null },
+  ])('shows a disk projection only when every proposed path shares a disk ($expectedVolume)', async ({ paths, expectedVolume }) => {
+    const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
+    machineStorageStore.reset();
+    const [main] = SUMMARY_NO_SUGGESTIONS.volumes;
+    const fallback = daemonRpc.getMockImplementation();
+    if (!fallback || !main) throw new Error('Missing storage fixture');
+    daemonRpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
+      ? { ...SUMMARY_NO_SUGGESTIONS, volumes: [main, { ...main,
+          volume: { volumeId: 'cache', mountPath: '/mnt/cache', label: 'Cache disk' }, happierBytes: 8 * GB }] }
+      : fallback(call));
+    const items = proposalArgs.items.slice(0, paths.length).map((item, index) => ({
+      ...item, ref: { ...item.ref, path: paths[index] ?? item.ref.path },
+    }));
+    const screen = await render('full', signed({ ...proposal(), actionArgs: { ...proposalArgs, items } }));
+    await vi.waitFor(() => {
+      expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false);
+      expect(calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(1);
+      expect(screen.findByTestId('machine-storage-volume-mac')).toBeNull();
+      if (expectedVolume) expect(screen.findByTestId(`machine-storage-volume-${expectedVolume}`)).toBeTruthy();
+      else expect(screen.findByTestId('machine-storage-volume-cache')).toBeNull();
+    });
+  });
+
   it('approves eight visible items at Full through the existing decision owner', async () => {
     const items = [...proposalArgs.items, ...['cache-seven', 'cache-eight'].map(itemId => ({
       ref: ref(itemId), expect: `claimed-${itemId}`, claimedVerdict: 'safe' as const, reason: { code: 'rebuilds' as const },

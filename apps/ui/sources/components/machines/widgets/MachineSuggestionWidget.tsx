@@ -20,7 +20,7 @@ import { useStorageCollect } from '@/components/machines/storage/StorageCollectT
 import { StorageItemRow, StorageVerdictPill } from '@/components/machines/storage/StorageItemRow';
 import { describeStorageVerdict, storageReasonLabel, storageEvidenceLabel } from '@/components/machines/storage/storageReasonPresentation';
 import { StorageVolumeRow } from '@/components/machines/storage/StorageVolumes';
-import { selectStorageHeadlineVolume, selectStorageTabView } from '@/components/machines/storage/storageViewModel';
+import { selectStorageTabView, selectStorageVolumeForPaths } from '@/components/machines/storage/storageViewModel';
 import {
   VitalsSubLine,
   VitalsValue,
@@ -398,6 +398,7 @@ function MachineProposalSuggestion(
     size === 'medium' || size === 'full' ? (
       <ProposalAfterBar
         target={props.target}
+        items={controller.model.items}
         bytes={controller.selectedBytes}
       />
     ) : null;
@@ -521,24 +522,15 @@ function titleOf(path: string): string {
 
 /** The disk as it will be: the Storage tab's own volume row with the proposal as its ghost. */
 function ProposalAfterBar(
-  props: Readonly<{ target: MachineWidgetTarget; bytes: number }>,
+  props: Readonly<{ target: MachineWidgetTarget; bytes: number; items: readonly Readonly<{ path: string }>[] }>,
 ) {
   const storage = useMachineStorageSummary({ ...props.target, readOnce: true });
-  const headline = storage.summary
-    ? selectStorageHeadlineVolume(storage.summary)
-    : null;
   const volume = React.useMemo(
-    () =>
-      headline
-        ? {
-            ...headline,
-            pileBytes: Math.min(headline.happierBytes, props.bytes),
-          }
-        : null,
-    [headline, props.bytes],
+    () => selectStorageVolumeForPaths(storage.summary?.volumes ?? [], props.items.map(item => item.path)),
+    [props.items, storage.summary],
   );
   if (!volume || props.bytes <= 0) return null;
-  return <StorageVolumeRow volume={volume} capacityKey={storage.key} compact after="trashEmpties" />;
+  return <StorageVolumeRow volume={{ ...volume, pileBytes: props.bytes }} capacityKey={storage.key} compact after="trashEmpties" />;
 }
 
 /** After the decision: "N items in Trash" with Undo and Empty now; "freed" only once the Trash is empty (R25). */
