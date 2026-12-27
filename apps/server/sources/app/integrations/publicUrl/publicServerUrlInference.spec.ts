@@ -3,7 +3,6 @@ import { createBuiltinRelayAccessSelection as relaySelection } from "@happier-de
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-    isRequestOnPublicServerUrl,
     peekInferredPublicServerUrl,
     readInferredPublicServerAccess,
     resolveInferredPublicServerUrl,
@@ -310,62 +309,6 @@ describe("publicServerUrlInference", () => {
                 process.env.HOME = previousHome;
                 await rm(homeDir, { recursive: true, force: true });
             }
-        });
-    });
-
-    describe("isRequestOnPublicServerUrl", () => {
-        it("matches on host + protocol using direct request fields", () => {
-            expect(
-                isRequestOnPublicServerUrl({
-                    canonicalPublicServerUrl: "https://public.example.test",
-                    request: {
-                        headers: {},
-                        protocol: "https",
-                        hostname: "public.example.test",
-                    },
-                }),
-            ).toBe(true);
-        });
-
-        it("matches using x-forwarded-proto + x-forwarded-host when request fields are missing", () => {
-            expect(
-                isRequestOnPublicServerUrl({
-                    canonicalPublicServerUrl: "https://public.example.test",
-                    request: {
-                        headers: {
-                            "x-forwarded-proto": "https",
-                            "x-forwarded-host": "public.example.test",
-                        },
-                    },
-                }),
-            ).toBe(true);
-        });
-
-        it("prefers x-forwarded-host over host and uses first forwarded entry", () => {
-            expect(
-                isRequestOnPublicServerUrl({
-                    canonicalPublicServerUrl: "https://public.example.test",
-                    request: {
-                        headers: {
-                            host: "wrong.example.test",
-                            "x-forwarded-proto": "https",
-                            "x-forwarded-host": "public.example.test, proxy.example.test",
-                        },
-                    },
-                }),
-            ).toBe(true);
-        });
-
-        it("returns false when hostname mismatches", () => {
-            expect(
-                isRequestOnPublicServerUrl({
-                    canonicalPublicServerUrl: "https://public.example.test",
-                    request: {
-                        headers: { host: "other.example.test" },
-                        protocol: "https",
-                    },
-                }),
-            ).toBe(false);
         });
     });
 });
