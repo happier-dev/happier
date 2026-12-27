@@ -2308,6 +2308,51 @@ describe('switchConnectionToActiveServer', () => {
         expect(scope.getActiveServerAccountScope()).toEqual({ serverId: homeB.serverId, accountId: homeB.accountId });
     });
 
+    it.each(['Retry', 'switch'] as const)('cancels a held read on %s and lets only same-Home writes finish', async action => {
+        const home = await addHome('wallet-home');
+        const next = await addHome('next-home');
+        await restoreHome(home);
+        const readPath = '/v1/held-read';
+        const walletPath = '/v1/supporter/wallet/google';
+        const saveUrl = 'https://pay.google.com/gp/v/save/test-pass';
+        const reply = createDeferred<void>();
+        releases.add(() => reply.resolve());
+        const signals = new Map<string, AbortSignal>();
+        for (const [path, body] of [[readPath, { ok: true }], [walletPath, { saveUrl }]] as const) {
+            homes.answer(home.serverId, path, { select: (_input, request) => {
+                if (request.signal) signals.set(path, request.signal);
+                return { body, respondAfter: reply.promise };
+            } });
+        }
+        const { serverFetch, StaleServerGenerationError } = await import('@/sync/http/client');
+        const { postSupporterGooglePass } = await import('@/sync/api/account/apiAccountPlan');
+        const read = serverFetch(readPath, undefined, { retry: 'none' }).catch((error: unknown) => error);
+        const wallet = postSupporterGooglePass('supporter').catch((error: unknown) => error);
+        try {
+            await vi.waitFor(() => expect(signals.size).toBe(2));
+            if (action === 'Retry') {
+                await connection.retryActiveServerConnection();
+            } else {
+                await selectHome(next);
+                await connection.switchConnectionToActiveServer();
+            }
+            expect(signals.get(readPath)?.aborted).toBe(true);
+            expect.soft(signals.get(walletPath)?.aborted).toBe(action === 'switch');
+            reply.resolve();
+            if (action === 'Retry') {
+                expect(await wallet).toBe(saveUrl);
+            } else {
+                expect(await wallet).toBeInstanceOf(StaleServerGenerationError);
+            }
+            expect(homes.requestsFor(walletPath)).toEqual([
+                expect.objectContaining({ serverId: home.serverId, method: 'POST', input: { card: 'supporter' } }),
+            ]);
+        } finally {
+            reply.resolve();
+            await Promise.all([read, wallet]);
+        }
+    });
+
     it('applies latest server generation after a switch happens during an in-flight switch', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');

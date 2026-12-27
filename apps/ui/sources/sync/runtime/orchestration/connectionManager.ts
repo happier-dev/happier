@@ -926,13 +926,14 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
         // preparation below waits on this Home's readiness verdict.
         coldRestore?.discovery.abort();
         coldRestore?.admission.supersede();
-        abortServerFetches();
         if (certificateChange) {
+            abortServerFetches();
             const credentials = readHomeCredentialObservation(snapshot.serverId);
             await withdrawServerReachabilityTransport(snapshot.serverUrl, credentials?.token ?? null, certificateChange.endpoint ?? undefined);
             if (!capturePublicationTargetForSnapshot(snapshot)
                 || getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
         } else {
+            abortServerFetches('manual-retry', { readOnly: true });
             await refreshHeldDesktopHomeClientCertificate(getActiveServerCertificateEndpoint());
             fireAndForget(invalidateAllServerReachabilitySupervisors(), {
                 tag: 'connectionManager.retryActiveServerConnection.reachability',
