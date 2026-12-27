@@ -214,6 +214,8 @@ function validateQueryValue(value: PluginCollectionUiQueryValueV1, parameterKind
     return;
   }
   if (value.value === null) return;
+  if (expectedKind === 'instant' && typeof value.value === 'string'
+    && isCanonicalPluginCollectionIndexedInstantV1(value.value)) return;
   const actualKind = typeof value.value === 'number' ? 'finiteNumber' : typeof value.value;
   if (actualKind !== expectedKind) throw new Error('UI query literal does not match its index field.');
 }
