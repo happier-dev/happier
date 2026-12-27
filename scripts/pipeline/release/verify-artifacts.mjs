@@ -865,7 +865,8 @@ export async function smokeTestArchive({
       }
     }
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    // Windows keeps a stopped program's file locked for a moment.
+    await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 
