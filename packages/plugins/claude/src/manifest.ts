@@ -2,6 +2,7 @@ import { CLAUDE_SESSION_RETENTION_SETTING_ID } from './protocol/sessionRetention
 import { applyClaudeAccountSettings } from './agent/settings/applyAccountSettings.js';
 import { CLAUDE_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
 import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
+import { CLAUDE_USAGE_MODEL_FAMILIES } from './connectedAccounts/usageModelFamilies.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 } from '@happier-dev/plugin-sdk/providers';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
@@ -247,7 +248,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         accountQuota: true,
         requiresMachineInBrowser: true,
         usageIdentity: { providerId: CLAUDE_ACCOUNT_USAGE_PROVIDER_ID, requiredContext: 'organization' },
-        metadata: CLAUDE_ACCOUNT_USAGE_PLAN_METADATA,
+        metadata: { ...CLAUDE_ACCOUNT_USAGE_PLAN_METADATA, usageModelFamilies: CLAUDE_USAGE_MODEL_FAMILIES },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1

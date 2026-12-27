@@ -1,7 +1,9 @@
 import { ConnectedServiceAuthGroupPolicyV2Schema, isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
-import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceCredentialHealthStatusV1, ConnectedServiceLimitCategoryV1, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
+import { isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { resolveConnectedAccountUsageModelFamily } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceCredentialHealthStatusV1, ConnectedServiceLimitCategoryV1, ConnectedServiceQuotaMeterV1, PluginConnectedAccountDescriptorContributionV2, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
 
 import {
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
@@ -32,9 +34,9 @@ export type ConnectedServiceAuthGroupMember = Readonly<{
   enabled: boolean;
 }>;
 
-export type ConnectedServiceAuthGroupQuotaMeterSnapshot = Readonly<{
+export type ConnectedServiceAuthGroupQuotaMeterSnapshot = Readonly<Pick<ConnectedServiceQuotaMeterV1,
+  'modelId' | 'modelFamilies' | 'scope' | 'limitScope'> & {
   meterId: string;
-  modelId?: string | null;
   limitCategory: ConnectedServiceLimitCategoryV1;
   remainingPct: number | null;
   remaining?: number | null;
@@ -51,6 +53,7 @@ export type ConnectedServiceAuthGroupQuotaSnapshot = Readonly<{
   effectiveMeterId?: string | null;
   effectiveRemainingPercent?: number | null;
   meters?: ReadonlyArray<ConnectedServiceAuthGroupQuotaMeterSnapshot>;
+  serviceMetadata?: PluginConnectedAccountDescriptorContributionV2['metadata'];
   exhausted?: boolean;
   planUnavailable?: boolean;
   /** Provider credit headroom (Codex credits, Claude extra usage); absent when the account reports none. */
@@ -335,14 +338,17 @@ export function projectConnectedServiceAuthGroupQuotaSnapshot(
   if (!snapshot) return null;
   const selected = selectedProviderLimitIds(policy);
   const requestedModel = modelId?.trim();
-  const hasOtherModel = requestedModel && (snapshot.meters ?? []).some(
-    (meter) => meter.modelId && meter.modelId !== requestedModel,
-  );
-  if (!selected && !hasOtherModel) return snapshot;
-  const meters = (snapshot.meters ?? []).filter((meter) => (
-    (!requestedModel || !meter.modelId || meter.modelId === requestedModel)
+  if (!selected && !requestedModel) return snapshot;
+  const model = requestedModel ? {
+    modelId: requestedModel,
+    modelFamily: resolveConnectedAccountUsageModelFamily(snapshot.serviceMetadata, requestedModel),
+  } : null;
+  const rawMeters = snapshot.meters ?? [];
+  const meters = rawMeters.filter((meter) => (
+    (!model || isConnectedServiceQuotaMeterApplicableToModel(meter, model))
     && (!selected || (meter.providerLimitId !== null && selected.has(meter.providerLimitId)))
   ));
+  if (!selected && meters.length === rawMeters.length) return snapshot;
   const effective = meters
     .filter((meter) => (
       (isQuotaMeter(meter) || isRateLimitMeter(meter))

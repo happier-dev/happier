@@ -647,7 +647,12 @@ export function resolveAuthGroupSwitchPolicyResult<TServiceIdentity>(input: Read
     if (loaded.policy.recoveryMode === 'off') return { status: 'auto_switch_disabled', generation: loaded.generation };
     if (!loaded.policy.autoSwitch) return wait ? waitResult() : { status: 'auto_switch_disabled', generation: loaded.generation };
     if (!isReasonEnabled(loaded.policy, request.reason)) return wait ? waitResult() : { status: 'switch_reason_disabled', generation: loaded.generation };
-    if (loaded.policy.recoveryMode === 'wait_until_reset') return waitResult();
+    if (loaded.policy.recoveryMode === 'wait_until_reset') {
+        if (input.trigger === 'pre_turn' && request.reason === 'soft_threshold') {
+            return { status: 'auto_switch_disabled', generation: loaded.generation };
+        }
+        return waitResult();
+    }
     return null;
 }
 

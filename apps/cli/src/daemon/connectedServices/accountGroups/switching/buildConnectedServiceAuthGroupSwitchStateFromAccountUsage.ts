@@ -7,7 +7,9 @@ import type {
     ProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 
 import type { ProviderAccountUsageStore } from '../../accountUsage/store';
 import { projectProviderAccountUsageSnapshotToAuthGroupRuntimeState } from '../quotas/projection';
@@ -134,6 +136,11 @@ export function buildConnectedServiceAuthGroupSwitchStateFromAccountUsage(input:
     const snapshotsByProfileId = resolveAccountUsageSnapshotsByGroupProfile(input);
     if (snapshotsByProfileId.size === 0) return null;
 
+    const service = [...snapshotsByProfileId.values()].some(snapshot => snapshot.meters.some(meter => meter.modelFamilies?.length))
+        ? parseQualifiedPluginContributionKey(input.group.serviceId)
+        : null;
+    const serviceMetadata = service && readCurrentContributionRegistry(service.pluginId)
+        .connectedAccountDescriptorsById.get(input.group.serviceId)?.definition.metadata;
     const memberStatesByProfileId = new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>();
     const sourceRefsByProfileId = new Map<string, ConnectedServiceUsageSourceRecordRef>();
     for (const member of input.group.members) {
@@ -141,7 +148,7 @@ export function buildConnectedServiceAuthGroupSwitchStateFromAccountUsage(input:
         if (!profileId) continue;
         const snapshot = snapshotsByProfileId.get(profileId) ?? null;
         const projectedState = snapshot
-            ? projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(snapshot)
+            ? projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(snapshot, serviceMetadata ?? undefined)
             : null;
         memberStatesByProfileId.set(
             profileId,

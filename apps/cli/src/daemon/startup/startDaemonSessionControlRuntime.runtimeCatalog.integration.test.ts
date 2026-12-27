@@ -8378,12 +8378,13 @@ describe('startDaemonSessionControlRuntime', () => {
         /** The usage-limit wait the Home shows for the Session. */
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
-        parkOnUsedUpPool: (resetsAtMs: number) => Promise<void>; switchByHand: (accountId: string) => Promise<unknown>;
+        parkOnUsedUpPool: (resetsAtMs: number) => Promise<string>; switchByHand: (accountId: string) => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
         switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
         onPoolSwitch: (effect: () => void) => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         enableLimitWait: () => Promise<unknown>;
+        checkLimitNow: (attemptId: string, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
         advancePastPoolCooldown: () => void;
         /** The Session's process ended; only its saved state is left. */
@@ -9005,6 +9006,8 @@ describe('startDaemonSessionControlRuntime', () => {
                             request: { sessionId, issueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue), resumePromptMode: 'standard' },
                         });
                     },
+                    checkLimitNow: async (attemptId, resumePromptMode) =>
+                        await runtime.checkRuntimeAuthUsageLimitRecovery({ sessionId: 'pool-session', attemptId, resumePromptMode }),
                     refreshPoolQuota: async (accountId, spent) => {
                         const coordinator = quotaCoordinator;
                         if (!coordinator) throw new Error('Expected the daemon quota coordinator');
@@ -9083,11 +9086,12 @@ describe('startDaemonSessionControlRuntime', () => {
                         const failed = { serviceId: 'acme.accounts/keys', profileId: active, groupId: 'two-keys' } as const;
                         const { attemptId } = await recoveries.beginClassifiedFailure({ sessionId: 'pool-session', switchesThisTurn: 0,
                             classification: { ...failed, kind: 'usage_limit', limitCategory: 'usage_limit', groupGeneration: generation,
-                                resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'weekly', action: null, planType: null,
+                                expectedCredentialRevision: credentialRevision, resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'weekly', action: null, planType: null,
                                 rateLimits: null, source: 'structured_provider_error' } });
                         await recoveries.settleResultByKey({ sessionId: 'pool-session', ...failed, expectedAttemptId: attemptId,
                             result: { status: 'no_eligible_member', generation, groupExhausted: true, retryAtMs: resetsAtMs, excluded: [] },
                             classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetsAtMs });
+                        return attemptId;
                     },
                     switchByHand: async (accountId) => {
                         const fromProfileId = active;
@@ -9578,6 +9582,24 @@ describe('startDaemonSessionControlRuntime', () => {
                 now.mockRestore();
             }
             expect(sendSessionMessageMock).toHaveBeenCalledTimes(turn === 'the repeat' ? 1 : 2);
+        });
+    });
+
+    it.each([
+        ['off', 'queued_user_input_only'],
+        ['standard', 'continuation_if_no_queued_user_input'],
+    ] as const)('uses the owner’s %s prompt mode when checking a pool recovery', async (resumePromptMode, admissionMode) => {
+        await withSessionsOnPool('direct', true, async ({ parkOnUsedUpPool, readRecoveryStatus, checkLimitNow, endRunner }) => {
+            const attemptId = await parkOnUsedUpPool(Date.now() + 60 * 60_000);
+            endRunner();
+            expect(readRecoveryStatus()).toBe('waiting');
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+
+            await expect(checkLimitNow(attemptId, resumePromptMode)).resolves.toMatchObject({ ok: true });
+
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                idOrPrefix: 'pool-session', pendingAdmissionMode: admissionMode,
+            }));
         });
     });
 

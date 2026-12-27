@@ -1083,6 +1083,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       switchesThisTurn?: number;
       classification: ConnectedServiceRuntimeFailureClassification;
       resumePromptMode: 'standard' | 'off' | 'custom';
+      explicitResumePromptMode?: 'standard' | 'off' | 'custom';
       recoveryInvocationSource: 'scheduler_retry';
       quotaObserved?: true;
       signal: AbortSignal;
@@ -1188,14 +1189,14 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           };
         };
         try {
+          const requestedResumePromptMode = this.#requestedResumePromptModeByKey.get(this.#keyForIntent(intent));
           const continuingAfterReset = Boolean(continueAfterReset);
           const alreadyAwaitingContinuationProof = continuingAfterReset
             && intent.lastError === 'usage_limit_continuation_awaiting_provider_outcome';
           const result = continueAfterReset
             ? alreadyAwaitingContinuationProof
               ? { status: 'continuation_enqueued' }
-              : await continueAfterReset(intent, { probeRequired,
-                requestedResumePromptMode: this.#requestedResumePromptModeByKey.get(this.#keyForIntent(intent)) })
+              : await continueAfterReset(intent, { probeRequired, requestedResumePromptMode })
             : await deps.recover({
                 sessionId: intent.sessionId,
                 classification: {
@@ -1209,6 +1210,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                 resumePromptMode: intent.resumePromptMode === 'off' || intent.resumePromptMode === 'custom'
                   ? intent.resumePromptMode
                   : 'standard',
+                ...(requestedResumePromptMode !== undefined ? { explicitResumePromptMode: requestedResumePromptMode } : {}),
                 recoveryInvocationSource: 'scheduler_retry',
                 ...(context.reason === 'quota_observed' ? { quotaObserved: true } : {}),
                 signal: context.signal,
@@ -1978,38 +1980,46 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     if (input.attemptId !== undefined && !intent) return { status: 'inactive' };
     const retryPool = input.reason === 'resume' && !input.waitAgain
       && intent?.classification.kind === 'usage_limit' && intent.groupId !== null;
+    let requestedResumePromptMode: RuntimeAuthRecoveryIntent['resumePromptMode'];
     if (intent && (retryPool || input.resumePromptMode !== undefined)) {
       const expectedAttemptId = intent.attemptId;
-      intent = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
+      const admission = await this.#scheduler.transact<Readonly<{
+        intent: RuntimeAuthRecoveryIntent;
+        requestedResumePromptMode?: RuntimeAuthRecoveryIntent['resumePromptMode'];
+      }> | null>({
         sessionId: this.#keyForIntent(intent), schedule: false,
         transaction: (value, context) => {
           const current = normalizeRuntimeAuthRecoveryIntent(value);
           if (!current || current.attemptId !== expectedAttemptId || !isPendingRuntimeAuthRecoveryStatus(current.status)) {
             return { intent: value, result: null };
           }
-          if (current.status !== 'waiting' || !context.unclaimed) return { intent: value, result: current };
+          if (current.status !== 'waiting' || !context.unclaimed) {
+            return { intent: value, result: { intent: current } };
+          }
           const updated = {
             ...current,
             ...(input.resumePromptMode !== undefined ? { resumePromptMode: input.resumePromptMode } : {}),
             ...(retryPool ? { armedAtMs: this.#nowMs() } : {}),
           };
-          return { intent: updated, result: updated };
+          return { intent: updated, result: { intent: updated, requestedResumePromptMode: input.resumePromptMode } };
         },
       });
-      if (!intent) return { status: 'inactive' };
+      if (!admission) return { status: 'inactive' };
+      intent = admission.intent;
+      requestedResumePromptMode = admission.requestedResumePromptMode;
     }
     if (input.reason === 'resume' && intent?.classification.kind === 'usage_limit') {
       this.#onUsageLimitResumeAdmitted?.(intent.sessionId);
     }
     const key = intent ? this.#keyForIntent(intent) : input.sessionId;
-    if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.set(key, input.resumePromptMode);
+    if (requestedResumePromptMode !== undefined) this.#requestedResumePromptModeByKey.set(key, requestedResumePromptMode);
     const result = await this.#scheduler.wake({
       sessionId: key,
       reason: retryPool ? 'resume_pool' : input.reason === 'resume' ? 'manual' : input.reason,
       ...(input.attemptId !== undefined ? {
         expectedCurrent: (current: RuntimeAuthRecoveryIntent) => current.attemptId === input.attemptId,
       } : {}),
-    }).finally(() => { if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.delete(key); });
+    }).finally(() => { if (requestedResumePromptMode !== undefined) this.#requestedResumePromptModeByKey.delete(key); });
     if (result.status === 'terminal') {
       const terminal = this.#readForSession(input.sessionId)[0] ?? null;
       this.#emit({

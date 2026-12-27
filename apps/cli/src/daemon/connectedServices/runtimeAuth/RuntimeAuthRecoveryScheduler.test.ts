@@ -1091,11 +1091,11 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         return result;
       },
     };
-    const recoveredModes: unknown[] = [];
+    const recoveredModes: Array<{ resumePromptMode: string; explicitResumePromptMode?: string }> = [];
     const scheduler = new RuntimeAuthRecoveryScheduler({
       nowMs: () => 1_000, durableStore: store,
-      recover: async input => {
-        recoveredModes.push(input.resumePromptMode);
+      recover: async ({ resumePromptMode, explicitResumePromptMode }) => {
+        recoveredModes.push({ resumePromptMode, explicitResumePromptMode });
         return { status: 'no_eligible_member', groupExhausted: true, retryAtMs: 60_000, excluded: [] };
       },
     });
@@ -1116,7 +1116,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       expect(scheduler.read('session-admitted-mode')).toMatchObject({ status: 'waiting', resumePromptMode: 'standard' });
       releaseClaim();
       await Promise.all(wakes);
-      expect(recoveredModes).toEqual(['standard']);
+      expect(recoveredModes).toEqual([{ resumePromptMode: 'standard', explicitResumePromptMode: undefined }]);
     } finally {
       releaseClaim();
       await Promise.allSettled(wakes);

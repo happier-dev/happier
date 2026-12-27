@@ -481,6 +481,9 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
   activeRemainingPercentAtSelection?: number;
   backupRemainingPercent?: number | null;
   useRealSwitchCoordinator?: boolean;
+  modelId?: string;
+  fableWindow?: true;
+  recoveryMode?: 'wait_until_reset';
   initialQuota?: 'missing' | 'stale';
   rereadGroup?: Readonly<Record<string, unknown>> | null;
   rereadError?: Error;
@@ -491,6 +494,13 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
   activeMemberState?: Readonly<Record<string, unknown>>;
   groupState?: Readonly<Record<string, unknown>>;
 }>) {
+  const agentId = input.fableWindow ? 'claude' : 'codex';
+  const qualifiedService = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
+    input.fableWindow ? 'claude-subscription' : 'openai-codex'
+  ].service;
+  const serviceId = qualifiedService.localId;
+  const serviceKey = buildQualifiedPluginContributionKey(qualifiedService);
+  const groupId = input.fableWindow ? 'claude-main' : 'codex-main';
   const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-single-spawn-switch-test-'));
   const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-single-spawn-switch-server-test-'));
   const credentials: StoredCredentials = {
@@ -500,7 +510,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
   const recordsByProfileId = new Map([
     ['primary', buildConnectedServiceCredentialRecord({
       now: 10,
-      serviceId: 'openai-codex',
+      serviceId,
       profileId: 'primary',
       kind: 'oauth',
       expiresAt: null,
@@ -508,7 +518,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
         accessToken: 'primary-access',
         refreshToken: 'primary-refresh',
         idToken: null,
-        scope: null,
+        scope: input.fableWindow ? CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPE : null,
         tokenType: null,
         providerAccountId: 'acct-primary',
         providerEmail: null,
@@ -516,7 +526,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
     })],
     ['backup', buildConnectedServiceCredentialRecord({
       now: 10,
-      serviceId: 'openai-codex',
+      serviceId,
       profileId: 'backup',
       kind: 'oauth',
       expiresAt: null,
@@ -533,14 +543,15 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
   ]);
   const group = {
     v: 1 as const,
-    serviceId: 'openai-codex' as const,
-    groupId: 'codex-main',
+    serviceId,
+    groupId,
     displayName: 'Codex main',
     policy: {
       v: 2 as const,
       strategy: 'priority' as const,
       autoSwitch: true,
       softSwitchRemainingPercent: 15,
+      recoveryMode: input.recoveryMode,
       preTurnProbeMode: 'when_stale' as const,
       preTurnProbeOrder: 'current_first_then_candidates' as const,
     },
@@ -553,8 +564,8 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
     members: [
       {
         v: 2 as const,
-        serviceId: 'openai-codex' as const,
-        groupId: 'codex-main',
+        serviceId,
+        groupId,
         profileId: 'primary',
         priority: 1,
         enabled: true,
@@ -564,8 +575,8 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
       },
       {
         v: 1 as const,
-        serviceId: 'openai-codex' as const,
-        groupId: 'codex-main',
+        serviceId,
+        groupId,
         profileId: 'backup',
         priority: 2,
         enabled: true,
@@ -586,7 +597,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
     serviceId: string;
     profileId: string;
   }) => {
-    const record = params.serviceId === 'openai-codex'
+    const record = params.serviceId === serviceId
       ? recordsByProfileId.get(params.profileId)
       : null;
     return record
@@ -604,7 +615,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
     getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
     getConnectedServiceAuthGroup,
     listConnectedServiceProfiles: vi.fn(async () => ({
-      serviceId: 'openai-codex' as const,
+      serviceId,
       profiles: [
         { profileId: 'primary', status: 'connected' as const },
         { profileId: 'backup', status: 'connected' as const },
@@ -613,31 +624,34 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
     getConnectedServiceCredentialPlain,
     getConnectedServiceCredentialSealed: vi.fn(async () => null),
   } as unknown as ApiClient;
-  if (input.initialQuota) group.members = group.members.filter(member => member.profileId === 'primary');
+  if (input.initialQuota || input.fableWindow) group.members = group.members.filter(member => member.profileId === 'primary');
   const accountUsageStore = createProviderAccountUsageStore();
   for (const [profileId, remaining] of [
     ['primary', input.activeRemainingPercent ?? 5],
     ['backup', input.backupRemainingPercent === undefined ? 60 : input.backupRemainingPercent],
   ] as const) {
+    if (input.fableWindow && profileId !== 'primary') continue;
     if (remaining === null || input.initialQuota === 'missing' || input.initialQuota && profileId !== 'primary') continue;
     const snapshot = createProviderAccountUsageSnapshot(profileId, remaining);
-    accountUsageStore.recordSnapshot(input.initialQuota === 'stale'
-      ? { ...snapshot, fetchedAtMs: 0, observedAtMs: 0, staleAfterMs: 1 }
-      : snapshot, {
-      sources: [{ serviceId: 'happier.agent.codex/openai-codex', profileId, bindingKind: 'group_member', groupId: 'codex-main', groupGeneration: 5 }],
+    const familyWindows = input.fableWindow ? (() => {
+      const spent = createProviderAccountUsageSnapshot(profileId, 0).meters[0]!;
+      return [{ ...spent, meterId: 'seven_day_fable', label: 'Fable', modelFamilies: ['fable'], limitScope: 'model' as const }];
+    })() : [];
+    accountUsageStore.recordSnapshot({
+      ...snapshot,
+      meters: [...snapshot.meters, ...familyWindows],
+      ...(input.initialQuota === 'stale' ? { fetchedAtMs: 0, observedAtMs: 0, staleAfterMs: 1 } : {}),
+    }, {
+      sources: [{ serviceId: serviceKey, profileId, bindingKind: 'group_member', groupId, groupGeneration: 5 }],
     });
   }
   const switchBeforeTurn = vi.fn(async () => {
     if (input.switchError) throw input.switchError;
     return input.switchResult!;
   });
-  const qualifiedService = {
-    pluginId: 'happier.agent.codex',
-    localId: 'openai-codex',
-  } as const;
   let qualifiedGroup = QualifiedConnectedAccountGroupV4Schema.parse({
     v: 1,
-    ref: { service: qualifiedService, groupId: 'codex-main' },
+    ref: { service: qualifiedService, groupId },
     incarnation: 'qualified-group-codex-main',
     displayName: 'Codex main',
     policy: group.policy,
@@ -703,7 +717,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
         // observation and the coordinator's authoritative selection read.
         if (input.activeRemainingPercentAtSelection !== undefined) {
           accountUsageStore.recordSnapshot(createProviderAccountUsageSnapshot('primary', input.activeRemainingPercentAtSelection), {
-            sources: [{ serviceId: 'happier.agent.codex/openai-codex', profileId: 'primary', bindingKind: 'group_member', groupId: 'codex-main', groupGeneration: 5 }],
+            sources: [{ serviceId: serviceKey, profileId: 'primary', bindingKind: 'group_member', groupId, groupGeneration: 5 }],
           });
         }
         return qualifiedGroup;
@@ -729,14 +743,16 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
     getConnectedServiceCredentialPlain,
     switchBeforeTurn,
     run: async () => await resolveConnectedServiceAuthForSpawn({
-      agentId: 'codex',
+      agentId,
+      modelId: input.modelId,
+      ...(agentId === 'claude' ? { processEnv: await createIsolatedClaudeSourceEnv() } : {}),
       connectedServicesBindingsRaw: {
         v: 1,
         bindingsByServiceId: {
-          'openai-codex': {
+          [serviceId]: {
             source: 'connected',
             selection: 'group',
-            groupId: 'codex-main',
+            groupId,
           },
         },
       },
@@ -746,7 +762,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
       credentials,
       api,
       resolveQualifiedPurposeBindingSnapshot:
-        createAppliedQualifiedPurposeBindingSnapshotResolver('codex'),
+        createAppliedQualifiedPurposeBindingSnapshotResolver(agentId),
       accountUsageStore,
       nowMs: () => 1_000,
       sessionId: 'session-single-spawn-switch',
@@ -2610,6 +2626,53 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         await materialized?.cleanupOnExit?.();
       }
     }
+  });
+
+  it.each([
+    { initialQuota: 'missing' as const },
+    { initialQuota: 'stale' as const },
+    { activeRemainingPercent: 80, backupRemainingPercent: null },
+  ])('starts on the current member under wait-until-reset without a confirmed limit (%j)', async quota => {
+    const scenario = await createSpawnPreTurnSwitchScenario({
+      ...quota, recoveryMode: 'wait_until_reset', useRealSwitchCoordinator: true,
+    });
+    const materialized = await scenario.run();
+    onTestFinished(async () => {
+      await materialized?.materializationPurposeLease?.dispose();
+      await materialized?.cleanupOnExit?.();
+    });
+    expect(readConnectedServiceChildSelectionsFromEnv(materialized!.env)?.get('happier.agent.codex/openai-codex'))
+      .toMatchObject({ kind: 'group', activeProfileId: 'primary', generation: 5 });
+  });
+
+  it('waits under wait-until-reset when the current member has a confirmed limit', async () => {
+    const scenario = await createSpawnPreTurnSwitchScenario({
+      activeRemainingPercent: 0, recoveryMode: 'wait_until_reset', useRealSwitchCoordinator: true,
+    });
+    await expect(scenario.run()).rejects.toMatchObject({ code: 'no_eligible_member' });
+    expect(scenario.getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { modelId: 'claude-sonnet-4-6', activeRemainingPercent: 80, starts: true },
+    { modelId: 'claude-sonnet-4-6', activeRemainingPercent: 0, starts: false },
+    { modelId: 'claude-fable-5', activeRemainingPercent: 80, starts: false },
+    { modelId: 'custom-model', activeRemainingPercent: 80, starts: false },
+  ])('uses the applicable family and shared windows to admit $modelId with $activeRemainingPercent% shared quota', async ({ starts, ...quota }) => {
+    const scenario = await createSpawnPreTurnSwitchScenario({
+      ...quota, fableWindow: true, useRealSwitchCoordinator: true,
+    });
+    if (!starts) {
+      await expect(scenario.run()).rejects.toMatchObject({ code: 'no_eligible_member' });
+      return;
+    }
+    const launched = await scenario.run();
+    onTestFinished(async () => {
+      await launched?.materializationPurposeLease?.dispose();
+      await launched?.cleanupOnExit?.();
+    });
+    expect(readConnectedServiceChildSelectionsFromEnv(launched!.env)?.get('happier.agent.claude/claude-subscription'))
+      .toMatchObject({ kind: 'group', activeProfileId: 'primary', generation: 5 });
   });
 
   it('refuses a launch only when every member is known to be exhausted', async () => {
