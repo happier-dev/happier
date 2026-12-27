@@ -395,7 +395,8 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
           && (!outputEdge.responseId || !activeOutputResponseId || outputEdge.responseId === activeOutputResponseId)) {
           clearOutputIdentity();
         }
-        if (candidate.type !== 'response.done' || !turnEvents.some(event => event.type === 'response_finished')) {
+        if (candidate.type !== 'response.done' || !turnEvents.some(event => event.type === 'response_finished')
+          || turnEvents.some(event => event.type === 'provider_error')) {
           return Object.freeze(turnEvents);
         }
         const response = record(candidate.response);

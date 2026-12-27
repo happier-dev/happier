@@ -2937,6 +2937,51 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
+  it('retires a rejected reply and accepts the next reply', async () => {
+    const fixture = createConnectionFixture('webrtc');
+    const projectTranscript = vi.fn();
+    const run = vi.fn(async () => ({ status: 'submitted' as const }));
+    const controller = createVoiceConversationController({
+      adapter: createAdapter(),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      projectTranscript,
+      createToolBarrier: () => ({ run, cancel: () => {}, dispose: () => {} }),
+    });
+    await controller.start({ controlSessionId: 'refused-reply' });
+    try {
+      fixture.emitControl({ type: 'response.created', event_id: 'created-refused', response: { id: 'refused' } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(false));
+      fixture.emitControl({ type: 'response.done', event_id: 'done-refused', response: {
+        id: 'refused', status: 'completed', output: [
+          { type: 'message', id: 'refused-text', role: 'assistant', content: [{ type: 'output_text', text: 'Discard this.' }] },
+          { type: 'function_call', call_id: 'refused-call', name: 'one', arguments: '{}' },
+          { detail: 'x'.repeat(64 * 1024 + 1) },
+        ],
+      } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(true));
+      expect(projectTranscript).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+
+      fixture.emitControl({ type: 'response.created', event_id: 'created-next', response: { id: 'next' } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(false));
+      fixture.emitControl({ type: 'response.done', event_id: 'done-next', response: {
+        id: 'next', status: 'completed', output: [
+          { type: 'message', id: 'next-text', role: 'assistant', content: [{ type: 'output_text', text: 'Ready.' }] },
+        ],
+      } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(true));
+      expect(projectTranscript).toHaveBeenCalledWith(expect.objectContaining({
+        event: expect.objectContaining({ itemId: 'next-text', text: 'Ready.' }),
+      }));
+      expect(controller.getActiveControlSessionId()).toBe('refused-reply');
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it.each([
     { name: 'the App never requested an answer to it', requested: false, expected: { turnOrigin: 'person', personTurnSeq: 2 } },
     { name: 'its requested answer has not started', requested: true, expected: { turnOrigin: 'synthetic', personTurnSeq: undefined } },

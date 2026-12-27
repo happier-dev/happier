@@ -185,15 +185,16 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
       case 'response.done': {
         const response = record(event.response);
         const responseId = readId(response?.id) ?? (xai ? readId(event.response_id) : null);
-        if (!responseId) return [];
+        if (!responseId || !admit(eventId)) return [];
         const events: VoiceRealtimeCanonicalEvent[] = [];
         const status = response?.status;
         if (!xai) {
           // Validate the entire OpenAI output before permitting effects from any sibling call.
           const metadata = responseMetadataSchema.safeParse(response);
-          if (!metadata.success || (response?.output !== undefined && !responseOutputSchema.safeParse(response.output).success)) return [];
-          if (!admit(eventId)) return [];
-        } else if (!admit(eventId)) return [];
+          if (!metadata.success || (response?.output !== undefined && !responseOutputSchema.safeParse(response.output).success)) {
+            return [projectError(undefined, 'voice_response_incomplete'), { type: 'response_finished', responseId }];
+          }
+        }
         if (status === 'failed' || status === 'incomplete') {
           const cause = providerErrorCodeSchema.safeParse(record(response?.status_details)?.error);
           events.push(projectError(cause.data?.code, 'voice_response_incomplete'));

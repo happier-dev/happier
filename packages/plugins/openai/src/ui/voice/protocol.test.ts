@@ -197,7 +197,10 @@ describe('OpenAI Realtime protocol adapter', () => {
           { detail: 'x'.repeat(64 * 1024 + 1) },
         ],
       },
-    })).toEqual([]);
+    })).toEqual([
+      { type: 'provider_error', code: 'voice_response_incomplete', terminal: false },
+      { type: 'response_finished', responseId: 'response-1' },
+    ]);
   });
 
   it.each([
