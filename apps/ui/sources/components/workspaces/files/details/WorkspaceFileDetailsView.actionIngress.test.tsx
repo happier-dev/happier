@@ -220,6 +220,23 @@ describe('explicit File and pane Action ingress', () => {
         } finally { await screen.unmount(); restoreLocks(); }
     });
 
+    it('hides exports and keeps Copy path for a managed PDF without held bytes', async () => {
+        const scope = fixture.scope;
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, workspaceId: 'checkout',
+            managedId: 'guest', controller: { machineId: scope.machineId, installationId: 'installation' },
+            rootPath: scope.rootPath } as const;
+        const screen = await fixture.render(<SurfaceStateSizeProvider size="page">
+            <FilePagePluginViewerHeader scope={{ ...scope, workspace }} filePath="report.pdf" onEdit={() => {}} />
+        </SurfaceStateSizeProvider>);
+        try {
+            const ids = screen.findByType(FilePageHeader).props.menuActions.map((item: { id: string }) => item.id);
+            expect(ids).toContain('copyPath');
+            expect(ids).not.toContain('download');
+            expect(ids).not.toContain('openInDefaultApp');
+            expect(ids).not.toContain('shareFile');
+        } finally { await screen.unmount(); }
+    });
+
     it.each([1440, 390])('plugin-viewer Edit keeps file.view.set admission at width %i', async width => {
         viewport.width = width;
         let edits = 0;

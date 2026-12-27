@@ -8,6 +8,7 @@ import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/workspaceActionFamily';
 
 import { useWorkspaceFileTransfers, type WorkspaceFileCachedContent, type WorkspaceFileDownloadAction } from '@/hooks/workspaces/transfers/useWorkspaceFileTransfers';
+import { resolveWorkspaceFileDownloadSource } from '@/hooks/workspaces/transfers/workspaceFileDownloadSource';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
@@ -75,19 +76,23 @@ export function useWorkspaceFileShareActions(input: WorkspaceFileShareActionsInp
         if (!execution.isCurrent()) return;
         if (!result.ok) throw new Error(result.error);
     });
-    const download = (action?: WorkspaceFileDownloadAction) => reportFileShareFailure(async () => {
-        if (action === 'open' && !input.machineReachable) throw new Error(input.unavailableReason);
-        if (!input.machineReachable && !input.cachedContent) throw new Error(input.unavailableReason);
+    const workspaceSource = resolveWorkspaceFileDownloadSource({ workspaceScope: input.workspaceScope, asZip: false });
+    const source = input.machineReachable && workspaceSource.kind === 'workspace' ? workspaceSource
+        : resolveWorkspaceFileDownloadSource({ workspaceScope: input.workspaceScope, asZip: false, cachedContent: input.cachedContent });
+    const runDownload = (action?: WorkspaceFileDownloadAction) => reportFileShareFailure(async () => {
+        if (!input.machineReachable && (action === 'open' || source.kind !== 'held')) throw new Error(input.unavailableReason);
         const result = await transfers.startDownload({ path: input.path, asZip: false,
             action,
-            ...(!input.machineReachable ? { cachedContent: input.cachedContent } : {}),
+            ...(source.kind === 'held' ? { cachedContent: source.content } : {}),
         });
         if (!result.ok && !result.canceled) throw new Error(result.error);
     });
-    const openSupported = canOpenFileInDefaultApp(resolveFileViewerKind({ path: input.path }).mimeType);
-    const openInDefaultApp = openSupported ? () => download('open') : undefined;
+    const download = source.kind !== 'unavailable' ? () => runDownload() : undefined;
+    const openInDefaultApp = download && canOpenFileInDefaultApp(resolveFileViewerKind({ path: input.path }).mimeType)
+        ? () => runDownload('open') : undefined;
     const target = input.linkInput?.target;
-    const sessionId = desktopHostKind() === 'tauri' && input.entryKind !== 'directory' && target?.kind === 'session'
+    const sessionId = workspaceSource.kind === 'workspace' && desktopHostKind() === 'tauri'
+        && input.entryKind !== 'directory' && target?.kind === 'session'
         ? target.sessionId : null;
     const thisComputerMachineId = useThisComputerMachineId(undefined, sessionId !== null);
     const isLocalFile = thisComputerMachineId !== null && thisComputerMachineId === input.workspaceScope?.machineId;
@@ -118,12 +123,12 @@ export function useWorkspaceFileShareActions(input: WorkspaceFileShareActionsInp
                 : platform === 'windows' ? 'files.pane.menu.showInExplorer' : 'files.pane.menu.showInFileManager',
         };
     }, [workspaceRoot, absolutePath]);
-    const source = input.workspaceScope;
-    const mentionInComposer = actionScope && source ? () => reportFileShareFailure(async () => {
+    const workspace = input.workspaceScope;
+    const mentionInComposer = actionScope && workspace ? () => reportFileShareFailure(async () => {
         if (!execution.isCurrent()) return;
-        await mention(buildRepositoryFileDragItem({ scope: { serverId: source.serverId, accountId: actionScope.accountId }, workspace: source,
+        await mention(buildRepositoryFileDragItem({ scope: { serverId: workspace.serverId, accountId: actionScope.accountId }, workspace,
             entryKind: input.entryKind ?? 'file',
-            path: resolveMachineAbsolutePath({ rootPath: expandedRoot ?? source.rootPath, requestPath: input.path, pathKind: 'workspace_entry' }),
+            path: resolveMachineAbsolutePath({ rootPath: expandedRoot ?? workspace.rootPath, requestPath: input.path, pathKind: 'workspace_entry' }),
         }), input.path);
     }) : undefined;
     return {
@@ -131,7 +136,7 @@ export function useWorkspaceFileShareActions(input: WorkspaceFileShareActionsInp
         copyPath: actionScope ? (options?: Readonly<{ absolute?: boolean }>) => copy({ kind: 'path', absolute: options?.absolute }) : undefined,
         copyAbsolutePath: actionScope && absolutePath ? () => copy({ kind: 'path', absolute: true }) : undefined,
         copyLink: actionScope && input.linkInput ? () => copy({ kind: 'link' }) : undefined,
-        shareFile: Platform.OS === 'android' ? () => download('share') : undefined,
+        shareFile: download && Platform.OS === 'android' ? () => runDownload('share') : undefined,
         busy: transfers.downloadState.status === 'downloading',
     };
 }

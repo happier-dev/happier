@@ -97,7 +97,7 @@ export function FilePagePluginViewerHeader(
       copyLink: share.copyLink,
       mentionInComposer: share.mentionInComposer,
       saveAsArtifact: share.saveAsArtifact,
-      download: () => share.download(),
+      download: share.download,
       shareFile: share.shareFile,
       openInDefaultApp: share.openInDefaultApp,
       originalFile: share.originalFile,

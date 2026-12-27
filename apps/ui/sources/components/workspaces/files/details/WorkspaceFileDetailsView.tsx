@@ -1462,11 +1462,11 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const unavailableReason = describeCheckoutUnreachable(checkoutReachability);
     const heldText = fileContent && !fileContent.isBinary && !fileContent.partial ? fileContent.content : null;
     const cachedContent = React.useMemo(() => {
-        if (machineReachable || !fileContent) return null;
+        if (!fileContent) return null;
         const bytes = reconstructWorkspaceFileTextBytes({ text: fileContent.content,
             complete: !fileContent.isBinary && !fileContent.partial, encoding: fileContent.encoding });
         return bytes ? { bytes, fileName, mimeType: fileContent.binaryMime ?? fileViewer.mimeType ?? 'text/plain' } : null;
-    }, [fileContent, fileName, fileViewer.mimeType, machineReachable]);
+    }, [fileContent, fileName, fileViewer.mimeType]);
     const share = useFilePageSharing({
         scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,
         workspaceRefId: props.workspaceRefId, targetKind: props.targetKind ?? props.openableContentViewer?.targetKind,
@@ -1581,7 +1581,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             copyLink: share.copyLink,
             mentionInComposer: share.mentionInComposer,
             saveAsArtifact: share.saveAsArtifact,
-            download: fileEntry?.kind !== 'deleted' ? () => share.download() : undefined,
+            download: fileEntry?.kind !== 'deleted' ? share.download : undefined,
             shareFile: share.shareFile,
             openInDefaultApp: share.openInDefaultApp,
             originalFile: share.originalFile,
@@ -1986,11 +1986,11 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         sliceBytes={tooLarge.maxPreviewBytes}
                         onShowFirst={() => patchFileView({ previewSlice: 'head' })}
                         onShowLast={() => patchFileView({ previewSlice: 'tail' })}
-                        onDownload={() => { void share.download(); }}
+                        onDownload={share.download}
                     />
                 ) : previewTooLarge && !fileContent && !isEditingFile && displayMode !== 'diff' ? (
                     // Over the budget and not readable as text: the whole file goes through Download.
-                    <FileTooLargeState sizeBytes={null} onDownload={() => { void share.download(); }} />
+                    <FileTooLargeState sizeBytes={null} onDownload={share.download} />
                 ) : bodyLoading ? (
                     // Nothing of this file is held yet and its machine isn't answering: say what it waits for.
                     checkoutReachability.unreachable ? <CheckoutUnreachableState reachability={checkoutReachability} testID="file-details-unreachable" />
@@ -2067,7 +2067,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         sizeBytes={fileContent?.binarySizeBytes ?? null}
                         isActive={isActive}
                         findSurfaceId={findSurfaceId}
-                        onDownload={() => { void share.download(); }}
+                        onDownload={share.download}
                         onOpenAsText={openAsText}
                         {...(openInDefaultApp ? { onOpenInDefaultApp: openInDefaultApp } : {})}
                         onImageInfo={onImageInfo}
@@ -2113,7 +2113,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             </View>
             {partial && displayMode !== 'diff' ? (
                 <FilePartialFooter slice={partial.slice} sliceBytes={partial.length} totalBytes={partial.totalBytes}
-                    onDownload={() => { void share.download(); }} />
+                    onDownload={share.download} />
             ) : null}
             {codeIntelligence.layer}
             {phoneToolbar ? (
