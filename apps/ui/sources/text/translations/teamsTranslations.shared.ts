@@ -448,6 +448,7 @@ export const english = {
             invalidNameCharacters: "Remove non-printing characters from the Team name.",
             invalidDescriptionCharacters: "Remove non-printing characters from the Team description.",
             invalidTeamDetails: "Review the Team details.",
+            freeTeamLimit: "This Team’s owner already has a free Team on Happier Cloud. Upgrade or archive that Team first.",
             createRequestConflict: "This request may already have created a Team. Check Teams before starting a new request.",
         },
         directory: {

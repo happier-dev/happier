@@ -20307,6 +20307,7 @@ const spanish: TeamsTranslationRoot = {
             invalidTeamDetails: "Revisa los datos del equipo.",
             invalidTeamLink: 'Abre el equipo desde Equipos para usar un enlace vigente.',
             listCursorExpired: "Esta página ya no está disponible. Actualiza la lista para volver al principio.",
+            freeTeamLimit: "El propietario de este equipo ya tiene un equipo gratuito en Happier Cloud. Primero mejora o archiva ese equipo.",
             createRequestConflict: "Es posible que esta solicitud ya haya creado un equipo. Consulta Equipos antes de iniciar otra solicitud.",
         },
         directory: {

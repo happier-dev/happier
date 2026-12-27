@@ -220,7 +220,7 @@ describe("Team routes (SQLite integration)", () => {
             expect(first.statusCode, first.body).toBe(200);
             const second = await create("Second free workspace");
             expect(second.statusCode).toBe(409);
-            expect(second.json()).toMatchObject({ error: "team_conflict" });
+            expect(second.json()).toEqual({ error: "team_conflict", details: { reason: "free_team_limit" } });
             expect(await db.team.count({ where: { memberships: { some: { accountId: owner.id, role: "owner" } }, archivedAt: null } })).toBe(1);
 
             const change = async (action: "archive" | "restore", teamId: string, app = cloudApp) => {
@@ -233,7 +233,7 @@ describe("Team routes (SQLite integration)", () => {
             const replacement = await create("Replacement workspace");
             expect(replacement.statusCode, replacement.body).toBe(200);
             const replacementId: string = replacement.json().id;
-            expect(await change("restore", firstId)).toMatchObject({ status: 409, error: "team_conflict" });
+            expect(await change("restore", firstId)).toEqual({ status: 409, error: "team_conflict", details: { reason: "free_team_limit" } });
             expect(await db.team.findUniqueOrThrow({ where: { id: firstId } })).toMatchObject({ archivedAt: expect.any(Date) });
             expect(await change("restore", replacementId)).toMatchObject({ status: 200 });
             expect(await change("archive", replacementId)).toMatchObject({ status: 200 });

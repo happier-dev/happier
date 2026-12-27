@@ -129,6 +129,19 @@ export function isTeamLegacyCredentialRefusalV1(code: unknown, body: unknown): b
   return TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(body.details).success;
 }
 
+/** Creating or restoring would exceed the free Teams one owner can have. */
+const TeamFreeLimitRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.literal('free_team_limit'),
+}));
+export const TEAM_FREE_LIMIT_REFUSAL_DETAILS_V1 = Object.freeze({ reason: 'free_team_limit' as const });
+
+/** Whether a Team failure body is the refusal of another free Team for the same owner. */
+export function isTeamFreeLimitRefusalV1(code: unknown, body: unknown): boolean {
+  if (code !== 'team_conflict' || !body || typeof body !== 'object'
+    || !('error' in body) || body.error !== code || !('details' in body)) return false;
+  return TeamFreeLimitRefusalDetailsV1Schema.safeParse(body.details).success;
+}
+
 /**
  * The one error body every Team route sends. Clients read `error`; a route that
  * invented its own envelope would make the same domain result unreadable
@@ -140,6 +153,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     TeamInputErrorDetailsV1Schema,
     TeamCreationPolicyRefusalDetailsV1Schema,
     TeamLegacyCredentialRefusalDetailsV1Schema,
+    TeamFreeLimitRefusalDetailsV1Schema,
     TeamSeatsRequiredDetailsV1Schema,
     ArtifactKeyHandoffDetailsV1Schema,
   ])),
@@ -148,6 +162,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     (value.error === 'invalid_team_input' && TeamInputErrorDetailsV1Schema.safeParse(value.details).success)
     || (value.error === 'team_forbidden' && (TeamCreationPolicyRefusalDetailsV1Schema.safeParse(value.details).success
       || TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(value.details).success))
+    || (value.error === 'team_conflict' && TeamFreeLimitRefusalDetailsV1Schema.safeParse(value.details).success)
     || (value.error === 'team_seats_required' && TeamSeatsRequiredDetailsV1Schema.safeParse(value.details).success)
     || (value.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 && ArtifactKeyHandoffDetailsV1Schema.safeParse(value.details).success)
   )) {

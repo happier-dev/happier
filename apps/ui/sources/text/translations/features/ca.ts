@@ -20385,6 +20385,7 @@ const catalan: TeamsTranslationRoot = {
             invalidTeamDetails: "Revisa les dades de l’equip.",
             invalidTeamLink: "Obre l’equip des d’Equips per fer servir un enllaç vigent.",
             listCursorExpired: "Aquesta pàgina ja no està disponible. Actualitza la llista per tornar al principi.",
+            freeTeamLimit: "El propietari d’aquest equip ja té un equip gratuït a Happier Cloud. Primer millora o arxiva aquell equip.",
             createRequestConflict: "Pot ser que aquesta sol·licitud ja hagi creat un equip. Consulta Equips abans de començar-ne una de nova.",
         },
         directory: {

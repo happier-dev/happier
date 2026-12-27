@@ -20178,6 +20178,7 @@ const german: TeamsTranslationRoot = {
             invalidTeamDetails: "Prüfe die Teamdetails.",
             invalidTeamLink: 'Öffne das Team über die Teamübersicht, um den aktuellen Link zu verwenden.',
             listCursorExpired: "Diese Seite ist nicht mehr verfügbar. Aktualisiere die Liste, um wieder am Anfang zu beginnen.",
+            freeTeamLimit: "Der Inhaber dieses Teams hat bereits ein kostenloses Team in Happier Cloud. Upgrade oder archiviere zuerst dieses andere Team.",
             createRequestConflict: "Mit dieser Anfrage wurde möglicherweise schon ein Team erstellt. Prüfe die Teamliste, bevor du eine neue Anfrage startest.",
         },
         directory: {

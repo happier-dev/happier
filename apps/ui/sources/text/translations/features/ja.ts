@@ -20308,6 +20308,7 @@ const japanese: TeamsTranslationRoot = {
             invalidTeamDetails: "チームの詳細を確認してください。",
             invalidTeamLink: '現在のリンクを使うには、「チーム」からチームを開いてください。',
             listCursorExpired: "このページは利用できなくなりました。更新して一覧の先頭に戻ってください。",
+            freeTeamLimit: "このチームのオーナーは、Happier Cloud ですでに無料のチームを持っています。先にそのチームをアップグレードするか、アーカイブしてください。",
             createRequestConflict: "このリクエストでチームがすでに作成されている可能性があります。新しいリクエストを始める前に、チーム一覧を確認してください。",
         },
         directory: {

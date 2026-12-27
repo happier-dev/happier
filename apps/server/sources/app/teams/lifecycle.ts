@@ -2,7 +2,7 @@ import { readScopedTeamProjectSourcePresenceInTx } from '@/app/projects/sources/
 import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx } from "./memberships/sessionAccessEffects";
 import { createHash } from "node:crypto";
 
-import { NO_TEAM_CAPABILITIES_V1, validateTeamDescriptionV1, validateTeamNameV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
+import { NO_TEAM_CAPABILITIES_V1, TEAM_FREE_LIMIT_REFUSAL_DETAILS_V1, validateTeamDescriptionV1, validateTeamNameV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 
@@ -233,7 +233,9 @@ export async function createTeamInTx(
         return replayed;
     }
 
-    if (await ownsMaximumFreeCloudTeamsInTx(tx, initialOwnerAccountId, input.env)) return denied("team_conflict");
+    if (await ownsMaximumFreeCloudTeamsInTx(tx, initialOwnerAccountId, input.env)) {
+        return denied("team_conflict", TEAM_FREE_LIMIT_REFUSAL_DETAILS_V1);
+    }
 
     const created = await tx.team.create({
         data: {
@@ -466,7 +468,9 @@ export async function restoreTeamInTx(tx: Tx, input: RestoreTeamInput): Promise<
             where: { teamId: input.teamId, role: "owner", status: "active" }, select: { accountId: true },
         });
         for (const { accountId } of owners) {
-            if (await ownsMaximumFreeCloudTeamsInTx(tx, accountId, input.env)) return denied("team_conflict");
+            if (await ownsMaximumFreeCloudTeamsInTx(tx, accountId, input.env)) {
+                return denied("team_conflict", TEAM_FREE_LIMIT_REFUSAL_DETAILS_V1);
+            }
         }
     }
 

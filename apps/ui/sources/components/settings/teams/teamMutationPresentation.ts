@@ -1,5 +1,5 @@
 import { isActionApprovalDeclinedErrorCode, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { TeamErrorV1Schema, isTeamLegacyCredentialRefusalV1 } from '@happier-dev/protocol/teams';
+import { TeamErrorV1Schema, isTeamFreeLimitRefusalV1, isTeamLegacyCredentialRefusalV1 } from '@happier-dev/protocol/teams';
 
 import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
@@ -89,6 +89,7 @@ function teamFailureLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
 function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string | undefined {
     // Team routes refuse a released 0.2 sign-in; signing in again is the fix, not the person's role.
     if (isTeamLegacyCredentialRefusalV1(failure.code, failure.details)) return t('teams.errors.signInOutdated');
+    if (isTeamFreeLimitRefusalV1(failure.code, failure.details)) return t('teams.errors.freeTeamLimit');
     // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
     if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
     if (context === 'seat' && failure.code === 'payment_failed') return t('teams.billing.paymentFailed');
@@ -179,7 +180,8 @@ export function presentTeamCreateFailure(failure: HomeDomainFailure<string>): Re
             }
         }
         case 'team_conflict':
-            return { message: t('teams.errors.createRequestConflict') };
+            return { message: isTeamFreeLimitRefusalV1(failure.code, failure.details)
+                ? t('teams.errors.freeTeamLimit') : t('teams.errors.createRequestConflict') };
         case 'teams_unavailable':
             return { message: t('teams.unavailable.disabled') };
         case 'team_authentication_unavailable':

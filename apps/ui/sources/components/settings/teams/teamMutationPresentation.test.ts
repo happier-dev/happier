@@ -9,7 +9,7 @@ vi.mock('@/text', async () => {
         key === 'teams.members.keyHandoffRequired' ? `${key} ${JSON.stringify(params)}` : key });
 });
 
-import { teamMutationFailureLabel, teamReadFailureAction, teamReadFailureLabel } from './teamMutationPresentation';
+import { presentTeamCreateFailure, teamMutationFailureLabel, teamReadFailureAction, teamReadFailureLabel } from './teamMutationPresentation';
 
 describe('teamReadFailureLabel', () => {
     it('distinguishes transport loss from a retryable server answer and access refusal', () => {
@@ -110,6 +110,15 @@ describe('teamMutationFailureLabel', () => {
         expect(teamMutationFailureLabel({ ...failure, details: { error: failure.code, details: { items } } }))
             .toBe('teams.members.keyHandoffRequired {"count":2,"names":"Launch notes"}');
         expect(teamMutationFailureLabel(failure)).toBe('teams.members.keyHandoffRequired {"count":1,"names":null}');
+    });
+
+    it('names the free Team limit when creating or restoring, and keeps other conflicts apart', () => {
+        const conflict = { kind: 'conflict', retryable: false, code: 'team_conflict' } as const;
+        const limit = { ...conflict, details: { error: conflict.code, details: { reason: 'free_team_limit' } } };
+        expect(presentTeamCreateFailure(limit)).toEqual({ message: 'teams.errors.freeTeamLimit' });
+        expect(teamMutationFailureLabel(limit)).toBe('teams.errors.freeTeamLimit');
+        expect(presentTeamCreateFailure(conflict)).toEqual({ message: 'teams.errors.createRequestConflict' });
+        expect(teamMutationFailureLabel(conflict)).toBe('teams.errors.conflict');
     });
 
     it('explains a refusal over an inactive Account instead of a generic conflict', () => {

@@ -20400,6 +20400,7 @@ const polish: TeamsTranslationRoot = {
             invalidTeamDetails: "Sprawdź dane zespołu.",
             invalidTeamLink: 'Otwórz zespół z listy Zespoły, aby użyć aktualnego linku.',
             listCursorExpired: "Ta strona nie jest już dostępna. Odśwież listę, aby wrócić na początek.",
+            freeTeamLimit: "Właściciel tego zespołu ma już darmowy zespół w Happier Cloud. Najpierw ulepsz lub zarchiwizuj tamten zespół.",
             createRequestConflict: "Ta prośba mogła już utworzyć zespół. Sprawdź listę zespołów przed wysłaniem nowej prośby.",
         },
         directory: {

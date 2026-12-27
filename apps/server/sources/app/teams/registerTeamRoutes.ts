@@ -413,7 +413,7 @@ export function registerTeamRoutes(
             env,
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         }), { transactionClass: "teams.restore", isolationLevel: "ReadCommitted" /* Restore uses the same exclusive Account admission, Team lock and audience rechecks as archive. */ });
-        if (!result.ok) return sendTeamError(reply, result.error);
+        if (!result.ok) return sendTeamError(reply, result.error, result.details);
         return reply.send(result.team);
     });
 

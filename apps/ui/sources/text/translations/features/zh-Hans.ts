@@ -20248,6 +20248,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             invalidTeamDetails: "请检查团队详情。",
             invalidTeamLink: '请从“团队”打开该团队，以使用当前的链接。',
             listCursorExpired: "此页已无法查看。刷新列表可返回开头。",
+            freeTeamLimit: "此团队的所有者在 Happier Cloud 上已有一个免费团队。请先升级或归档那个团队。",
             createRequestConflict: "此请求可能已创建团队。发起新请求前，请先查看团队列表。",
         },
         directory: {

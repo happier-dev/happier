@@ -20445,6 +20445,7 @@ const french: TeamsTranslationRoot = {
             invalidTeamDetails: "Vérifie les informations de l’équipe.",
             invalidTeamLink: 'Ouvre l’équipe depuis Teams pour utiliser un lien valide.',
             listCursorExpired: "Cette page n’est plus disponible. Actualisez la liste pour revenir au début.",
+            freeTeamLimit: "Le propriétaire de cette équipe a déjà une équipe gratuite sur Happier Cloud. Change la formule de cette équipe ou archive-la d’abord.",
             createRequestConflict: "Cette demande a peut-être déjà créé une équipe. Consulte Équipes avant de lancer une nouvelle demande.",
         },
         directory: {
