@@ -175,21 +175,26 @@ export function useDocumentPublicLinkController(input: Readonly<{
         setState(previous => ({ ...previous, loading: true, error: false, failure: undefined }));
         try {
             const current = () => isReadCurrent() && reading === revision.current;
-            async function readPublication() {
+            async function readPublication(): Promise<(PublicationFacts & { active: StoredContentPublicShareV1 }) | null | undefined> {
                 const candidates = subject ? await subject.list(current) : artifactId ? [{ artifactId }] : [];
-                for (const { artifactId: candidate, frozen } of candidates) {
+                if (!current()) return undefined;
+                const batch = subject && candidates.length > 1 && audience === 'anonymous' ? candidates : undefined;
+                for (const { artifactId: candidate, frozen } of batch ? batch.slice(0, 1) : candidates) {
                     if (!current()) return undefined;
                     const value = await request('artifact.public_link.list', {
                         artifactId: candidate, ...(audience === 'signed_in' ? { audience } : {}),
                         ...(cloudDestination ? { cloudDestination } : {}),
+                        ...(batch ? { additionalPreviewArtifactIds: batch.slice(1).map(row => row.artifactId) } : {}),
                     }, { readOnly: true });
                     if (value === null || !current()) return undefined;
                     const response = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(value);
-                    const active = response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow || row.subject.id === candidate));
+                    const active = response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow
+                        || (batch ? batch.some(({ artifactId }) => row.subject.id === artifactId) : row.subject.id === candidate)));
                     if (!active) continue;
                     // The served copy states its own facts. A Cloud link reports only Cloud's copy, which a refused
                     // update leaves behind the Home preview; an unstamped Home copy falls back to the Home list.
-                    const served = !subject ? undefined : cloudHosted ? response.frozen : response.frozen ?? frozen;
+                    const listedFrozen = batch ? batch.find(({ artifactId }) => active.subject.id === artifactId)?.frozen : frozen;
+                    const served = !subject ? undefined : cloudHosted ? response.frozen : response.frozen ?? listedFrozen;
                     const legacy = response.legacyWorkflowLink;
                     const older = legacy && response.publicShares.find(row => row.id === legacy.shareId);
                     return { active, unsplashPhotoDelivery: response.unsplashPhotoDelivery, frozen: served, publishedVersion: response.publishedVersion,

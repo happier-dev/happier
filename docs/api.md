@@ -3653,13 +3653,17 @@ fallback. These stored-content links do not require enabling public local-servic
 exposure or its audit/lifetime policy.
 
 - `POST /v1/public-shares` takes `{subject:{kind:'session'|'artifact',id},lookupId,keyDerivation:'fragment_v1',encryptedDataKey?,expiresAt?,maxUses?,isConsentRequired?,networkOff?}`.
-- `GET /v1/public-shares?subjectKind=...&subjectId=...` lists the authorized subject's safe publication settings.
+- `GET /v1/public-shares?subjectKind=...&subjectId=...` lists the authorized subject's safe publication settings. In 0.3 development, signed-in clients can repeat `subjectId` with `subjectKind=artifact`. The list omits missing and inaccessible Artifacts.
+- In 0.3 development, `GET /v1/account-directory/design-preview-publications/:artifactId` accepts repeated `additionalArtifactId` parameters for publication summaries. It returns the first accessible publication in request order, starting with the path ID, or 404 when none is accessible. The batch cannot request revision bodies.
 - `DELETE /v1/public-shares/:shareId` revokes the publication.
 - `GET /v1/public-shares/:shareId/access-log` returns owner-authorized visit records.
 - `GET /v1/public-shares/:lookupId/content` reads admitted stored content without Account credentials on the publication's isolated origin. Consent and Session pagination use the existing publication-use/access-grant policy.
 - `GET /v1/public-shares/:lookupId/visual/:messageId?referenceIndex=0` lazily reads one member of an admitted message's authenticated visual association collection. The nonnegative index defaults to zero; it selects only an already-admitted member, never a caller-supplied item id. The route requires the existing `x-public-share-messages-access-token` and rechecks consent and the current transcript cutoff. It neither consumes another viewing use nor logs another visit. Expiry, revocation, mode mismatch, a missing member, and a deleted/recreated record refuse the read.
 - `GET /s/:lookupId` serves the isolated viewer, including paged Session text and visible acknowledged visuals; its wrapping secret is carried in `#k=...`, not in an HTTP field.
 - `GET /v2/sessions/metadata-upgrades` returns authenticated owner-only Session ids needing the existing privacy-layout upgrade, including archived shared Sessions; it returns no metadata or key material. An Account profile requested with `includeRepairCandidates=1` may include `repairCandidates.sessionMetadataUpgrades`. A `false` value certifies that bootstrap has no candidates. An absent value preserves discovery on older Homes, and a subsequent sharing change can still trigger discovery.
+
+Use matching 0.3 development App and Home or Account Service builds for Design's
+batched publication discovery. Single-subject requests retain their existing contract.
 
 In 0.3 development, public landings and `GET /s/:lookupId/viewer.js` use the
 configured viewer host and serve generic static bytes with HTTP 200 regardless

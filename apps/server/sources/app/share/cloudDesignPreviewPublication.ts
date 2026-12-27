@@ -39,10 +39,9 @@ function cloudDesignShareWhere(userId: string, shareId?: string) {
     } satisfies Prisma.PublicSessionShareWhereInput;
 }
 
-/** All Directory operations address an independently admitted publication of this exact Account. */
-export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string },
+function cloudDesignPublicationSelection(input: { userId: string; artifactId: Prisma.PublicSessionShareWhereInput['artifactId']; shareId?: string },
     includeHeader = false, includeBody = false, includeCurrentBlob = false) {
-    return await tx.publicSessionShare.findFirst({ where: {
+    return { where: {
         ...cloudDesignShareWhere(input.userId, input.shareId),
         artifactId: input.artifactId,
         artifact: { ...artifactVisibleWhere, accountId: input.userId, kind: storedDesignPreviewKind },
@@ -50,7 +49,13 @@ export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationA
         artifact: { select: { headerVersion: true, bodyVersion: true, dataEncryptionKey: true,
             header: includeHeader, body: includeBody, currentBlobId: includeCurrentBlob } },
         reviewDiscussion: { select: { dataEncryptionKey: true } },
-    } });
+    } } satisfies Prisma.PublicSessionShareFindManyArgs;
+}
+
+/** All Directory operations address an independently admitted publication of this exact Account. */
+export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string },
+    includeHeader = false, includeBody = false, includeCurrentBlob = false) {
+    return await tx.publicSessionShare.findFirst(cloudDesignPublicationSelection(input, includeHeader, includeBody, includeCurrentBlob));
 }
 
 type PublicationArtifact = Readonly<{ headerVersion: number; bodyVersion: number; dataEncryptionKey: Uint8Array }>;
@@ -103,15 +108,24 @@ async function preparePublicationBlob(input: PublicationAddress, blob: BlobInput
     }));
 }
 
-export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{
-    configEnv: NodeJS.ProcessEnv; includeBody?: boolean; previewBodyVersion?: number;
-}>) {
-    const preview = input.previewBodyVersion !== undefined;
-    const includeBody = preview || input.includeBody === true;
+export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{ configEnv: NodeJS.ProcessEnv }>
+    & (Readonly<{ includeBody?: boolean; previewBodyVersion?: number }> | Readonly<{ additionalArtifactIds: readonly string[] }>)) {
+    const previewBodyVersion = 'previewBodyVersion' in input ? input.previewBodyVersion : undefined;
+    const preview = previewBodyVersion !== undefined;
+    const includeBody = preview || ('includeBody' in input && input.includeBody === true);
     const captured = await inReadSnapshot(async tx => {
-        const publication = await readCloudDesignPublicationInTx(tx, input, true, includeBody, preview);
+        const publication = await (async () => {
+            if (!('additionalArtifactIds' in input)) return readCloudDesignPublicationInTx(tx, input, true, includeBody, preview);
+            const ids = [input.artifactId, ...input.additionalArtifactIds];
+            const rows = await tx.publicSessionShare.findMany(cloudDesignPublicationSelection({
+                userId: input.userId, artifactId: { in: ids },
+            }, true));
+            const byId = new Map(rows.map(row => [row.artifactId, row]));
+            const first = ids.find(id => byId.has(id));
+            return first === undefined ? null : byId.get(first);
+        })();
         if (!publication?.artifact) return unavailable();
-        if (preview && publication.artifact.bodyVersion !== input.previewBodyVersion) return fail('version-mismatch');
+        if (preview && publication.artifact.bodyVersion !== previewBodyVersion) return fail('version-mismatch');
         const result = projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv);
         if (!result.ok) return result;
         return { ...result, blobId: preview ? publication.artifact.currentBlobId : null,

@@ -132,6 +132,12 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(stale.statusCode, stale.body).toBe(409);
             expect(stale.json()).toEqual({ error: 'version-mismatch' });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const batchUrl = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${crypto.randomUUID()}?additionalArtifactId=${artifactId}`;
+            const batch = await app.inject({ url: batchUrl, headers });
+            expect(batch.statusCode, batch.body).toBe(200);
+            expect(batch.json()).toEqual(ordinary.json());
+            const outsiderBatch = await app.inject({ url: batchUrl, headers: { ...headers, 'x-test-user-id': outsider.id } });
+            expect(outsiderBatch.statusCode, outsiderBatch.body).toBe(404);
             const preview = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`, headers });
             expect(preview.statusCode, preview.body).toBe(200);
             expect(preview.json()).toMatchObject({ publicShare: { id: created.value.publicShare.id, useCount: 0 },
@@ -1870,6 +1876,13 @@ describe("stored-content public share owner (real SQLite)", () => {
             const share = create.json().publicShare;
             expect(share.subject).toEqual({ kind: "artifact", id: artifact.id });
             expect((await app.inject({ method: "GET", url: `/v1/public-shares?subjectKind=artifact&subjectId=${artifact.id}`, headers: { "x-test-user-id": stranger.id } })).statusCode).toBe(403);
+            const batchUrl = `/v1/public-shares?subjectKind=artifact&subjectId=${artifact.id}&subjectId=${crypto.randomUUID()}`;
+            const ownedBatch = await app.inject({ url: batchUrl, headers });
+            expect(ownedBatch.statusCode, ownedBatch.body).toBe(200);
+            expect(ownedBatch.json()).toEqual({ publicShares: [share] });
+            const foreignBatch = await app.inject({ url: batchUrl, headers: { "x-test-user-id": stranger.id } });
+            expect(foreignBatch.statusCode, foreignBatch.body).toBe(200);
+            expect(foreignBatch.json()).toEqual({ publicShares: [] });
             const origin = create.json().viewerOrigin;
             expect(origin).toBe(resolveStoredContentPublicShareOrigin(artifact.id));
             const readHeaders = { host: new URL(origin).host };

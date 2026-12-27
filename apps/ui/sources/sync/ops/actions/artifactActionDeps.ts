@@ -86,17 +86,17 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     account.assertCurrent();
     const client = await openDesignCloudPreviewDestination(destination, requester, signal);
     account.assertCurrent();
-    function checkPublication(publication: CloudDesignPreviewPublicationV1) {
+    function checkPublication(publication: CloudDesignPreviewPublicationV1, additionalArtifactIds?: readonly string[]) {
         account.assertCurrent();
         const { publicShare } = publication;
-        if (publicShare.subject.kind !== 'artifact' || publicShare.subject.id !== artifactId
+        if (publicShare.subject.kind !== 'artifact' || (publicShare.subject.id !== artifactId && !additionalArtifactIds?.includes(publicShare.subject.id))
             || publicShare.audience !== undefined) throw cloudDesignPreviewFailure('public_share_subject_mismatch');
         return publication;
     }
-    const readPublication = async () => {
-        const publication = await client.read(artifactId, signal);
+    const readPublication = async (additionalArtifactIds?: readonly string[]) => {
+        const publication = await client.read(artifactId, signal, additionalArtifactIds ? { additionalArtifactIds } : undefined);
         account.assertCurrent();
-        return publication && checkPublication(publication);
+        return publication && checkPublication(publication, additionalArtifactIds);
     };
     if (actionId === 'artifact.public_link.create') {
         const { artifactId, cloudDestination: _destination, audience: _audience, preserveExisting: _preserve, ...options } =
@@ -132,7 +132,8 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
         return { artifactId, shareId, revoked: true };
     }
     if (actionId === 'artifact.public_link.list') {
-        const publication = await readPublication();
+        const { additionalPreviewArtifactIds } = ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        const publication = await readPublication(additionalPreviewArtifactIds);
         if (!publication) return { publicShares: [] };
         const { publicShare, header } = publication;
         const result = { publicShares: [publicShare], publishedVersion: { kind: 'cloud' as const, bodyVersion: publication.bodyVersion } };

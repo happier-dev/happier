@@ -135,6 +135,8 @@ const host = vi.hoisted(() => ({
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     olderWorkflowShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
+    previewReadRequests: 0,
+    countPreviewReads: false,
     // The Home keeps a document's signed-in link apart from its guest link: own routes, own row.
     signedInShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     signedInRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
@@ -261,6 +263,7 @@ async function serveHome(): Promise<void> {
             { key: 'focused', serverUrl: CLOUD_ENDPOINT, serverIdentityId: CLOUD_IDENTITY, accountId: 'another-owner' },
         ],
         route: async (request) => {
+            if (host.countPreviewReads) host.previewReadRequests += 1;
             if (request.path.startsWith('/v1/artifacts')) host.artifactRequests.push({
                 home: request.home, method: request.method, path: request.path, accountId: request.accountId,
             });
@@ -287,7 +290,9 @@ async function serveHome(): Promise<void> {
                 const share = host.cloudPublication?.publicShare;
                 const publicationPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${share?.subject.id}`;
                 const addressedPath = request.method === 'GET' ? publicationPath : `${publicationPath}/${share?.id}`;
-                if (request.accountId !== CLOUD_ACCOUNT || !host.cloudPublication || request.path !== addressedPath) {
+                const batchMatch = request.method === 'GET' && share
+                    && request.url.searchParams.getAll('additionalArtifactId').includes(share.subject.id);
+                if (request.accountId !== CLOUD_ACCOUNT || !host.cloudPublication || (request.path !== addressedPath && !batchMatch)) {
                     return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
                 }
                 const previewBodyVersion = request.url.searchParams.get('previewBodyVersion');
@@ -462,8 +467,8 @@ async function serveHome(): Promise<void> {
                 const refusal = signed ? host.signedInListError : host.publicListError;
                 if (refusal) return Response.json({ error: refusal }, { status: 403 });
                 const shares = signed ? [host.signedInShare] : [host.publicShare, host.olderWorkflowShare];
-                const subjectId = request.url.searchParams.get(signed ? 'artifactId' : 'subjectId');
-                return Response.json({ publicShares: shares.filter(share => share?.subject.id === subjectId) });
+                const subjectIds = request.url.searchParams.getAll(signed ? 'artifactId' : 'subjectId');
+                return Response.json({ publicShares: shares.filter(share => share && subjectIds.includes(share.subject.id)) });
             }
             if (request.path.endsWith(`/blobs/${binaryBlobId()}`)) return host.blobUnavailable
                 ? Response.json({ error: 'content_unavailable' }, { status: 404 }) : Response.json({
@@ -2217,8 +2222,11 @@ describe('DocumentShareSheet', () => {
         };
         const scope = { serverId: host.serverId, accountId: 'owner' };
         const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        const unpublishedPreviewId = 'c4a03e95-f381-4a05-9785-e4e1f06c6fdf';
+        const subject = { list: async () => [{ artifactId: unpublishedPreviewId }, { artifactId: CLOUD_PREVIEW_ID }],
+            prepare: async () => null };
         function PreviewLink() {
-            const link = useDocumentPublicLinkController({ scope, artifactId: CLOUD_PREVIEW_ID, cloud, enabled: true, canManage: true });
+            const link = useDocumentPublicLinkController({ scope, artifactId: CLOUD_PREVIEW_ID, subject, cloud, enabled: true, canManage: true });
             return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" />;
         }
         const screen = await renderScreen(<PreviewLink />);
@@ -2226,6 +2234,10 @@ describe('DocumentShareSheet', () => {
             await settle();
             expect(host.cloudRequests.every(request => !request.path.includes('previewBodyVersion='))).toBe(true);
             expect(screen.getTextContent()).toContain('Frozen at version 6');
+            expect(host.cloudRequests.filter(request => request.method === 'GET')).toEqual([{
+                path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${unpublishedPreviewId}?additionalArtifactId=${CLOUD_PREVIEW_ID}`,
+                method: 'GET', accountId: CLOUD_ACCOUNT,
+            }]);
             host.cloudPublication = { ...host.cloudPublication!, bodyVersion: 7 };
             await screen.pressByTestIdAsync('document-share-public-link-open-preview');
             await settle();
@@ -2274,7 +2286,7 @@ describe('DocumentShareSheet', () => {
 
     /** Opens the checkout Work's Share sheet through the plugin host, on the frozen preview and link the Home already holds. */
     async function withCheckoutWorkLink(preview: Readonly<Record<string, unknown>>, share: Partial<NonNullable<typeof host.publicShare>>,
-        check: (screen: Awaited<ReturnType<typeof renderScreen>>, name: string) => Promise<void>) {
+        check: (screen: Awaited<ReturnType<typeof renderScreen>>, name: string) => Promise<void>, previewCount = 1) {
         const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
         const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
         const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
@@ -2295,13 +2307,19 @@ describe('DocumentShareSheet', () => {
         if (!contribution) throw new Error('Missing Design Preview collection declaration');
         const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
         const previewId = 'wf-1';
-        const row = encodePluginCollectionLogicalValueV1({ contract, value: { id: previewId, repo: repo.ref },
-            isValidLogicalValue: value => value.id === previewId, encryptionMode: 'plain', writePolicy: null,
-            material: null, randomBytes: length => new Uint8Array(length) });
-        if (row.status !== 'encoded') throw new Error(row.reason);
-        host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
-        host.previewAssociationReads = 0;
         host.document = { header: { kind: 'design_preview.v1', title: repo.name, ...preview }, body: '{}' };
+        host.previewAssociationRows = Array.from({ length: previewCount }, (_, index) => {
+            const id = index === 0 ? previewId : `preview-${index}`;
+            const artifact = storedArtifact(id);
+            if (previewCount > 1) host.workflowPublications.set(id, { ...artifact, updatedAt: index + 1,
+                ...projectArtifactStoredKind(deriveArtifactStoredKindV1(host.document.header)) });
+            const row = encodePluginCollectionLogicalValueV1({ contract, value: { id, repo: repo.ref },
+                isValidLogicalValue: value => value.id === id, encryptionMode: 'plain', writePolicy: null,
+                material: null, randomBytes: length => new Uint8Array(length) });
+            if (row.status !== 'encoded') throw new Error(row.reason);
+            return { rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 };
+        });
+        host.previewAssociationReads = 0;
         host.publicShare = { id: 'checkout-share', subject: { kind: 'artifact', id: previewId },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
             createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', ...share };
@@ -2310,6 +2328,8 @@ describe('DocumentShareSheet', () => {
             await activateWidgetHome();
             vi.useRealTimers();
             disposeDesign = await installDesignForShare();
+            host.previewReadRequests = 0;
+            host.countPreviewReads = true;
             await act(async () => {
                 await expect(built.handleRequest({ version: 1, requestId: 'share-checkout', method: 'openResource',
                     payload: repo, surface: surfaceContext })).resolves.toBeNull();
@@ -2317,6 +2337,7 @@ describe('DocumentShareSheet', () => {
             expect(screen.findByTestId('document-share-public-link-controls')).not.toBeNull();
             await check(screen, repo.name);
         } finally {
+            host.countPreviewReads = false;
             built.dispose?.();
             await screen.unmount();
             await disposeDesign?.();
@@ -2325,6 +2346,20 @@ describe('DocumentShareSheet', () => {
             recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
         }
     }
+
+    it('checks for the oldest of 100 preview links in one request', async () => {
+        await withCheckoutWorkLink({}, { expiresAt: Date.now() - 1 }, async screen => {
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('session-public-link-detail')?.props.children).toContain(t('approvals.status.expired'));
+            });
+            const counts = {
+                linkChecks: host.publicRequests.length,
+                previewReads: host.artifactRequests.filter(({ path }) => path === '/v1/artifacts/read').length,
+                allRequests: host.previewReadRequests,
+            };
+            expect(counts).toEqual({ linkChecks: 1, previewReads: 2, allRequests: 4 });
+        }, 100);
+    });
 
     it('shows the checkout Work’s expired link and leaves Update enabled without writing anything', async () => {
         await withCheckoutWorkLink({}, { expiresAt: Date.now() - 1 }, async (screen, name) => {

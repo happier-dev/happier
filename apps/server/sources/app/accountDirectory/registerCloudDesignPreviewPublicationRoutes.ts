@@ -112,7 +112,9 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
     }, async (request, reply) => withDirectoryPublication(request, reply, async reply =>
         sendPublicationResult(reply, await getCloudDesignPublication({
             ...request.params, userId: request.userId, configEnv: await readRequestHomeEnv(request),
-            includeBody: request.query.includeBody === 'true', previewBodyVersion: request.query.previewBodyVersion,
+            ...(request.query.additionalArtifactId !== undefined
+                ? { additionalArtifactIds: [request.query.additionalArtifactId].flat() }
+                : { includeBody: request.query.includeBody === 'true', previewBodyVersion: request.query.previewBodyVersion }),
         }))));
 
     app.patch(sharePath, {

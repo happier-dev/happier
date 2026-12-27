@@ -404,10 +404,15 @@ export const CloudDesignPreviewPublicationUpdateV1Schema = lazyZodSchema(() => z
 }).check(z.refine(value => value.blob === undefined || value.body !== undefined)));
 export type CloudDesignPreviewPublicationUpdateV1 = z.infer<typeof CloudDesignPreviewPublicationUpdateV1Schema>;
 
-export const CloudDesignPreviewPublicationReadQueryV1Schema = lazyZodSchema(() => z.strictObject({
-  includeBody: z.optional(z.literal('true')),
-  previewBodyVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
-}));
+export const CloudDesignPreviewPublicationReadQueryV1Schema = lazyZodSchema(() => {
+  const artifactId = z.string().check(z.minLength(1));
+  return z.strictObject({
+    includeBody: z.optional(z.literal('true')),
+    previewBodyVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
+    additionalArtifactId: z.optional(z.union([artifactId, z.array(artifactId).check(z.minLength(1))])),
+  }).check(z.refine(value => value.additionalArtifactId === undefined
+    || value.includeBody === undefined && value.previewBodyVersion === undefined));
+});
 
 export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.strictObject({
   ...StoredContentPublicShareCreateResponseV1Schema.shape,

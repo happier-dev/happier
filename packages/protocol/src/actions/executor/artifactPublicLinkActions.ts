@@ -158,20 +158,38 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
 
 /** The authenticated publication-list transport shared by management and audience admission. */
 export async function readArtifactPublicLinksV1(params: Readonly<{
-  artifactId: string;
-  audience?: 'anonymous' | 'signed_in';
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   signal?: AbortSignal;
-}>) {
+}> & (Readonly<{ artifactId: string; audience?: 'anonymous' | 'signed_in' }>
+  | Readonly<{ artifactIds: readonly string[]; audience?: 'anonymous' }>)) {
   params.signal?.throwIfAborted();
+  const ids = 'artifactIds' in params ? params.artifactIds : [params.artifactId];
+  if (ids.length === 0) return { publicShares: [] };
+  const query = new URLSearchParams({ subjectKind: 'artifact' });
+  for (const id of ids) query.append('subjectId', id);
   const path = params.audience === 'signed_in' ? `/v1/artifact-signed-in-links?${new URLSearchParams({ artifactId: params.artifactId })}`
-    : `/v1/public-shares?${new URLSearchParams({ subjectKind: 'artifact', subjectId: params.artifactId })}`;
+    : `/v1/public-shares?${query}`;
   const result = StoredContentPublicSharesListResponseV1Schema.parse(await params.request({ method: 'GET', path, signal: params.signal }));
   params.signal?.throwIfAborted();
-  if (result.publicShares.some(row => row.subject.kind !== 'artifact' || row.subject.id !== params.artifactId)) {
+  const requested = new Set(ids);
+  if (result.publicShares.some(row => row.subject.kind !== 'artifact' || !requested.has(row.subject.id))) {
     throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
   }
   return result;
+}
+
+function projectArtifactPublicLinkListFactsV1(resource: Pick<ArtifactPublicLinkKeyholdingResourceV1, 'header'>) {
+  const unsplashPhotoDelivery = readDesignPreviewPhotoDeliveryV1(resource.header);
+  const frozen = readDesignPreviewFrozenV1(resource.header);
+  return {
+    ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
+    ...(frozen ? { frozen } : {}),
+  };
+}
+
+function readHomeDesignPreviewPublishedVersionV1(resource: Pick<ArtifactPublicLinkKeyholdingResourceV1, 'header' | 'revision'>) {
+  return resource.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && resource.revision
+    ? { kind: 'home' as const, revision: resource.revision } : undefined;
 }
 
 function requiresReviewKey(error: unknown): boolean {
@@ -352,6 +370,22 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       throw Object.assign(new Error('cloud_link_destination_unavailable'), { code: 'cloud_link_destination_unavailable' });
     }
     const audience = 'audience' in input ? input.audience ?? 'anonymous' : 'anonymous';
+    if ('additionalPreviewArtifactIds' in input && input.additionalPreviewArtifactIds) {
+      const artifactIds = [input.artifactId, ...input.additionalPreviewArtifactIds];
+      const { publicShares } = await readArtifactPublicLinksV1({ ...params, artifactIds, signal: args.signal });
+      const byArtifact = new Map(publicShares.map(share => [share.subject.id, share]));
+      for (const artifactId of artifactIds) {
+        const share = byArtifact.get(artifactId);
+        if (!share) continue;
+        const preview = await params.read(artifactId, args.signal, 'headers');
+        args.signal?.throwIfAborted();
+        if (!preview || preview.artifactId !== artifactId || preview.access !== 'owner'
+          || preview.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
+        const publishedVersion = readHomeDesignPreviewPublishedVersionV1(preview);
+        return { publicShares: [share], ...projectArtifactPublicLinkListFactsV1(preview), ...(publishedVersion ? { publishedVersion } : {}) };
+      }
+      return { publicShares: [] };
+    }
     const projection = args.actionId === 'artifact.public_link.create'
       || (args.actionId === 'artifact.public_link.update' && ('convertLegacyWorkflow' in input || 'refreshContent' in input))
       ? 'body' : 'headers';
@@ -359,8 +393,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     args.signal?.throwIfAborted();
     if (!resource || resource.artifactId !== input.artifactId) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
     if (resource.access !== 'owner') throw Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
-    const publishedVersion = audience === 'anonymous' && resource.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && resource.revision
-      ? { kind: 'home' as const, revision: resource.revision } : undefined;
+    const publishedVersion = audience === 'anonymous' ? readHomeDesignPreviewPublishedVersionV1(resource) : undefined;
     // Existing publications must remain revocable even if the current kind no longer admits new links.
     if (args.actionId === 'artifact.public_link.create' && !getArtifactUseTargetV1(resource, audience).publicLinkAllowed) {
       throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
@@ -407,12 +440,9 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         return { publicShares: [...publicShares, legacy], legacyWorkflowLink: { shareId: legacy.id, canConvert: Boolean(material) } };
       }
       const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
-      const unsplashPhotoDelivery = readDesignPreviewPhotoDeliveryV1(resource.header);
-      const frozen = readDesignPreviewFrozenV1(resource.header);
       return {
         ...links,
-        ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
-        ...(frozen ? { frozen } : {}),
+        ...projectArtifactPublicLinkListFactsV1(resource),
         ...(links.publicShares.length > 0 && publishedVersion ? { publishedVersion } : {}),
       };
     }

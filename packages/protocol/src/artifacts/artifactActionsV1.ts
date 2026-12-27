@@ -58,7 +58,9 @@ export const DesignPreviewFrozenV1Schema = lazyZodSchema(() => z.strictObject({
 export type DesignPreviewFrozenV1 = z.infer<typeof DesignPreviewFrozenV1Schema>;
 const anonymousCloudLink = z.refine<z.infer<typeof publicLinkScope>>(value =>
   value.audience !== 'signed_in' || value.cloudDestination === undefined, { message: 'Cloud publication requires an anonymous link' });
-export const ArtifactPublicLinkListInputV1Schema = publicLinkScope.check(anonymousCloudLink);
+export const ArtifactPublicLinkListInputV1Schema = z.strictObject({ ...publicLinkScope.shape,
+  additionalPreviewArtifactIds: z.optional(z.array(subject.shape.artifactId).check(z.minLength(1))),
+}).check(anonymousCloudLink, z.refine(value => value.additionalPreviewArtifactIds === undefined || value.audience !== 'signed_in'));
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));
 export const ArtifactPublicLinkCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { ...z.pick(StoredContentPublicShareCreateRequestV1Schema, {
   expiresAt: true, maxUses: true, isConsentRequired: true,

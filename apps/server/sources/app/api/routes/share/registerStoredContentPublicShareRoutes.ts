@@ -45,18 +45,24 @@ import { statusForDiscussionFailure } from '@/app/api/routes/discussions/registe
 import { discussionFailure, discussionSuccess, type DiscussionFailureCode } from '@/app/discussions/serviceTypes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 
-const subjectQuery = z.object({ subjectKind: z.enum(["session", "artifact"]), subjectId: z.string().check(z.minLength(1)) });
+const subjectId = z.string().check(z.minLength(1));
+const subjectQuery = z.union([
+    z.object({ subjectKind: z.enum(["session", "artifact"]), subjectId }),
+    z.object({ subjectKind: z.literal("artifact"), subjectId: z.array(subjectId).check(z.minLength(1)) }),
+]);
 // Admission in front of a route answers with these statuses too, so its other fields stay.
 const routeError = z.looseObject({ error: z.optional(z.string()) });
 const shareParams = z.object({ shareId: z.string().check(z.minLength(1)) });
 type Authentication = ReturnType<typeof readSessionAccessAuthenticationFromRequest>;
+
+const ownedVisibleArtifact = (accountId: string) => ({ accountId, ...artifactVisibleWhere });
 
 async function canManageSubject(tx: Tx, subject: { kind: "session" | "artifact"; id: string }, userId: string, authentication: Authentication) {
     if (subject.kind === "session") {
         const access = await assertSessionCapabilityInTx({ tx, accountId: userId, sessionId: subject.id, capability: "managePublicLink", authentication });
         return access.ok;
     }
-    return !!await tx.artifact.findFirst({ where: { id: subject.id, accountId: userId, ...artifactVisibleWhere }, select: { id: true } });
+    return !!await tx.artifact.findFirst({ where: { id: subject.id, ...ownedVisibleArtifact(userId) }, select: { id: true } });
 }
 
 const consentQuery = z.optional(z.enum(['true', 'false']));
@@ -308,8 +314,13 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         return reply.send(ArtifactPublicShareUpdateResponseV1Schema.parse({ publicShare: projectStoredContentPublicShare(updated.share) }));
     });
     app.get("/v1/public-shares", { preHandler: app.authenticate, schema: { querystring: subjectQuery } }, async (request, reply) => {
-        const subject = { kind: request.query.subjectKind, id: request.query.subjectId };
+        const { subjectKind, subjectId } = request.query;
         const result = await inReadSnapshot(async tx => {
+            if (Array.isArray(subjectId)) return tx.publicSessionShare.findMany({
+                where: { artifactId: { in: subjectId }, artifact: ownedVisibleArtifact(request.userId) },
+                select: STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
+            });
+            const subject = { kind: subjectKind, id: subjectId };
             if (!await canManageSubject(tx, subject, request.userId, readSessionAccessAuthenticationFromRequest(request))) return null;
             return tx.publicSessionShare.findMany({
                 where: subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id },
