@@ -143,7 +143,7 @@ describe('core e2e: automation daemon restart recovery', () => {
       const history = AutomationV3RunListResponseSchema.parse(await requestJson<unknown>({
         baseUrl: serverBaseUrl,
         token: owner.auth.token,
-        path: `/v3/automations/${encodeURIComponent(automation.id)}/runs?limit=20`,
+        path: `/v3/automations/${encodeURIComponent(automationId)}/runs?limit=20`,
       }));
       const recoveredRun = history.runs.find((entry) => entry.id === queuedRunId);
       expect(recoveredRun?.state).toBe('succeeded');
