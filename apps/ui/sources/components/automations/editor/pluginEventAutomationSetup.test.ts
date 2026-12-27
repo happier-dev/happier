@@ -11,6 +11,7 @@ import {
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import type {
     PluginProjectionAction,
@@ -29,6 +30,7 @@ import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machine
 import { buildDeploymentPushEventSeed } from '@/components/workflows/triggers/deploymentPushSetup';
 
 import {
+    buildConfiguredPluginEventAutomationTriggerInput,
     buildPluginEventAutomationTriggerInput,
 } from './pluginEventAutomationDraft';
 import {
@@ -440,6 +442,75 @@ function durablePushSetupParams(
 }
 
 describe('Plugin Event Automation setup orchestration', () => {
+    it('collects source details without offering a field from an unavailable setup context', async () => {
+        const base = durablePushEligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            setupAction: {
+                ...base.setupAction,
+                inputSchema: { ...base.setupAction.inputSchema, properties: {
+                    ...base.setupAction.inputSchema?.properties,
+                    delivery: { type: 'string', enum: ['poll', 'webhook'] },
+                } },
+                inputHints: { ...base.setupAction.inputHints, fields: [
+                    ...base.setupAction.inputHints!.fields,
+                    { path: 'delivery', title: 'Delivery', widget: 'select',
+                            options: [{ value: 'poll', label: 'poll' }, { value: 'webhook', label: 'webhook' }], visibleWhenContextSlot: 'standalone' },
+                ] },
+            },
+        });
+        setupSchemas.set(event.setupAction.id, event.setupAction.inputSchema);
+        const params = durablePushSetupParams(event);
+        let visibleFields: readonly string[] = [];
+        const result = await configurePluginEventAutomationSetup({
+            ...params,
+            observationTransport: 'checkpointedPull',
+            present: (input) => {
+                visibleFields = input.form.getFields().map(field => field.path);
+                return params.present!(input);
+            },
+        });
+
+        expect(result).toMatchObject({ kind: 'configured', trigger: { observationTransport: { kind: 'checkpointedPull' } } });
+        expect(visibleFields).toEqual(['repository', 'credentialRef']);
+    });
+
+    it.each([
+        ['checkpointedPull', 'webhook'],
+        ['durablePush', 'poll'],
+    ] as const)('saves MCP %s with the editor transport when the setup Action returned %s', (kind, delivery) => {
+        const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+        const sourceConfig = { serverId: 'review', eventName: 'review.completed', input: { team: 'core' } };
+        const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+        const materialization = { pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
+        const observationTransport = kind === 'durablePush'
+            ? {
+                kind,
+                webhookEndpointId: WEBHOOK_ENDPOINT_ID,
+                endpointMaterializationRef: materialization,
+                webhookRoutingSourceInstanceId: sourceInstanceId,
+                setup: { kind: 'accountEndpointV1', credential: 'serverGenerated' },
+            } as const
+            : { kind, watcherMaterializationRef: materialization } as const;
+        const trigger = buildConfiguredPluginEventAutomationTriggerInput({
+            eventRef: { pluginId, localId: 'mcp/review/completed' },
+            enabled: true,
+            source: {
+                v: 1,
+                sourceInstanceId,
+                sourceContractVersion: 1,
+                sourceConfig: { ...sourceConfig, delivery },
+                displayLabel: 'Review completed',
+            },
+            observationTransport,
+            filter: null,
+            maximumObservationAgeMs: null,
+        });
+
+        expect(trigger?.observationTransport).toEqual(observationTransport);
+        expect(trigger?.sourceConfig).toEqual(sourceConfig);
+    });
+
     it.each([false, true])('opens repository-backed Deploy on push with the Manager’s GitHub choices (connected: %s)', async (connected) => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { pluginId, repository: localId } = GITHUB_EVENT_SETUP_ACTIONS_V1;

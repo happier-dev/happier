@@ -1,6 +1,7 @@
 import { AutomationEventFilterV1Schema, type AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationTriggerDefinitionInputSchema, type AutomationPluginEventDefinitionTrigger, type AutomationPluginEventObservationTransportInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { arePluginMachineExecutionOriginsEqual, PluginMachineExecutionOriginV1Schema, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookEndpointIdV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -271,13 +272,23 @@ export function buildConfiguredPluginEventAutomationTriggerInput(params: Pick<Pl
     enabled: boolean;
     observationTransport: AutomationPluginEventObservationTransportInput;
 }>): (AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>) | null {
+    let sourceConfig = params.source.sourceConfig;
+    if (params.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+        const parsed = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(sourceConfig);
+        if (parsed.success && parsed.data.delivery !== undefined) {
+            // Legacy MCP Action callers can select delivery in sourceConfig.
+            // App drafts already carry the editor's choice in observationTransport.
+            const { delivery: _delivery, ...eventConfig } = parsed.data;
+            sourceConfig = eventConfig;
+        }
+    }
     const trigger = AutomationTriggerDefinitionInputSchema.safeParse({
         kind: 'pluginEvent',
         enabled: params.enabled,
         eventRef: params.eventRef,
         sourceInstanceId: params.source.sourceInstanceId,
         sourceContractVersion: params.source.sourceContractVersion,
-        sourceConfig: params.source.sourceConfig,
+        sourceConfig,
         displayLabel: params.source.displayLabel,
         ...(params.source.strangersCanWrite === false ? { strangersCanWrite: params.source.strangersCanWrite } : {}),
         observationTransport: params.observationTransport,

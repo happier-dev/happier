@@ -396,6 +396,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const selection = await controller.selectExactBoundActionInput({
             action: initial.event.setupAction.identity,
             expectedOccurrenceId: initial.event.setupAction.occurrenceId,
+            ...(customSetupSurface ? {} : { inputContextSlots: [] }),
             ...(seed ? {
                 draft: seed.setupInput,
                 connectedAccount: seed.connectedAccount,

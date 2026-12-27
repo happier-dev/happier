@@ -1,4 +1,9 @@
+import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { expect, it } from 'vitest';
+
+import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
+import { parseActionCliInput } from '@/cli/actions/parseCommandInput';
 
 import { declareMachineMcpEvents } from './declaredMachineMcpEvents';
 
@@ -23,4 +28,27 @@ it('asks a person only for the arguments an MCP event declares', () => {
     'Configure MCP event (stock.low)': { properties: { input: { properties: { product: { type: 'string' } } } } },
   });
   expect(setups['Configure MCP event (order.created)']).not.toHaveProperty('properties.input');
+});
+
+it('offers delivery to direct Action callers while the event editor asks for source details', () => {
+  const declared = declareMachineMcpEvents({
+    sources: [{ id: 'shop', title: 'Shop', descriptors: [{
+      name: 'stock.low', delivery: ['poll', 'webhook'], inputSchema: {
+        type: 'object', properties: { product: { type: 'string' } }, required: ['product'],
+      },
+    }] }],
+    cliRoot: process.cwd(), version: '1.0.0',
+    readHistoryGapTransport: () => null,
+    acknowledgeHistoryGap: async () => ({ kind: 'stale' }),
+  });
+  const setup = declared?.module.manifest.contributes.actions.find(action => action.id.endsWith('/setup'));
+  if (!setup?.inputSchema) throw new Error('Missing MCP event setup Action');
+  const inputHints = normalizePluginActionInputHintsV2(setup.inputHints, setup.inputSchema);
+  const fields = compileActionCliFieldsFromJsonSchema({ jsonSchema: setup.inputSchema, hints: inputHints });
+  for (const delivery of ['poll', 'webhook']) {
+    expect(parseActionCliInput({ fields, positionals: [] }, ['--delivery', delivery]))
+      .toMatchObject({ ok: true, callerOverlay: { delivery } });
+  }
+  expect(resolveEffectiveInputFields({ inputHints }, {}, { contextSlots: [] }).map(field => field.path))
+    .toEqual(['input']);
 });

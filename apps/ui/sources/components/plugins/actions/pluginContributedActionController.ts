@@ -539,6 +539,8 @@ export type PluginExactBoundActionInputRequest = Readonly<{
     connectedAccount?: import('@happier-dev/protocol/connect/qualified-connected-account-persistence').QualifiedConnectedAccountRef;
     /** Event authoring may carry schema-declared, non-presented setup operands. */
     allowSchemaDeclaredDraftFields?: true;
+    /** Context slots the enclosing setup offers. Ordinary Action forms offer all slots. */
+    inputContextSlots?: readonly string[];
     /** A contributed setup renderer consumes launch-only fields before producing complete Action input. */
     allowRendererOnlyDraftFields?: true;
 }>;
@@ -1803,7 +1805,11 @@ export function createPluginContributedActionController(params: Readonly<{
         const presentation = await prepareActionPresentation(resolved.snapshot, resolved.identity.pluginId, resolved.action);
         const afterCopyRead = resolveCurrent();
         if ('kind' in afterCopyRead) return afterCopyRead;
-        const inputHints = presentation.inputHints;
+        const { inputContextSlots } = request;
+        const inputHints = presentation.inputHints && inputContextSlots !== undefined
+            ? { ...presentation.inputHints, fields: presentation.inputHints.fields.filter(field =>
+                field.visibleWhenContextSlot === undefined || inputContextSlots.includes(field.visibleWhenContextSlot)) }
+            : presentation.inputHints;
         const fields = inputHints?.fields ?? [];
         if (fields.some((field) => field.widget === 'secret')) {
             return { kind: 'unavailable', reason: 'secret_input_unsupported' };

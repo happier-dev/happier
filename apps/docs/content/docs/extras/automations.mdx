@@ -1197,7 +1197,9 @@ from the warning to inspect the Machine that watches the folder.
 Test the MCP server on a Machine that can reach it. If the server
 advertises Events, choose its Event in **Set up event**. The Machine you
 choose there watches for the saved trigger. [MCP servers](/extending/mcp-servers)
-says which servers and Machines you can choose.
+says which servers and Machines you can choose. When the Event offers more than
+one delivery method, choose it under **Delivery** in the trigger editor. An
+Event that only supports webhooks uses Home webhook delivery automatically.
 
 For an MCP stream or poll, open the trigger's **History** and choose **Catch up**
 when a history gap appears. The observer keeps its last safe checkpoint and

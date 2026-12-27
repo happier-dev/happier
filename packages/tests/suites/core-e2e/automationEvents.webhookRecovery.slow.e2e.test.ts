@@ -6,16 +6,19 @@ import { createServer } from 'node:http';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
+import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/specs/workflowEvents';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import {
   MCP_EVENTS_EXTENSION_ID,
   MCP_RESULT_TYPE_COMPLETE,
   McpEventsSubscribeRequestSchema,
+  McpEventsUnsubscribeRequestSchema,
   type McpEventEnvelopeV1,
   SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
+import { PluginWebhookEndpointEnsureResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PluginWebhookAccountStatusResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 import { WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -46,7 +49,7 @@ async function listen(server: ReturnType<typeof createServer>) {
   return address.port;
 }
 
-async function startWebhookPeer(ingress: URL, prepareMachineRenewal: boolean) {
+async function startWebhookPeer(ingress: URL, prepareMachineRenewal: boolean, webhookOnly: boolean) {
   const initialSubscriptionId = 'release-review-subscription';
   const renewedSubscriptionId = 'release-review-subscription-renewed';
   const initialExpiry = prepareMachineRenewal ? new Date(Date.now() + 10 * 60_000).toISOString() : null;
@@ -55,6 +58,7 @@ async function startWebhookPeer(ingress: URL, prepareMachineRenewal: boolean) {
   let exactRenewalCallback = false;
   type Subscription = Readonly<{ url: URL; key: Buffer }>;
   let subscribed: Subscription | undefined;
+  let unsubscribed: Subscription | undefined;
   let subscribeAttempts = 0;
   let challengeStatus: number | undefined;
   let challengeTransportError: string | undefined;
@@ -102,7 +106,7 @@ async function startWebhookPeer(ingress: URL, prepareMachineRenewal: boolean) {
           reply({ result: { tools: [] } });
           return;
         case 'events/list':
-          reply({ result: { events: [{ name: eventName, description: 'Completed review', delivery: ['poll', 'webhook'],
+          reply({ result: { events: [{ name: eventName, description: 'Completed review', delivery: webhookOnly ? ['webhook'] : ['poll', 'webhook'],
             payloadSchema: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] } }] } });
           return;
         case 'events/subscribe': {
@@ -145,6 +149,16 @@ async function startWebhookPeer(ingress: URL, prepareMachineRenewal: boolean) {
             refreshBefore: isRenewal ? renewedExpiry : initialExpiry } });
           return;
         }
+        case 'events/unsubscribe': {
+          const { params } = McpEventsUnsubscribeRequestSchema.parse(message);
+          if (!subscribed || params.name !== eventName || params.delivery?.url !== subscribed.url.href) {
+            throw new Error('Unsubscribe does not match the saved subscription');
+          }
+          unsubscribed = subscribed;
+          subscribed = undefined;
+          reply({ result: {} });
+          return;
+        }
         default:
           reply({ error: { code: -32601, message: 'Method not found' } });
       }
@@ -165,6 +179,10 @@ async function startWebhookPeer(ingress: URL, prepareMachineRenewal: boolean) {
       assert(subscribed, 'Ordinary Save completes the external subscription first');
       return await deliver(subscribed, event, correctlySigned, headers);
     },
+    async retryRemoved(event: McpEventEnvelopeV1) {
+      assert(unsubscribed, 'Delete ended the exact subscription at the MCP server');
+      return await deliver(unsubscribed, event);
+    },
   };
 }
 
@@ -174,7 +192,7 @@ function output(actionId: string, result: ActionExecuteResult) {
 }
 
 for (const { mode, title } of [
-  { mode: 'plain', title: 'retains one Plain Run while its declaring Machine is offline' },
+  { mode: 'plain', title: 'reopens, runs twice, and removes a webhook-only Plain trigger' },
   { mode: 'e2ee', title: 'holds encrypted webhook events until the declaring Machine reconnects and filters them' },
 ] as const) {
   it(`saves and verifies a webhook then ${title}`, ({ task }) => runWebhookRecovery(mode, task.name));
@@ -193,8 +211,20 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode,
       ...(mode === 'plain' ? { HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '0' } : {}) } });
-  onTestFinished(() => fixture.stop());
+  let accountToken: string | undefined;
+  onTestFinished(async () => {
+    try {
+      if (accountToken) {
+        const erased = await fetchJson<unknown>(`${fixture.server.baseUrl}/v1/auth/account/delete`, {
+          method: 'POST', headers: { Authorization: `Bearer ${accountToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirmation: 'DELETE' }),
+        });
+        expect(erased.status).toBe(200);
+      }
+    } finally { await fixture.stop(); }
+  });
   const account = await fixture.createAccount(`${mode}-webhook-owner`, mode === 'plain' ? { encryptionMode: 'plain' } : {});
+  accountToken = account.auth.token;
   const accountMode = await fetchJson<{ mode?: string }>(`${fixture.server.baseUrl}/v1/account/encryption`, {
     headers: { Authorization: `Bearer ${account.auth.token}` },
   });
@@ -214,7 +244,8 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
   const ingressFeatures = await fetchJson<unknown>(new URL('/v1/features', ingress).toString());
   expect(ingressFeatures.status).toBe(200);
   expect(FeaturesResponseSchema.parse(ingressFeatures.data).capabilities.serverIdentity.serverIdentityId).toBe(fixture.serverId);
-  const peer = await startWebhookPeer(ingress, mode === 'e2ee');
+  const webhookOnly = mode === 'plain';
+  const peer = await startWebhookPeer(ingress, mode === 'e2ee', webhookOnly);
   console.info('[webhook-recovery] enroll declaring Machine');
   const machine = await fixture.enrollDaemon(account);
   console.info('[webhook-recovery] declaring Machine is ready');
@@ -240,11 +271,29 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
   const declaration = await readDeclaration();
   assert(declaration?.observationBinding && declaration.setupAction);
   expect(declaration.event.automation.source.supportedObservationTransports).toContain('durablePush');
+  if (webhookOnly) {
+    expect(declaration.event.automation.source.supportedObservationTransports).toEqual(['durablePush']);
+    expect(declaration.setupAction.inputSchema.properties ?? {}).not.toHaveProperty('delivery');
+  }
   const configured = await actor.execute('action.invoke', { action: declaration.setupAction.identity,
-    expectedContributorOccurrenceId: declaration.setupAction.occurrenceId, input: { delivery: 'webhook' } }, {
+    expectedContributorOccurrenceId: declaration.setupAction.occurrenceId, input: webhookOnly ? {} : { delivery: 'webhook' } }, {
     externalActionTarget: { kind: 'machine', machineId, project }, presentUserConfirmation: { actionId: 'action.invoke' },
   });
   const source = PluginEventAutomationSetupResultV1Schema.parse(output('event setup', configured));
+  const materialization = declaration.observationBinding.materializationRef;
+  const observationTransport = await (async () => {
+    if (!webhookOnly) return { kind: 'checkpointedPull', watcherMaterializationRef: materialization } as const;
+    const setup = declaration.webhookEndpointSetup;
+    const webhookContribution = declaration.event.automation.source.webhookContributionRef;
+    assert(setup && webhookContribution, 'The daemon advertises everything needed to set up the first endpoint');
+    const result = await account.executeAsPerson('plugin.webhook.endpoint.ensure', {
+      webhookContribution, targetMaterialization: materialization, setup,
+      sourceInstanceId: source.sourceInstanceId, idempotencyKey: randomUUID(),
+    });
+    const { webhookEndpointId } = PluginWebhookEndpointEnsureResultV1Schema.parse(output('plugin.webhook.endpoint.ensure', result));
+    return { kind: 'durablePush', webhookEndpointId, endpointMaterializationRef: materialization,
+      webhookRoutingSourceInstanceId: source.sourceInstanceId, setup } as const;
+  })();
   const filter = { v: 1, all: [{ op: 'eq', field: '/data/accepted', value: true }] };
   console.info('[webhook-recovery] save declared event and verify HTTPS challenge');
   const saved = WorkflowTriggerWriteResultV1Schema.parse(output('workflow.trigger.add',
@@ -256,7 +305,7 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
       trigger: { kind: 'pluginEvent', enabled: true, eventRef: declaration.event.identity,
         sourceInstanceId: source.sourceInstanceId, sourceContractVersion: source.sourceContractVersion,
         sourceConfig: source.sourceConfig, displayLabel: source.displayLabel,
-        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: declaration.observationBinding.materializationRef },
+        observationTransport,
         filter, maximumObservationAgeMs: null },
     })));
   const triggerId = saved.triggerId;
@@ -292,7 +341,7 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
   expect(peer.verified).toBe(true);
   const historyAddress = { automationId: saved.set.automationId, triggerId };
   const reopened = WorkflowTriggerListResultV1Schema.parse(output('workflow.trigger.list',
-    await actor.execute('workflow.trigger.list', historyAddress)));
+    await account.executeAsPerson('workflow.trigger.list', historyAddress)));
   const reopenedSet = reopened.sets.find(set => set.automationId === historyAddress.automationId);
   expect(reopenedSet?.triggers.find(row => row.id === triggerId)).toMatchObject({
     kind: 'pluginEvent', enabled: true, eventRef: declaration.event.identity, observation: { kind: 'durablePush' },
@@ -300,6 +349,7 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
   expect(reopened.triggerDefinition).toMatchObject({
     triggerId, definition: { sourceInstanceId: source.sourceInstanceId, filter },
   });
+  if (webhookOnly) expect(reopened.triggerDefinition?.definition).toMatchObject({ sourceConfig: source.sourceConfig });
   async function history() {
     return WorkflowRunListResultV1Schema.parse(output('workflow.run.list',
       await actor.execute('workflow.run.list', { ...historyAddress, includeTriggerDispositions: true })));
@@ -437,4 +487,12 @@ async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {
   const secondRun = runs.find(row => row.id !== runId);
   assert(secondRun);
   await expectCompletedRun(secondRun.id, secondEvent);
+  if (webhookOnly) {
+    const removed = await actor.executeReviewed(WORKFLOW_TRIGGER_REMOVE_ACTION_ID, historyAddress);
+    expect(output(WORKFLOW_TRIGGER_REMOVE_ACTION_ID, removed)).not.toHaveProperty('postWriteFailure');
+    const afterRemoval = WorkflowTriggerListResultV1Schema.parse(output('workflow.trigger.list',
+      await actor.execute('workflow.trigger.list', { automationId: historyAddress.automationId })));
+    expect(afterRemoval.sets.find(set => set.automationId === historyAddress.automationId)?.triggers).toEqual([]);
+    expect((await peer.retryRemoved({ ...secondEvent, eventId: randomUUID() })).status).toBe(404);
+  }
 }

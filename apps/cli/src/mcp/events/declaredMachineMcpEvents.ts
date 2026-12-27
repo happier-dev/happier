@@ -86,10 +86,10 @@ export function declareMachineMcpEvents(input: Readonly<{
         const source = entry.event.automation.source;
         const webhook = source.supportedObservationTransports.includes('durablePush');
         const hasWatcherAlternative = webhook && source.supportedObservationTransports.length > 1;
-        const delivery: PluginJsonSchemaV2 = {
+        const delivery = {
             type: 'string', title: 'Delivery',
             enum: source.supportedObservationTransports.includes('checkpointedPull') ? ['poll', 'webhook'] : ['webhook'],
-        };
+        } satisfies PluginJsonSchemaV2;
         const sourceConfigSchema: PluginJsonSchemaV2 = { ...source.sourceConfigSchema, properties: {
             ...source.sourceConfigSchema.properties,
             ...(hasWatcherAlternative ? { delivery } : {}),
@@ -100,7 +100,7 @@ export function declareMachineMcpEvents(input: Readonly<{
         } };
         return [{ entry, setupId, serverId: server.id, name: descriptor.name,
             source,
-            sourceConfigSchema, inputSchema, webhook }];
+            sourceConfigSchema, inputSchema, delivery: hasWatcherAlternative ? delivery : undefined, webhook }];
     }));
     const events = new Map(declarations.map(declaration => [declaration.entry.event.identity.localId, declaration]));
     if (events.size === 0) return null;
@@ -113,10 +113,15 @@ export function declareMachineMcpEvents(input: Readonly<{
         id: pluginId, version: input.version, displayName: 'MCP Events', entrypoints: { daemon: './daemon.mjs' },
         activation: { events: [], configuration: { automationEventSources: true } },
         actions: {
-            ...Object.fromEntries([...events.values()].map(({ entry, setupId, serverId, name, inputSchema, sourceConfigSchema, webhook }) => [setupId, {
+            ...Object.fromEntries([...events.values()].map(({ entry, setupId, serverId, name, inputSchema, sourceConfigSchema, delivery, webhook }) => [setupId, {
                 title: entry.setupAction.title, execution: { target: 'daemon' } as const,
                 surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'] as const, dangerLevel: 'safe' as const,
                 inputSchema, resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema),
+                ...(delivery ? { inputHints: { fields: [{
+                    path: 'delivery', title: delivery.title, widget: 'select' as const,
+                    options: delivery.enum.map(value => ({ value, label: value })),
+                    visibleWhenContextSlot: 'standalone',
+                }] } } : {}),
                 async run(raw: unknown) {
                     const config = McpSep3415AutomationEventSourceConfigV1Schema.parse({
                         ...(typeof raw === 'object' && raw !== null ? raw : {}), serverId, eventName: name,
