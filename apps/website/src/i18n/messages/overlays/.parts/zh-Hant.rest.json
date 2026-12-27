@@ -215,7 +215,7 @@
   "faq.FAQ_ITEMS.platforms.a.1": "Windows 有自己的工作階段承載模型：從應用程式啟動的工作階段可以隱藏執行、在 Windows Terminal 裡執行，或在主控台主機裡執行，而 `happier attach` 會把那個主機帶回前景。有些代理程式 CLI 在 Unix 上的支援比在 Windows 上好 — 那是 CLI 供應商的涵蓋範圍，不是 Happier 的，而應用程式會告訴你在你所選的電腦上哪些可用。",
   "faq.FAQ_ITEMS.mobileApp.q": "我需要行動應用程式嗎？",
   "faq.FAQ_ITEMS.mobileApp.a.0": "不需要。cloud.happier.dev 就是瀏覽器分頁裡的完整應用程式，如果你寧可它是一個視窗而不是一個分頁，也有 macOS、Windows 和 Linux 的桌面版本。很多人完全在跑工作階段的同一台電腦上使用 Happier，為的是差異審查和工作階段清單，而不是行動性。",
-  "faq.FAQ_ITEMS.mobileApp.a.1": "如果你確實想在手機上用：iOS 在 App Store 上。Android 是從 GitHub releases 直接下載 APK — 目前還沒有公開的 Play 上架，只有一個必須被加入才能參加的封閉測試軌道。",
+  "faq.FAQ_ITEMS.mobileApp.a.1": "如果你確實想在手機上用：iOS 在 App Store 上，Android 在 Google Play 上。也可以從 GitHub releases 直接下載 APK。",
   "faq.FAQ_ITEMS.ipad.q": "它能在 iPad 上運作嗎？",
   "faq.FAQ_ITEMS.ipad.a.0": "可以。iOS 應用程式內建平板支援，所以它從同一個 App Store 項目安裝，並以原生 iPad 應用程式的方式執行，而不是被拉伸的手機版。如果你寧可什麼都不安裝，Safari 裡的網頁應用程式也可以。",
   "faq.FAQ_ITEMS.ipad.a.1": "平板版面是有用的部分：內嵌終端機在平板尺寸的螢幕上預設停靠在底部面板，和網頁上一樣，而不是手機得到的單一焦點呈現方式。一台 iPad 加一個鍵盤，確實是個相當合理的地方，可以用來審查差異和引導工作階段。",

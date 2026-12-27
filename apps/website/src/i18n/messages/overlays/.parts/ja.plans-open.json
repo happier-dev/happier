@@ -56,6 +56,7 @@
   "plansCopy.PLANS_COPY.seeBackupVaultOptions": "Backup Vaultのオプションを見る",
   "plansCopy.PLANS_COPY.companySponsors": "法人スポンサー",
   "plansCopy.PLANS_COPY.yourLogoOnTheReadme": "README、サポーターページ、オープン財務ページに貴社ロゴを掲載。",
+  "plansCopy.PLANS_COPY.yourLogoWithoutFinances": "README とサポーターページに貴社ロゴを掲載。",
   "plansCopy.PLANS_COPY.throughGithubSponsors": "GitHub Sponsors経由",
   "plansCopy.PLANS_COPY.whatIsFreeAndWhat": "無料の範囲と、有料プランに含まれるものは何ですか？",
   "plansCopy.PLANS_COPY.happierDoesNotSellPermission": "Happierはソフトウェアの使用許可を販売しません。すべてのソフトウェア機能はご自身のインフラ上で無料で実行できます。有料プランは、{teamSeats}より長いクラウド履歴とストレージ、Always-On接続、プロバイダーアカウント上のサーバー管理と監視、ホスト型プロダクト分析、Backup Vault、Happier Voiceを対象とします。接続するモデルのサブスクリプション、APIキー、クラウドプロバイダーは別途契約・請求されます。どのオプションにも、ご自身で運用できる同等の無料経路が残されています。",

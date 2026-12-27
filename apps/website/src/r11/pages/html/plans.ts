@@ -210,7 +210,7 @@ export function renderPlans(
         },
         {
             id: 'company-sponsors', icon: 'team', name: esc(copy.companySponsors),
-            desc: esc(copy.yourLogoOnTheReadme),
+            desc: esc(financesPublished ? copy.yourLogoOnTheReadme : copy.yourLogoWithoutFinances),
             price: '', per: esc(copy.throughGithubSponsors), href: 'https://github.com/sponsors/happier-dev',
         },
     ];

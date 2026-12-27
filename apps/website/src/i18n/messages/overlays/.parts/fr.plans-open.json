@@ -56,6 +56,7 @@
   "plansCopy.PLANS_COPY.seeBackupVaultOptions": "Voir les options Backup Vault",
   "plansCopy.PLANS_COPY.companySponsors": "Sponsors entreprises",
   "plansCopy.PLANS_COPY.yourLogoOnTheReadme": "Ton logo dans le README, sur la page des soutiens et sur la page des finances ouvertes.",
+  "plansCopy.PLANS_COPY.yourLogoWithoutFinances": "Ton logo dans le README et sur la page des soutiens.",
   "plansCopy.PLANS_COPY.throughGithubSponsors": "Via GitHub Sponsors",
   "plansCopy.PLANS_COPY.whatIsFreeAndWhat": "Qu’est-ce qui est gratuit et que couvrent les offres payantes ?",
   "plansCopy.PLANS_COPY.happierDoesNotSellPermission": "Happier ne vend pas le droit d’utiliser un logiciel. Chaque fonctionnalité logicielle peut tourner gratuitement sur ta propre infrastructure. Les offres payantes couvrent {teamSeats}un historique cloud et un stockage plus longs, les connexions Always-On, la gestion et la surveillance des serveurs sur ton compte fournisseur, l’analytique produit hébergée, Backup Vault et Happier Voice. Les abonnements aux modèles, clés API et fournisseurs cloud que tu connectes sont fournis et facturés séparément. Chaque option conserve un équivalent que tu peux héberger toi-même.",

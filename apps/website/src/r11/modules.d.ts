@@ -79,6 +79,7 @@ declare module '*.js' {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function parseFinances(raw: unknown): any;
     export const FINANCES_PUBLISHED: boolean;
+    export const OPEN_PAGE_PROMISE: string;
     // engines/machine-providers.js: the one list of machine providers; its count for copy.
     export const PROVIDER_COUNT: number;
     // data/agents.js: the one-thread agent-switch demo's markup and its client mount (reused by AgentSwitchIsland).

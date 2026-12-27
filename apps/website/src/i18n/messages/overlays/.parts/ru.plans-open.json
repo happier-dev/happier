@@ -56,6 +56,7 @@
   "plansCopy.PLANS_COPY.seeBackupVaultOptions": "Посмотреть варианты Backup Vault",
   "plansCopy.PLANS_COPY.companySponsors": "Корпоративные спонсоры",
   "plansCopy.PLANS_COPY.yourLogoOnTheReadme": "Ваш логотип в README, на странице сторонников и на странице открытых финансов.",
+  "plansCopy.PLANS_COPY.yourLogoWithoutFinances": "Ваш логотип в README и на странице сторонников.",
   "plansCopy.PLANS_COPY.throughGithubSponsors": "Через GitHub Sponsors",
   "plansCopy.PLANS_COPY.whatIsFreeAndWhat": "Что бесплатно, а что покрывают платные тарифы?",
   "plansCopy.PLANS_COPY.happierDoesNotSellPermission": "Happier не продаёт разрешение пользоваться программой. Каждая программная возможность бесплатно работает на вашей собственной инфраструктуре. Платные тарифы покрывают {teamSeats}более длинную облачную историю и хранилище, подключения Always-On, управление и мониторинг серверов в вашем аккаунте провайдера, облачную продуктовую аналитику, Backup Vault и Happier Voice. Подписки на модели, ключи API и облачных провайдеров вы подключаете и оплачиваете отдельно. У каждой опции остаётся равноценный путь для самостоятельного запуска.",

@@ -56,6 +56,7 @@
   "plansCopy.PLANS_COPY.seeBackupVaultOptions": "Veure opcions de Backup Vault",
   "plansCopy.PLANS_COPY.companySponsors": "Empreses patrocinadores",
   "plansCopy.PLANS_COPY.yourLogoOnTheReadme": "El teu logotip al README, a la pàgina de col·laboradors i a la pàgina de finances obertes.",
+  "plansCopy.PLANS_COPY.yourLogoWithoutFinances": "El teu logotip al README i a la pàgina de col·laboradors.",
   "plansCopy.PLANS_COPY.throughGithubSponsors": "A través de GitHub Sponsors",
   "plansCopy.PLANS_COPY.whatIsFreeAndWhat": "Què és gratuït i què cobreixen els plans de pagament?",
   "plansCopy.PLANS_COPY.happierDoesNotSellPermission": "Happier no ven permís per fer servir programari. Cada capacitat de programari es pot executar debades a la teva pròpia infraestructura. Els plans de pagament cobreixen {teamSeats}un historial i emmagatzematge al núvol més amplis, connexions Always-On, gestió i monitoratge de servidors al teu compte de proveïdor, analítica de producte allotjada, Backup Vault i Happier Voice. Les subscripcions de models, claus API i proveïdors cloud que connectes es contracten i facturen per separat. Cada opció manté una via equivalent que pots operar tu mateix.",

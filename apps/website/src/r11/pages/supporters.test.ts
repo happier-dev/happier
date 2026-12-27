@@ -6,7 +6,7 @@ function element() {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function renderWall(response: Response, search = '', pathname = '/supporters') {
+async function renderWall(response: Response | Promise<Response>, search = '', pathname = '/supporters', settled = true) {
     vi.resetModules();
     const nodes = new Map<string, ReturnType<typeof element>>();
     const select = (selector: string) => {
@@ -28,7 +28,7 @@ async function renderWall(response: Response, search = '', pathname = '/supporte
     vi.stubGlobal('addEventListener', () => {});
     vi.stubGlobal('fetch', vi.fn(async () => response));
     await import('./supporters.js');
-    await vi.waitFor(() => expect(select('[data-wall]')?.innerHTML).toBeTruthy());
+    if (settled) await vi.waitFor(() => expect(select('[data-wall]')?.innerHTML).toBeTruthy());
     return { wall: select('[data-wall]'), rows: nodes.get('[data-rows]'), tools: select('[data-wall-tools]'), hero: select('[data-hero-copy]'), caption: select('[data-wp-cap]') };
 }
 
@@ -84,4 +84,20 @@ it('shows individual supporter names without external links in the wall and on a
     expect(rows?.innerHTML).toContain('Plain Supporter');
     expect(rows?.innerHTML).not.toContain('example.com/insecure');
     expect(rows?.innerHTML).not.toContain('example.com/anonymous');
+});
+
+it.each([
+    ['the wall loads', () => Response.json({ schemaVersion: 1, total: 0, entries: [] })],
+    ['the wall fails', () => new Response(null, { status: 503 })],
+] as const)('says how linking ended before and after %s', async (_name, response) => {
+    let settle = (_response: Response) => {};
+    const held = new Promise<Response>((resolve) => { settle = resolve; });
+    const { hero, wall } = await renderWall(held, '?linked=error', '/supporters', false);
+    const shown = hero?.innerHTML;
+    expect(shown).toContain('role="status"');
+    expect(wall?.innerHTML).toBe('');
+    if (hero) hero.innerHTML = 'already announced';
+    settle(response());
+    await vi.waitFor(() => expect(wall?.innerHTML).toBeTruthy());
+    expect(hero?.innerHTML).toBe('already announced');
 });

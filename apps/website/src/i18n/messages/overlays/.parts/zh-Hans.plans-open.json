@@ -56,6 +56,7 @@
   "plansCopy.PLANS_COPY.seeBackupVaultOptions": "查看 Backup Vault 选项",
   "plansCopy.PLANS_COPY.companySponsors": "企业赞助商",
   "plansCopy.PLANS_COPY.yourLogoOnTheReadme": "在 README、支持者页面和公开财务页面展示你的标志。",
+  "plansCopy.PLANS_COPY.yourLogoWithoutFinances": "在 README 和支持者页面展示你的标志。",
   "plansCopy.PLANS_COPY.throughGithubSponsors": "通过 GitHub Sponsors",
   "plansCopy.PLANS_COPY.whatIsFreeAndWhat": "哪些内容免费，付费方案又涵盖什么？",
   "plansCopy.PLANS_COPY.happierDoesNotSellPermission": "Happier 不出售软件使用许可。所有软件能力可在你自己的基础设施上免费运行。付费方案涵盖 {teamSeats}更长的云端历史与存储、Always-On 连接、你服务商账号上的服务器管理与监控、托管产品分析、Backup Vault 与 Happier Voice。你连接的模型订阅、API 密钥和云服务商均由对应厂商独立提供并计费。每一项服务都保留对等的自托管免费路径。",

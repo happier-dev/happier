@@ -3,6 +3,8 @@
    /open leaves its money section out entirely (owner 2026-12-16); once set, the page fetches the file and still checks it
    whole. */
 export const FINANCES_PUBLISHED = false;
+/** What /supporters says it finds on /open. */
+export const OPEN_PAGE_PROMISE = FINANCES_PUBLISHED ? 'what we charge for and where the money goes' : 'what we charge for';
 
 const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);

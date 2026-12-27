@@ -56,6 +56,7 @@ export const PLANS_COPY = {
     "seeBackupVaultOptions": "See Backup Vault options",
     "companySponsors": "Company sponsors",
     "yourLogoOnTheReadme": "Your logo on the README, the supporters page and the open finances page.",
+    "yourLogoWithoutFinances": "Your logo on the README and the supporters page.",
     "throughGithubSponsors": "Through GitHub Sponsors",
     "whatIsFreeAndWhat": "What is free, and what do paid plans cover?",
     "happierDoesNotSellPermission": "Happier does not sell permission to use software. Every software capability is free to run on your own infrastructure. Paid plans cover {teamSeats}longer Cloud history and storage, Always-On connections, management and monitoring for servers on your provider account, hosted product analytics, Backup Vault, and Happier Voice. Model subscriptions, API keys, and cloud providers you connect are supplied and billed separately. Every option keeps an equal path you can run yourself.",

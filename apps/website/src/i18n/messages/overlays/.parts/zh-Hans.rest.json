@@ -215,7 +215,7 @@
   "faq.FAQ_ITEMS.platforms.a.1": "Windows 有自己的一套会话托管方式：从应用启动的会话可以隐藏运行、在 Windows Terminal 里运行，或者在控制台宿主里运行，而 `happier attach` 会把那个宿主带回前台。有些智能体 CLI 在 Unix 上的支持好于 Windows —— 那是 CLI 厂商的覆盖范围，不是 Happier 的，应用会告诉你在你选定的电脑上哪些可用。",
   "faq.FAQ_ITEMS.mobileApp.q": "我需要手机应用吗？",
   "faq.FAQ_ITEMS.mobileApp.a.0": "不需要。cloud.happier.dev 就是浏览器标签页里的完整应用，如果你更想要一个窗口而不是一个标签页，macOS、Windows 和 Linux 上还有桌面版。有不少人完全在会话运行的那同一台电脑上使用 Happier，图的是 diff 评审和会话列表，而不是移动性。",
-  "faq.FAQ_ITEMS.mobileApp.a.1": "如果你确实想在手机上用：iOS 在 App Store 上。Android 是从 GitHub releases 直接下载 APK —— 目前还没有公开的 Play 商店条目，只有一个需要被加入才能进的封闭测试轨道。",
+  "faq.FAQ_ITEMS.mobileApp.a.1": "如果你确实想在手机上用：iOS 在 App Store 上，Android 在 Google Play 上。也可以从 GitHub releases 直接下载 APK。",
   "faq.FAQ_ITEMS.ipad.q": "它能在 iPad 上用吗？",
   "faq.FAQ_ITEMS.ipad.a.0": "能。iOS 应用是带平板支持构建的，所以它从同一个 App Store 条目安装，并作为原生 iPad 应用运行，而不是被拉伸的手机应用。如果你不想安装任何东西，Safari 里的网页应用也能用。",
   "faq.FAQ_ITEMS.ipad.a.1": "平板布局是其中有用的部分：在平板尺寸的屏幕上，内嵌终端默认是停靠在底部的面板，和网页端一样，而不是手机上那种单一焦点的呈现。一台 iPad 加一个键盘，确实是个评审 diff 和引导会话的合理位置。",

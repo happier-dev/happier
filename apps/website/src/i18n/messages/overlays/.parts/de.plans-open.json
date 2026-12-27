@@ -56,6 +56,7 @@
   "plansCopy.PLANS_COPY.seeBackupVaultOptions": "Backup Vault-Optionen ansehen",
   "plansCopy.PLANS_COPY.companySponsors": "Unternehmenssponsoren",
   "plansCopy.PLANS_COPY.yourLogoOnTheReadme": "Dein Logo in der README, auf der Unterstützerseite und auf der Seite für offene Finanzen.",
+  "plansCopy.PLANS_COPY.yourLogoWithoutFinances": "Dein Logo in der README und auf der Unterstützerseite.",
   "plansCopy.PLANS_COPY.throughGithubSponsors": "Über GitHub Sponsors",
   "plansCopy.PLANS_COPY.whatIsFreeAndWhat": "Was ist kostenlos und was decken kostenpflichtige Pläne ab?",
   "plansCopy.PLANS_COPY.happierDoesNotSellPermission": "Happier verkauft keine Erlaubnis zur Nutzung von Software. Jede Software-Funktion lässt sich kostenlos auf deiner eigenen Infrastruktur betreiben. Kostenpflichtige Pläne decken {teamSeats}längeren Cloud-Verlauf und Speicher, Always-On-Verbindungen, Verwaltung und Monitoring für Server auf deinem Anbieterkonto, gehostete Produktanalysen, Backup Vault und Happier Voice ab. Modell-Abonnements, API-Schlüssel und verbundene Cloud-Anbieter werden separat bereitgestellt und abgerechnet. Jede Option behält einen gleichwertigen Weg, den du selbst betreiben kannst.",

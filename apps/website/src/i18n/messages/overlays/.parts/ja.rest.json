@@ -215,7 +215,7 @@
   "faq.FAQ_ITEMS.platforms.a.1": "Windows には独自のセッションのホスティングのモデルがあります。アプリから開始したセッションは、非表示で、Windows Terminal で、あるいはコンソールのホストで実行でき、`happier attach` はそのホストを前面に戻します。エージェントの CLI の中には Windows より Unix でよくサポートされているものもあります — それは CLI のベンダーの対応範囲であって Happier のものではなく、選んだコンピュータでどれが利用できるかはアプリが伝えます。",
   "faq.FAQ_ITEMS.mobileApp.q": "モバイルアプリは必要ですか？",
   "faq.FAQ_ITEMS.mobileApp.a.0": "いいえ。cloud.happier.dev はブラウザのタブの中の完全なアプリで、タブよりウィンドウがよければ macOS、Windows、Linux 向けのデスクトップのビルドがあります。持ち運びのためではなく差分のレビューとセッションのリストのために、セッションが動いているのと同じコンピュータだけで Happier を使っている人も大勢います。",
-  "faq.FAQ_ITEMS.mobileApp.a.1": "携帯電話で使いたい場合は、iOS は App Store にあります。Android は GitHub のリリースからの APK の直接ダウンロードです — 公開の Play のリストはまだなく、参加を許可された人向けのクローズドテストのトラックだけです。",
+  "faq.FAQ_ITEMS.mobileApp.a.1": "携帯電話で使いたい場合は、iOS は App Store、Android は Google Play にあります。APK は GitHub のリリースから直接ダウンロードすることもできます。",
   "faq.FAQ_ITEMS.ipad.q": "iPad で動きますか？",
   "faq.FAQ_ITEMS.ipad.a.0": "はい。iOS のアプリはタブレット対応で作られているので、同じ App Store のリストからインストールでき、引き伸ばした携帯電話用ではなくネイティブの iPad アプリとして動きます。何もインストールしたくなければ Safari の Web アプリでも動きます。",
   "faq.FAQ_ITEMS.ipad.a.1": "役に立つのはタブレットのレイアウトです。埋め込みターミナルは、タブレットの大きさの画面では Web と同じように既定で下部のパネルにドッキングし、携帯電話が受け取る 1 つに集中する見せ方にはなりません。iPad とキーボードは、差分をレビューしてセッションを操縦する場所として、実際に妥当です。",

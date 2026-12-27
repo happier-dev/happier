@@ -198,3 +198,10 @@ describe('/plans reads the Happier Cloud catalog', () => {
     expect(published.textContent).toContain(PLANS_COPY.everyMonth);
   });
 });
+
+it('promises a logo on the finances page only once finances are published', () => {
+    const plans = (published: boolean) => page(plansPage.renderPlans(cloudPlans.CATALOG.analytics, PLANS_COPY, 'en', published)).body.textContent;
+    expect(plans(false)).toContain('Your logo on the README and the supporters page.');
+    expect(plans(false)).not.toContain('open finances page');
+    expect(plans(true)).toContain('Your logo on the README, the supporters page and the open finances page.');
+});

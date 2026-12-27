@@ -1,6 +1,7 @@
 // /supporters and /s/<n> share the published wall and the holder’s entry.
 import { boot, $, q, ICON, mountPlanetStage, passHtml, paintPasses, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
 import { TINY, chip } from '../engines/badge-art.js';
+import { OPEN_PAGE_PROMISE } from '../engines/publicFinances.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters, supporterLineHtml, supporterRowHtml, supportersSummary } from '../engines/publicWalls.ts';
 // The hero's words as prerendered from the plans catalog (pages/html/supporters.ts), read once before the hero repaints.
@@ -47,7 +48,7 @@ function heroCopy(entry) {
       <div class="entry__text"><h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you.</h1><p class="entry__line">${supporterLineHtml(entry)}</p><p class="lede">This number is yours and it stays yours. Your dot on the planet is the one marked here.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See your ${entry.name ? 'name' : 'number'} on the wall</a></div></div></div>`;
   }
   if (entryN) return `${banner}<h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you for supporting Happier.</h1><p class="lede">New names can take a day to appear.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
-  return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${SUPPORTER_INTRO}</p><p class="lede">Read what we charge for and where the money goes on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('Become a supporter')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
+  return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${SUPPORTER_INTRO}</p><p class="lede">Read ${OPEN_PAGE_PROMISE} on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('Become a supporter')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
 }
 function paintHero(entry) {
   $('[data-hero-copy]').innerHTML = heroCopy(entry);
@@ -101,9 +102,11 @@ $('[data-orbit-list]').innerHTML = ORBIT_ITEMS;
 $('[data-center]').innerHTML = avatar(64);
 
 world.onRepaint(() => planet.repaint());
+// A linking result needs nothing from the wall, unless the address also names a supporter.
+if (linkedLine && !entryN) paintHero(null);
 fetchPublicStat('supporters.json', parseSupporters).then((file) => {
   const entry = entryN ? file?.entries.find((row) => row.number === Number(entryN)) ?? null : null;
-  paintHero(entry);
+  if (!linkedLine || entryN) paintHero(entry);
   renderWall(file, entry);
   planet.show(file, { entry });
 });
