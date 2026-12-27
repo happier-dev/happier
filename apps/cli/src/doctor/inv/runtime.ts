@@ -1,6 +1,7 @@
 import { readDaemonStatusSnapshot } from '@/daemon/statusSnapshot';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { readAccountChangesCursors, readServerProfileObservations, readSettings, readStoredCredentials, type AccountChangesCursors, type ServerProfileObservations } from '@/persistence';
+import { resolveAuthoritativePackagedRuntimeProjectRoot } from '@/packagedRuntime/authoritativeRuntimeRoot';
 import { daemonPost } from '@/daemon/controlHttp';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 
@@ -41,6 +42,7 @@ export async function readDoctorRuntimeInventory(): Promise<DoctorRuntimeInvento
   const [warnings, rawResourceVitals] = await Promise.all([
     readDoctorWarnings({
       ...(daemonStatus ? { daemonStatus } : {}),
+      runtimeProvenance: resolveAuthoritativePackagedRuntimeProjectRoot({ moduleUrl: import.meta.url })?.provenance,
     }),
     daemonStatus?.daemon.running ? daemonPost('/doctor/vitals', {}) : Promise.resolve(null),
   ]);

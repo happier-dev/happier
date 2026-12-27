@@ -1,7 +1,21 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+
+// Model an npm package without its package-relative addon. Leave the versioned
+// install filesystem reads real.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    existsSync: (path: Parameters<typeof actual.existsSync>[0]) =>
+      !/happier-iroh-native-lifecycle\.[^/\\]+\.node$/u.test(String(path)) && actual.existsSync(path),
+  };
+});
 
 describe('readDoctorWarnings', () => {
   let envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -55,6 +69,61 @@ describe('readDoctorWarnings', () => {
         message: expect.stringMatching(/srv_doctor_conflict.*one, two.*Credentials were not moved/u),
         repairCommands: ['happier server list'],
       });
+    });
+  });
+
+  it('reports the missing addon for a packaged CLI until the versioned addon exists', async (context) => {
+    const { SUPPORTED_IROH_NODE_TARGETS } = await import('@happier-dev/iroh-native/node');
+    context.skip(!SUPPORTED_IROH_NODE_TARGETS.some((target) => target === `${process.platform}-${process.arch}`));
+    await withTempDir('happier-doctor-iroh-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir });
+      vi.resetModules();
+      const { configuration } = await import('@/configuration');
+      const { readDoctorWarnings } = await import('./warnings');
+      const { renderDoctorHappierRuntimeInventory } = await import('@/ui/doctorRuntimeInventory');
+      const { resolveFirstPartyVersionInstallPath } = await import('@happier-dev/cli-common/firstPartyRuntime');
+      const source = await readDoctorWarnings({ runtimeProvenance: 'source-module' });
+      expect(source).not.toContainEqual(expect.objectContaining({ code: 'irohNativeAddonMissing' }));
+
+      const missing = await readDoctorWarnings({ runtimeProvenance: 'packaged-module' });
+      const warning = missing.find(({ code }) => code === 'irohNativeAddonMissing');
+      expect(warning).toMatchObject({
+        severity: 'warning',
+        repairCommands: ['happier daemon restart'],
+      });
+      const server = { activeServerId: 'test', serverUrl: 'https://test.invalid', publicServerUrl: 'https://test.invalid', webappUrl: 'https://test.invalid' };
+      const serviceWarnings = await readDoctorWarnings({
+        runtimeProvenance: 'packaged-module',
+        daemonStatus: {
+          server: { ...server, localServerUrl: null, comparableKey: 'test.invalid' },
+          daemon: { running: false, pid: null, httpPort: null },
+          service: { installed: true, running: false },
+          auth: { authenticated: false, machineRegistered: false, machineId: null, needsAuth: true, accountId: null },
+        },
+      });
+      expect(serviceWarnings).toContainEqual(expect.objectContaining({
+        code: 'irohNativeAddonMissing',
+        repairCommands: ['happier service restart'],
+      }));
+      const text = renderDoctorHappierRuntimeInventory({
+        capturedAt: new Date().toISOString(),
+        server,
+        accountId: null,
+        settings: { activeServerId: 'test', servers: [], knownAccountIds: [] },
+        warnings: [...missing],
+      });
+      expect(text).toMatch(/happier daemon restart/u);
+
+      const installedPath = join(resolveFirstPartyVersionInstallPath({
+        componentId: 'happier-iroh-native',
+        channel: configuration.publicReleaseRing,
+        versionId: configuration.currentCliVersion,
+        processEnv: { HAPPIER_HOME_DIR: homeDir },
+      }), 'happier-iroh-native-lifecycle.node');
+      await mkdir(dirname(installedPath), { recursive: true });
+      await writeFile(installedPath, '');
+      const installed = await readDoctorWarnings({ runtimeProvenance: 'packaged-module' });
+      expect(installed).not.toContainEqual(expect.objectContaining({ code: 'irohNativeAddonMissing' }));
     });
   });
 });

@@ -2819,7 +2819,14 @@ Session runners and terminal enrollment wait for the addon when they select
 Iroh. Finite file transfers and temporary computers wait when they open an Iroh
 Machine endpoint. Managed Home HTTPS using a system-store certificate also waits
 for the addon before opening the connection. After a failed download, retry when
-online or install the addon in machine settings.
+online or install the addon in machine settings. When the addon is missing on a
+supported packaged CLI, `happier doctor` reports the missing direct connections
+and, on Linux, the additional memory the daemon can retain. Doctor reads the
+installed addon path without downloading anything. Restarting the daemon retries
+acquisition when automatic installation is enabled. Use `happier service restart`
+for an OS-managed service and `happier daemon restart` for a manually run daemon.
+For a Home configured with `standard_only` or with automatic installation turned
+off, install the addon in machine settings to recover Linux memory trimming.
 
 Local semantic-memory inference and native voice inference use the signed
 `happier-memory-runtime` and `happier-voice-runtime` components. Their first

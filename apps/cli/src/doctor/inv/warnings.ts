@@ -2,12 +2,39 @@ import { configuration } from '@/configuration';
 import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnostics/backgroundServiceRepair/resolveBackgroundServiceRepairPlanForCurrentRuntime';
 import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
 import type { DaemonStatusSnapshot } from '@/daemon/statusSnapshot';
+import type { AuthoritativePackagedRuntimeProjectRoot } from '@/packagedRuntime/authoritativeRuntimeRoot';
 import { findServerProfileIdentityConflicts } from '@/server/serverProfiles';
 
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import type { DoctorSnapshot } from '@happier-dev/protocol';
+import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 
 type DoctorWarning = NonNullable<DoctorSnapshot['warnings']>[number];
+
+async function readMissingIrohAddonWarning(
+  provenance: AuthoritativePackagedRuntimeProjectRoot['provenance'] | undefined,
+  daemonStatus?: DaemonStatusSnapshot,
+): Promise<DoctorWarning | null> {
+  if (!provenance?.startsWith('packaged-')) return null;
+  const { SUPPORTED_IROH_NODE_TARGETS } = await import('@happier-dev/iroh-native/node');
+  if (!SUPPORTED_IROH_NODE_TARGETS.some((target) => target === `${process.platform}-${process.arch}`)) return null;
+
+  const { resolveInstalledOptionalRuntime } = await import('@/packagedRuntime/installables/optionalRuntimes');
+  const installed = await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.IROH_NATIVE).catch(() => undefined);
+  if (installed !== null) return null;
+
+  const serviceManaged = daemonStatus?.daemon.running
+    ? daemonStatus.daemon.serviceManaged === true
+    : daemonStatus?.service.installed === true;
+  return {
+    code: 'irohNativeAddonMissing',
+    severity: 'warning',
+    message: process.platform === 'linux'
+      ? 'The Iroh native addon is missing. The background service can use much more memory and direct connections are unavailable. A restart downloads it.'
+      : 'The Iroh native addon is missing. Direct connections are unavailable. A restart downloads it.',
+    repairCommands: [serviceManaged ? 'happier service restart' : 'happier daemon restart'],
+  };
+}
 
 function buildRepairRecommendedWarning(actionCount: number): DoctorWarning {
   return {
@@ -61,6 +88,7 @@ function buildRunningDaemonMismatchWarning(params: Readonly<{
 
 export async function readDoctorWarnings(params: Readonly<{
   daemonStatus?: DaemonStatusSnapshot;
+  runtimeProvenance?: AuthoritativePackagedRuntimeProjectRoot['provenance'] | undefined;
 }>): Promise<readonly DoctorWarning[]> {
   const runtime = resolveDaemonServiceCliRuntimeFromEnv({
     mode: 'user',
@@ -95,6 +123,9 @@ export async function readDoctorWarnings(params: Readonly<{
       warnings.push(mismatchWarning);
     }
   }
+
+  const irohWarning = await readMissingIrohAddonWarning(params.runtimeProvenance, params.daemonStatus);
+  if (irohWarning) warnings.push(irohWarning);
 
   return warnings;
 }

@@ -94,6 +94,16 @@ read than reproducing the failure by hand.
   reboot, `service` is the one you want.
 </Callout>
 
+## Missing direct connections
+
+On the upcoming 0.3 CLI, `happier doctor` reports a missing Iroh native addon on
+supported installations. Direct connections are unavailable until the addon is
+installed and the daemon restarts. On Linux, the background service can also
+hold on to more memory. Restarting retries the download when automatic
+installation is enabled. Use `happier service restart` for an installed background
+service or `happier daemon restart` for a manually started daemon. The addon is
+also available under **Tools** in the machine's settings.
+
 ## Machine-readable output
 
 Both commands can emit JSON, which is what you want in CI or a health check:
