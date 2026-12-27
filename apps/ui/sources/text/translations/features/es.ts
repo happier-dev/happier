@@ -17713,7 +17713,7 @@ const es: typeof en = {
         lockedReason: 'Está cifrada de extremo a extremo y este dispositivo aún no puede abrirla. Si se acaba de compartir contigo o con tu equipo, podrás abrirla cuando la persona que la compartió vuelva a abrirla.',
         errorReason: 'Comprueba tu conexión e inténtalo de nuevo.',
         revokedTitle: 'Ya no tienes acceso a esta conversación',
-        revokedReason: 'Esta sesión ya no se comparte contigo. Los mensajes que escribiste se quedan en la sesión.',
+        revokedReason: 'Esta conversación ya no se comparte contigo. Los mensajes que escribiste se quedan en la conversación.',
         unavailableTitle: 'Las conversaciones no están disponibles aquí',
         closeTab: 'Cerrar pestaña',
     },

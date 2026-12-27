@@ -17808,7 +17808,7 @@ const pt: typeof en = {
         lockedReason: 'Ela é criptografada de ponta a ponta e este dispositivo ainda não consegue abri-la. Se ela acabou de ser compartilhada com você ou com sua equipe, você poderá abri-la quando a pessoa que a compartilhou abri-la novamente.',
         errorReason: 'Verifique sua conexão e tente novamente.',
         revokedTitle: 'Você não tem mais acesso a esta conversa',
-        revokedReason: 'Esta sessão não é mais compartilhada com você. As mensagens que você escreveu continuam na sessão.',
+        revokedReason: 'Esta discussão não é mais compartilhada com você. As mensagens que você escreveu continuam na discussão.',
         unavailableTitle: 'As conversas não estão disponíveis aqui',
         closeTab: 'Fechar aba',
     },

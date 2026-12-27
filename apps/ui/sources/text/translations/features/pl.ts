@@ -17845,7 +17845,7 @@ const pl: typeof en = {
         lockedReason: 'Jest szyfrowana end-to-end i to urządzenie nie może jej jeszcze otworzyć. Jeśli właśnie udostępniono ją Tobie lub Twojemu zespołowi, otworzysz ją, gdy osoba, która ją udostępniła, ponownie ją otworzy.',
         errorReason: 'Sprawdź połączenie i spróbuj ponownie.',
         revokedTitle: 'Nie masz już dostępu do tej rozmowy',
-        revokedReason: 'Ta sesja nie jest już Ci udostępniona. Napisane przez Ciebie wiadomości zostają w sesji.',
+        revokedReason: 'Ta dyskusja nie jest już Ci udostępniana. Napisane przez Ciebie wiadomości zostają w dyskusji.',
         unavailableTitle: 'Rozmowy nie są tu dostępne',
         closeTab: 'Zamknij kartę',
     },

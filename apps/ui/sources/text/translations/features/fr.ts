@@ -17850,7 +17850,7 @@ const fr: typeof en = {
         lockedReason: 'Elle est chiffrée de bout en bout et cet appareil ne peut pas encore l’ouvrir. Si elle vient d’être partagée avec vous ou votre équipe, vous pourrez l’ouvrir quand la personne qui l’a partagée la rouvrira.',
         errorReason: 'Vérifie ta connexion et réessaie.',
         revokedTitle: 'Tu n’as plus accès à cette conversation',
-        revokedReason: 'Cette session n’est plus partagée avec toi. Les messages que tu as écrits restent dans la session.',
+        revokedReason: 'Cette discussion n’est plus partagée avec toi. Les messages que tu as écrits restent dans la discussion.',
         unavailableTitle: 'Les conversations ne sont pas disponibles ici',
         closeTab: 'Fermer l’onglet',
     },

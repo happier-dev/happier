@@ -17814,7 +17814,7 @@ const ca: typeof en = {
         lockedReason: 'Està xifrada d’extrem a extrem i aquest dispositiu encara no la pot obrir. Si s’acaba de compartir amb tu o amb el teu equip, la podràs obrir quan la persona que l’ha compartida la torni a obrir.',
         errorReason: 'Comprova la connexió i torna-ho a provar.',
         revokedTitle: 'Ja no tens accés a aquesta conversa',
-        revokedReason: 'Aquesta sessió ja no es comparteix amb tu. Els missatges que vas escriure es queden a la sessió.',
+        revokedReason: 'Aquesta conversa ja no es comparteix amb tu. Els missatges que vas escriure es queden a la conversa.',
         unavailableTitle: 'Les converses no estan disponibles aquí',
         closeTab: 'Tanca la pestanya',
     },

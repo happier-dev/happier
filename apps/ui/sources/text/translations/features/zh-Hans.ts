@@ -17703,7 +17703,7 @@ const zhHans: typeof en = {
         lockedReason: '它经过端到端加密，此设备暂时无法打开。如果它刚刚共享给你或你的团队，等共享者再次打开它后，你就可以打开它。',
         errorReason: '请检查网络连接后重试。',
         revokedTitle: '你已无法访问此对话',
-        revokedReason: '此会话已不再与你共享。你写的消息会保留在会话中。',
+        revokedReason: '此讨论已不再与你共享。你写的消息会保留在讨论中。',
         unavailableTitle: '此处无法使用对话',
         closeTab: '关闭标签页',
     },

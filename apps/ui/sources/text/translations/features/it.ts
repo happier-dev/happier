@@ -17822,7 +17822,7 @@ const it: typeof en = {
         lockedReason: 'È cifrata end-to-end e questo dispositivo non può ancora aprirla. Se è stata appena condivisa con te o con il tuo team, potrai aprirla quando la persona che l’ha condivisa la riaprirà.',
         errorReason: 'Controlla la connessione e riprova.',
         revokedTitle: 'Non hai più accesso a questa conversazione',
-        revokedReason: 'Questa sessione non è più condivisa con te. I messaggi che hai scritto restano nella sessione.',
+        revokedReason: 'Questa discussione non è più condivisa con te. I messaggi che hai scritto restano nella discussione.',
         unavailableTitle: 'Le conversazioni non sono disponibili qui',
         closeTab: 'Chiudi scheda',
     },

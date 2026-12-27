@@ -17723,7 +17723,7 @@ const zhHant: typeof en = {
         lockedReason: '它經過端對端加密，此裝置暫時無法開啟。如果它剛剛共用給你或你的團隊，等共用者再次開啟它後，你就可以開啟它。',
         errorReason: '請檢查網路連線後再試一次。',
         revokedTitle: '你已無法存取此對話',
-        revokedReason: '此工作階段已不再與你共用。你寫的訊息會保留在工作階段中。',
+        revokedReason: '此討論已不再與你共用。你寫的訊息會保留在討論中。',
         unavailableTitle: '此處無法使用對話',
         closeTab: '關閉分頁',
     },
