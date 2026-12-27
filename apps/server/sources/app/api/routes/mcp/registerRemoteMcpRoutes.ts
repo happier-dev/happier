@@ -610,6 +610,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             envelope,
             principal,
             homeMcp: true,
+            homeMcpAuthenticationEvidence: request.apiTokenPrincipal?.authenticationEvidence,
         },
         { signal },
     );

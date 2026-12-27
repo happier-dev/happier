@@ -116,6 +116,8 @@ export type ExternalActionDaemonDispatcher = (
         principal: ExternalActionServerPrincipalV1;
         /** The authenticated Home MCP front door selects its own Action policy surface. */
         homeMcp?: true;
+        /** The verified sign-in read at Home MCP ingress, for placement before mint. */
+        homeMcpAuthenticationEvidence?: readonly import('@happier-dev/protocol/auth/authToken').AuthTokenAuthenticationEvidenceV1[];
         /** Proof of the fresh Account credential at Home's HTTP ingress. */
         verifiedPresentAccountCredential?: true;
         /** The Account front door's receiver hint for a linked Session. */
@@ -839,7 +841,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     accountId: principal.accountId,
                     sessionId: target.sessionId,
                     authentication: { env: process.env, authority: principal.authority,
-                        authenticationEvidence: principal.authenticationEvidence, apiTokenGrant: principal.grant },
+                        authenticationEvidence: request.homeMcpAuthenticationEvidence, apiTokenGrant: principal.grant },
                 });
                 if (!access || access.level === 'owner') return null;
                 return findOwnOnlineExternalActionMachineId({
