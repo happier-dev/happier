@@ -1461,7 +1461,9 @@ type FetchAndApplySessionsParams = {
     onSnapshotObserved?: (sessionIds: string[], observation: SessionSnapshotObservation) => void;
     onSnapshotFetched?: (sessionIds: string[]) => void;
     applySessionListRenderables?: (sessions: SessionListRenderableSession[], options?: { replace?: boolean }) => void;
-    cachedSessionListEntries?: Record<string, SessionListCacheEntryV1>;
+    /** A page reader can project just the fetched rows. Legacy V1 snapshots also retain off-page entries. */
+    cachedSessionListEntries?: Record<string, SessionListCacheEntryV1>
+        | ((sessionIds: readonly string[] | null) => Record<string, SessionListCacheEntryV1>);
     getCurrentSessionListRenderable?: CurrentSessionListRenderableLookup;
     applySessionListRenderablePatches?: (patches: readonly SessionListRenderablePatch[]) => void;
     prioritizeSessionIds?: ReadonlyArray<string>;
@@ -1846,8 +1848,10 @@ async function fetchAndApplySessionsWithOwnerContent(
         }
     }
 
-    const cachedSessionListEntries = params.cachedSessionListEntries ?? {};
     const fetchedSessionIds = sessions.map((session) => session.id);
+    const cachedSessionListEntries = typeof params.cachedSessionListEntries === 'function'
+        ? params.cachedSessionListEntries(usedLegacyV1Snapshot ? null : fetchedSessionIds)
+        : params.cachedSessionListEntries ?? {};
     const fetchedSessionIdSet = new Set(fetchedSessionIds);
     let retainedCachedSessionIds = usedLegacyV1Snapshot
         ? Object.keys(cachedSessionListEntries).filter((sessionId) => (

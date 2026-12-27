@@ -55,11 +55,21 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createStandaloneVoicePolicyHarness, prepareStandaloneVoicePolicyHarness } from '@/dev/testkit/harness/standaloneVoicePolicyHarness';
 import { createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
-import { createExistingSessionDirectoryPreflightResult, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createExistingSessionDirectoryPreflightResult, createPlainSessionByIdResponseFixture, createSessionDataKeyFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openSessionDataKeyBundle, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
+import { sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 
 import { createVoiceToolHandlers, serializeVoiceActionExecuteResult } from './handlers';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -84,6 +94,8 @@ const sessionDetailReads: string[] = [];
 const messagePages = new Map<string, ReturnType<typeof SessionMessagesPageV1Schema.parse>>();
 const messageReads: string[] = [];
 const unreadableMessages = new Set<string>();
+const coldEncryptedSend = 'sends by name to a cold encrypted Session';
+const coldEncryptedSendKey = createSessionDataKeyFixture();
 
 async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol/actions/actionIds').ActionId,
   input: unknown, actionRequestId: string) {
@@ -434,6 +446,30 @@ function sessionHttpRecord(sessionId: string, serverId: string,
     ...(serverId === homeA ? state.sessions[sessionId] : undefined), ...fixture,
     id: sessionId, serverId, metadata, activeAt: fixture.presence === 'online' ? Date.now() : fixture.activeAt,
   })).session;
+}
+
+async function encryptSessionHttpRecord(record: ReturnType<typeof sessionHttpRecord>, dataKey = getRandomBytes(32)) {
+  const material = resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
+  if (!material || !account.encryption || record.ownerMetadata?.t !== 'plain') throw new Error('Expected the encrypted Account and its authored owner metadata');
+  const encrypt = async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey), 'base64');
+  const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+  const sharedMetadata = SessionSharedMetadataV1Schema.parse(JSON.parse(record.metadata));
+  const ownerMetadata = record.ownerMetadata.v;
+  const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+  if (!display.owner) throw new Error('Expected authored owner display');
+  const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', display: display.shared, encryptPayload: encrypt });
+  const owner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: display.owner, material, randomBytes: getRandomBytes, writePolicy });
+  if (!shared.ok || !owner.ok) throw new Error('Expected encrypted display envelopes');
+  return {
+    ...record,
+    encryptionMode: 'e2ee' as const,
+    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+      dataKey, recipientPublicKey: account.encryption.contentDataKey, randomBytes: getRandomBytes }), 'base64'),
+    metadata: await encrypt(sharedMetadata),
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes: getRandomBytes, writePolicy }),
+    displayProjectionV1: { v: 1 as const, metadataLayoutVersion: 1 as const, sourceMetadataVersion: record.metadataVersion,
+      shared: shared.envelope, owner: owner.envelope },
+  };
 }
 
 async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
@@ -1077,11 +1113,12 @@ describe('voice tool handlers', () => {
     expect(replacement.sent).toEqual([]);
     expect(replacement.connection.state()).toBe('open');
   });
-  beforeEach(async () => {
+  beforeEach(async ({ task }) => {
     installVoiceSocketBoundary();
     previousAuth = getCurrentAuth();
     resetServerFeaturesClientForTests();
     account = await createVoiceSettingsAccountTestHarness(settingsParse(createBaseState().settings), {
+      mode: task.name === coldEncryptedSend ? 'e2ee' : 'plain',
       token: createAccountTokenForTests('account-a', { currentAccount: true }), serverIdentityId: 'srv_voice_tools_a',
       features: createRootLayoutFeaturesResponse({
       capabilities: { serverIdentity: { serverIdentityId: 'srv_voice_tools_a' },
@@ -1133,6 +1170,7 @@ describe('voice tool handlers', () => {
     const sendBoundary = await createExternalActionAccountHttpBoundary({
       serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a', accountId: 'account-a',
       machineId: 'm1', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, tokenEpoch: 0,
+      ...(account.encryption ? { encryption: account.encryption } : {}),
       async execute(input, { invocation, requestId, signal }) {
         const send = SessionSendMessageInputSchema.parse(input);
         if (!('message' in send) || typeof send.sessionId !== 'string') throw new Error('Expected a Voice message to one Session');
@@ -1143,11 +1181,14 @@ describe('voice tool handlers', () => {
           text: send.message,
           admission: buildTrustedHostSessionInputAdmissionV1(invocation.surface, invocation.actionRequestAttributionV1),
         });
+        const content = account.encryption
+          ? { t: 'encrypted', c: encodeBase64(await sealSessionMessageDataKeyBundle(record, coldEncryptedSendKey), 'base64') }
+          : { t: 'plain', v: record };
         // The daemon receiver owns delivery. Observe its exact Session and attribution at Home Pending.
         const receipt = await pendingEnqueue({ serverUrl: homeUrlA, sessionId: send.sessionId, runId, init: {
           method: 'POST', signal, body: JSON.stringify({
             localId, requestedAction: send.requestedAction ?? { v: 1, kind: 'steer_if_active' },
-            content: { t: 'plain', v: record },
+            content,
           }),
         } });
         if (!receipt.ok) {
@@ -1164,6 +1205,7 @@ describe('voice tool handlers', () => {
     const sendSchemaBoundary = await createExternalActionAccountHttpBoundary({
       serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a', accountId: 'account-a', machineId: 'm1',
       actionId: 'action.spec.get', tokenEpoch: 0,
+      ...(account.encryption ? { encryption: account.encryption } : {}),
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
         surface: 'voice', includeOutputSchema: false,
       }) }),
@@ -2650,6 +2692,13 @@ describe('voice tool handlers', () => {
   });
 
   it('publishes readable rows once per page when Voice opens a Session by name', async () => {
+    const warmCache = await import('@/sync/domains/state/warmCacheAdapters');
+    const projectWholeHome = vi.spyOn(warmCache, 'buildSessionListCacheEntriesFromRenderables');
+    const projectEntry = vi.spyOn(warmCache, 'buildSessionListCacheEntryFromRenderable');
+    onTestFinished(() => {
+      projectWholeHome.mockRestore();
+      projectEntry.mockRestore();
+    });
     const other = createSessionFixture({ id: 'other-ledger', serverId: homeA, active: false,
       metadata: { summaryText: 'Other ledger', path: '/work/other', host: 'm1', machineId: 'm1' } });
     const target = createSessionFixture({ id: 'last-ledger', serverId: homeA, active: false,
@@ -2680,6 +2729,8 @@ describe('voice tool handlers', () => {
       expect(result, JSON.stringify({ result, cursors, otherTitles })).toMatchObject({ ok: true, sessionId: target.id });
       expect(cursors).toEqual([null, 'last-ledger-page']);
       expect(otherTitles).toEqual(['Other ledger']);
+      expect(projectWholeHome.mock.calls.some(([rows]) => rows[other.id] !== undefined)).toBe(false);
+      expect(projectEntry.mock.calls.map(([row]) => row.id)).not.toContain(other.id);
       expect(routerNavigate).toHaveBeenCalledTimes(1);
       const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
       const navigation = new URL(String(routerNavigate.mock.calls[0]?.[0]), 'https://app.example.test');
@@ -2688,6 +2739,56 @@ describe('voice tool handlers', () => {
     } finally {
       stop();
     }
+  });
+
+  it(coldEncryptedSend, async () => {
+    const target = createSessionFixture({ id: 'cold-ledger', serverId: homeA, active: true,
+      metadata: { summaryText: 'Cold ledger', path: '/work/ledger', host: 'm1', machineId: 'm1' } });
+    const sibling = createSessionFixture({ id: 'other-cold-ledger', serverId: homeA, active: true,
+      metadata: { summaryText: 'Other ledger', path: '/work/other', host: 'm1', machineId: 'm1' } });
+    const [targetRecord, siblingRecord] = await Promise.all([
+      encryptSessionHttpRecord(sessionHttpRecord(target.id, homeA, target), coldEncryptedSendKey),
+      encryptSessionHttpRecord(sessionHttpRecord(sibling.id, homeA, sibling)),
+    ]);
+    const requests: string[] = [];
+    const cursors: (string | null)[] = [];
+    let detailReads = 0;
+    const answers = account.request.getMockImplementation()!;
+    account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.origin !== homeUrlA) return answers(input, init);
+      requests.push(url.pathname + url.search);
+      if (url.pathname === '/v2/sessions/read-batch') return undefined;
+      if (url.pathname === `/v2/sessions/${target.id}`) {
+        detailReads += 1;
+        return Response.json({ session: targetRecord });
+      }
+      if (url.pathname !== '/v2/sessions') return answers(input, init);
+      const cursor = url.searchParams.get('cursor');
+      cursors.push(cursor);
+      return Response.json(createSessionListSourceFixture({ sessions: [cursor === null ? targetRecord : siblingRecord],
+        hasNext: cursor === null, nextCursor: cursor === null ? 'other-ledger-page' : null }));
+    }, { preferExactSnapshot: true }));
+
+    expect(storage.getState().sessions[target.id]).toBeUndefined();
+    expect(storage.getState().sessionListRowsByServerId[homeA]?.[target.id]).toBeUndefined();
+    const message = 'Send the encrypted ledger notes.';
+    const result = JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null })
+      .sendSessionMessage({ serverId: homeA, sessionTitle: 'Cold ledger', message, reply: 'none' },
+        { effectId: 'cold-encrypted-title-send' }));
+    expect(result, JSON.stringify({ result, requests })).toMatchObject({ ok: true });
+    expect(cursors).toEqual([null, 'other-ledger-page']);
+    expect(detailReads).toBe(1);
+    expect(pendingEnqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ serverUrl: homeUrlA, sessionId: target.id, runId: null }));
+    const body = JSON.parse(String(pendingEnqueue.mock.calls[0]?.[0].init.body));
+    const envelope = StrictSessionStoredMessageContentEnvelopeSchema.parse(body.content);
+    if (envelope.t !== 'encrypted') throw new Error('Expected encrypted Pending content');
+    const opened = await openSessionDataKeyBundle(decodeBase64(envelope.c, 'base64'), coldEncryptedSendKey);
+    expect(opened.status).toBe('authenticated');
+    if (opened.status !== 'authenticated') throw new Error('Pending content did not authenticate');
+    const record = RawRecordSchema.parse(opened.value);
+    expect(record).toMatchObject({ role: 'user', content: { text: message } });
+    expect(readSessionMessageProvenanceV1(record.meta, 'stored')).toEqual({ v: 1, kind: 'voice' });
   });
 
   it('resolves a unique natural Session title through the complete mounted Sessions corpus', async () => {

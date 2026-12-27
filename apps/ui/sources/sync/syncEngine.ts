@@ -8429,11 +8429,19 @@ class Sync {
      * A cold-restored row has no admission yet; only its persisted entry holds the display proof that
      * lets the first live page re-admit it instead of dropping it from the list until it decrypts.
      */
-    private readSessionListCacheEntriesForFetch(serverId: string | null) {
-        if (!serverId) return buildSessionListCacheEntriesFromRenderables({});
+    private captureSessionListCacheEntriesForFetch(serverId: string | null) {
         const state = storage.getState();
-        const persisted = peekSessionListWarmCacheEntries(serverId, resolveWarmCacheAccountScope(state.profile?.id)) ?? undefined;
-        return buildSessionListCacheEntriesFromRenderables(state.sessionListRowsByServerId[serverId] ?? {}, persisted);
+        const persisted = serverId
+            ? peekSessionListWarmCacheEntries(serverId, resolveWarmCacheAccountScope(state.profile?.id)) ?? undefined
+            : undefined;
+        const rows = (serverId ? state.sessionListRowsByServerId[serverId] : undefined) ?? {};
+        return (sessionIds: readonly string[] | null) => {
+            if (sessionIds === null) return buildSessionListCacheEntriesFromRenderables(rows, persisted);
+            return Object.fromEntries(sessionIds.flatMap((id) => {
+                const row = rows[id];
+                return row ? [[id, buildSessionListCacheEntryFromRenderable(row, persisted?.[id])] as const] : [];
+            }));
+        };
     }
 
     private fetchSessionsOnce = async (
@@ -8445,7 +8453,7 @@ class Sync {
     ) => {
         const initialState = storage.getState();
         const activeServerId = appliedTransportTarget.serverId || null;
-        const cachedSessionListEntries = this.readSessionListCacheEntriesForFetch(activeServerId);
+        const cachedSessionListEntries = this.captureSessionListCacheEntriesForFetch(activeServerId)(null);
         const activeHydrationSessionIds = this.getActiveSessionHydrationIds();
         const activeHydrationSessionIdSet = new Set(activeHydrationSessionIds);
         const explicitPrioritizedHydrationIds = options?.prioritizeSessionIds ?? [];
@@ -9029,7 +9037,7 @@ class Sync {
                 localSettings: storage.getState().settings,
             }),
             serverId,
-            cachedSessionListEntries: this.readSessionListCacheEntriesForFetch(capturedAppliedServer.serverId),
+            cachedSessionListEntries: this.captureSessionListCacheEntriesForFetch(capturedAppliedServer.serverId),
             source: page.source,
             ...(firstPage ? { firstPage } : {}),
             signal: page.signal,
