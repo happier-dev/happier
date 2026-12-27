@@ -1825,11 +1825,21 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (!isDeepStrictEqual(admitted.source, physicalSourceAuthority.machineAdmission)) {
         throw compositionError('workspace_sync_child_unavailable', 'Physical source admission is no longer current');
       }
+      const childMachines = await readHandoffChildMachines([logicalSource.machineId], request.signal, context);
+      // A plain finite Open already carries the requester's chosen checkout in its admitted packet.
+      // Its source row may exist only in the requester's Account.
       const deviceRows = readRequesterWorkspaceSyncRows(context?.callerInputAuthorization);
-      const snapshot = deviceRows ? admitWorkspaceSyncDeviceSnapshot(deviceRows, {
+      const admittedPlainCopyRows = !deviceRows && binding?.actionId === 'projects.open'
+        && binding.accountEncryptionMode === 'plain' && request.action.kind === 'copy_once'
+        && admitted.source.actorAccountId !== admitted.source.custodianAccountId
+        && !admitted.child && childMachines.length === 0 && logicalSource.machineId === input.localMachineId
+        && request.sourceMachineId === logicalSource.machineId && request.sourceWorkspaceRefId === admitted.sourceWorkspaceRefId
+        ? materializeWorkspaceRefForMachineRoot([], { serverId, ...logicalSource, nowMs: Date.now(),
+          createId: () => admitted.sourceWorkspaceRefId }) : undefined;
+      const requesterRows = deviceRows ?? admittedPlainCopyRows;
+      const snapshot = requesterRows ? admitWorkspaceSyncDeviceSnapshot(requesterRows, {
         accountId: admitted.source.actorAccountId, serverId, localMachineId: logicalSource.machineId,
       }) : await readHandoffProjectSnapshot(request.signal);
-      const childMachines = await readHandoffChildMachines([logicalSource.machineId], request.signal, context);
       const logicalRef = resolveWorkspaceRefV1(snapshot.workspaceRefs, { serverId, ...logicalSource });
       const endpointInput = { workspaceRefs: snapshot.workspaceRefs, childMachines, purpose: 'admitted_mapping' as const };
       const resolved = logicalRef.kind === 'resolved' ? resolveWorkspaceSyncEndpoint({ ...endpointInput, workspace: logicalRef.ref })

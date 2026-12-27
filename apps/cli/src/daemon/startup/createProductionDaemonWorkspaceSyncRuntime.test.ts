@@ -2864,10 +2864,13 @@ describe('source handoff through real daemon controllers', () => {
     }
   });
 
-  it.each(['installed source row', 'shared source row', 'shared source row with content-only', 'shared source with a moved root'] as const)(
+  it.each(['installed source row', 'shared source row', 'plain requester source row', 'shared source row with content-only', 'access withdrawn before release', 'shared source with a moved root'] as const)(
     'copies from a remote source or reports the source refusal (%s)', async (placement) => {
     const movedRoot = placement === 'shared source with a moved root';
     const shared = placement !== 'installed source row';
+    const plainRequester = placement === 'plain requester source row';
+    const withdrawn = placement === 'access withdrawn before release';
+    const encryptionMode = shared && !plainRequester ? 'e2ee' : 'plain';
     const actor = shared ? 'friend' : 'owner';
     const targetCredentials = shared ? {
       token: `header.${Buffer.from(JSON.stringify({ sub: actor })).toString('base64url')}.signature`,
@@ -2885,6 +2888,7 @@ describe('source handoff through real daemon controllers', () => {
     ]);
     let transport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
+      requesterOwnsSourceRow: plainRequester,
       ...(shared ? { targetCredentials, withScmRuntime: true, remoteSeed: true } : {}),
       callWorkspaceSeedExport: async (descriptor, context) => {
         if (!transport) throw new Error('The seed transport is unavailable');
@@ -2912,13 +2916,13 @@ describe('source handoff through real daemon controllers', () => {
     const operationId = 'ready63-ordinary';
     const { policyDigest: _policyDigest, ...basePolicy } = fixture.prepareInput.action.contentPolicy;
     const seedPolicy = { ...basePolicy, contentOnly: true as const };
-    const action = placement === 'shared source row with content-only' || movedRoot ? {
+    const action = placement === 'shared source row with content-only' || movedRoot || plainRequester || withdrawn ? {
       ...fixture.prepareInput.action,
       contentPolicy: { ...seedPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(seedPolicy) },
     } : fixture.prepareInput.action;
     const admission = { actorAccountId: actor, custodianAccountId: 'owner', machineId: selected.machineId,
       installationId: fixture.controller.installationId,
-      role: 'manage' as const, encryptionMode: shared ? 'e2ee' as const : 'plain' as const };
+      role: 'manage' as const, encryptionMode };
     const projectInput = OpenProjectInputV1Schema.parse({ serverId: fixture.serverId, machineId: fixture.targetRef.machineId,
       source: { kind: 'workspace', workspaceId: selected.id, checkout: { serverId: fixture.serverId,
         workspaceId: selected.id, machineId: selected.machineId, rootPath: selected.rootPath } },
@@ -2928,7 +2932,7 @@ describe('source handoff through real daemon controllers', () => {
     // Home's verified response is the transport boundary. The registered SOURCE
     // handler, mapping, bootstrap, copy and settlement owners below it are real.
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-ready63-root', binding: {
-      accountId: actor, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: shared ? 'e2ee' : 'plain',
+      accountId: actor, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: encryptionMode,
       serverIdentityId: fixture.serverId, actionId: 'projects.open', machineId: fixture.targetRef.machineId,
       installationId: fixture.targetChildInstallationId, custodianAccountId: actor, requestId: operationId,
       requestEnvelopeDigest: signing.computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
@@ -2957,8 +2961,13 @@ describe('source handoff through real daemon controllers', () => {
         externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target }, effectActionId: 'projects.open',
         installationId: installedTarget.installationId, method, requestId: 'ready63-source-packet', params,
         workspaceSyncSourceRouting: sourceRouting, privateKey: installedTarget.privateKey }) });
+    let releaseRefused = false;
     transport = await composeInstalledBindTargetTransport(fixture, { operationId, releaseReason: 'copy_committed',
-      originalRoot: authorization, sourceRouting, sourceExecution, installedIdentities });
+      originalRoot: authorization, sourceRouting, sourceExecution, installedIdentities,
+      ...(withdrawn ? { refuseReleaseAfterCopy: async () => {
+        expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+        releaseRefused = true;
+      } } : {}) });
     const handlers = new Map<string, (request: unknown, context?: RpcHandlerContext) => unknown>();
     registerProjectOpenRpcHandlers({ registerHandler(method, handler) {
       handlers.set(method, (request, admitted) => handler(request as Parameters<typeof handler>[0], admitted));
@@ -2969,7 +2978,7 @@ describe('source handoff through real daemon controllers', () => {
     const source = handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN);
     if (!source) throw new Error('The production SOURCE ingress is unavailable');
     const context: RpcHandlerContext = { ...transport.sourceContext, signal: new AbortController().signal };
-    if (shared) {
+    if (shared && !plainRequester) {
       const { retainRequesterWorkspaceSyncRows } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
       retainRequesterWorkspaceSyncRows(context.callerInputAuthorization!, { workspaceRefs: [selected, fixture.targetRef] });
     }
@@ -2991,11 +3000,17 @@ describe('source handoff through real daemon controllers', () => {
       await expect(access(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     } else {
       expect(result, diagnosis).toMatchObject({ kind: 'materialized' });
+      if (withdrawn) {
+        expect(releaseRefused, diagnosis).toBe(true);
+        expect(result, diagnosis).toMatchObject({ copyCleanupFailure: { phase: 'workspace_sync.target.release' } });
+      } else {
+        expect(result, diagnosis).not.toHaveProperty('copyCleanupFailure');
+      }
       expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     }
     expect(sourceReads).toEqual([]);
     expect(transport.observed.sourceAdmissionChecks).toBe(0);
-    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
+    for (const probe of withdrawn ? [fixture.probeSource] : [fixture.probeSource, fixture.probeTarget]) {
       const loan = await probe();
       expect(loan).not.toHaveProperty('kind');
       if (!('kind' in loan)) await loan.release();

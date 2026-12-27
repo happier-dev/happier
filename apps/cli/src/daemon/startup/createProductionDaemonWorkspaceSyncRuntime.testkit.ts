@@ -324,6 +324,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   projectRowsFromHttp?: boolean;
   /** Preserve installed projections per simulated process when two Accounts share this VM. */
   isolateInstalledProjectRows?: boolean;
+  requesterOwnsSourceRow?: boolean;
   /** Home finite-policy boundary for real reservation/dependency scenarios. */
   workerRunAtMost?: number;
   serverId?: string;
@@ -445,7 +446,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     enrolledMachineId: targetChildRef.machineId,
   };
   const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({
-    workspaceRefs: [...new Map([sourceRef, childRef, targetRef,
+    workspaceRefs: [...new Map([...(options.requesterOwnsSourceRow ? [] : [sourceRef]), childRef, targetRef,
       ...(options.separateTargetParent ? [targetChildRef] : [])].map(ref => [ref.id, ref])).values()], relationships: [],
     graphRevision: 1, loadedAtMs: 1, organizations: [], rows: [], scopeKey: 'scope-1',
   });
@@ -1071,6 +1072,7 @@ export async function composeInstalledBindTargetTransport(
     operationId: string;
     bootstrapOperationId?: string;
     onCompletedPrepare?: () => Promise<void>;
+    refuseReleaseAfterCopy?: () => Promise<void>;
     releaseReason?: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncTargetBootstrapReleaseV1['reason'];
     originalRoot?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
     sourceRouting?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceRoutingV1;
@@ -1155,12 +1157,13 @@ export async function composeInstalledBindTargetTransport(
     const seed = 'workspaceSyncSeedRouting' in raw ? socketSchemas.WorkspaceSyncSeedRoutingV1Schema.parse(raw.workspaceSyncSeedRouting) : undefined;
     const b = seed?.sourceWriterTarget ?? ('workspaceSyncSourceWriterTargetRouting' in raw
       ? socketSchemas.WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(raw.workspaceSyncSourceWriterTargetRouting) : undefined);
-    if (b?.target.phase === 'release' && signerMachineId === fixture.sourceRef.machineId) {
+    const original = 'callerInputAuthorization' in raw ? actions.ExternalActionExecutionAuthorizationV1Schema.parse(raw.callerInputAuthorization) : undefined;
+    const signedPhase = b && socketSchemas.isSignedWorkspaceSyncRequesterPhaseV1(b, original);
+    if (b?.target.phase === 'release' && !signedPhase && signerMachineId === fixture.sourceRef.machineId) {
       throw new Error('Rootless cleanup has no source key-discovery purpose');
     }
     const target = 'workspaceSyncTargetRouting' in raw ? socketSchemas.WorkspaceSyncTargetRoutingV1Schema.parse(raw.workspaceSyncTargetRouting) : undefined;
     const source = 'workspaceSyncSourceRouting' in raw ? socketSchemas.WorkspaceSyncSourceRoutingV1Schema.parse(raw.workspaceSyncSourceRouting) : undefined;
-    const original = 'callerInputAuthorization' in raw ? actions.ExternalActionExecutionAuthorizationV1Schema.parse(raw.callerInputAuthorization) : undefined;
     if (original) {
       if (observed.rootRetired) throw new Error('The historical borrower Root was retired');
       expect(original).toEqual(root);
@@ -1182,10 +1185,14 @@ export async function composeInstalledBindTargetTransport(
     expect(identity.verifyMachineInstallationProof({ publicKey: signer.publicKey,
       proof: identity.MachineInstallationProofV1Schema.parse(raw.proof), payload: { version: 1,
         machineId: signerMachineId, installationId: signer.installationId, accountId, rpcAdmission: purpose } })).toBe(true);
+    if (b?.target.phase === 'release' && options.refuseReleaseAfterCopy) {
+      await options.refuseReleaseAfterCopy();
+      return { status: 403, data: { v: 1, ok: false } };
+    }
     const destinationMachineId = String(raw.method).slice(0, String(raw.method).indexOf(':'));
     const destination = installedAt(destinationMachineId);
     const { installationPublicKey: _publicKey, ...destinationRecipient } = installationKeysAnswerFixture(destination, destination.installationId);
-    return { status: 200, data: { v: 1, ok: true, ...(b?.target.phase !== 'release' && b ? { destinationInstallation: {
+    return { status: 200, data: { v: 1, ok: true, ...(b && (b.target.phase !== 'release' || signedPhase) ? { destinationInstallation: {
       machineId: destinationMachineId, installationId: destination.installationId, installationPublicKey: destination.publicKey },
       destinationRecipient } : {}) } };
   };
@@ -1231,7 +1238,9 @@ export async function composeInstalledBindTargetTransport(
         || !('workspaceSyncSourceWriterTargetRouting' in raw) && !('workspaceSyncSeedRouting' in raw)) throw new Error('Missing installed TARGET carrier');
       const seed = 'workspaceSyncSeedRouting' in raw ? socketSchemas.WorkspaceSyncSeedRoutingV1Schema.parse(raw.workspaceSyncSeedRouting) : undefined;
       const b = seed?.sourceWriterTarget ?? socketSchemas.WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse('workspaceSyncSourceWriterTargetRouting' in raw ? raw.workspaceSyncSourceWriterTargetRouting : undefined);
-      if (b.target.phase !== 'release') {
+      const release = b.target.phase === 'release';
+      const signedPhase = !release || socketSchemas.isSignedWorkspaceSyncRequesterPhaseV1(b, root);
+      if (signedPhase) {
         if (!('requestId' in raw) || typeof raw.requestId !== 'string') throw new Error('Signed TARGET carrier lacks its request identity');
         if (!('externalActionExecution' in raw)) throw new Error('Effectful target transport did not sign its original Root');
         const signed = actions.ExternalActionMachineRpcExecutionV1Schema.parse(raw.externalActionExecution);
@@ -1250,15 +1259,14 @@ export async function composeInstalledBindTargetTransport(
       if (observed.rootRetired && (destinationMachineId !== fixture.targetRef.machineId || b.target.phase !== 'release')) {
         throw new Error('Cleanup contacted retired chosen target authority');
       }
-      const release = b.target.phase === 'release';
       // Home keeps the temporary carrier key for its own grant; the receiver gets the signed route without it.
       const deliveredSeed = seed && (({ carrierPublicKey: _carrierPublicKey, ...delivered }) => delivered)(seed);
-      const admission = seed ? sourceRouting.sourceContext!.machineAdmission : release ? { actorAccountId: sourceCustodian, custodianAccountId: sourceCustodian, machineId: fixture.sourceRef.machineId,
+      const admission = seed ? sourceRouting.sourceContext!.machineAdmission : !signedPhase ? { actorAccountId: sourceCustodian, custodianAccountId: sourceCustodian, machineId: fixture.sourceRef.machineId,
         installationId: fixture.controller.installationId, role: 'manage' as const, encryptionMode: 'plain' as const } : targetAdmission;
       const incoming = { ...raw, method: raw.method, params: raw.params,
         workspaceSyncSeedRouting: deliveredSeed, workspaceSyncSourceWriterTargetRouting: seed ? undefined : b,
-        machineAdmission: admission, callerAuthority: release ? 'present_user' as const : sourceRouting.sourceContext!.callerAuthority,
-        ...(!release ? { callerInputAuthorization: root, callerInputConstraints: sourceRouting.sourceContext!.callerInputConstraints,
+        machineAdmission: admission, callerAuthority: signedPhase ? sourceRouting.sourceContext!.callerAuthority : 'present_user' as const,
+        ...(signedPhase ? { callerInputAuthorization: root, callerInputConstraints: sourceRouting.sourceContext!.callerInputConstraints,
           sessionActionOrigin: sourceRouting.sourceContext!.sessionActionOrigin } : {}) };
       identityBoundary.mockReturnValue(installedAt(destinationMachineId));
       try {
@@ -1319,7 +1327,7 @@ export async function composeInstalledBindTargetTransport(
       observed.releaseReasons.push(request.reason);
       expect(descriptor.machineId).toBe(fixture.targetRef.machineId);
       expect(descriptor.signal?.aborted).not.toBe(true);
-      if (descriptor.physicalEndpoint) {
+      if (descriptor.physicalEndpoint && !socketSchemas.isSignedWorkspaceSyncRequesterPhaseV1(descriptor.routing, root)) {
         expect(context.callerInputAuthorization).toBeUndefined();
         expect(context.workspaceSyncTargetRouting).toBeUndefined();
       }
