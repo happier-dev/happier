@@ -1,17 +1,19 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { ensureManagedGuestSessionHolder } from '@happier-dev/cli-common/machines/managed';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { bindHostedSessionId, readHostedSessionScope, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
+import { prepareForkSessionBirth } from '@/session/actions/lifecycle/fork/prepareForkSessionBirth';
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
@@ -94,6 +96,71 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         await writeFile(agent, AGENT_SOURCE);
     });
     afterAll(async () => { await rm(directory, { recursive: true, force: true }); });
+
+    it.each(['plain', 'private environment'])('requires the retained Fork directory before starting the Agent (%s)', async mode => {
+        const root = await mkdtemp(join(directory, 'fork-'));
+        const checkoutPath = join(root, "agent's checkout");
+        const hostRoot = join(root, 'controller');
+        const fifoMarker = join(root, 'fifo-created');
+        const agentMarker = join(root, 'agent-started');
+        const socketPath = join(root, 'fork.sock');
+        await mkdir(checkoutPath);
+        const machineId = 'fork-controller';
+        const managedId = 'fork-guest';
+        const fork = prepareForkSessionBirth({
+            parentSessionId: 'parent',
+            parentMetadata: { sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+                identity: { callerCreationNamespace: 'fixture', creationKey: 'parent' },
+                recipe: {
+                    execution: { machineId, directory: { kind: 'path', path: hostRoot } },
+                    organization: { folderId: null, tagIds: [] },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    managedTargetPlacement: { managedId, workspaceRoot: hostRoot },
+                    managedGitCheckout: { checkoutPath,
+                        repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' },
+                        targetWorkspace: { v: 2, kind: 'managed', serverId: 'fixture-home', workspaceId: 'checkout', managedId,
+                            controller: { machineId, installationId: 'controller-installation' }, rootPath: checkoutPath } },
+                },
+            }) },
+            directory: hostRoot, spawnNonce: 'fork', forkBackendResolution: {},
+        });
+        const placement = fork?.managedTargetPlacement;
+        if (!placement || !fork) throw new Error('Expected the Fork to retain its parent checkout');
+        expect(placement).toMatchObject({ workspaceRoot: checkoutPath, projectFiles: { kind: 'none' } });
+
+        // Record successful FIFO creation even when the real launch shell removes it immediately.
+        await writeFile(join(root, 'mkfifo'), '#!/bin/sh\nPATH="$FIXTURE_PATH" mkfifo "$@" && : > "$FIXTURE_FIFO_MARKER"\n', { mode: 0o755 });
+        const { target } = localTarget(root, holderExecutable!, { PATH: [root, process.env.PATH].join(delimiter),
+            FIXTURE_PATH: process.env.PATH, FIXTURE_FIFO_MARKER: fifoMarker });
+        const launch = () => spawnSupervisedPluginProcess({
+            command: process.execPath, cwd: fork.directory,
+            args: ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.cwd())', agentMarker],
+            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath, role: 'primary',
+                target: { ...target, prepareLaunch: request => prepareTargetAgentLaunch({
+                    workspace: { hostRoot: fork.directory, targetRoot: placement.workspaceRoot },
+                    executables: { [process.execPath]: process.execPath },
+                    env: mode === 'plain' ? {} : { FIXTURE_AGENT_ENV: 'admitted' },
+                }, request) } },
+        });
+
+        await rmdir(checkoutPath);
+        const removed = launch();
+        const error = new Promise<Error | null>(resolve => {
+            removed.child.once('error', resolve);
+            removed.child.once('close', () => resolve(null));
+        });
+        await removed.handle.wait();
+        expect(await error).toMatchObject({ code: 'session_holder_failed', message: expect.stringContaining(checkoutPath) });
+        await expect(stat(fifoMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(`${socketPath}.ready`)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(agentMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await mkdir(checkoutPath);
+        const restored = await launch().handle.wait();
+        expect(restored.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+        expect(await readFile(agentMarker, 'utf8')).toBe(checkoutPath);
+        expect((await stat(fifoMarker)).isFile()).toBe(true);
+    });
 
     it('delivers the admitted credential environment to the Agent without putting values in provider command arguments', async () => {
         const provider = localTarget(directory, holderExecutable!, { CLEARED_PROVIDER: 'synthetic-target-default' });

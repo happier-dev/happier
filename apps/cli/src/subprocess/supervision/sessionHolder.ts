@@ -22,6 +22,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { launchWithManagedChannelEnvironment } from '@/machines/managed/channelEnvironmentDelivery';
+import { execWorkingDirectoryRefusalMessage } from '@/plugins/runtime/exec/errors';
 import { connectSessionTarget, createTargetHolderSocketPath, readSessionTargetPlacement } from './sessionTargetRelay';
 import { PROCESS_TERMINATION_GRACE_MS } from './terminationPolicy';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
@@ -1575,8 +1576,15 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
             : { command: launch.command, args: launch.args, ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}), env: {} };
         const argv = [prepared.command, ...prepared.args];
         const ready = `${launch.socketPath}.ready`;
-        const renderLaunch = (environmentSetup: string) => ['launch_umask=$(umask); umask 077', `rm -f ${q(ready)}`, `mkfifo ${q(ready)}`,
-            ...(prepared.cwd ? [`cd ${q(prepared.cwd)}`] : []),
+        const workingDirectory = prepared.cwd;
+        const enterDirectory = workingDirectory
+            ? `CDPATH= cd -- ${q(workingDirectory)} || { printf '%s\\n' ${q(JSON.stringify({
+                ready: false, code: 'session_holder_failed', message: execWorkingDirectoryRefusalMessage(workingDirectory),
+            }))}; exit 1; }`
+            : null;
+        const renderLaunch = (environmentSetup: string) => [
+            ...(enterDirectory ? [enterDirectory] : []),
+            'launch_umask=$(umask); umask 077', `rm -f ${q(ready)}`, `mkfifo ${q(ready)}`,
             // Every held Agent's Session MCP relays reach this Machine through its own holder (`--session-mcp`).
             // Only the readiness FIFO is private here: what the Agent writes keeps the target's own permissions.
             '(', 'umask "$launch_umask"; unset launch_umask', environmentSetup,
