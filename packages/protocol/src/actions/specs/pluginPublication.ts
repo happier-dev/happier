@@ -60,7 +60,7 @@ const project = () => ({ projectRoot: z.optional(text()), botTemplate: z.optiona
   machineId: z.optional(text()), profileId: z.optional(NpmRegistryProfileIdV1Schema) });
 const hasSource = (value: { projectRoot?: string; botTemplate?: PluginPublicationBotTemplate }) => Boolean(value.projectRoot || value.botTemplate);
 export const PluginPublishInspectActionInputSchema = lazyZodSchema(() => z.strictObject({ ...project(), packageName: z.optional(text()),
-  cursor: z.optional(text()), includeGithub: z.optional(z.literal(true)) }).check(z.refine(hasSource)));
+  cursor: z.optional(text()), includeGithub: z.optional(z.boolean()) }).check(z.refine(hasSource)));
 export const PluginPublishPrepareActionInputSchema = lazyZodSchema(() => z.strictObject({ ...project(), publication: z.optional(PluginPublicationMetadataSchema) }).check(z.refine(hasSource)));
 export const PluginPublishActionInputSchema = lazyZodSchema(() => z.strictObject({
   ...PluginPublishPrepareActionInputSchema.shape, access: z.literal('public'), mode: z.enum(['direct', 'staged']),

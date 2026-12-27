@@ -118,6 +118,19 @@ describe('schema-derived Action input hints', () => {
       resolveEffectiveActionInputFields({ inputHints: baseline }, {}));
   });
 
+  it.each([
+    ['action.operations.get', 'waitForTerminal', { serverId: 'home', machineId: 'machine', operationId: 'operation' }],
+    ['machines.storage.trash.restore', 'beside', { machineId: 'machine', entryIds: ['entry'] }],
+    ['workflow.definition.list', 'includeRepo', {}],
+    ['workflow.definition.list', 'repositoryOnly', {}],
+    ['plugins.dev.publication.inspect', 'includeGithub', { projectRoot: '/plugin' }],
+  ] as const)('offers the authored switch %s %s, and switched off means the same as left alone', (actionId, path, input) => {
+    const spec = getActionSpec(actionId);
+    expect(resolveEffectiveActionInputFields(spec, {}).find(field => field.path === path)).toMatchObject({ widget: 'boolean' });
+    expect(spec.inputSchema.safeParse(input).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ ...input, [path]: false }).success).toBe(true);
+  });
+
   it('lets an Action with its own editor explicitly omit the host input form', () => {
     const schema = { type: 'object' as const, additionalProperties: false,
       properties: { title: { type: 'string' as const }, body: { type: 'string' as const } } };

@@ -408,7 +408,7 @@ export const MachineStorageTrashEmptyInputV1Schema = lazyZodSchema(() => z.stric
 }));
 export type MachineStorageTrashEmptyInputV1 = z.infer<typeof MachineStorageTrashEmptyInputV1Schema>;
 export const MachineStorageTrashRestoreInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...target(), entryIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))), batchId: z.optional(z.string().check(z.minLength(1))), beside: z.optional(z.literal(true)),
+  ...target(), entryIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))), batchId: z.optional(z.string().check(z.minLength(1))), beside: z.optional(z.boolean()),
 }).check(z.refine(value => value.entryIds !== undefined || value.batchId !== undefined, { message: 'restore_selection_required' })));
 export type MachineStorageTrashRestoreInputV1 = z.infer<typeof MachineStorageTrashRestoreInputV1Schema>;
 export const TrashRestoreResultV1Schema = lazyZodSchema(() => z.strictObject({

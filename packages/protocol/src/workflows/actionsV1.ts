@@ -858,9 +858,9 @@ export const WorkflowRunDeleteResultV1Schema = lazyZodSchema(() => z.strictObjec
 export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.strictObject({
   cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
   /** Add the selected checkout to the first saved-library page. */
-  includeRepo: z.optional(z.literal(true)),
+  includeRepo: z.optional(z.boolean()),
   /** List the selected checkout without reading the saved library. */
-  repositoryOnly: z.optional(z.literal(true)),
+  repositoryOnly: z.optional(z.boolean()),
   /** Exact saved identity, including retained non-UUID Artifact ids. */
   definitionId: z.optional(WorkflowDefinitionIdV1Schema),
   /** Exact saved identities, with the same selection supplied on continuation. */
@@ -872,14 +872,14 @@ export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.stric
   }))),
 }).check(z.refine(value => {
   if (value.repositoryOnly) {
-    return value.includeRepo === undefined && value.cursor === undefined && value.limit === undefined
+    return !value.includeRepo && value.cursor === undefined && value.limit === undefined
       && value.definitionId === undefined && value.definitionIds === undefined && value.workflow === undefined;
   }
   if (value.definitionIds !== undefined) {
-    return value.workflow === undefined && value.definitionId === undefined && value.includeRepo === undefined;
+    return value.workflow === undefined && value.definitionId === undefined && !value.includeRepo;
   }
   return (value.workflow === undefined && value.definitionId === undefined)
-    || (value.cursor === undefined && value.limit === undefined && value.includeRepo === undefined
+    || (value.cursor === undefined && value.limit === undefined && !value.includeRepo
       && (value.workflow === undefined || value.definitionId === undefined));
 })));
 export const WorkflowRepositoryConsentV1Schema = lazyZodSchema(() => z.enum(['trusted', 'review_required', 'changed_since_approved']));

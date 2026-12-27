@@ -999,7 +999,7 @@ export type ActionOperationListV1Response = z.infer<typeof ActionOperationListV1
 
 export const ActionOperationGetV1RequestSchema = lazyZodSchema(() => z.strictObject({
   operationId: ActionOperationIdentifierV1Schema,
-  waitForTerminal: z.optional(z.literal(true)),
+  waitForTerminal: z.optional(z.boolean()),
   /** FIN may observe an explicit no-effect review before process settlement. */
   includeSetupReview: z.optional(z.literal(true)),
 }).check(z.refine(request => !request.includeSetupReview || request.waitForTerminal === true, {
