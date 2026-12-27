@@ -277,9 +277,11 @@ describe('Account managed creation through the app Action executor', () => {
         expect(reports).toEqual([{ homeId, managedId: machine.id, requestId: 'resize-reviewed',
             result: { kind: 'unsupported', dimension: 'diskBytes', code: 'resize_unsupported' } }]);
     });
-    it.each(['ineligible', 'railway'] as const)('uses browser reachability at foreground Home admission (%s)', async provider => {
-        const serverUrl = `https://browser-managed-account-${provider}.test`;
-        const homeId = `srv_browser_managed_account_${provider}`;
+    it.each([
+        ['ineligible', 'one-off'], ['ineligible', 'preset'], ['railway', 'one-off'], ['railway', 'setup'],
+    ] as const)('uses browser reachability at foreground Home admission (%s, %s)', async (provider, creation) => {
+        const serverUrl = `https://browser-managed-account-${provider}-${creation}.test`;
+        const homeId = `srv_browser_managed_account_${provider}_${creation}`;
         const credentials = { token: createAccountTokenForTests('creator', { currentAccount: true }) };
         const browser = await installBrowserRuntimeForTests({ url: serverUrl });
         onTestFinished(() => browser.restore());
@@ -289,6 +291,13 @@ describe('Account managed creation through the app Action executor', () => {
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, credentials);
         const paths: string[] = [];
         const admissions: unknown[] = [];
+        const provisioner = declaration.contributes.machineProvisioners?.[0];
+        if (!provisioner) throw new Error('Expected the managed declaration');
+        const launch = { provider: { pluginId: declaration.id, localId: provisioner.id }, schemaVersion: 1, name: 'Guest',
+            choices: provider === 'railway' ? { environmentId: 'environment-one' }
+                : { image: 'vercel/sandbox/universal:latest', region: 'iad1', vcpus: 2, timeoutMs: 300000, snapshotExpirationMs: 0 } };
+        const retention = { kind: 'until-delete' as const };
+        const enrollmentIdentity = { kind: 'guestProcess', role: 'sandbox' };
         const features = createRootLayoutFeaturesResponse({
             capabilities: { guestCli: { source: 'public-release', line: '0.2', channel: 'stable' } },
         });
@@ -303,6 +312,11 @@ describe('Account managed creation through the app Action executor', () => {
             }
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: {
+                id: 'guest-preset', revision: 1, homeId, owner: { kind: 'account', accountId: 'creator' },
+                contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Guest', launch, enrollmentIdentity } },
+                recipients: [], retention, wakeOnAcceptedMessage: false,
+            } });
             if (path.includes('/plugins/')) return Response.json({ intents: [], releases: [] });
             throw new Error(`Unexpected HTTP effect: ${path}`);
         });
@@ -312,18 +326,14 @@ describe('Account managed creation through the app Action executor', () => {
         expect(await readRuntimeFetchHost(account.endpointUrl)).toBe('browser');
         replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
-        const provisioner = declaration.contributes.machineProvisioners?.[0];
-        if (!provisioner) throw new Error('Expected the managed declaration');
-        const launch = { provider: { pluginId: declaration.id, localId: provisioner.id }, schemaVersion: 1, name: 'Guest',
-            choices: provider === 'railway' ? { environmentId: 'environment-one' }
-                : { image: 'vercel/sandbox/universal:latest', region: 'iad1', vcpus: 2, timeoutMs: 300000, snapshotExpirationMs: 0 } };
-        const retention = { kind: 'until-delete' as const };
-        const enrollmentIdentity = { kind: 'guestProcess', role: 'sandbox' };
-        const input = ManagedAcquireInputV1Schema.parse({
+        const input = ManagedAcquireInputV1Schema.parse(creation === 'preset' ? {
+            selection: { kind: 'preset', homeId, id: 'guest-preset', revision: 1 }, retention, wakeOnAcceptedMessage: false,
+        } : {
             selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
             enrollmentIdentity,
             reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
-                retentionCapabilities: provisioner.retention, retention, wakeOnAcceptedMessage: false },
+                retentionCapabilities: provisioner.retention, retention, wakeOnAcceptedMessage: false,
+                ...(creation === 'setup' ? { setup: { scripts: [{ body: 'true' }] } } : {}) },
         });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             prepareHostReviewedChildren: request => prepareUiManagedProvisionerAdmission(request, account),
@@ -338,12 +348,13 @@ describe('Account managed creation through the app Action executor', () => {
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
         });
         const result = await executor.execute('machines.managed.acquire', input, context);
-        if (provider === 'railway') {
+        if (provider === 'railway' && creation === 'one-off') {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'request_conflict' });
             expect(admissions).toEqual([expect.objectContaining({ requestId: 'browser-managed-create',
                 input: expect.objectContaining({ selection: input.selection, enrollmentIdentity }) })]);
         } else {
-            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
+                errorCode: creation === 'setup' ? 'admission_unavailable' : 'provider_unavailable' });
             expect(admissions).toEqual([]);
         }
         expect(paths.filter(path => path.includes('/sandboxes'))).toEqual([]);

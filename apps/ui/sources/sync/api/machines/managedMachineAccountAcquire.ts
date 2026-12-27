@@ -25,7 +25,8 @@ import { ManagedMachinePresetStoredContentV1Schema, projectManagedMachinePresetF
     type ManagedMachinePresetNativeControlResultV1, type ManagedMachinePresetStoredContentCarrierV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AcquireResultV1Schema, projectManagedOpaquePresetObservationV1,
     ProviderObservationV1Schema, type AcquireResultV1, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { MachineProvisionerResizeResultV1Schema, type MachineProvisionerSizeV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionerResizeResultV1Schema, type MachineProvisionerContributionV1,
+    type MachineProvisionerSizeV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -332,6 +333,7 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
     if (!delivery.available) throw new ManagedMachineControllerError(delivery.code ?? 'provider_unavailable');
     if (!isManagedPresetAcquireInputV1(params.input)) {
         const admitted = readUiManagedAccountAdmission(params.context);
+        if (params.input.reviewedFacts?.setup !== undefined) throw new ManagedMachineControllerError('admission_unavailable');
         const client = createUiManagedAccountHome({ ...params, provisioner: admitted.provisioner });
         const acquired = await executeManagedMachineAcquire({
             host, provisioner: admitted.provisioner,
@@ -347,10 +349,11 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
     try {
         let qualification: Parameters<typeof admitUiManagedAccountHome>[3];
         const delegated = params.context.externalActionExecutionAuthorization?.binding.managedAcquireDelegation === true;
-        if (delegated || params.input.retention === undefined || params.input.wakeOnAcceptedMessage === undefined) {
+        const qualifyPolicy = delegated || params.input.retention === undefined || params.input.wakeOnAcceptedMessage === undefined;
+        if (host === 'browser' || qualifyPolicy) {
             // Keep the original envelope intact: Home binds this native policy to
             // the same admitted public compute input, including encrypted roots.
-            if (params.context.externalActionExecutionAuthorization && !params.context.originalActionEnvelope) {
+            if (qualifyPolicy && params.context.externalActionExecutionAuthorization && !params.context.originalActionEnvelope) {
                 throw new ManagedMachineControllerError('admission_unavailable');
             }
             let preset = params.presetSnapshot;
@@ -363,15 +366,20 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
             }
             if (preset.revision !== params.input.selection.revision) throw new ManagedMachineControllerError('request_conflict');
             preparation = await prepareUiManagedOpaquePreset({ account: params.account, preset, signal: params.signal });
-            await preparation.prepare(preset, params.input.presetContentOverride);
-            const policy = resolveMachineRetentionPolicyV1({ billing: preparation.provisioner.billing,
-                nativeCapabilities: preparation.provisioner.retention, presetOverride: preset,
-                ...(delegated ? {} : { machineOverride: { retention: params.input.retention,
-                    wakeOnAcceptedMessage: params.input.wakeOnAcceptedMessage } }) });
-            qualification = { presetPolicy: { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage },
-                originalActionEnvelope: params.context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({
-                    v: 1, requestId: params.requestId, input: params.input,
-                }) };
+            const availability = readMachineProvisionerHostAvailability({ host, provisioner: preparation.provisioner });
+            if (!availability.available) throw new ManagedMachineControllerError(availability.code ?? 'provider_unavailable');
+            if (host === 'browser') requireUiManagedBootstrapSupport(preparation.provisioner, false);
+            if (qualifyPolicy) {
+                await preparation.prepare(preset, params.input.presetContentOverride);
+                const policy = resolveMachineRetentionPolicyV1({ billing: preparation.provisioner.billing,
+                    nativeCapabilities: preparation.provisioner.retention, presetOverride: preset,
+                    ...(delegated ? {} : { machineOverride: { retention: params.input.retention,
+                        wakeOnAcceptedMessage: params.input.wakeOnAcceptedMessage } }) });
+                qualification = { presetPolicy: { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage },
+                    originalActionEnvelope: params.context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({
+                        v: 1, requestId: params.requestId, input: params.input,
+                    }) };
+            }
         }
         const output = await admitUiManagedAccountHome(params, params.input,
             readUiManagedAccountRequestEnvelopeDigest(params, params.input), qualification);
@@ -392,16 +400,19 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
         opaque = hydrated;
         const client = createUiManagedAccountHome({ ...params, provisioner: hydrated.admission.provisioner,
             normalizer: hydrated.normalizer });
-        const acquired = await executeManagedMachineAcquire({
-            host, provisioner: hydrated.admission.provisioner,
-            admit: async () => hydrated.machine,
-            onAccepted: () => {},
-            run: machine => runUiManagedAccountRecipe(params, hydrated.admission, client, machine, 'machines.managed.acquire', host, hydrated.normalizer),
-        });
-        return { managedId: acquired.result.id };
+        const acquired = await runUiManagedAccountRecipe(params, hydrated.admission, client, hydrated.machine,
+            'machines.managed.acquire', host, hydrated.normalizer);
+        return { managedId: acquired.id };
     } finally {
         if (opaque) opaque.dispose();
         else preparation?.custody.dispose();
+    }
+}
+
+function requireUiManagedBootstrapSupport(provisioner: MachineProvisionerContributionV1, hostedSsh: boolean): void {
+    const kind = provisioner.bootstrapCredential?.kind ?? (provisioner.bootstrapTransport ? undefined : 'ssh');
+    if (kind === 'native-token' || kind === 'ssh' && !hostedSsh && !resolveDefaultNativeSshSystemTaskCapability().available) {
+        throw new ManagedMachineControllerError('provider_unavailable');
     }
 }
 
@@ -463,15 +474,12 @@ host: 'browser' | 'native', normalizer?: UiManagedAccountMachineNormalizer) {
             waitForObservation: createManagedNativeObservationWait(params.signal),
             bootstrap: {
                 preflight: async current => {
-                    const kind = admitted.provisioner.bootstrapCredential?.kind
-                        ?? (admitted.provisioner.bootstrapTransport ? undefined : 'ssh');
-                    if (kind === 'native-token' || kind === 'ssh' && !hostedSsh && !resolveDefaultNativeSshSystemTaskCapability().available) {
-                        throw new ManagedMachineControllerError('provider_unavailable');
+                    if (action !== 'machines.managed.acquire' || host !== 'browser' || !machine.preset) {
+                        requireUiManagedBootstrapSupport(provisioner, hostedSsh !== undefined);
                     }
-                    const creation = 'selection' in params.input && !isManagedPresetAcquireInputV1(params.input) ? params.input : machine;
                     // Home's Account continuation derives policy from its readable enrollment identity.
-                    if (creation.reviewedFacts?.setup !== undefined
-                        || (normalizer && creation.enrollmentIdentity?.kind === 'dedicatedDaemonUser')) {
+                    if ((action !== 'machines.managed.acquire' || machine.preset) && machine.reviewedFacts?.setup !== undefined
+                        || (normalizer && machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser')) {
                         throw new ManagedMachineControllerError('admission_unavailable');
                     }
                     await hostedSsh?.preflight(client.home.correlation(current));
