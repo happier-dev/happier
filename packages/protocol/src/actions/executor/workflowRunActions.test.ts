@@ -7050,6 +7050,51 @@ definition:
     expect(detail.run.stepProgressCurrentness).toEqual(result.runs[0]?.stepProgressCurrentness);
   });
 
+  it.each(['plain', 'e2ee'] as const)('projects only the no-work summary from the existing %s root read', async mode => {
+    const snapshot = runSnapshot();
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const dataKey = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      ...census, dataEncryptionKey: dataKey, callerDataEncryptionKey: dataKey,
+    });
+    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+      acceptedSnapshot: acceptedSnapshotResult.snapshot,
+    }));
+    const root = storedRootInvocation(snapshot);
+    const authoredSummary = 'All deployment checks passed';
+    for (const reason of ['no_work', 'unchanged'] as const) {
+      const run = { ...snapshot.run, state: 'skipped' as const, skippedReason: reason };
+      const progress = WorkflowProgressEnvelopeV1Schema.parse({
+        ...root.progress, reason: { code: reason, message: reason === 'no_work' ? authoredSummary : 'Internal unchanged diagnostic' },
+      });
+      const rootProgress = { index: { ...root.index, lifecycle: 'skipped' }, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+        sealWorkflowProgressStoredEnvelopeV1({ ...key.runCrypto, randomBytes, binding: {
+          v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId,
+          recordId: root.index.id, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+        }, progress })) };
+      const reads: string[] = [];
+      const owner = createWorkflowAccountRunActionOwner({
+        ...ownerDeps({ execute: async operation => {
+          reads.push(operation.operation);
+          if (operation.operation === 'get') return { ...snapshot, run, rootProgress };
+          if (operation.operation !== 'list') throw new Error('unexpected_storage_read');
+          return {
+            runs: [run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+            keyCensusByRunId: { [runId]: snapshot.keyCensus }, rootProgressByRunId: { [runId]: rootProgress },
+          };
+        } }), resolveEncryption: async () => encryption, randomBytes,
+      });
+      const list = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
+      const detail = await owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context: {} });
+      const expected = reason === 'no_work' ? authoredSummary : undefined;
+      expect([list.runs[0]?.skippedSummary, detail.run.skippedSummary]).toEqual([expected, expected]);
+      expect(reads).toEqual(['list', 'get']);
+    }
+  });
+
   it.each(['unreadable', 'child', 'foreign-envelope', 'missing'] as const)
   ('binds root count currentness independently of private readability (%s)', async (scenario) => {
     const snapshot = runSnapshot();

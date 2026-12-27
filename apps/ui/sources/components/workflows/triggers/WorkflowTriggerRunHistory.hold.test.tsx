@@ -15,7 +15,16 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import {
+  createWorkflowDefinitionFixture,
+  createWorkflowInvocationIndexFixture,
+  createWorkflowRunListStorageFixture,
+  createWorkflowRunSummaryFixture,
+} from '@/dev/testkit/fixtures/workflowRunFixtures';
+import {
+  sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 // Only Home HTTP/credentials and navigation leave the real path.
@@ -741,16 +750,37 @@ it('shows a linked quiet occurrence once and keeps a quiet Run without a disposi
     id: 'run-legacy', ownerAccountId: 'account-a', state: 'skipped', skippedReason: 'unchanged',
     origin: { kind: 'automation', automationId: 'hourly' },
   });
-  answerDispositions([{
-    v: 1, id: 'quiet', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
-    observedAt: 10_000, runId: linked.id, contentLocked: true, reasonCode: 'no_work',
-  }], [linked, legacy]);
+  const authoredSummary = 'No deployments need attention';
+  const stored = await createWorkflowRunListStorageFixture({
+    runs: [linked], definition: createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'wait', id: 'check', document: { text: 'Read the check', references: [], attachments: [] } }],
+    }),
+  });
+  const index = createWorkflowInvocationIndexFixture({ runId: linked.id, lifecycle: 'skipped' });
+  const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+    mode: 'plain',
+    binding: { v: 1, purpose: 'invocation_progress', accountId: linked.ownerAccountId, runId: linked.id,
+      recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+      memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+    progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+      attempt: index.attempt, logicalInvocationRecordId: index.id, reason: { code: 'no_work', message: authoredSummary } },
+  }));
+  home.answer(serverId, route, { body: {
+    ...stored, runs: [linked, legacy],
+    rootProgressByRunId: { [linked.id]: { index, contentEnvelope } },
+    triggerDispositions: [{
+      v: 1, id: 'quiet', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+      observedAt: 10_000, runId: linked.id, contentLocked: true, reasonCode: 'no_work',
+    }],
+  } });
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
 
   await waitForHomeGovernance(() => expect(screen.findByTestId(linkedId)).not.toBeNull());
   expect(screen.findByTestId('session-work-trigger-history-row:run-linked')).toBeNull();
   expect(screen.findByTestId('workflow-run-row:run-legacy')).not.toBeNull();
   expect(screen.getTextContent()).toContain('Nothing to do');
+  expect(screen.getTextContent()).toContain(authoredSummary);
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.row.skippedUnchanged'));
   expect(screen.getTextContent()).toContain(t('workflows.contentUnavailable'));
   await screen.pressByTestIdAsync('session-work-trigger-history:hourly-disposition-filter:skipped');
   expect(screen.findByTestId(linkedId)).not.toBeNull();

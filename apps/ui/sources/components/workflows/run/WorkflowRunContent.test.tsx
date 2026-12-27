@@ -4308,26 +4308,14 @@ describe('WorkflowRunContent', () => {
   });
 
   it('shows why an empty Review was skipped without offering recovery or Stop', async () => {
-    const root = createWorkflowInvocationIndexFixture({
-      id: 'root', sequence: '0', parentRecordId: null, lifecycle: 'skipped',
-    });
     const run = createWorkflowRunSummaryFixture({
       state: 'skipped',
       skippedReason: 'no_work',
+      skippedSummary: 'There are no changes to review.',
       finishedAt: '2026-09-08T10:00:00.000Z',
       availability: { cancel: false, pause: false },
     });
-    const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({
-      kind: 'happier.workflow-progress.v1',
-      invocationPath: { blockId: '$root', scope: [] },
-      blockKind: 'root',
-      attempt: '0',
-      logicalInvocationRecordId: root.id,
-      reason: { code: 'no_work', message: 'There are no changes to review.' },
-    });
-    const header = await renderContent({
-      run, invocations: [root], invocationProgressById: new Map([[root.id, rootProgress]]),
-    });
+    const header = await renderContent({ run });
     expect(header.findByTestId('workflow-run-quiet-skipped-summary')?.props.children)
       .toBe('There are no changes to review.');
     await header.unmount();
@@ -6914,12 +6902,12 @@ describe('WorkflowRunContent Debug in editor (Plan D UD4)', () => {
   });
 });
 
-describe('WorkflowRunContent quiet skipped summary fallback (Plan D.1 FD1-4)', () => {
+describe('WorkflowRunContent quiet skipped summary (Plan D.1 FD1-4)', () => {
   it.each([
     { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'check-machine' } }, suffix: ' · workflows.triggers.editor.runsOn Check laptop' },
     { sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'sandbox' }, suffix: ' · workflows.run.stepIo.codeSandboxNote' },
     { sessionPlacement: undefined, suffix: '' },
-  ] as const)('reads E2EE root invocation reasonMessage with honest $sessionPlacement.kind placement', async ({ sessionPlacement, suffix }) => {
+  ] as const)('shows the projected summary with $sessionPlacement.kind placement', async ({ sessionPlacement, suffix }) => {
     const rootInvocation = createWorkflowInvocationIndexFixture({
       id: 'inv-root',
       sequence: '0',
@@ -6932,12 +6920,13 @@ describe('WorkflowRunContent quiet skipped summary fallback (Plan D.1 FD1-4)', (
       blockKind: 'root',
       attempt: '0',
       logicalInvocationRecordId: rootInvocation.id,
-      reason: { code: 'no_work', message: 'No new PRs since last check' },
+      reason: { code: 'no_work', message: 'Stale invocation summary' },
     });
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({
         state: 'skipped',
         skippedReason: 'no_work',
+        skippedSummary: 'No new PRs since last check',
         errorCode: 'no_work',
       }),
       invocations: [rootInvocation],

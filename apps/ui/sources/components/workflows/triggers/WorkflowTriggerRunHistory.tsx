@@ -55,7 +55,8 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
     // An event that met an open Run starts none, so it has no Run to name.
     if (reason.success && (entry.runId || reason.data === 'overlap_coalesced')) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
-        observedAgentTurns: run?.observedAgentTurns, sessionPlacement: run?.where?.sessionPlacement, machineLabel });
+        skippedSummary: run?.skippedSummary, observedAgentTurns: run?.observedAgentTurns,
+        sessionPlacement: run?.where?.sessionPlacement, machineLabel });
 }
 
 /** One concise outcome per disposition, read down a fixed column (lab events-history). */

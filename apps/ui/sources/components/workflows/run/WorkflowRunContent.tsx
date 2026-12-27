@@ -1699,25 +1699,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {pageStateControls ? (
                     <View testID={`${testIDPrefix}-page-controls`} style={styles.headerControls}>{stateControls}</View>
                 ) : phone && props.embedded !== true && outcomeUndecided ? <View style={styles.headerControlsHeld} /> : null}
-                {props.run.state === 'skipped' ? (() => {
-                    let resolvedSkippedSummary = props.run.skippedSummary?.trim() || undefined;
-                    if (!resolvedSkippedSummary && structureProgressById) {
-                        for (const progress of structureProgressById.values()) {
-                            if (progress.blockKind === 'root') {
-                                const msg = progress.reason?.message?.trim();
-                                if (msg) {
-                                    resolvedSkippedSummary = msg;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    return (
+                {props.run.state === 'skipped' ? (
                     <View testID={`${testIDPrefix}-quiet-skipped`} style={styles.headerControls}>
                         <Text testID={`${testIDPrefix}-quiet-skipped-summary`} style={styles.metric}>
                             {formatQuietSkippedRunRowSubtitle({
                                 skippedReason: props.run.skippedReason ?? props.run.errorCode,
-                                skippedSummary: resolvedSkippedSummary,
+                                skippedSummary: props.run.skippedSummary,
                                 observedAgentTurns: props.run.observedAgentTurns,
                                 sessionPlacement: props.sessionPlacement,
                                 machineLabel: props.machineName,
@@ -1731,8 +1718,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             />
                         ) : null}
                     </View>
-                    );
-                })() : null}
+                ) : null}
                 {props.run.state === 'failed' && props.onOpenFailureInSideChat ? (
                     <View testID={`${testIDPrefix}-failure-side-chat-row`} style={styles.headerControls}>
                         <ToolbarButton
