@@ -7815,6 +7815,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     { name: 'refuses when current metadata names another backend', currentBackendId: 'other', started: false },
     { name: 'refuses when the input may already have reached the provider', eligibility: 'ineligible' as const, started: false },
     { name: 'refuses when the first input is no longer pending', eligibility: 'missing' as const, started: false },
+    { name: 'reports a Pending read failure', pendingReadFails: true, started: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED },
   ])('admits a configured ACP first launch only for the current cutover: $name', async ({
     supportsLoadSession = true,
     hasSeed = false,
@@ -7826,6 +7827,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     dividerBackendId = 'custom-kiro',
     currentBackendId = 'custom-kiro',
     eligibility = 'eligible' as const,
+    pendingReadFails = false,
+    errorCode = SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
     started,
   }) => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
@@ -7891,7 +7894,11 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         },
       });
     }
-    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue(eligibility);
+    if (pendingReadFails) {
+      vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockRejectedValueOnce(new Error('Pending unavailable'));
+    } else {
+      vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue(eligibility);
+    }
     vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
       id: 'sess_plain',
       seq: transcriptHead,
@@ -7938,7 +7945,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         ]));
         expect(argv).not.toContain('--resume');
       } else {
-        expect(result).toMatchObject({ type: 'error' });
+        expect(result).toMatchObject({ type: 'error', errorCode });
         expect(spawnHappyCLI).not.toHaveBeenCalled();
       }
     } finally {

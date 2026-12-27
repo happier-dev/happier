@@ -3700,67 +3700,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 };
               }
 
-              // Configured ACP resume is catalog-declared policy plus ACP initialize negotiation.
-              // Never turn an inactive resume into a fresh provider session when either proof is absent.
-              const startsCommittedTransition = backendTarget?.kind === 'configuredAcpBackend'
-                && !effectiveResume
-                && existingSessionContext
-                && normalizedOptions.executionAuthorization?.provenance === 'user_request'
-                && await canStartConfiguredTransitionTarget({
-                  ...existingSessionContext,
-                  sessionId: normalizedExistingSessionId,
-                  requestId: normalizedOptions.executionAuthorization.requestId,
-                  backendTarget,
-                });
-              if (
-                backendTarget?.kind === 'configuredAcpBackend'
-                && (effectiveResume || normalizedExistingSessionId)
-                && !startsCommittedTransition
-              ) {
-                const configuredBackend = launchAccountSettings
-                  ? resolveConfiguredAcpBackendFromAccountSettings(launchAccountSettings, backendTarget.backendId)
-                  : null;
-                const supportsConfiguredResume = Boolean(configuredBackend?.capabilities.supportsLoadSession);
-                if (!supportsConfiguredResume) {
-                  return {
-                    type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-                    errorMessage: `Resume is not supported for configured ACP backend '${backendTarget.backendId}'.`,
-                  };
-                }
-                if (normalizedExistingSessionId && !effectiveResume) {
-                  return {
-                    type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-                    errorMessage: `Configured ACP backend '${backendTarget.backendId}' cannot resume because its matching provider session ID is missing.`,
-                  };
-                }
-              } else if (effectiveResume) {
-                const vendorResumeSupport = await getVendorResumeSupport(
-                  catalogAgentId,
-                );
-                const ok = vendorResumeSupport(
-                  canonicalCodexBackendMode
-                    ? { codexBackendMode: canonicalCodexBackendMode }
-                    : { experimentalCodexAcp },
-                );
-                if (!ok) {
-                  const supportLevel = requireCatalogEntry(catalogAgentId).vendorResumeSupport;
-                  const qualifier = supportLevel === 'experimental' ? ' (experimental and not enabled)' : '';
-                  return {
-                    type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-                    errorMessage: `Resume is not supported for agent '${catalogAgentId}'${qualifier}.`,
-                  };
-                }
-              }
-              let directoryCreated = false;
-
-              const catalogEntry = requireCatalogEntry(catalogAgentId);
-              const daemonSpawnHooks = catalogEntry.getDaemonSpawnHooks
-                ? await catalogEntry.getDaemonSpawnHooks()
-                : null;
-
               let spawnResourceCleanupOnFailure: (() => void) | null = null;
               let spawnResourceCleanupOnExit: (() => void) | null = null;
               let spawnResourceCleanupArmed = false;
@@ -3776,17 +3715,77 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 }
               };
 
-              const ensuredDirectory = await ensureSessionDirectory({
-                directory: resolvedDirectory,
-                approvedNewDirectoryCreation,
-              });
-              if (!ensuredDirectory.ok) {
-                logger.debug(`[DAEMON RUN] Directory setup failed for ${resolvedDirectory}`, ensuredDirectory.response);
-                return ensuredDirectory.response;
-              }
-              directoryCreated = ensuredDirectory.directoryCreated;
-
               try {
+                // Configured ACP resume is catalog-declared policy plus ACP initialize negotiation.
+                // Never turn an inactive resume into a fresh provider session when either proof is absent.
+                const startsCommittedTransition = backendTarget?.kind === 'configuredAcpBackend'
+                  && !effectiveResume
+                  && existingSessionContext
+                  && normalizedOptions.executionAuthorization?.provenance === 'user_request'
+                  && await canStartConfiguredTransitionTarget({
+                    ...existingSessionContext,
+                    sessionId: normalizedExistingSessionId,
+                    requestId: normalizedOptions.executionAuthorization.requestId,
+                    backendTarget,
+                  });
+                if (
+                  backendTarget?.kind === 'configuredAcpBackend'
+                  && (effectiveResume || normalizedExistingSessionId)
+                  && !startsCommittedTransition
+                ) {
+                  const configuredBackend = launchAccountSettings
+                    ? resolveConfiguredAcpBackendFromAccountSettings(launchAccountSettings, backendTarget.backendId)
+                    : null;
+                  const supportsConfiguredResume = Boolean(configuredBackend?.capabilities.supportsLoadSession);
+                  if (!supportsConfiguredResume) {
+                    return {
+                      type: 'error',
+                      errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+                      errorMessage: `Resume is not supported for configured ACP backend '${backendTarget.backendId}'.`,
+                    };
+                  }
+                  if (normalizedExistingSessionId && !effectiveResume) {
+                    return {
+                      type: 'error',
+                      errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+                      errorMessage: `Configured ACP backend '${backendTarget.backendId}' cannot resume because its matching provider session ID is missing.`,
+                    };
+                  }
+                } else if (effectiveResume) {
+                  const vendorResumeSupport = await getVendorResumeSupport(
+                    catalogAgentId,
+                  );
+                  const ok = vendorResumeSupport(
+                    canonicalCodexBackendMode
+                      ? { codexBackendMode: canonicalCodexBackendMode }
+                      : { experimentalCodexAcp },
+                  );
+                  if (!ok) {
+                    const supportLevel = requireCatalogEntry(catalogAgentId).vendorResumeSupport;
+                    const qualifier = supportLevel === 'experimental' ? ' (experimental and not enabled)' : '';
+                    return {
+                      type: 'error',
+                      errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+                      errorMessage: `Resume is not supported for agent '${catalogAgentId}'${qualifier}.`,
+                    };
+                  }
+                }
+                let directoryCreated = false;
+
+                const catalogEntry = requireCatalogEntry(catalogAgentId);
+                const daemonSpawnHooks = catalogEntry.getDaemonSpawnHooks
+                  ? await catalogEntry.getDaemonSpawnHooks()
+                  : null;
+
+                const ensuredDirectory = await ensureSessionDirectory({
+                  directory: resolvedDirectory,
+                  approvedNewDirectoryCreation,
+                });
+                if (!ensuredDirectory.ok) {
+                  logger.debug(`[DAEMON RUN] Directory setup failed for ${resolvedDirectory}`, ensuredDirectory.response);
+                  return ensuredDirectory.response;
+                }
+                directoryCreated = ensuredDirectory.directoryCreated;
 
                 const cleanupSpawnResources = () => {
                   if (spawnResourceCleanupOnFailure && !spawnResourceCleanupArmed) {
