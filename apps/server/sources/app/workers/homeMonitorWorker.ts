@@ -266,18 +266,25 @@ export function startHomeMonitorWorker(options: Readonly<{
             return { parked: false };
         }
         // A recovery starts nothing: it is the check's new result, and ends an alert that could not start.
+        let next = state;
         if (previousStatus !== state.previousStatus || (change.settled && state.pending) || !isDeepStrictEqual(cause, state.cause)) {
-            const recoveredNoticeId = status === 'up' ? state.openNoticeId : undefined;
-            const saved = await inTx(tx => saveChanged(tx, { ...state, previousStatus, cause, consecutiveFailures: failures,
-                pending: undefined, openNoticeId: recoveredNoticeId ? undefined : state.openNoticeId }));
-            if (saved && recoveredNoticeId && await removeHomeMonitorNotice(accountId, recoveredNoticeId)) {
-                await publishHomeMonitorNotice(notice, 'recovered').catch(noticeFailed);
-            }
-            return { parked: false };
+            next = { ...state, previousStatus, cause, consecutiveFailures: failures, pending: undefined };
+            if (!await inTx(tx => saveChanged(tx, next))) return { parked: false };
+        } else if (failures !== state.consecutiveFailures) {
+            next = { ...state, consecutiveFailures: failures };
+            const saved = await db.automationTrigger.updateMany({ where: claimed, data: { definitionEnvelope: JSON.stringify(next) } });
+            if (saved.count === 0) return { parked: false };
         }
-        if (failures === state.consecutiveFailures) return { parked: false };
-        await db.automationTrigger.updateMany({ where: claimed,
-            data: { definitionEnvelope: JSON.stringify({ ...state, consecutiveFailures: failures }) } });
+        if (status === 'up' && next.openNoticeId && await removeHomeMonitorNotice(accountId, next.openNoticeId)) {
+            // Keep the link until the recovery entry commits, so the next check can finish either write.
+            await inTx(async tx => {
+                await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive', includeSingleAccount: true });
+                if (!await publishHomeMonitorNotice(notice, 'recovered', tx)) return;
+                const saved = await tx.automationTrigger.updateMany({ where: claimed,
+                    data: { definitionEnvelope: JSON.stringify({ ...next, openNoticeId: undefined }) } });
+                if (saved.count === 0) throw new SupersededMonitorClaim();
+            }, { transactionClass: 'artifact-create' }).catch(noticeFailed);
+        }
         return { parked: false };
     }
 

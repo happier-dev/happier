@@ -173,6 +173,50 @@ describe('a failing check of the Home (real SQLite)', () => {
         expect(sent()).toEqual([]);
     });
 
+    it.each(['retire open notice', 'publish recovery'] as const)('retries recovery after failing to %s', async fault => {
+        const saved = await save({});
+        const readStored = async (id: string) => JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id } })).definitionEnvelope!);
+        let openedId = '';
+        let recoveredId: string | undefined;
+        let injected = false;
+        try {
+            await look(saved, [200, 503, 503, 200, 200, 200], {}, async (reading, triggerId) => {
+                if (reading === 3) {
+                    const [open] = await activeArtifacts(saved.accountId);
+                    openedId = open!.id;
+                    expect((await readStored(triggerId)).openNoticeId).toBe(openedId);
+                    // Real SQLite aborts one operation for just this test Account.
+                    const operation = fault === 'retire open notice'
+                        ? `UPDATE OF "deletedAt" ON "Artifact" WHEN OLD."id" = '${openedId}'`
+                        : `INSERT ON "Artifact" WHEN NEW."accountId" = '${saved.accountId}'`;
+                    await db.$executeRawUnsafe(`CREATE TRIGGER "fail_home_monitor_recovery" BEFORE ${operation} BEGIN SELECT RAISE(ABORT, 'injected test failure'); END`);
+                    injected = true;
+                }
+                if (reading === 4) {
+                    expect(await readStored(triggerId)).toMatchObject({ previousStatus: 'up', openNoticeId: openedId });
+                    expect((await activeArtifacts(saved.accountId)).map(row => row.id))
+                        .toEqual(fault === 'retire open notice' ? [openedId] : []);
+                    await db.$executeRawUnsafe('DROP TRIGGER "fail_home_monitor_recovery"');
+                    injected = false;
+                }
+                if (reading >= 5) {
+                    const [recovery, ...others] = await activeArtifacts(saved.accountId);
+                    expect(others).toEqual([]);
+                    expect(recovery).toBeDefined();
+                    expect(recovery!.id).not.toBe(openedId);
+                    if (reading === 5) recoveredId = recovery!.id;
+                    expect(recovery!.id).toBe(recoveredId);
+                    const bytes = openArtifactStoredContentBytes({ accountId: saved.accountId, artifactId: recovery!.id,
+                        field: 'header', mode: 'plain', content: recovery!.header, dataEncryptionKey: recovery!.dataEncryptionKey })!;
+                    expect(decodePlainArtifactStoredContent(bytes)).toMatchObject({ healthPhase: 'recovered' });
+                    expect(await readStored(triggerId)).not.toHaveProperty('openNoticeId');
+                }
+            });
+        } finally {
+            if (injected) await db.$executeRawUnsafe('DROP TRIGGER "fail_home_monitor_recovery"');
+        }
+    });
+
     it.each(['delete', 'move'] as const)('clears the open notice when the person chooses to %s the check', async action => {
         const saved = await save({});
         const triggerId = await look(saved, FAILS);
