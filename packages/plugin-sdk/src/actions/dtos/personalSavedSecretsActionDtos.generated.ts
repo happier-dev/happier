@@ -137,6 +137,7 @@ export type PersonalSavedSecretsActionResultById = {
             code: string;
             secretId: string;
             secretRef: string;
+            storedSource?: ActionDtoShape_c06384e19003c9f9;
             repair?: 'configure' | 'install' | 'retry' | 'unlock' | undefined;
         })[];
     };
