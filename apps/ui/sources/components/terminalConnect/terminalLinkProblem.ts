@@ -15,6 +15,7 @@ export function terminalLinkProblemMessage(params: Readonly<{
     serverUrl?: string;
     code?: string;
     reason?: string;
+    terminalApproved?: true;
     signedIn: boolean;
     navigate: ImperativeRouter['replace'];
     onRetry?: () => void;
@@ -75,7 +76,7 @@ export function terminalLinkProblemMessage(params: Readonly<{
                 return { title: t('modals.authRequestExpired'), description: t('modals.authRequestExpiredDescription') };
             case 'unavailable':
                 return {
-                    title: t('welcome.serverUnavailableTitle'),
+                    title: t(params.terminalApproved ? 'terminal.connectedStep.title' : 'welcome.serverUnavailableTitle'),
                     description: (params.homeFailure && homeConnectFailureMessage(params.homeFailure))
                         || t('welcome.serverUnavailableBody', { serverUrl: params.serverUrl ?? '' }),
                 };

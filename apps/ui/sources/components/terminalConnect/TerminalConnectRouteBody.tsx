@@ -55,6 +55,7 @@ export function TerminalConnectRouteBody(props: Readonly<{
             serverUrl: 'serverUrl' in problem ? problem.serverUrl : admission?.kind === 'ready' ? admission.serverUrl : undefined,
             code: 'code' in problem ? problem.code : undefined,
             reason: 'reason' in problem ? problem.reason : undefined,
+            terminalApproved: 'terminalApproved' in problem ? problem.terminalApproved : undefined,
             onScan: props.onScan ? () => {
                 clearTerminalConnectPresentation();
                 props.onScan?.();

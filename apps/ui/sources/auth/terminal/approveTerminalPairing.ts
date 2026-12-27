@@ -16,7 +16,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { authApproveWithTransport, TerminalApprovalRefusal, type AdmittedTerminalAuthRequest, type AuthApproveOutcome, type AuthApproveResult } from '@/auth/flows/approve';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
+import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resolveTerminalProvisioningMaterial } from './resolveProvisioningMaterial';
@@ -125,11 +125,12 @@ export async function approveTerminalPairing(params: ApproveTerminalPairingParam
         if (!params.supportsTokenOnly) {
             throw new Error('Token-only terminal pairing requires an authenticated compatible reader');
         }
-        const plaintextStorageEnabled = await isRuntimeFeatureEnabled({
+        const plaintextStorage = await resolveRuntimeFeatureDecisionOrThrow({
             featureId: 'encryption.plaintextStorage',
-            scope: { scopeKind: 'spawn' as const, serverId: params.target.homeServerIdentityId },
+            scope: { scopeKind: 'spawn', serverId: params.target.homeServerIdentityId },
+            signal: params.signal,
         });
-        if (!plaintextStorageEnabled) {
+        if (plaintextStorage.state !== 'enabled') {
             return 'plain_pairing_disabled';
         }
     }

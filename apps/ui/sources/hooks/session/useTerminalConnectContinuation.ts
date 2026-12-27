@@ -55,6 +55,7 @@ type TerminalEffectProblem = Readonly<{
     kind: 'used' | 'gone' | 'unavailable' | 'refused';
     code?: string;
     reason?: string;
+    terminalApproved?: true;
 }>;
 
 function readApprovalProblem(error: unknown): TerminalEffectProblem {
@@ -150,7 +151,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
     const [problem, setProblem] = React.useState<{
         admitted: AdmittedTerminalConnect;
         value: TerminalEffectProblem;
-        openApprovedHome?: () => Promise<void>;
+        retryOpening?: () => Promise<void>;
     } | null>(null);
 
     React.useEffect(() => {
@@ -209,11 +210,11 @@ export function useTerminalConnectContinuation(options: Readonly<{
 
     const retryApproval = async () => {
         if (approving.current) return;
-        const openApprovedHome = problem?.admitted === admitted ? problem.openApprovedHome : undefined;
-        if (openApprovedHome) {
+        const retryOpening = problem?.admitted === admitted ? problem.retryOpening : undefined;
+        if (retryOpening) {
             approving.current = true;
             try {
-                await openApprovedHome();
+                await retryOpening();
             } finally {
                 approving.current = false;
             }
@@ -281,7 +282,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
                         return 'blocked' as const;
                     });
                     if (switched === 'blocked') {
-                        setProblem({ admitted, value: { kind: 'unavailable' }, openApprovedHome });
+                        setProblem({ admitted, value: { kind: 'unavailable', terminalApproved: true }, retryOpening: openApprovedHome });
                         return;
                     }
                     const activeScope = captureActiveServerAccountScopeLifetime();
@@ -310,9 +311,13 @@ export function useTerminalConnectContinuation(options: Readonly<{
     };
 
     const openSignIn = async (target: AdmittedTerminalConnect) => {
-        const opened = await openAdmittedTerminalConnectHome(target, entryOptions.current).catch(() => null);
-        if (!opened) {
-            setProblem({ admitted: target, value: { kind: 'unavailable' } });
+        const opened = await openAdmittedTerminalConnectHome(target, entryOptions.current).catch(readApprovalProblem);
+        if (opened?.kind !== 'ready') {
+            setProblem({
+                admitted: target,
+                value: opened ?? { kind: 'unavailable' },
+                retryOpening: () => openSignIn(target),
+            });
             return;
         }
         retainTerminalConnectPresentation(opened);

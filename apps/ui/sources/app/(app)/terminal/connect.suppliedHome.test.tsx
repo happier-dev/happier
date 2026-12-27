@@ -180,7 +180,8 @@ it('presents typed Home unavailability in the terminal step without redirecting 
     await screen.unmount();
 });
 
-it('adopts a preauth terminal Home address and opens its sign-in without changing the selected service', async () => {
+it('retries opening terminal sign-in without rechecking the link or changing the selected service', async () => {
+    runtimeFetchSpy.mockClear();
     const address = 'https://accounts.example.test';
     const captured = terminalRequest(address, 'srv_accounts_entry');
     runtimeFetchSpy.mockImplementation(async (...args: unknown[]) => {
@@ -204,20 +205,41 @@ it('adopts a preauth terminal Home address and opens its sign-in without changin
     const active = await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
     const beforeService = profiles.resolveSelectedAccountServiceEndpoint();
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>);
-    await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
-    expect(screen.findByTestId('terminal-connect-surface-title')?.props.children).toBe('terminal.signInToConnectTerminal');
-    expect(screen.findAll(node => node.props.children === 'terminal.signInStep.subtitle').length).toBeGreaterThan(0);
-    expect(replaceSpy).not.toHaveBeenCalled();
-    await screen.pressByTestIdAsync('terminal-connect-sign-in');
-    await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`/?server=${encodeURIComponent(address)}`));
-    expect(profiles.resolveSelectedAccountServiceEndpoint()).toEqual(beforeService);
-    expect(profiles.listServerProfiles().some((profile) => profile.serverUrl === address)).toBe(true);
-    expect(profiles.getActiveServerId()).not.toBe(active.id);
-    expect(pending.getPendingTerminalConnect()).toMatchObject(captured);
-    const custodyStorage = new MMKV({ id: scopedStorageId('pending-terminal-connect', readStorageScopeFromEnv()) });
-    const envelope = parsePendingTerminalConnectPreAuthEnvelope(JSON.parse(custodyStorage.getString('record:pre-auth:v1')!));
-    expect(envelope?.record).toMatchObject(captured);
-    await screen.unmount();
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+    let failToOpenTarget = true;
+    const credentialsBoundary = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, opts) => {
+        if (url === address && failToOpenTarget) throw new Error('Temporary credential storage failure');
+        return readCredentials(url, opts);
+    });
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
+        expect(screen.findByTestId('terminal-connect-surface-title')?.props.children).toBe('terminal.signInToConnectTerminal');
+        expect(screen.getTextContent()).toContain('terminal.signInStep.subtitle');
+        expect(replaceSpy).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('terminal-connect-sign-in');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.retry'));
+        expect(replaceSpy).not.toHaveBeenCalled();
+
+        failToOpenTarget = false;
+        await screen.pressByTestIdAsync('terminal-connect-next');
+        await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`/?server=${encodeURIComponent(address)}`));
+        expect(profiles.resolveSelectedAccountServiceEndpoint()).toEqual(beforeService);
+        expect(profiles.listServerProfiles().some((profile) => profile.serverUrl === address)).toBe(true);
+        expect(profiles.getActiveServerId()).not.toBe(active.id);
+        expect(pending.getPendingTerminalConnect()).toMatchObject(captured);
+        const custodyStorage = new MMKV({ id: scopedStorageId('pending-terminal-connect', readStorageScopeFromEnv()) });
+        const envelope = parsePendingTerminalConnectPreAuthEnvelope(JSON.parse(custodyStorage.getString('record:pre-auth:v1')!));
+        expect(envelope?.record).toMatchObject(captured);
+        const pairingRequests = runtimeFetchSpy.mock.calls
+            .map(([input, init]) => ({ path: new URL(String(input)).pathname, method: init?.method }))
+            .filter(({ path }) => path === '/v1/auth/request/status' || path === '/v1/auth/response');
+        expect(pairingRequests).toEqual([{ path: '/v1/auth/request/status', method: 'GET' }]);
+    } finally {
+        credentialsBoundary.mockRestore();
+        await screen.unmount();
+    }
 });
 
 it('opens terminal sign-in at the address in the link with its certificate, without asking about the port the Home names', async () => {
@@ -878,17 +900,21 @@ it.each(['unpublished', 'different-home'] as const)(
     await hook.unmount();
 });
 
-it('retries opening the approved Home without answering the terminal again', async () => {
+it.each([
+    { policy: 'enabled', expectedProblem: null },
+    { policy: 'disabled', expectedProblem: 'modals.terminalPlainPairingDisabled' },
+    { policy: 'unavailable', expectedProblem: 'common.retry' },
+])('honors $policy plain Account policy when approving a terminal', async ({ policy, expectedProblem }) => {
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const runtime = await import('@/sync/domains/server/serverRuntime');
     const focusedUrl = 'https://terminal-focused.example.test';
-    const targetUrl = 'https://terminal-approved.example.test';
+    const targetUrl = `https://terminal-policy-${policy}.example.test`;
     await runtime.upsertAndActivateServer({ serverUrl: focusedUrl, source: 'manual', scope: 'device' });
     const focusedHome = runtime.getActiveServerSnapshot();
-    const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_terminal_approved', canonicalServerUrl: targetUrl,
+    const descriptor = { v: 1 as const, homeServerIdentityId: `srv_terminal_policy_${policy}`, canonicalServerUrl: targetUrl,
         revision: 1, endpoints: [{ kind: 'https' as const, url: targetUrl }] };
     await profiles.adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -914,7 +940,10 @@ it('retries opening the approved Home without answering the terminal again', asy
             case '/v1/account/encryption/currentness': return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             case '/v1/features':
             case '/v1/features/authenticated':
-                return Response.json(createRootLayoutFeaturesResponse({ features: { encryption: { plaintextStorage: { enabled: true } } } }));
+                if (policy === 'unavailable') return new Response('', { status: 503 });
+                return Response.json(createRootLayoutFeaturesResponse({
+                    features: { encryption: { plaintextStorage: { enabled: policy === 'enabled' } } },
+                }));
             case '/v1/auth/response':
                 if (init?.method !== 'POST') return new Response('', { status: 405 });
                 approvalHomes.push(url.origin);
@@ -934,10 +963,23 @@ it('retries opening the approved Home without answering the terminal again', asy
     try {
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('terminal-connect-approve');
+        if (expectedProblem) {
+            await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-next')).not.toBeNull());
+            expect(approvalHomes).toEqual([]);
+            expect(screen.getTextContent()).toContain(expectedProblem);
+            if (policy === 'unavailable') {
+                await screen.pressByTestIdAsync('terminal-connect-next');
+                await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBe(false));
+                expect(approvalHomes).toEqual([]);
+            }
+            return;
+        }
         await vi.waitFor(() => expect(approvalHomes).toEqual([targetUrl]));
-        expect(runtime.getActiveServerSnapshot().serverId).toBe(focusedHome.serverId);
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-next')).not.toBeNull());
+        expect(runtime.getActiveServerSnapshot().serverId).toBe(focusedHome.serverId);
         expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
+        expect(screen.findByTestId('terminal-connect-surface-title')?.props.children).toBe('terminal.connectedStep.title');
+        expect(screen.getTextContent()).toContain('common.retry');
         expect(replaceSpy).not.toHaveBeenCalled();
 
         failToOpenTarget = false;
