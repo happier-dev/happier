@@ -8,6 +8,13 @@ import { Duplex, PassThrough } from 'node:stream';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import {
+  createActionExecutor,
+  materializeWorkflowAcceptedSnapshotV1,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
@@ -28,6 +35,8 @@ import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { openProject } from '@/workspaces/activation/openProject';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { openWorkflowRunSandbox } from '../workflows/openRunSandbox';
+import { createProductionWorkflowRunCoordinator } from '../workflows/production';
+import { createWorkflowRunStorageTestkit } from '../workflows/workflowRunStorage.testkit';
 import {
   acquireWorkspaceSyncTestScmRuntime,
   createStartedProductionDaemonWorkspaceSyncRuntime as createProductionDaemonWorkspaceSyncRuntime,
@@ -268,11 +277,16 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
 }
 
 describe('same-Machine managed Session project files with a locally staged Sync target', () => {
-  it('prepares one Sync relationship for a configured Run Sandbox before it can read Project files', async () => {
+  it('prepares one Sync relationship and reads the Project file from the first Sandbox step', async () => {
     const f = await setupManagedSessionFixture('srv_workflow_sandbox_sync', 'git', undefined, true);
     // The guest already holds the initial checkout. Sync must adopt it and keep the relationship.
     await cp(f.sourceRootPath, f.targetRootPath, { recursive: true });
-    const signal = new AbortController().signal;
+    const lifetime = new AbortController();
+    onTestFinished(() => lifetime.abort());
+    const { signal } = lifetime;
+    const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const accountId = 'owner';
+    const machineId = 'host';
     const execFile = promisify(execFileCallback);
     const host = {
       serverId: f.serverId, installationId: 'installation', machineId: 'host', custodianAccountId: 'owner',
@@ -281,32 +295,68 @@ describe('same-Machine managed Session project files with a locally staged Sync 
       resolveManagedProjectFilesSync: () => f.runtime.prepareManagedProjectFilesSync,
       adapter: {
         acquireRunSandbox: async () => 'sandbox',
-        openSessionTarget: async () => ({
-          id: 'sandbox', lifetime: signal, home: f.home, platform: { os: 'linux' as const, arch: 'x64' as const, home: f.home },
+        openSessionTarget: async ({ lifetime: signal }) => ({
+          id: 'sandbox', lifetime: signal, home: f.home, platform: { os: 'linux', arch: 'x64', home: f.home },
           holderPath: f.holderPath!, helperPath: f.helperPath!, socketDirectory: join(f.home, 'run'),
           exec: async (command: string, signal: AbortSignal) => ({
             status: 0, ...await execFile('sh', ['-c', command], { signal }),
           }),
-          openChannel: () => { throw new Error('unexpected sandbox channel'); },
+          openChannel: (argv, signal) => {
+            const child = spawn(argv[0]!, argv.slice(1), { signal, stdio: ['pipe', 'pipe', 'ignore'] });
+            const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
+            child.once('error', error => channel.destroy(error));
+            return channel;
+          },
           putFile: async () => { throw new Error('unexpected sandbox write'); },
           ensureWorkspaceRuntime: async () => { throw new Error('unexpected guest runtime install'); },
         }),
       },
-    };
-    const opened = await runWithServerHttpBaseUrl(f.serverUrl, () => openWorkflowRunSandbox({
-      runId: 'sync-run', requesterAccountId: 'owner', requesterCredentials: f.credentials,
-      selection: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'shared-kept',
-        presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
-      project: { machineId: 'host', directory: f.sourceRootPath },
-      projectFiles: { kind: 'sync', mode: 'keep_synced' },
-      retainProjectFiles: async () => {},
-      signal,
-    }, host));
+    } satisfies Parameters<typeof openWorkflowRunSandbox>[1];
+    const origin = { kind: 'direct' } as const;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: { version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'code', id: 'read-project-file', input: [], code: `
+        const { readFile } = await import('node:fs/promises');
+        if (await readFile('data.bin', 'base64') !== '${f.binaryPayload.toString('base64')}') throw new Error('Wrong Project file');
+        return { outcome: 'continue' };
+      ` }] }, context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId, directory: f.sourceRootPath, checkoutRootPath: f.sourceRootPath },
+        sessionPlacement: { kind: 'machine', target: { serverId: f.serverId, machineId },
+          configuredSandbox: { kind: 'sandbox', configuredSandboxId: 'sandbox', lifecycle: 'shared-kept',
+            presetId: 'preset', provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' } },
+          projectFiles: { kind: 'sync', mode: 'keep_synced' },
+        } }, origin, authorization: { principal: { kind: 'host' } } },
+    admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin, acceptedEnvelope });
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } });
+    const result = await runWithServerHttpBaseUrl(f.serverUrl, async () => {
+      const coordinate = createProductionWorkflowRunCoordinator({ token: f.credentials.token, accountId, machineId, storage,
+        resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+        isAcceptedAuthorizationCurrent: async () => true,
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+        openRunSandbox: request => openWorkflowRunSandbox({ ...request, requesterAccountId: accountId,
+          requesterCredentials: f.credentials }, host),
+        execution: { credentials: f.credentials, serverId: f.serverId,
+          machineAdmissionTransport: async () => { throw new Error('unexpected Machine input RPC'); },
+          resolveExistingSessionConversation: async () => { throw new Error('unexpected Session'); },
+          detachedRun: { actionExecutor: createActionExecutor({}),
+            buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
+          action: { executor: createActionExecutor({ readActionsSettings: () => actions }),
+            buildContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+            observeRun: async () => { throw new Error('unexpected child Run'); } },
+        },
+      });
+      return await coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness, acceptedEnvelope, signal });
+    });
+    expect(result).toMatchObject({ state: 'succeeded' });
     const snapshot = await runWithServerHttpBaseUrl(f.serverUrl, () => readProjectAccountRows({
       credentials: f.credentials, serverId: f.serverId, selection: { kinds: ['workspace-ref', 'relationship-graph'] },
     }));
     expect(snapshot.relationships).toEqual([expect.objectContaining({ mode: 'keep_synced', enabled: true })]);
-    expect(await readFile(join(opened.rootPath, 'data.bin'))).toEqual(f.binaryPayload);
   });
 
   it.each(['empty', 'git'] as const)('enforces the default Git selection for a %s seed', async sourceKind => {
