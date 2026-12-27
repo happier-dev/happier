@@ -673,11 +673,11 @@ describe('managed workflow Run presentation', () => {
             reason: { code, message: producer } });
         const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: producer, headline: t(key) });
-        // A step's typed Discussion refusal uses that owner's sentence; raw prose remains technical detail.
+        // A step whose post was refused says the same; raw prose remains technical detail.
         const step = projectWorkflowInvocationRecovery({ run, invocation, machineHomeDirectory: null,
             progress: { ...progress, blockKind: 'step', invocationPath: { blockId: 'a', scope: [] } } });
         expect(step.failureCause).toMatchObject({ code, message: producer,
-            headline: code === 'discussion_post_denied' ? t('session.collaboration.discussion.postDenied')
+            headline: code === 'discussion_post_denied' ? t(key)
                 : code === 'approval_canceled' ? t('voiceSurface.actionCanceled')
                     : code === 'approval_rejected' ? t('approvals.status.rejected') : producer });
     });

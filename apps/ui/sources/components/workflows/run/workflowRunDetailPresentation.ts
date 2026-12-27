@@ -377,7 +377,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? presentSessionStartupFailureCause(params.progress.reason.failureCause?.errorCode)
             ?? presentSessionStartupFailureCause(params.progress.reason.code, undefined, undefined,
                 params.progress.reason.code === 'machine_target_not_current' ? params.progress.reason.message : undefined)
-            ?? (params.progress.blockKind === 'root' ? describeRunPublicationFailure(params.progress.reason.code) : null)
+            // A step can also post to a Discussion; that refusal reads the same there.
+            ?? (params.progress.blockKind === 'root' || params.progress.reason.code === 'discussion_post_denied'
+                ? describeRunPublicationFailure(params.progress.reason.code) : null)
             ?? describeDeploymentMoveStorageFailure(params.progress.reason.code, params.progress.result)
             ?? describeMachineRestartBlockedFailure(params.progress.reason.code, params.progress.result)
             // The recorded code says the Machine didn't answer; its known name says which one, offline or back since.
