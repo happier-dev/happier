@@ -4432,7 +4432,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             });
 
             expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({ error: "migration_too_large" });
+            expect(response.json()).toEqual({ error: "plugin_collections_not_empty" });
             await expect(db.account.findUniqueOrThrow({
                 where: { id: account.id },
                 select: {
@@ -6118,7 +6118,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
     it.each([
         {
             name: "Plugin Account KV",
-            expectedError: "migration_too_large",
+            expectedError: "plugin_collections_not_empty",
             populate: async (accountId: string) => {
                 await db.userKVStore.create({
                     data: {
@@ -6131,7 +6131,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         },
         {
             name: "Plugin Declarative Settings",
-            expectedError: "migration_too_large",
+            expectedError: "plugin_collections_not_empty",
             populate: async (accountId: string) => {
                 await db.userKVStore.create({
                     data: {

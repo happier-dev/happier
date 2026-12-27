@@ -1504,13 +1504,13 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 if (pluginDataBlocksTransition) {
                     throw new AccountEncryptionMigrationDomainRejectedError(
                         "plugin_data",
-                        "migration_too_large",
+                        "not_empty",
                     );
                 }
                 if (pluginSettingsBlockTransition) {
                     throw new AccountEncryptionMigrationDomainRejectedError(
                         "plugin_settings",
-                        "migration_too_large",
+                        "not_empty",
                     );
                 }
 
@@ -2423,7 +2423,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 if (error.domain === "pets") {
                     return reply.code(400).send({ error: "pets_not_empty" });
                 }
-                if (error.domain === "plugin_data") {
+                if (error.domain === "plugin_data" || error.domain === "plugin_settings") {
                     return reply.code(400).send({
                         error: "plugin_collections_not_empty",
                     });

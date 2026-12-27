@@ -311,7 +311,7 @@ describe("Account encryption migration exact replay", () => {
             const beforeCatalogRefusal = await readSessionDraft({ accountId: account.id, address, epoch: "v2", authentication });
             const catalogRefusal = await invoke();
             expect(catalogRefusal.statusCode, catalogRefusal.body).toBe(400);
-            expect(catalogRefusal.json()).toEqual({ error: "migration_too_large" });
+            expect(catalogRefusal.json()).toEqual({ error: "plugin_collections_not_empty" });
             expect(await db.userKVStore.findUniqueOrThrow({ where: { id: catalog.id } })).toEqual(catalog);
             expect(await readSessionDraft({ accountId: account.id, address, epoch: "v2", authentication })).toEqual(beforeCatalogRefusal);
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ encryptionMode: "e2ee", settingsVersion: 0 });

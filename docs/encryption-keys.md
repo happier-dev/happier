@@ -668,7 +668,8 @@ owners. It never replaces them:
   and canonical migration digest. The finalizer replaces the credential and flips
   `Account.encryptionMode` in the same transaction; passwordless transitions keep their
   existing request. The independently gated staged V5 routes remain disabled.
-- In 0.3 development, conversion refuses Accounts with live plugin Collection data
+- In 0.3 development, conversion refuses Accounts with live plugin data: Collections,
+  Account storage (a saved HTTP Check keeps its status there) or plugin settings
   (`plugin_collections_not_empty`). Collection row ids can be derived from the
   encryption mode and Account key material; conversion cannot yet relocate them.
   The refusal leaves the current mode and data unchanged, with nothing lost. Keep
