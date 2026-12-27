@@ -65,19 +65,30 @@ it('keeps pins across fresh clients and daemon restart, and reads them with the 
     HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
   } };
   let daemon = await startTestDaemon(daemonParams);
-  const first = await connectUiTriageActionClient({ serverUrl: server.baseUrl, accountSecret: auth.accountSigningSeed });
-  const second = await connectUiTriageActionClient({ serverUrl: server.baseUrl, accountSecret: auth.accountSigningSeed });
-  const clients = [first, second];
-  const context = (client: typeof first) => ({ surface: 'ui' as const, authority: 'present_user' as const,
+  type Client = Awaited<ReturnType<typeof connectUiTriageActionClient>>;
+  let mountedClient: Client | undefined;
+  const closeMountedClient = async () => {
+    const client = mountedClient;
+    mountedClient = undefined;
+    await client?.close();
+  };
+  const connect = async () => {
+    await closeMountedClient();
+    const client = await connectUiTriageActionClient({ serverUrl: server.baseUrl, accountSecret: auth.accountSigningSeed });
+    mountedClient = client;
+    return client;
+  };
+  const context = (client: Client) => ({ surface: 'ui' as const, authority: 'present_user' as const,
     actionCaller: { kind: 'host' as const }, serverId: client.serverId });
-  const invoke = async (client: typeof first, localId: string, input: unknown) => {
+  const invoke = async (client: Client, localId: string, input: unknown) => {
     const result = await client.execute('action.invoke', { action: { pluginId: 'happier.triage', localId }, input }, context(client));
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     if (!result.ok) throw new Error(`Triage Action ${localId} refused (${result.errorCode})`);
     return result.result;
   };
   try {
-    await waitFor(() => first.isAccountReady() && second.isAccountReady(), { timeoutMs: 60_000 });
+    const first = await connect();
+    await waitFor(() => first.isAccountReady(), { timeoutMs: 60_000 });
     const created = await first.executeConfirmed('tasks.internal.create', {
       fields: { title: `Cross-client pin ${randomUUID()}` },
     }, context(first));
@@ -96,18 +107,16 @@ it('keeps pins across fresh clients and daemon restart, and reads them with the 
     const displayAtMark = { title, scopeLabel };
     expect(TriageSetEntryPinnedResultV1Schema.parse(await invoke(first, TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1,
       { v: 1, pinned: true, entryRef, displayAtMark }))).toMatchObject({ v: 1, status: 'pinned' });
+    const second = await connect();
     const listed = TriageListPinnedEntriesResultV1Schema.parse(await invoke(second, TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1,
       { v: 1, limit: 20 }));
     expect(listed.pins).toEqual(expect.arrayContaining([expect.objectContaining({ entryRef, displayAtMark })]));
-    // Close both readers before mounting another Account executable: the pin
-    // must come from Account storage rather than either reader's retained state.
-    await clients.pop()!.close();
-    await clients.pop()!.close();
+    // The cold reader must open the pin from Account storage.
+    await closeMountedClient();
     await daemon.stop();
     daemon = await startTestDaemon(daemonParams);
     await daemon.stop();
-    const cold = await connectUiTriageActionClient({ serverUrl: server.baseUrl, accountSecret: auth.accountSigningSeed });
-    clients.push(cold);
+    const cold = await connect();
     await waitFor(() => cold.isAccountReady(), { context: 'fresh pin reader Account readiness' });
     const retained = TriageListPinnedEntriesResultV1Schema.parse(await invoke(cold, TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1,
       { v: 1, limit: 20 }));
@@ -124,7 +133,7 @@ it('keeps pins across fresh clients and daemon restart, and reads them with the 
     expect(TriageListPinnedEntriesResultV1Schema.parse(await invoke(cold, TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1,
       { v: 1, limit: 20 })).pins).toEqual(expect.arrayContaining([expect.objectContaining({ entryRef, displayAtMark })]));
   } finally {
-    for (const client of clients.reverse()) await client.close();
+    await closeMountedClient();
     await daemon.stop(); await server.stop();
   }
 });
