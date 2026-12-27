@@ -1,7 +1,7 @@
 import type { StoredCredentials } from '@/persistence';
 import { ProfileAccountTransportError } from '@/settings/profiles/profileStore';
 import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { LegacyProfileMigrationSourceNotFoundError } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
 import type { DaemonProviderProfileMigrationPrepareSourceRequestV1, DaemonProviderProfileMigrationPrepareSourceResponseV1 } from '@happier-dev/protocol/rpc/providers';
@@ -52,6 +52,8 @@ export function mapLegacyProfileMigrationFailure(error: unknown, sourceProfileId
       return createProviderErrorV1('provider_settings_limit_exceeded', { sourceProfileId });
     }
   }
+  const refusal = ProviderErrorV1Schema.safeParse(error);
+  if (refusal.success) return { ...refusal.data, sourceProfileId };
   return createProviderErrorV1('provider_settings_invalid', { sourceProfileId });
 }
 

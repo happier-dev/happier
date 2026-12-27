@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import axios from 'axios';
 import { vi } from 'vitest';
 
+import { registerMachineProviderRpcHandlers, type MachineProviderRpcServices } from '@/api/machine/rpcHandlers.providers';
+import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resetAccountEncryptionCurrentnessHttpCacheForTests } from '@/api/client/accountEncryptionCurrentness';
 import { resetAccountSettingsV2EtagCacheForTests } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -12,13 +15,14 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { DaemonProviderProfileMigrationPreviewResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import type { StoredCredentials } from '@/persistence';
 import * as persistenceBoundary from '@/persistence';
 import { getHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 import { buildLegacyProfileMigrationContext } from '../migrations/buildContext';
-import { mapLegacyProfileMigrationFailure } from '../migrations/rpc';
+import { createLegacyProfileMigrationRpcServices, mapLegacyProfileMigrationFailure } from '../migrations/rpc';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileRecordV1Schema, ProfileProviderConversionMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LegacyProfileReviewedMappingV1Schema } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
@@ -454,6 +458,51 @@ describe('migrateProviderSettings', () => {
     state.memoryRevision += 1;
     await migrateProviderSettings({ credentials: credentials(), ...migrationParams('pc-deepseek'), deps: cacheBoundary });
     expect(state.selected).toBe('newer-profile');
+  });
+
+  it('offers Retry for either catalog read failure in guided conversion before submitting a write', async () => {
+    const { state } = installMigrationAccount({ raw: {}, rows: [guidedRecord()], transferActive: true });
+    const request = { machineId: 'machine-review', sourceProfileId: 'company', reviewedMapping: guidedReviewedMapping() };
+    const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
+    registerMachineProviderRpcHandlers({
+      // Capture the handlers at the daemon transport boundary. Only migration services are exercised.
+      rpcHandlerManager: {
+        registerHandler(method: string, handler: (raw: unknown) => Promise<unknown>) { handlers.set(method, handler); },
+      } as RpcHandlerManager,
+      machineId: request.machineId,
+      featureGate: { isEnabled: () => true },
+      services: createLegacyProfileMigrationRpcServices({ credentials: credentials(), now: () => 20 }) as MachineProviderRpcServices,
+    });
+    const preview = handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW)!;
+    const confirm = handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM)!;
+    const baselineGet = vi.mocked(axios.get).getMockImplementation()!;
+    const failRead = (route: string) => vi.mocked(axios.get).mockImplementation((url, options) =>
+      new URL(String(url)).pathname === route ? Promise.resolve({ status: 503, data: {} }) : baselineGet(url, options));
+    const retry = {
+      status: 'error', error: { code: 'provider_catalog_unavailable', sourceProfileId: request.sourceProfileId,
+        failureCause: { errorCode: 'unreachable' }, action: 'retry', retryable: true },
+    };
+
+    failRead(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1);
+    const failedPreview = await preview(request);
+    vi.mocked(axios.get).mockImplementation(baselineGet);
+    const admitted = DaemonProviderProfileMigrationPreviewResponseV1Schema.parse(await preview(request));
+    if (admitted.status !== 'success' || !('sourceFingerprint' in admitted)) throw new Error('Expected guided preview');
+    const confirmation = { ...request, expectedSourceFingerprint: admitted.sourceFingerprint };
+
+    const failedConfirmations = [];
+    for (const route of ['/v1/account/entity-rows/profiles', PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, '/v2/account/settings']) {
+      failRead(route);
+      failedConfirmations.push(await confirm(confirmation));
+    }
+    expect(state.writes).toEqual([]);
+
+    expect(failedPreview).toMatchObject(retry);
+    expect(failedConfirmations).toMatchObject([retry, retry, retry]);
+
+    vi.mocked(axios.get).mockImplementation(baselineGet);
+    await expect(confirm(confirmation)).resolves.toMatchObject({ status: 'success', sourceProfileId: request.sourceProfileId });
+    expect(state.writes).toHaveLength(1);
   });
 
   it('previews the latest captured HTTP source without writing or returning private settings', async () => {
