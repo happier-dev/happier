@@ -320,7 +320,7 @@ export async function searchTier2Memory(params: Readonly<{
             seqTo: hit.seqTo,
             createdAtFromMs: hit.createdAtFromMs,
             createdAtToMs: hit.createdAtToMs,
-            summary: createMemorySearchSnippet(hit.summary, hit.matchedQuery ?? params.query.query, previewChars),
+            summary: createMemorySearchSnippet(hit.summary, params.query.query, previewChars, hit.matchedQuery),
             score: entry.score,
           };
         }
@@ -328,7 +328,7 @@ export async function searchTier2Memory(params: Readonly<{
         const common = {
           createdAtFromMs: hit.createdAtFromMs,
           createdAtToMs: hit.createdAtToMs,
-          summary: createMemorySearchSnippet(hit.text, hit.matchedQuery ?? params.query.query, previewChars),
+          summary: createMemorySearchSnippet(hit.text, params.query.query, previewChars, hit.matchedQuery),
           score: entry.score,
         };
         if (hit.source?.type === 'external_transcript') {

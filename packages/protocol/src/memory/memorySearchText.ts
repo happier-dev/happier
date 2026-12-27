@@ -62,8 +62,7 @@ export function memorySearchQueryGroups(query: string): readonly Readonly<{ whol
 }
 
 /** Original-text excerpt centred on the first match; offsets survive NFKC expansion. */
-export function createMemorySearchSnippet(text: string, query: string, maxChars: number): string {
-  const terms = tokenizeMemoryText(query);
+export function createMemorySearchSnippet(text: string, query: string, maxChars: number, matchedQuery?: string): string {
   const chars = Array.from(text);
   let haystack = '';
   const sourceOffsets: number[] = [];
@@ -77,10 +76,13 @@ export function createMemorySearchSnippet(text: string, query: string, maxChars:
     sourceIndex += Array.from(part.segment).length;
   }
   haystack = haystack.toLowerCase();
-  let foundAt = -1;
-  for (const term of terms) {
-    const index = haystack.indexOf(term);
-    if (index >= 0 && (foundAt < 0 || index < foundAt)) foundAt = index;
+  const phrase = query.normalize('NFKC').toLowerCase().trim();
+  let foundAt = phrase ? haystack.indexOf(phrase) : -1;
+  if (foundAt < 0) {
+    for (const term of tokenizeMemoryText(matchedQuery ?? query)) {
+      const index = haystack.indexOf(term);
+      if (index >= 0 && (foundAt < 0 || index < foundAt)) foundAt = index;
+    }
   }
   const matchPoint = foundAt < 0 ? 0 : sourceOffsets[foundAt] ?? 0;
   const size = Math.max(1, Math.trunc(maxChars));
