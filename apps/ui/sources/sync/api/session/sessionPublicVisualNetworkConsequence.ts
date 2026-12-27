@@ -126,11 +126,19 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
                     const item = opened[index];
                     if (read.status !== 'ok' || item?.status !== 'ready') return { status: 'unavailable' as const };
                     // The public page shows this record only where the acknowledgement names it.
-                    const recordId = parseSessionSystemRecordRevision(read.value.revision)?.id;
-                    const shown = revisions.filter(revision => parseSessionSystemRecordRevision(revision)?.id === recordId);
-                    if (shown.length === 0 || !shown.every(revision =>
-                        isSessionSystemRecordRevisionAtLeastAcknowledged(read.value.revision, revision))) return { status: 'unavailable' as const };
-                    const occurrences = shown.length;
+                    const record = parseSessionSystemRecordRevision(read.value.revision);
+                    if (!record) return { status: 'unavailable' as const };
+                    let occurrences = 0;
+                    for (const revision of revisions) {
+                        const acknowledged = parseSessionSystemRecordRevision(revision);
+                        if (!acknowledged) return { status: 'unavailable' as const };
+                        if (acknowledged.id !== record.id) continue;
+                        if (!isSessionSystemRecordRevisionAtLeastAcknowledged(read.value.revision, revision)) {
+                            return { status: 'unavailable' as const };
+                        }
+                        occurrences += 1;
+                    }
+                    if (occurrences === 0) continue;
                     if (item.value.destination !== 'transcript' && item.value.destination !== 'both') return { status: 'unavailable' as const };
                     visualCount += occurrences;
                     const policy = publicItemNetwork(item.value);

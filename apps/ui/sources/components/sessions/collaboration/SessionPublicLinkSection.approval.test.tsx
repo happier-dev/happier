@@ -180,8 +180,9 @@ async function addPublishingHome(): Promise<string> {
 }
 
 /** Real published tool correspondence and Session record; only Home HTTP responses are replaced. */
-function answerPublicVisual(serverId: string, network: 'none' | 'open') {
-    const revision = network === 'none' ? 'ssr1.AAAACHN5c3JlY18xAAAAAQ' : 'ssr1.AAAACHN5c3JlY18xAAAAAg';
+function answerPublicVisual(serverId: string, network: 'none' | 'open', replaced = false) {
+    const revision = replaced ? 'ssr1.AAAACHN5c3JlY18yAAAAAg'
+        : network === 'none' ? 'ssr1.AAAACHN5c3JlY18xAAAAAQ' : 'ssr1.AAAACHN5c3JlY18xAAAAAg';
     const acknowledgedRevision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
     const item = { v: 1, destination: 'transcript', title: 'HTML', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
         source: { kind: 'hostedHtml', source: { v: 1, entrypoint: 'index.html', files: {
@@ -274,10 +275,11 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(modal.alert).not.toHaveBeenCalled();
     });
 
-    it.each(['unchanged', 'new offline visual', 'network widened'] as const)('scans the Session once before the explicit Share review (%s)', async (change) => {
+    it.each(['unchanged', 'new offline visual', 'network widened', 'reused Board item ID'] as const)('scans the Session once before the explicit Share review (%s)', async (change) => {
         await import('@/sync/ops/actions/defaultActionExecutor');
         const serverId = await addPublishingHome();
-        if (change !== 'new offline visual') answerPublicVisual(serverId, 'none');
+        if (change === 'reused Board item ID') answerPublicVisual(serverId, 'open', true);
+        else if (change !== 'new offline visual') answerPublicVisual(serverId, 'none');
         const { SessionPublicLinkSection, useSessionCollaborationPublicLink } = await import('./SessionPublicLinkSection');
         function PublicLink() {
             const link = useSessionCollaborationPublicLink({ scope: { serverId, accountId: ACCOUNT_ID },
@@ -287,7 +289,8 @@ describe('SessionPublicLinkSection deferred approval', () => {
         const screen = await renderScreen(<PublicLink />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('Off'));
         await screen.pressByTestIdAsync('session-public-link-create');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(change === 'new offline visual' ? '0 of 0' : '0 of 1'));
+        const noAdmittedVisual = change === 'new offline visual' || change === 'reused Board item ID';
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(noAdmittedVisual ? '0 of 0' : '0 of 1'));
         if (change === 'new offline visual') answerPublicVisual(serverId, 'none');
         if (change === 'network widened') answerPublicVisual(serverId, 'open');
         await screen.pressByTestIdAsync('session-public-link-options-create');

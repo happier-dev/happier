@@ -306,7 +306,9 @@ describe('Session access exact Account transport', () => {
         recordRevision = 'ssr1.AAAACHN5c3JlY18xAAAAAg';
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'ready', visualCount: 1, networkVisualCount: 1 });
         recordRevision = 'ssr1.AAAACHN5c3JlY18yAAAAAg';
-        await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({
+            status: 'ready', visualCount: 0, networkVisualCount: 0, policies: [],
+        });
         // Removed and published again under the same ID: a new record, shown only at its own place.
         repeated = true;
         recordRevision = repeatedRevision = 'ssr1.AAAACHN5c3JlY18yAAAAAg';

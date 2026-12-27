@@ -1578,8 +1578,12 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect((await db.publicSessionShare.findUniqueOrThrow({ where: { sessionId: session.id } })).useCount).toBe(1);
             expect(await db.publicShareAccessLog.count({ where: { publicShareId: created.json().publicShare.id } })).toBe(1);
             await db.sessionSystemRecord.delete({ where: { id: recordId } });
-            await db.sessionSystemRecord.create({ data: { id: crypto.randomUUID(), ...recordData } });
-            expect((await app.inject({ method: 'GET', url: url + '?consent=true', headers: grantHeaders })).statusCode).toBe(404);
+            await db.sessionSystemRecord.create({ data: { ...recordData, id: crypto.randomUUID(),
+                content: await envelope({ ...item, title: 'Replacement visual',
+                    source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Replacement bytes' } } } }) } });
+            const oldOccurrence = await app.inject({ method: 'GET', url: url + '?consent=true', headers: grantHeaders });
+            expect(oldOccurrence.statusCode).toBe(404);
+            expect(oldOccurrence.json()).toEqual({ error: 'public_share_unavailable' });
             await db.publicSessionShare.update({ where: { sessionId: session.id }, data: { expiresAt: new Date(1) } });
             expect((await app.inject({ method: 'GET', url: url + '?consent=true', headers: grantHeaders })).statusCode).toBe(404);
         }); } finally {
