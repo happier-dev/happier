@@ -433,16 +433,18 @@ describe('workflow coordinator', () => {
     expect(alertState).toMatchObject({ signal: 'active', lastObservedPeriodTo: 8 * day });
     await run('alert-recovery', 10, 8, cause);
     expect(alertState).toMatchObject({ signal: 'recovered' });
+    expect(delivered, 'the alarm and its end').toBe(2);
     await run('alert-second-episode', 40, 9, cause);
-    expect(delivered).toBe(2);
+    expect(delivered).toBe(3);
     await run('alert-second-recovery', 10, 10, cause);
+    expect(delivered).toBe(4);
     deliveryOutcome = 0;
     await run('alert-undelivered', 40, 11, cause);
     expect(alertState).toHaveProperty('signal', 'recovered');
     deliveryOutcome = 1;
     const beforeManualState = alertState;
     await run('alert-manual', 40, 12, undefined);
-    expect(delivered).toBe(3);
+    expect(delivered).toBe(5);
     expect(alertState).toEqual(beforeManualState);
   });
   it.each([

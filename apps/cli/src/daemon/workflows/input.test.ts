@@ -61,13 +61,14 @@ it.each(metricAlertScenarios)('checks the latest complete $name for a workflow o
   const condition = { cooldownMs: 0, series: { kind: 'result' as const,
     producer: { blockId: 'data-view', scope: { kind: 'current' as const } }, path: [] } };
   const observed = { ...runtime, resolveResult: async () => series };
+  const latestValue = periods.find(({ period }) => period.to === completeTo)?.value;
   await expect(evaluateWorkflowAnomalyCondition({ ...condition, kind: 'anomaly', ...policy }, observed))
-    .resolves.toEqual({ evaluation: expected, periodTo: completeTo });
+    .resolves.toEqual({ evaluation: expected, periodTo: completeTo, latestValue });
   for (const { policy, kind } of otherPolicyChecks) {
     // Only the Home checks a threshold.
     if (policy.kind === 'threshold') continue;
     await expect(evaluateWorkflowAnomalyCondition({ ...condition, ...policy }, observed))
-      .resolves.toEqual({ evaluation: { kind }, periodTo: completeTo });
+      .resolves.toEqual({ evaluation: { kind }, periodTo: completeTo, latestValue });
   }
 });
 
