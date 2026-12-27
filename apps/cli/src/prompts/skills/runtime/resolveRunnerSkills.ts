@@ -162,7 +162,8 @@ async function deliverSelectedSkills({ input, selected, selection, agentSkills, 
   agentSkills: ReturnType<typeof resolveAgentSkillsCapability>;
   artifacts: SkillContentSource;
   pluginSkills?: readonly ReadOnlySkillV1[];
-  additionalProjectDirectories: Awaited<ReturnType<typeof resolveAgentNativeSkillDirectories>>;
+  /** Folders the person's own Agent Settings name. A start whose Account is closed here has none. */
+  additionalProjectDirectories?: Awaited<ReturnType<typeof resolveAgentNativeSkillDirectories>>;
   lifecycle: 'start' | 'reapply';
   current: () => Promise<void>;
   detached: boolean;
@@ -251,8 +252,7 @@ async function resolveStartSkills(input: RunnerSkillsPreparationInput, startSkil
   const current = async () => { if (input.isCurrent && !await input.isCurrent()) throw new Error('scope-retired'); };
   try {
     const result = await deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts: createStartSkillSource(startSkills), lifecycle, current,
-      detached: false, additionalProjectDirectories: await resolveAgentNativeSkillDirectories(input.agentId, {
-        catalog: input.contributes, sessionMetadata: input.sessionMetadata }) }, transports);
+      detached: false }, transports);
     return startSkills.incomplete ? { ...result, incomplete: true } : result;
   } catch (error) {
     return { plan: emptyPlan, indexItems: [], unavailable: true,

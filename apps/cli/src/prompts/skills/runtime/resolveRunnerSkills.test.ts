@@ -797,7 +797,10 @@ describe('runner skill resolution', () => {
     const files = [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: Buffer.from('---\nname: brought\ndescription: Useful\n---\nPrivate steps').toString('base64') }];
     const startSkills = { chosen: [{ skillId: 'brought-id', name: 'brought', digest: 'version' }, { skillId: 'deleted', name: 'deleted' },
       { skillId: 'plugin:acme.tools/lint', name: 'plugin:acme.tools/lint' }], contents: new Map([['brought-id', { skillId: 'brought-id', files }]]) };
-    const sealed = { ...common, sessionMetadata: null, run: { kind: 'sealed' as const, startSkills } };
+    // This Machine holds no Account Settings of that person, so its Agent starts without folders named there.
+    const contributes = { catalogEntriesById: { test: { ...common.contributes!.catalogEntriesById.test!,
+      resolveProbePluginSettings: async () => null, resolveNativeSkillDirectories: async () => ['/named-in-settings'] } } };
+    const sealed = { ...common, contributes, sessionMetadata: null, run: { kind: 'sealed' as const, startSkills } };
     const session = await resolveRunnerSkills(sealed, { ensureSessionDir: value => store.ensureSkillSessionDir(value) });
     expect(session.unavailable).toBeUndefined();
     expect(session.plan.items.map(({ skillId, name, state, reason }) => ({ skillId, name, state, reason }))).toEqual(expect.arrayContaining([
