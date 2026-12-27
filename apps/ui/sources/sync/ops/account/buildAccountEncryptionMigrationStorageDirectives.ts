@@ -323,7 +323,7 @@ async function buildMachineDirective(params: Readonly<{
 }
 
 /** A Plain Account keeps no record of what the person shared, so nothing stored under these keys becomes one.
- * What it shares now comes with the Artifact, Task and Discussion inventories. */
+ * What it shares now comes from its current items. */
 const emptyShareRecordForKvKey = (key: string) => key === TEAM_CREDENTIAL_SHARES_KV_KEY_V1
     ? emptyTeamCredentialSharesV1() : emptyItemSharesForKvKeyV1(key);
 
@@ -811,8 +811,9 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         todos: readonly AccountEncryptionMigrationKvRow[];
         workspace?: readonly AccountEncryptionMigrationKvRow[];
         artifacts: readonly AccountEncryptionMigrationArtifactRow[];
-        /** The Artifacts a Plain Account shares, for the first record its owner keeps. `workspace` then holds that row, and one each for shared Tasks and Discussions. */
+        /** The first records use the audiences the Plain Account currently shares with. */
         artifactShares?: ItemSharesV1;
+        machinePresetShares?: ItemSharesV1;
         discussionsInventory?: DiscussionAccountEncryptionInventoryV1;
         readDiscussionAttachment?: DiscussionMigrationAttachmentTransport['readAttachment'];
         stageDiscussionAttachment?: DiscussionMigrationAttachmentTransport['stageAttachment'];
@@ -908,7 +909,8 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
     const workspace = params.workspace === undefined ? undefined : await buildWorkspaceDirective({
         fromMode: params.fromMode, toMode: params.toMode, rows: params.workspace,
         sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption,
-        shares: [artifactShares, taskShares, startsRecords ? readDiscussionSharesOfInventory(params.discussionsInventory) : undefined].filter(record => record !== undefined),
+        shares: [artifactShares, taskShares, startsRecords ? readDiscussionSharesOfInventory(params.discussionsInventory) : undefined,
+            startsRecords ? params.machinePresetShares : undefined].filter(record => record !== undefined),
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const sessions = await buildSessionDirective({

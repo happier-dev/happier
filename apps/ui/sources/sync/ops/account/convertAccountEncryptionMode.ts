@@ -41,6 +41,10 @@ import { fetchAccountEncryptionMigrationKvInventory } from '@/sync/ops/account/f
 import { createArtifactAccessApi, fetchArtifactBlob, stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/sync/api/artifacts/apiArtifacts';
 import { readStepSessionOwnerFactsForPlain } from '@/sync/api/session/claimWorkflowStepSession';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { MACHINE_POOL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
+import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
+import { createMachinePresetCollectionClient, isOpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readTaskSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionTodosDirective';
 import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
 import { fetchAccountEncryptionMigrationSessionInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory';
@@ -70,7 +74,7 @@ import { fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates } from
 import { fetchAccountEncryptionEntityCatalogMigrationCandidates } from '@/sync/ops/account/fetchAccountEncryptionEntityCatalogMigrationCandidates';
 import { prepareAccountEncryptionModePasswordCredential } from '@/sync/api/auth/accountSecurity';
 import { decodeBase64 } from '@/encryption/base64';
-import { buildItemSharesKvKeyV1, emptyItemSharesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { buildItemSharesKvKeyV1, emptyItemSharesV1, itemShareAudienceOfV1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { kvMutate } from '@/sync/api/account/apiKv';
 import { encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
 import type { ServerFetch } from '@/sync/http/client';
@@ -109,6 +113,39 @@ async function createPlainAccountKvRow(key: string, content: unknown, credential
     const row = created.success ? created.results.find(result => result.key === key) : undefined;
     if (!row) throw new Error('Account migration could not create the record of shared items');
     return { key, value, version: row.version };
+}
+
+/** The owner’s current Team preset delegations, read with the same custody as the App’s preset list. */
+async function readMachinePresetShares(params: Readonly<{
+    scope: ServerAccountScope;
+    homeId: string;
+    request: ServerFetch;
+    ownedMachines: readonly Readonly<{ id: string }>[];
+    signal?: AbortSignal;
+}>): Promise<ItemSharesV1 | undefined> {
+    const { scope, homeId, request, ownedMachines, signal } = params;
+    const listed = await createMachinePresetCollectionClient(scope, homeId).list({ signal });
+    if (listed.kind === 'failed') {
+        if (listed.code === 'unsupported_action') return undefined;
+        throw new Error(listed.code);
+    }
+    const delegated = listed.value.filter(preset => isOpenedManagedMachinePresetV1(preset)
+        && preset.owner.kind === 'team' && preset.teamAcquireDelegated === true && preset.archivedAt === undefined);
+    const ownedMachineIds = new Set(ownedMachines.map(machine => machine.id));
+    const pools = delegated.some(preset => preset.controllerPoolId)
+        ? (await createMachinePoolActionClient({ request }).execute(MACHINE_POOL_LIST_ACTION_ID_V1, {}, { serverId: scope.serverId, signal })
+            .catch(error => {
+                if (error instanceof MachinePoolActionError && error.status === 404) return { pools: [] };
+                throw error;
+            })).pools
+        : [];
+    const ownedPoolIds = new Set(pools.filter(pool => pool.access?.canManage).map(view => view.pool.id));
+    const items = delegated.flatMap(preset => {
+        const owned = preset.controllerPoolId ? ownedPoolIds.has(preset.controllerPoolId)
+            : preset.controller && ownedMachineIds.has(preset.controller.machineId);
+        return owned ? [{ id: preset.id, audience: itemShareAudienceOfV1([preset.owner]) }] : [];
+    });
+    return items.length ? setItemShareAudiencesV1(emptyItemSharesV1('machine_preset'), items) : undefined;
 }
 
 const AccountEncryptionModeSchema = z.enum(['plain', 'e2ee']);
@@ -491,9 +528,13 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             fetchAccountEncryptionMigrationManagedMachinePresetsInventory({ request: homeRequest, scope: capturedRequest }),
         ]);
         requireCurrentScope();
+        const machinePresetShares = nextMode === 'e2ee' && expectedAudience ? await readMachinePresetShares({
+            scope: homeScope, homeId: expectedAudience.serverIdentityId, request: homeRequest, ownedMachines: machineRows, signal: params.signal,
+        }) : undefined;
+        requireCurrentScope();
         // The conversion replaces rows that exist, so an Account that never had this record gets an empty one first.
         const workspaceRows = [...storedWorkspaceRows];
-        for (const record of nextMode === 'e2ee' ? [artifactShares, readTaskSharesOfInventory(accountId, todoRows), readDiscussionSharesOfInventory(discussionsInventory)] : []) {
+        for (const record of nextMode === 'e2ee' ? [artifactShares, readTaskSharesOfInventory(accountId, todoRows), readDiscussionSharesOfInventory(discussionsInventory), machinePresetShares] : []) {
             const key = record && buildItemSharesKvKeyV1(record.itemKind);
             if (!key || workspaceRows.some(row => row.key === key)) continue;
             workspaceRows.push(await createPlainAccountKvRow(key, emptyItemSharesV1(record.itemKind), credentials, homeRequest));
@@ -536,6 +577,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 workspace: workspaceRows,
                 artifacts: artifactRows,
                 artifactShares,
+                machinePresetShares,
                 discussionsInventory,
                 reportSharedRecipients: recipients => {
                     sharedReadersAwaitingEncryption ||= Object.values(

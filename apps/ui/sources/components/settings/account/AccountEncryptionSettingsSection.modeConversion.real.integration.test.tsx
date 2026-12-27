@@ -1532,6 +1532,92 @@ it('says in the one question which cloud computers go, and one yes deletes them 
     });
 });
 
+it('preserves a controller owner’s Team preset delegation when the Account turns encryption on', async () => {
+    const poolsSetting = process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED;
+    process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = '1';
+    onTestFinished(() => {
+        if (poolsSetting === undefined) delete process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED;
+        else process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = poolsSetting;
+    });
+    await withCurrentAccount(async fixture => {
+        const { scope } = fixture;
+        const { accountId } = scope;
+        const team = await db.team.create({ data: { name: 'Build Team', memberships: { create: { accountId, role: 'member' } } } });
+        const controller = { machineId: randomUUID(), installationId: randomUUID() };
+        await db.machine.create({ data: {
+            id: controller.machineId, installationId: controller.installationId, accountId,
+            metadataVersion: 1, metadata: encodePlainMachineStoredContent({ host: 'build', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+        } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId, teamId: team.id, name: 'Build pool' } });
+        const addPreset = async (target: typeof controller | string, delegated: boolean) => {
+            const id = randomUUID();
+            await db.managedMachinePreset.create({ data: {
+                id, homeId, teamId: team.id, name: '', teamAcquireDelegated: delegated,
+                ...(typeof target === 'string' ? {} : { controllerMachineId: target.machineId, controllerInstallationId: target.installationId }),
+                launch: { contentEncryptionMode: 'plain', recipients: [],
+                    ...(typeof target === 'string' ? { controllerPoolId: target } : {}), content: { t: 'plain', v: {
+                    v: 1, name: 'Build box', launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+                        schemaVersion: 1, name: 'Build box', choices: {} },
+                } } },
+            } });
+            return id;
+        };
+        const presetId = await addPreset(controller, true);
+        const pooledPresetId = await addPreset(poolId, true);
+        await addPreset(controller, false);
+        await addPreset({ machineId: randomUUID(), installationId: randomUUID() }, true);
+        const { openItemShareRecord } = await import('@/sync/ops/teams/shareRecordTransport');
+        const readRecord = async () => {
+            const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+            try {
+                const record = await openItemShareRecord(account, 'machine_preset');
+                return record.mode === 'e2ee' ? (await record.store.read()).items : record.mode;
+            } finally { account.dispose(); }
+        };
+        const expected = [presetId, pooledPresetId].sort().map(id => ({
+            id, audience: { accountIds: [], teamIds: [team.id], groupIds: [] },
+        }));
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            expect(await readRecord()).toBe('plain');
+            await toggle(true);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            expect(await readRecord()).toEqual(expected);
+            await toggle(false);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+            expect(await readRecord()).toBe('plain');
+            await toggle(true);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200, 200]);
+            expect(await readRecord()).toEqual(expected);
+        });
+
+        const current = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+        if (!current || !isLegacyAuthCredentials(current)) throw new Error('Expected the active Recovery Key');
+        const incumbent = decodeBase64(current.secret, 'base64url');
+        const prepared = await prepareAccountRecoveryKeyRotation({
+            request: fixture.request, accountId, homeId, homeOrigin: homeUrl, currentBackup: formatRecoveryKey(incumbent), password: null,
+        });
+        expect(await prepared.commit()).toBe(true);
+        const recovery = parseRecoveryKey(prepared.backup);
+        if (!recovery.ok || !recovery.locator) throw new Error('Expected a replacement Recovery Key');
+        const { bytes, locator } = recovery;
+        try {
+            const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                secret: bytes, locator, expectedAccountId: accountId, requireExistingAccount: true });
+            const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: scope.serverId, credentials: bearer });
+            const legacyContentKey = await readOriginalRecoveryContentKey({ request, homeId, accountId, locator, secret: bytes, assertCurrent: () => {} });
+            const credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
+                recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
+            const restored = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, accountId,
+                credentials, request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+            try { expect(await readRecord()).toEqual(expected); }
+            finally { await restored.dispose(); }
+        } finally { bytes.fill(0); }
+    }, 'plain-created');
+});
+
 const CLOUD_RUNS = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
 
 /** A readable Account's own cloud presets, each with the key its "Allow cloud runs" names. */
