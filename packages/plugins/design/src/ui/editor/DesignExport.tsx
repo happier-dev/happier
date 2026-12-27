@@ -328,11 +328,11 @@ function ChecksStrip({ checks, run, busy }: { checks?: DesignLintChecksV1; run?:
   );
 }
 
-export function DesignExport({ work, placement, modeId, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
+export function DesignExport({ work, placement, modeForFrame, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
   renderExports, nodeId, implement, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
-  modeId?: string;
+  modeForFrame(savedModeId?: string): string | undefined;
   nodeId?: string;
   revision?: DesignCanvasEditorProps['exportRevision'];
   readCode: DesignCanvasEditorProps['readCode'];
@@ -364,6 +364,8 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     failed?: boolean; needsMachine?: boolean }>();
   const [preflight, setPreflight] = useState<{ work: DesignWorkV1; key: string; checks: DesignLintChecksV1 }>();
   const { frameId, viewport } = placement;
+  const modeOf = (id: string) => modeForFrame(work.frames[id]?.modeId);
+  const modeId = modeOf(frameId);
   const pdfAvailable = Boolean(renderExports);
   const imageFormat: ImageFormat = format === 'pdf' && !pdfAvailable ? 'png' : format;
   const transparent = imageFormat === 'png' && transparentChoice;
@@ -378,12 +380,12 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       ? { ...frame, title: `${work.nodes[page]!.title} · ${frame.title}` } : frame)) : [], [work, listsFrames]);
   const frameSizes = designFrameViewports(work, frameId);
   const targetOf = (frameId: string, viewportId: string) => ({
-    frameId, viewportId, modeId,
+    frameId, viewportId, modeId: modeOf(frameId),
   });
   const selected = allPlacements.filter(frame => chosen.has(frame.key));
   const key = pane === 'Send to Social'
-    ? JSON.stringify([pane, modeId, [...chosen]])
-    : JSON.stringify([pane, placement.key, modeId, imageFormat, scale, quality, transparent, imageScope]);
+    ? JSON.stringify([pane, selected.map(frame => [frame.key, modeOf(frame.frameId)])])
+    : JSON.stringify([pane, placement.key, modeId, imageFormat, scale, quality, transparent, imageScope, allPlacements.map(frame => modeOf(frame.frameId))]);
   const current = status?.work === work && status.key === key ? status : undefined;
   const displayedScene = { work, rasterMedia, repoTokenModes };
   async function run(label: string, operation: (scene: ExportScene, prepared?: DesignPreparedExports) =>
@@ -639,7 +641,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
                   const size = sizeById.get(item.viewportId);
                   return (
                     <span key={item.name} className="fr">
-                      <NearFramePreview work={work} frameId={item.frameId} viewportId={item.viewportId} modeId={modeId ?? null}
+                      <NearFramePreview work={work} frameId={item.frameId} viewportId={item.viewportId} modeId={modeOf(item.frameId) ?? null}
                         height={size ? Math.round(58 * size.height / Math.max(1, size.width)) : 58}
                         {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
                     </span>
@@ -691,7 +693,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
               })}>
               <span className="cb" aria-hidden="true"><DesignIcon name="check" size={12} /></span>
               <span className="fr">
-                <NearFramePreview work={work} frameId={frame.frameId} viewportId={frame.viewport.id} modeId={modeId ?? null}
+                <NearFramePreview work={work} frameId={frame.frameId} viewportId={frame.viewport.id} modeId={modeOf(frame.frameId) ?? null}
                   height={Math.round(96 * frame.viewport.height / Math.max(1, frame.viewport.width))}
                   {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
               </span>

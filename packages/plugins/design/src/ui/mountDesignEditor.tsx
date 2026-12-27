@@ -71,7 +71,7 @@ import {
   type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import type { connectMountedDesignRender } from '../render/mountedDesignRender.js';
-import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, editLinkedDesignLayers, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, editLinkedDesignLayers, resolveDesignFrameModeId, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import {
   DesignCanvasEditor,
   type DesignChipAnchor,
@@ -2244,14 +2244,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return fill.controls;
   };
 
-  function present(placements: readonly DesignFramePlacement[], modeId: string | null) {
+  function present(placements: readonly DesignFramePlacement[], modeForFrame: (savedModeId?: string) => string | undefined) {
     if (!artifact || !input.mountedRender || !root || input.signal.aborted || writes > 0 || !committed) return;
     const { ref, revision } = artifact;
     const snapshot = committed;
     input.mountedRender.publish(snapshot, placements.flatMap(({ frameId, viewport }) => {
       const frame = snapshot.frames[frameId];
       return frame ? [{ ref, revision, frameId, frameRevision: frame.frameRevision, viewportId: viewport.id,
-        modeId: modeId ?? DEFAULT_DESIGN_RENDER_MODE }] : [];
+        modeId: modeForFrame(frame.modeId) ?? DEFAULT_DESIGN_RENDER_MODE }] : [];
     }), media && fonts ? { resolveAsset, fonts, assets: media.assets, fontFaces: media.fontFaces } : undefined, breakpointProjection);
   }
 
@@ -2315,11 +2315,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const readCode: PreparedExports['readCode'] = async (...target) => readCodeAtBasis(await exportBasis())(...target);
 
   function renderTarget(saved: ExportBasis, target: ExportTarget) {
-    const frameRevision = saved.work.frames[target.frameId]?.frameRevision;
-    if (frameRevision === undefined) {
+    const frame = saved.work.frames[target.frameId];
+    if (!frame) {
       throw new PluginError({ code: 'stale_renderer', message: say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.') });
     }
-    return { ...target, frameRevision, modeId: target.modeId ?? DEFAULT_DESIGN_RENDER_MODE };
+    const modeId = resolveDesignFrameModeId(frame.modeId, target.modeId, saved.work.themeModes[0]?.id) ?? DEFAULT_DESIGN_RENDER_MODE;
+    return { ...target, frameRevision: frame.frameRevision, modeId };
   }
 
   function addressedExport(saved: ExportBasis, target: ExportTarget) {

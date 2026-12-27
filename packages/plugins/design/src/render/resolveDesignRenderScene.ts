@@ -6,6 +6,10 @@ import { designFrameViewports, designViewports } from '../ui/editor/designWorkPr
 
 export const DEFAULT_DESIGN_RENDER_MODE = 'default';
 
+export function resolveDesignFrameModeId(savedModeId?: string, overrideModeId?: string | null, fallbackModeId?: string | null) {
+    return overrideModeId ?? savedModeId ?? fallbackModeId ?? undefined;
+}
+
 type SceneTarget = Pick<RenderTargetV1, 'frameId' | 'frameRevision'> & Partial<Pick<RenderTargetV1, 'viewportId' | 'modeId'>>;
 
 export function resolveDesignSceneTokens(mode: DesignTokenModeV1 | undefined, repoTokenModes?: readonly DesignTokenModeV1[]) {
@@ -60,7 +64,7 @@ export function resolveDesignRenderScene(work: DesignWorkV1, target: SceneTarget
         return { ok: false, code: 'design_viewport_unavailable' } as const;
     }
     const modes = projectDesignSceneTokenModes(work, repoTokenModes);
-    const modeId = target.modeId ?? frame.modeId ?? modes[0]?.id ?? DEFAULT_DESIGN_RENDER_MODE;
+    const modeId = resolveDesignFrameModeId(frame.modeId, target.modeId, modes[0]?.id) ?? DEFAULT_DESIGN_RENDER_MODE;
     const mode = modes.find(value => value.id === modeId)
         ?? (work.themeModes.length === 0 && modeId === DEFAULT_DESIGN_RENDER_MODE ? modes[0] : undefined);
     if (!mode && (modes.length > 0 || modeId !== DEFAULT_DESIGN_RENDER_MODE)) {

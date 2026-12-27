@@ -27,6 +27,7 @@ import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
+import { designExportActions } from '../actions/designExportActions.js';
 import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
@@ -2577,6 +2578,79 @@ describe('hosted Design editor mounted observation', () => {
         expect(faces.size).toBe(0);
         expect(oldFrameHosts.every(frameHost => frameHost.shadowRoot?.childElementCount === 0)).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id !== 'discussion.list')).toEqual([]);
+    });
+
+    it('reopens and exports each saved batch row in its own mode until the person switches modes', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('main');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const frameId = 'card';
+        const work = DesignWorkV1Schema.parse({
+            v: 1, kind: 'design_work.v1', roots: [frameId],
+            nodes: { card: { kind: 'frame', title: 'Card', children: [] } },
+            frames: { card: { frameId, frameRevision: 1, viewportId: 'square', styles: {}, stylesheet: '',
+                layerTree: importDesignHtml('<p style="color: var(--sc-ink)">Card</p>') } },
+            viewports: [{ id: 'square', name: 'Square', width: 400, height: 400 }], assets: [],
+            themeModes: [
+                { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#123456' } },
+                { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#fedcba' } },
+            ],
+            parameters: [{ key: 'mode', label: 'Mode', kind: 'mode', defaultModeId: 'light' }],
+        });
+        const rows = new Map([['template', { header: { kind: work.kind, title: 'Template' }, body: JSON.stringify(work) }]]);
+        const context = {
+            signal: lifetime.signal, accountScope: { serverId: 'home', accountId: 'designer' },
+            services: { actions: { async execute(id: string, value: { artifactId: string; header: { kind: typeof work.kind; title: string }; body: string }) {
+                if (id === 'artifact.get') return { artifact: { ...rows.get(value.artifactId), artifactId: value.artifactId, revision } };
+                if (id === 'artifact.create') {
+                    rows.set('batch', { header: value.header, body: value.body });
+                    return { artifactId: 'batch', revision };
+                }
+                throw new Error(id);
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const ref = { serverId: 'home', artifactId: 'batch' };
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); host.remove(); vi.unstubAllGlobals();
+        });
+        await designActions[DESIGN_ACTION_IDS.templateApply].run({
+            ref: { ...ref, artifactId: 'template' }, title: 'Batch',
+            rows: [{ title: 'First row', values: { mode: 'light' } }, { title: 'Second row', values: { mode: 'dark' } }],
+        }, context);
+        const saved = DesignWorkV1Schema.parse(JSON.parse(rows.get('batch')!.body));
+        expect(Object.values(saved.frames).map(frame => frame.modeId)).toEqual(['light', 'dark']);
+        const executeAction = async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id !== DESIGN_ACTION_IDS.exportCode) throw new Error(id);
+            return designExportActions[DESIGN_ACTION_IDS.exportCode].run(value, context);
+        };
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', appearance: 'light',
+            opened: { artifactId: 'batch', revision, title: 'Batch', work: saved }, canEdit: true, onStatus() {},
+        }); });
+        const ink = () => host.querySelector('[data-dce-placement]')?.shadowRoot
+            ?.querySelector<HTMLElement>('[data-sc-frame]')?.style.getPropertyValue('--sc-ink');
+        const click = async (label: string) => {
+            const button = [...host.querySelectorAll<HTMLButtonElement>('button')]
+                .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === label);
+            expect(button, label).toBeDefined();
+            await act(async () => button!.click());
+        };
+        expect(ink()).toBe('#123456');
+        const secondPage = [...host.querySelectorAll<HTMLButtonElement>('.dce-pg')]
+            .find(button => button.querySelector('.t')?.textContent === 'Second row');
+        expect(secondPage).toBeDefined();
+        await act(async () => secondPage!.click());
+        expect(ink()).toBe('#fedcba');
+        await click('Export / Code');
+        expect(host.querySelector('pre.dce-code')?.textContent).toContain('#fedcba');
+        await click('Light');
+        expect(ink()).toBe('#123456');
+        expect(host.querySelector('pre.dce-code')?.textContent).toContain('#123456');
     });
 
     it('observes only the committed Design scene through mode changes and edits, and reports screenshots unavailable', async () => {

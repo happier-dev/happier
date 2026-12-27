@@ -86,7 +86,7 @@ import {
 } from '../../artifacts/designMediaImport.js';
 import { rasterizeMountedDesignFrame, rasterizeMountedDesignMarkup } from '../../render/mountedDesignRender.js';
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
-import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
+import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
@@ -344,7 +344,7 @@ export type DesignCanvasEditorProps = Readonly<{
     onCancel?: () => void;
     restore?: Readonly<{ frameId: string; nodeId: string; run: () => void }>;
   }>;
-  onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeId: string | null) => void;
+  onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeForFrame: (savedModeId?: string) => string | undefined) => void;
   /** How this Work can be shared: one choice shares at once; several open the Share menu. */
   share?: readonly DesignShareChoice[];
   onCommitCheckout?: () => void;
@@ -605,7 +605,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const createFrame = useRef<() => void>(() => undefined);
   const addText = useRef<(hit: CanvasPress['hit']) => void>(() => undefined);
   const [strokeStyle, setStrokeStyle] = useState<DesignMarkupStrokeStyle>(DEFAULT_DESIGN_MARKUP_STYLE);
-  const [modeId, setModeId] = useState(() => designDefaultModeId(work, props.appearance));
+  const [modeOverride, setModeId] = useState<string | null>(null);
+  const defaultModeId = designDefaultModeId(work, props.appearance);
+  const modeForFrame = useCallback((savedModeId?: string) => resolveDesignFrameModeId(savedModeId, modeOverride, defaultModeId),
+    [modeOverride, defaultModeId]);
   const [prefs, setPrefsState] = useState(() => readPrefs(props.preferences));
   const setPrefs = useCallback(
     (update: (prefs: Prefs) => Prefs) => {
@@ -719,7 +722,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   );
   // Use the page/variant root from the existing scene projection, so scene switches retain each local draft.
   // Frame edits within that scene do not strand its marks under a different placement list.
-  const markupScene = JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeId]);
+  const modeFrameId = playing ? playFrameId : activeFrameId ?? placements[0]?.frameId;
+  const modeId = modeForFrame(modeFrameId ? work.frames[modeFrameId]?.modeId : undefined) ?? null;
+  const markupScene = JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeForFrame()]);
   useEffect(() => { markupDrafts.open(markupScene); }, [markupDrafts, markupScene]);
   const readMarkup = useCallback(() => markupDrafts.get(markupScene), [markupDrafts, markupScene]);
   const { strokes, note: markNote, failure: markupFailure, approvalPending: markupApprovalPending } =
@@ -750,12 +755,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }, [store]);
   const { onPresentedFrames, exportRevision } = props;
   useLayoutEffect(() => {
-    onPresentedFrames?.(placements, modeId);
-  }, [onPresentedFrames, placements, modeId, exportRevision]);
-  const tokens = useMemo(
-    () => resolveDesignSceneTokens(work.themeModes.find((mode) => mode.id === modeId), props.repoTokenModes) ?? {},
-    [work.themeModes, modeId, props.repoTokenModes],
-  );
+    onPresentedFrames?.(placements, modeForFrame);
+  }, [onPresentedFrames, placements, modeForFrame, exportRevision]);
+  const { repoTokenModes } = props;
+  const sceneModes = useMemo(() => projectDesignSceneTokenModes(work, repoTokenModes), [work.themeModes, repoTokenModes]);
+  const inheritedTokens = useMemo(() => resolveDesignSceneTokens(undefined, repoTokenModes) ?? {}, [repoTokenModes]);
+  const tokensForMode = useCallback((id?: string | null) => sceneModes.find(mode => mode.id === id)?.tokens ?? inheritedTokens,
+    [sceneModes, inheritedTokens]);
+  const tokensForFrame = useCallback((savedModeId?: string) => tokensForMode(modeForFrame(savedModeId)), [tokensForMode, modeForFrame]);
+  const tokens = tokensForMode(modeId);
   // Effective styles (class rules + inline) per frame, through the cascade owner; recomputed when the Work changes.
   const stylesOf = useMemo(() => {
     const cascades = new Map<string, ReadonlyMap<string, Readonly<Record<string, string>>>>();
@@ -1452,7 +1460,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   const exportBody = (close: () => void) => exportPlacement && (
     <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} presentFailure={props.presentExportFailure} revision={props.exportRevision}
-      modeId={modeId ?? undefined} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
+      modeForFrame={modeForFrame} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
       resolveAsset={props.resolveAsset} fonts={props.fonts}
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
       renderExports={props.renderExports} implement={implementButton(exportPlacement.frameId, 'dce-btn primary sm', close)} onIssue={({ issue, viewportId }) => {
@@ -1903,7 +1911,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           store={store}
           work={work}
           placements={placements}
-          tokens={tokens}
+          tokensForFrame={tokensForFrame}
           tool={tool}
           tools={tools}
           compact
@@ -2230,7 +2238,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           store={store}
           work={work}
           placements={placements}
-          tokens={tokens}
+          tokensForFrame={tokensForFrame}
           tool={tool}
           tools={tools}
           compact={chrome === 'details'}
@@ -2691,7 +2699,7 @@ type CanvasProps = {
   store: DesignCanvasStore;
   work: DesignWorkV1;
   placements: readonly DesignFramePlacement[];
-  tokens: Readonly<Record<string, string>>;
+  tokensForFrame(savedModeId?: string): Readonly<Record<string, string>>;
   tool: DesignCanvasTool;
   compact: boolean;
   agent: DesignEditorAgent | null;
@@ -2753,7 +2761,7 @@ type CanvasProps = {
 };
 
 function Canvas(props: CanvasProps) {
-  const { store, work, placements, tokens } = props;
+  const { store, work, placements, tokensForFrame } = props;
   const viewportRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -2843,7 +2851,7 @@ function Canvas(props: CanvasProps) {
           frame,
           width: placement.viewport.width,
           height: placement.viewport.height,
-          tokens,
+          tokens: tokensForFrame(frame.modeId),
           fonts: props.fonts,
         },
         { skipLayerId: skip },
@@ -2851,7 +2859,7 @@ function Canvas(props: CanvasProps) {
     }
     paintRef.current();
     beginPendingEdit.current();
-  }, [work, tokens, placements, props.fonts]);
+  }, [work, tokensForFrame, placements, props.fonts]);
 
   // The canvas: gestures, world transform, overlays and the zoom readout, all outside React.
   useEffect(() => {
