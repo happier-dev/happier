@@ -15,9 +15,10 @@ import {
 } from '@/desktop/capture/nativeCapture';
 import { formatKeybindingLabel, parseKeybindingRule } from '@/keyboard/bindings';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
-import { useLocalSetting } from '@/sync/store/settingsReadHooks';
+import { useLocalSetting, useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useHoldToTalkUnavailable } from '@/voice/settings/useHoldToTalkUnavailable';
 
 import { recordDesktopCaptureShortcut } from './desktopCapturePreferenceBinding';
 import { DESKTOP_SETTINGS } from './desktopSettings';
@@ -32,6 +33,8 @@ function formatNativeBinding(binding: string, platform: ReturnType<typeof resolv
 export function projectCaptureShortcutRows(
     read: CaptureSettingsRead<NativeCaptureShortcutSnapshot>,
     platform: ReturnType<typeof resolveKeyboardPlatform>,
+    /** Why the chosen Voice service can't be held to talk; the native Voice shortcut is a hold. */
+    holdToTalkUnavailable: string | null = null,
 ): Readonly<Record<NativeCaptureBindingKey, CaptureShortcutRow>> {
     const snapshot = read.status === 'ready' ? read.value : null;
     const status = read.status !== 'ready' ? read.status : snapshot?.availability === 'ready' ? 'ready'
@@ -52,7 +55,8 @@ export function projectCaptureShortcutRows(
                 : binding?.failure === 'conflict' ? t('screenCapture.settings.conflict')
                 : binding?.failure ? t('screenCapture.settings.refused')
                 : voice && rowStatus === 'ready'
-                    ? t(portal ? 'screenCapture.settings.voiceShortcutToggle' : 'screenCapture.settings.voiceShortcutHold') : null,
+                    ? portal ? t('screenCapture.settings.voiceShortcutToggle')
+                        : holdToTalkUnavailable ?? t('screenCapture.settings.voiceShortcutHold') : null,
             editable: !noInstant && !portalSettings && rowStatus === 'ready',
             ...(voice && !portal && rowStatus === 'ready' && binding?.active ? { removable: true } : {}),
         };
@@ -66,6 +70,7 @@ export const ScreenCaptureSettingsSection = React.memo(function ScreenCaptureSet
     const { shortcuts, permissions, folder, windowShadow } = useScreenCaptureSettings();
     const { setSetting } = useSettingActionFeedback();
     const sound = useLocalSetting('screenCaptureSound');
+    const holdToTalkUnavailable = useHoldToTalkUnavailable(useSetting('voice'));
     const includeWindowText = useLocalSetting('screenCaptureIncludeWindowText');
     const [platform] = React.useState(resolveKeyboardPlatform);
     const [defaultFolder, setDefaultFolder] = React.useState<string | null>(null);
@@ -87,7 +92,7 @@ export const ScreenCaptureSettingsSection = React.memo(function ScreenCaptureSet
     };
     return (
         <ScreenCaptureSettingsRows
-            shortcuts={projectCaptureShortcutRows(shortcuts, platform)}
+            shortcuts={projectCaptureShortcutRows(shortcuts, platform, holdToTalkUnavailable)}
             sound={sound}
             onSoundChange={(value) => void setSetting(DESKTOP_SETTINGS.settings.captureSound, value)}
             includeWindowText={includeWindowText}
