@@ -7,7 +7,8 @@ import type { ResolvedActionDefinition } from '../../apps/cli/src/plugins/projec
 import { AGENT_ACTION_EXCLUSION_REASONS, listActionSpecs, listActionCliCommandDeclarations,
   listVoiceToolActionSpecs } from '../../packages/protocol/src/actions/actionSpecs.ts';
 import { listActionSpecsForCatalogSurface } from '../../packages/protocol/src/actions/actionCatalog.ts';
-import { SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../../packages/protocol/src/actions/actionIds.ts';
+import { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../../packages/protocol/src/actions/actionIds.ts';
+import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../../packages/protocol/src/discussions/idsV1.ts';
 import { HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1 } from '../../packages/protocol/src/home/governance/actionIdsV1.ts';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1, buildBuiltInAccountSettingMutationV1,
   readPortablePlatformAccountSettingBindingV1, resolveBuiltInAccountSettingResetValueV1 } from '../../packages/protocol/src/actions/settings/settingsDeclarations.ts';
@@ -16,6 +17,9 @@ import { collectActionDispatchParity, readActionDispatchGraph } from './lib/acti
 import { collectUiActionParity, readUiActionParitySources } from './lib/uiActionParity.ts';
 
 const UI_AUDIT_AGENT_EXCLUSION_REASONS = {
+  [DISCUSSION_REACTION_MUTATE_ACTION_ID_V1]: 'Plan E limits this reaction to the present person holding the mounted Discussion key (1c37efffd54).',
+  [SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1]: 'Plan E makes this reaction person-owned. The Agent receives the resulting wake (FINAL-1211, cross-surface QA).',
+  'plugins.change.decline': 'Only the App that showed the person the plugin change review can decline it (99e754be3515).',
   [SIDE_QUESTION_START_ACTION_ID]: 'Owner ruling on side questions in shared Sessions reserves this private flow for the person, using their own AI account (OWNER-RULINGS.md, Side questions in a shared Session).',
   'session.export': 'The Plans and Support plan of 2026-11-03 lists UI and CLI only. The connected app saves the file on the person’s device (PROGRAM.md, Canonical Actions).',
 } satisfies Partial<Record<ActionId, string>>;

@@ -675,6 +675,24 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
       }
       const fields = iterationFields(node);
       if (fields) return complete(fields.map(value => value && finiteStrings(value, new Set(seen), typed)));
+      if (ts.isPropertyAccessExpression(node) && !ts.isPropertyAccessChain(node)) {
+        const owner = localValue(node.expression);
+        if (ts.isConditionalExpression(owner)) {
+          const key = node.name.text;
+          function field(value: ts.Expression): string[] | undefined {
+            value = unwrap(value);
+            if (ts.isConditionalExpression(value)) return complete([field(value.whenTrue), field(value.whenFalse)]);
+            // Reading a required field from null cannot reach the executor.
+            if (value.kind === ts.SyntaxKind.NullKeyword) return [];
+            if (!ts.isObjectLiteralExpression(value) || !value.properties.every(member =>
+              (ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member))
+              && !ts.isComputedPropertyName(member.name))) return undefined;
+            const candidate = property(value, key);
+            return candidate && finiteStrings(candidate, new Set(seen), typed);
+          }
+          return field(owner);
+        }
+      }
       const resolved = resolve(node);
       if (resolved !== node) return finiteStrings(resolved, seen, typed);
       if (ts.isElementAccessExpression(node) && node.argumentExpression) {

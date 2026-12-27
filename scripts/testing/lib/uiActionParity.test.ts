@@ -57,6 +57,21 @@ test('explicit useCallback types expose finite Action operands', () => {
   assert.deepEqual(report.findings.map(site => site.code), ['unregistered_action', 'dynamic_action']);
 });
 
+test('reads Action ids from finite conditional command objects', () => {
+  const report = collectUiActionParity([{
+    filePath: 'apps/ui/sources/components/Example.tsx', content: `
+      const command = existing ? { actionId: 'demo.edit' } : fallback ? { actionId: 'demo.missing' } : null;
+      if (command) executor.execute(command.actionId, {});
+      const unknown = existing ? { actionId: 'demo.edit' } : getCommand();
+      executor.execute(unknown.actionId, {});
+      const overridden = existing ? { actionId: 'demo.edit', ...getFields() } : { actionId: 'demo.missing' };
+      executor.execute(overridden.actionId, {});
+    `,
+  }], specs, []);
+  assert.deepEqual(report.actions.map(site => site.actionId), ['demo.edit', 'demo.missing']);
+  assert.deepEqual(report.findings.map(site => site.code), ['unregistered_action', 'dynamic_action', 'dynamic_action']);
+});
+
 test('catalog placement iteration checks its real Action ids while unknown list producers remain findings', () => {
   const report = collectUiActionParity([
     { filePath: 'packages/protocol/src/actions/actionSpecs.ts', content: `
