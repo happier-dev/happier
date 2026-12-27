@@ -78,7 +78,7 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     /** Services this backup left out because they weren't running; with any, the condition stays open. */
     missingServices?: readonly string[];
     degradedWriters?: readonly string[];
-    delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
+    delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>> | ReturnType<typeof readEnvironmentAlertDeliveryForHost>;
   }>) => {
     const signal = host.signal ?? new AbortController().signal;
     if (!accountId || signal.aborted || input.outcome === 'cancelled') return;
@@ -91,7 +91,10 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     try {
       const source = { kind: 'host' as const, topic: 'service_health' as const, subject: { kind: 'backup' as const,
         environmentId: environment.environment.id, check: degradedWriters ? 'writer_restart' as const : input.check } };
-      const subjectName = await readDeploymentNoticeSubject(host, environment, signal);
+      const [subjectName, delivery] = await Promise.all([
+        readDeploymentNoticeSubject(host, environment, signal),
+        input.delivery,
+      ]);
       const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
         accountId, source,
         page: { kind: 'host', page: 'environment', targetLinkId: input.targetLinkId,
@@ -110,10 +113,10 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
             : 'Open the environment’s backups to see what happened.'),
           degradedWriters ? `These services didn’t start again after the backup: ${degradedWriters.join(', ')}.` : '',
           input.missedSchedule ? `It was due on ${new Date(input.missedSchedule.dueAt).toISOString().slice(0, 16).replace('T', ' at ')} UTC and didn’t start.` : '',
-          input.delivery.kind === 'unavailable' ? ALERT_SETTINGS_UNREAD : ''].filter(Boolean).join(' '), signal,
+          delivery.kind === 'unavailable' ? ALERT_SETTINGS_UNREAD : ''].filter(Boolean).join(' '), signal,
       }));
-      if (input.delivery.kind === 'available') await deliver({ receipt: committed, signal,
-        controllerMachineId: environment.environment.controllerMachineId, alerts: input.delivery.alerts });
+      if (delivery.kind === 'available') await deliver({ receipt: committed, signal,
+        controllerMachineId: environment.environment.controllerMachineId, alerts: delivery.alerts });
     } catch (error) {
       // The native result is already known. A notice failure cannot replay it.
       if (!signal.aborted) logger.warnLocalFile('[deploymentHealth] Backup settlement notice unavailable', {
@@ -131,7 +134,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
   return async (request: OwnServerDeploymentRequest, admitted: Readonly<{
     environment: DeploymentEnvironmentDetailV1; receipt: DeploymentReceiptDetailV1;
   }>, settled: typeof admitted | undefined,
-    delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>) => {
+    deliveryRead: ReturnType<typeof readEnvironmentAlertDeliveryForHost>) => {
     if (!accountId) return;
     const signal = host.signal ?? new AbortController().signal;
     const context = { signal };
@@ -175,7 +178,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       const rollbackHistory = receipt.deployment.state === 'failed' && !needsMigrationRecoveryChoice
         ? createDeploymentNoticeRollbackHistoryStop(environment, receipt, link.activeDeploymentId)
         : null;
-      const [history, labels, subjectName] = await Promise.all([
+      const [history, labels, subjectName, delivery] = await Promise.all([
         rollbackHistory?.needsHistory ? readDeploymentNoticeHistory(host.readBuildHistory?.({
           environmentId: environment.environment.id, targetLinkId: link.id, environment, context,
           skip: rollbackHistory.skip, stopAfter: rollbackHistory.stopAfter, settledBatchSize: 2,
@@ -183,6 +186,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
         readDeploymentNoticeMachineLabels({ credentials: host.credentials, token: host.credentials.token,
           serverHttpBaseUrl: host.serverHttpBaseUrl, machineIds: receipt.content.machineResults.map(row => row.machineId), signal }),
         readDeploymentNoticeSubject(host, environment, signal),
+        deliveryRead,
       ]);
       const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, history) : null;
       const deploymentLabel = projectDeploymentReceiptHistoryEntryV1(receipt).historyTitle;

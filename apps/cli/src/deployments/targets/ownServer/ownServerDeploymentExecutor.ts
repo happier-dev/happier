@@ -194,9 +194,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     async function settleRestore<Result extends RestoreExecutionResult>(
         admitted: Omit<RestoreNotice, 'delivery'>,
         signal: AbortSignal,
-        execute: (delivery: RestoreNotice['delivery']) => Promise<Result>,
+        execute: (delivery: ReturnType<typeof readEnvironmentAlertDeliveryForHost>) => Promise<Result>,
     ): Promise<Result> {
-        const delivery = await readEnvironmentAlertDeliveryForHost(host, admitted.environment.environment.id, signal);
+        const delivery = readEnvironmentAlertDeliveryForHost(host, admitted.environment.environment.id, signal);
         const settlement = { ...admitted, delivery };
         try {
             const result = await execute(delivery);
@@ -214,7 +214,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         }
     }
     const backupRunNotice = (environment: DeploymentEnvironmentDetailV1, targetLinkId: string,
-        operationId: string, delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>,
+        operationId: string, delivery: ReturnType<typeof readEnvironmentAlertDeliveryForHost>,
         retryTarget?: Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['retryTarget']): NonNullable<OwnServerNativeRestoreInput['onBackupSettled']> => (outcome, configRevision, failureCode, missingServices) =>
         publishBackupSettlementNotice({ environment, targetLinkId, operationId, configRevision, check: 'run', outcome, delivery, retryTarget, failureCode, missingServices });
     const observeServices = (input: Readonly<{
@@ -600,7 +600,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         copySource?: Readonly<{ environment: OpenedDeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
         operationKind?: OwnServerBackupRequestForHost['actionId'] | 'deployments.backups.restore';
         operationId?: string;
-        backupDelivery?: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
+        backupDelivery?: ReturnType<typeof readEnvironmentAlertDeliveryForHost>;
         context?: MachineNativeEffectContext; onStopPending?: () => void;
         onIncumbentServicesChanged?(services: readonly string[]): Promise<void>;
         onWriterRestartFailed?(services: readonly string[]): void;
@@ -1022,7 +1022,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 contentArtifactId: generation.deployment.contentArtifactId,
                 contentHeaderVersion: generation.deployment.contentHeaderVersion, contentBodyVersion: generation.deployment.contentBodyVersion },
             materialization: { kind: 'restoration', deploymentId: generationId, sourceDeploymentId: generationId } };
-        const execute = (backupDelivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>) => withNativeRestoreRuntime<Exclude<OwnServerRestoreResultForHost, { evidence: unknown }>>({ request: runtimeRequest, backupDelivery,
+        const execute = (backupDelivery: ReturnType<typeof readEnvironmentAlertDeliveryForHost>) => withNativeRestoreRuntime<Exclude<OwnServerRestoreResultForHost, { evidence: unknown }>>({ request: runtimeRequest, backupDelivery,
             snapshot: { ...snapshot, content: generation.content, deployment: generation.deployment },
             generation, installationId: input.installationId,
             ...(copy && copySourceEnvironment && captureReceipt ? {
@@ -1793,7 +1793,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     ...(code ? { failure: { code, phase: 'restore' as const } } : {}) };
                                 await publishContent(content);
                             };
-                            const delivery = await readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal);
+                            const delivery = readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal);
                             try {
                                 const restored = await withNativeRestoreRuntime({ backupDelivery: delivery, request: { ...request, materialization: { kind: 'restoration',
                                     deploymentId: receipt.deployment.id, sourceDeploymentId: generation.deployment.id } },
@@ -1858,7 +1858,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     context, io: retained.runtime.nativeIo,
                                     retainSource: () => incumbentSource.commit(),
                                     onBackupSettled: backupRunNotice(snapshot.environment, snapshot.link.id, context.operation.operationId,
-                                        await readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal),
+                                        readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal),
                                         { serverId: host.serverId, environmentId: snapshot.environment.environment.id,
                                             targetLinkId: snapshot.link.id, deploymentId: snapshot.link.activeDeploymentId!,
                                             machineId: host.machineId, installationId: retained.runtime.source.installationId }),
@@ -2150,12 +2150,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 request.context.signal ?? host.signal ?? new AbortController().signal);
             const openedEnvironment = openEnvironment?.();
             const reading = read(request, 'activate', { environment: openedEnvironment });
-            const [snapshot, alertDelivery] = await Promise.all([
-                reading,
-                // Start host-account alert I/O only once the requester has opened
-                // the Environment. The daemon's receipt read can overlap it.
-                (openedEnvironment ?? reading).then(readAlertDelivery),
-            ]);
+            // Start host-account alert I/O once the requester has opened the Environment.
+            // Failed admission still returns its own error from reading.
+            const alertDelivery = (openedEnvironment ?? reading).then(readAlertDelivery,
+                () => ({ kind: 'unavailable', code: 'content_unavailable' } as const));
+            const snapshot = await reading;
             const result = await executeOwnServerRollout(host.dispatchMember ? host : { ...host, dispatchMember: executeMember }, request, {
                 ...snapshot, environment: snapshot.admittedEnvironment,
                 link: { ...snapshot.link, revision: snapshot.currentLinkRevision },

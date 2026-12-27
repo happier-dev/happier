@@ -224,7 +224,7 @@ describe('settlement notice admission and arrival cost', () => {
     const arrive = async (supplySettled = true) => {
       environmentReads = 0; receiptReads = 0;
       await publish(request, admitted, supplySettled
-        ? { environment: structuredClone(environment), receipt: structuredClone(receipt) } : undefined, { kind: 'available' });
+        ? { environment: structuredClone(environment), receipt: structuredClone(receipt) } : undefined, Promise.resolve({ kind: 'available' }));
       const expectedReads = supplySettled ? 0 : 1;
       expect.soft({ environmentReads, receiptReads }, 'acquire a fresh pair only when the settlement owner has not supplied it')
         .toEqual({ environmentReads: expectedReads, receiptReads: expectedReads });
@@ -390,7 +390,7 @@ describe('settlement notice admission and arrival cost', () => {
     link.activeDeploymentId = undefined;
     for (const delivery of [{ kind: 'available' as const, alerts: { channels: [], phases: ['open' as const, 'recovered' as const] } }, { kind: 'paused' as const }]) {
       rows.clear(); push.mockClear();
-      await publish(request, admitted, { environment: structuredClone(environment), receipt: structuredClone(receipt) }, delivery);
+      await publish(request, admitted, { environment: structuredClone(environment), receipt: structuredClone(receipt) }, Promise.resolve(delivery));
       expect(rows.size, 'a saved Off or paused source retains the committed Inbox notice').toBe(1);
       expect(push, 'deployment settlement consumes the alert selection captured at admission').not.toHaveBeenCalled();
     }
@@ -649,7 +649,7 @@ describe('settlement notice admission and arrival cost', () => {
     };
     const publish = createDeploymentSettlementNotices(host);
     await publish(request, { environment: structuredClone(environment), receipt: structuredClone(failed) },
-      { environment: structuredClone(environment), receipt: structuredClone(failed) }, { kind: 'paused' });
+      { environment: structuredClone(environment), receipt: structuredClone(failed) }, Promise.resolve({ kind: 'paused' }));
 
     // Must stop on page 1 after opening only active + 1st rollback-eligible predecessor (never page 2 or the 17 older receipts).
     expect({ pagesRead, receiptsOpened }).toEqual({ pagesRead: 1, receiptsOpened: 2 });
@@ -663,7 +663,7 @@ describe('settlement notice admission and arrival cost', () => {
     pagesRead = 0; receiptsOpened = 0;
     link.activeDeploymentId = undefined;
     await publish(request, { environment: structuredClone(environment), receipt: structuredClone(failed) },
-      { environment: structuredClone(environment), receipt: structuredClone(failed) }, { kind: 'paused' });
+      { environment: structuredClone(environment), receipt: structuredClone(failed) }, Promise.resolve({ kind: 'paused' }));
     expect({ pagesRead, receiptsOpened }).toEqual({ pagesRead: 0, receiptsOpened: 0 });
   });
 });

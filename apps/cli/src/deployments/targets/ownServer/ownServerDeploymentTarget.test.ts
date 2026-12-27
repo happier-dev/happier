@@ -830,8 +830,10 @@ describe('own-server target at the Action host boundary', () => {
             const row = stored.get(path.split('/')[3]);
             return row ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
         });
+        let holdAlertSettings: (() => Promise<void>) | undefined;
         vi.spyOn(axios, 'post').mockImplementation(async (url: string, input: unknown) => {
             if (new URL(url).pathname === '/v3/automations/query') {
+                await holdAlertSettings?.();
                 return { status: 200, data: { automations: [], nextCursor: null } };
             }
             if (url.endsWith('/execution-authorization/verify')) {
@@ -1187,6 +1189,27 @@ describe('own-server target at the Action host boundary', () => {
         };
         let nativeInventoryReads = 0;
         let runtimeAcquisitions = 0;
+        const withPendingAlertSettings = async <Result,>(run: () => Promise<Result>, assertStarted: () => unknown) => {
+            const answer = Promise.withResolvers<void>();
+            const alertReadStarted = Promise.withResolvers<void>();
+            holdAlertSettings = () => {
+                alertReadStarted.resolve();
+                return answer.promise;
+            };
+            const running = run();
+            try {
+                await Promise.race([
+                    alertReadStarted.promise,
+                    running.then(() => expect.fail('the operation settled before reading alert settings')),
+                ]);
+                await vi.waitFor(assertStarted, { timeout: 10_000 });
+            } finally {
+                holdAlertSettings = undefined;
+                answer.resolve();
+                await running;
+            }
+            return running;
+        };
         let readAcquiredHealthAlertSource: Awaited<ReturnType<typeof host.runtime.acquire>>['readHealthAlertSource'];
         // Measurement forwards every operation into the real owner. Its public
         // object is frozen, so a spy cannot be installed on that object itself.
@@ -1939,8 +1962,12 @@ describe('own-server target at the Action host boundary', () => {
                         expect(targetInput.expectedRevision).toBe(environment.environment.revision - 1);
                     }
                     phase('backup-run');
-                    const run = await executor.execute('deployments.backups.run', buildDeploymentBackupActionInputV1('deployments.backups.run', targetInput),
+                    const startBackup = () => executor.execute('deployments.backups.run', buildDeploymentBackupActionInputV1('deployments.backups.run', targetInput),
                         { ...actionContext, actionRequestId: 'public-backup-run' });
+                    const beforeBackup = runtimeAcquisitions;
+                    const run = await (scenario === 'public_backup' ? withPendingAlertSettings(startBackup, () => {
+                        expect(runtimeAcquisitions, 'native backup starts while alert settings are pending').toBeGreaterThan(beforeBackup);
+                    }) : startBackup());
                     expect(run, JSON.stringify(run)).toMatchObject({ ok: true, result: { kind: 'verified' } });
                     if (!run.ok) throw new Error('Expected a retained backup operation');
                     const captured = DeploymentBackupRunResultV1Schema.parse(run.result);
@@ -2334,8 +2361,12 @@ describe('own-server target at the Action host boundary', () => {
                 const boundary = await installRestoreBoundary(root, scenario === 'candidate_backup_configured_native_failure' ? 'dumpFailure' : 'success', { toolDirectory: join(root, 'docker'),
                     environmentId: environment.environment.id });
                 migrationBackupActivationCount = (await docker.readInvocations()).filter(call => call.args.includes('up')).length;
-                const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                const startMigration = () => target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
+                const result = await (scenario === 'candidate_backup_configured' ? withPendingAlertSettings(startMigration, async () => {
+                    const events = await readFile(boundary.eventsFile, 'utf8');
+                    expect(events, 'pre-migration backup starts while alert settings are pending').toContain('safetyBytes');
+                }) : startMigration());
                 if (scenario === 'candidate_backup_configured_native_failure') {
                     expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'backup_failed' });
                     const headers = [...stored.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));
@@ -4513,8 +4544,12 @@ describe('own-server target at the Action host boundary', () => {
                     settings: defaultSettings, actionId: 'deployments.backups.restore',
                     scope: { kind: 'environment', environmentId: environment.environment.id }, surface: 'agent', mode: 'waived' }) };
                 const beforeApprovedPrepare = await readFile(boundary.eventsFile, 'utf8');
-                const discardedPreparation = await executor.execute('deployments.backups.restore', restoreInput,
+                const startRestore = () => executor.execute('deployments.backups.restore', restoreInput,
                     { ...actionContext, actionRequestId: 'discarded-prepare' });
+                const beforeRestore = runtimeAcquisitions;
+                const discardedPreparation = await (scenario === 'standalone_public_restore' ? withPendingAlertSettings(startRestore, () => {
+                    expect(runtimeAcquisitions, 'native restore starts while alert settings are pending').toBeGreaterThan(beforeRestore);
+                }) : startRestore());
                 expect(discardedPreparation, JSON.stringify(discardedPreparation)).toMatchObject({ ok: true, result: { kind: 'prepared',
                     evidence: { native: { prepared: { repository: capture.repository } } } } });
                 expect(discardedPreparation).toMatchObject({ ok: true, result: { evidence: { snapshot: nativeSnapshotOffer } } });
@@ -5542,7 +5577,10 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     opens.mockRestore();
                 }
             } else {
-                const executed = await target.execute(request);
+                const beforeRollout = runtimeAcquisitions;
+                const executed = await (scenario === 'telemetry_no_header' ? withPendingAlertSettings(() => target.execute(request), () => {
+                    expect(runtimeAcquisitions, 'native deploy starts while alert settings are pending').toBeGreaterThan(beforeRollout);
+                }) : target.execute(request));
                 expect(executed, JSON.stringify({ memberFailures, machineResults: receipt.content.machineResults }))
                     .toMatchObject({ ok: true, state: 'succeeded' });
             }
