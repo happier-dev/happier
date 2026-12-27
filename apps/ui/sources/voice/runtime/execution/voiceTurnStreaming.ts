@@ -18,6 +18,7 @@ import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { clearStaleDaemonRunState } from '@/voice/agent/voiceAgentRunState';
 import { streamVoiceAgentTurn } from '@/voice/agent/streamVoiceAgentTurn';
 import { buildVoiceAgentTurnPayload } from '@/voice/agent/buildVoiceAgentTurnPayload';
+import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
@@ -71,6 +72,9 @@ export function createVoiceTurnStreaming(args: Readonly<{
         ));
     };
 
+    /** What each Run last heard about the bound Session and the share, which can change while a tool runs. */
+    const toldLiveContextByHandle = new WeakMap<VoiceAgentHandle, readonly string[]>();
+
     const sendTurnImpl = async (
         sessionId: string,
         userText: string,
@@ -86,13 +90,23 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 ? await getRegisteredVoiceVisualFeature(getGlobalVoiceVisualAttemptId(handle.accountLifetime.scope))
                 : null;
             const sharedContext = feature?.available ? feature.readSharedContext('text_only') : '';
-            preparedAttemptContext = args.voiceAttemptExplicitContextBySessionId.get(sessionId) ?? [];
-            const deferredTargetSessionContext = args.deferredTargetSessionContextBySessionId.get(sessionId)?.();
-            const latestAutomaticUiContext = args.latestAutomaticUiContextBySessionId.get(sessionId);
             const binding = resolveVoiceBindingBySessionId({ sessionId });
             const boundTargetContext = binding?.targetSessionAddress
                 ? `A coding Session is already bound. To continue in it, use the Happier Session message tool (${getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1).bindings!.mcpToolName} in MCP) and omit sessionId. Use the creation tool (${getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1).bindings!.mcpToolName} in MCP) only when the person requests a separate Session.`
                 : null;
+            const liveContext = [...(boundTargetContext ? [boundTargetContext] : []), ...(sharedContext ? [sharedContext] : [])];
+            const toldLiveContext = toldLiveContextByHandle.get(handle) ?? [];
+            toldLiveContextByHandle.set(handle, liveContext);
+            if (parseVoiceToolResultsFollowUp(userText) !== null) {
+                // Queued context waits for the person's next words. Nothing is
+                // consumed here, so a replacement Run gets its own full state.
+                return buildVoiceAgentTurnPayload({
+                    sessionId, userText, pendingContext: liveContext.filter(text => !toldLiveContext.includes(text)),
+                }).payloadText;
+            }
+            preparedAttemptContext = args.voiceAttemptExplicitContextBySessionId.get(sessionId) ?? [];
+            const deferredTargetSessionContext = args.deferredTargetSessionContextBySessionId.get(sessionId)?.();
+            const latestAutomaticUiContext = args.latestAutomaticUiContextBySessionId.get(sessionId);
             const automaticUiContext =
                 latestAutomaticUiContext
                 && readVoicePrivacySettings(storage.getState().settings).currentUiContextMode === 'automatic'
@@ -103,8 +117,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 ...(deferredTargetSessionContext ? [deferredTargetSessionContext] : []),
                 ...preparedAttemptContext,
                 ...(automaticUiContext ? [automaticUiContext] : []),
-                ...(boundTargetContext ? [boundTargetContext] : []),
-                ...(sharedContext ? [sharedContext] : []),
+                ...liveContext,
                 ...(pictureUnavailable
                     ? ['The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
                     : []),

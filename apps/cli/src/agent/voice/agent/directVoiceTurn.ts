@@ -1,5 +1,5 @@
 import { decodeVoiceAssistantActions, getVoiceActionFunctionTool, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
-import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
 import type { GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
@@ -23,10 +23,11 @@ export function bindDirectVoiceTurn(
   let pending: readonly { id: string; action: VoiceAssistantAction }[] = [];
   const send: DirectVoiceTurn = async ({ userText, prompt, signal, onTextDelta, images }) => {
     let turn: Parameters<typeof stream>[0] = { text: prompt, signal, onTextDelta, ...(imageDestination ? { images } : {}) };
-    if (userText.trimStart().startsWith(VOICE_TOOL_RESULTS_JSON_PREFIX)) {
-      const payload = parseVoiceToolResultsFollowUp(userText);
-      const results = payload && typeof payload === 'object' && 'toolResults' in payload ? payload.toolResults : undefined;
-      if (!Array.isArray(results) || !pending.length || results.length !== pending.length) {
+    const payload = parseVoiceToolResultsFollowUp(userText);
+    // A new Run never made the call these results answer; it reads them as text.
+    if (payload !== null && pending.length) {
+      const results = typeof payload === 'object' && 'toolResults' in payload ? payload.toolResults : undefined;
+      if (!Array.isArray(results) || results.length !== pending.length) {
         throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'Voice tool results do not match the pending calls.');
       }
       const toolResults = pending.map(({ id, action }, index) => {
@@ -36,8 +37,9 @@ export function bindDirectVoiceTurn(
         }
         return { id, output: JSON.stringify(result.result ?? null) };
       });
-      const followUpInstruction = userText.split('\n')
-        .find(line => line.startsWith(VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX))?.trimEnd();
+      const lines = userText.split('\n');
+      const instructionLine = lines.findIndex(line => line.startsWith(VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX));
+      const followUpInstruction = instructionLine < 0 ? undefined : lines.slice(instructionLine).join('\n').trimEnd();
       turn = { toolResults, followUpInstruction, signal, onTextDelta };
     } else {
       pending = [];
