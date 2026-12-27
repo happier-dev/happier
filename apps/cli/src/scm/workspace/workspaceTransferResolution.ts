@@ -283,6 +283,16 @@ export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspace
     };
 }
 
+function createWorkspaceTransferExclusionMatcher(transfer: ScmWorkspaceIntegrationWorkspaceTransferRequestInput) {
+    const matcher = (patterns: readonly string[]) =>
+        patterns.length > 0 ? createGitIgnore({ ignorecase: false }).add([...patterns]) : null;
+    const excludes = matcher(transfer.extraIgnorePatterns ?? []);
+    const includes = transfer.includeIgnoredMode === 'include_selected' ? matcher(transfer.ignoredIncludeGlobs) : null;
+    // Explicit re-includes take precedence over both custom and SCM ignores.
+    return (path: string, alreadyExcluded = false): boolean =>
+        (alreadyExcluded || excludes?.ignores(path) === true) && includes?.ignores(path) !== true;
+}
+
 export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(input: Readonly<{
     sourcePath: string;
     workspaceTransfer: ScmWorkspaceIntegrationWorkspaceTransferRequestInput;
@@ -334,16 +344,13 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
                 }
             },
         });
-        // A plain folder has no SCM owner to apply the relationship's custom
-        // ignores, so the selection owner applies them here (Git exclude syntax).
-        const extraIgnores = input.workspaceTransfer.extraIgnorePatterns ?? [];
-        const ignoreMatcher = extraIgnores.length > 0 ? createGitIgnore({ ignorecase: false }).add([...extraIgnores]) : null;
+        const isExcluded = createWorkspaceTransferExclusionMatcher(input.workspaceTransfer);
         const excludedPaths: string[] = [...fallback.nonPortablePaths];
         let candidateEntries = fallback.entries;
-        if (ignoreMatcher) {
+        if (input.workspaceTransfer.extraIgnorePatterns?.length) {
             const kept: Array<typeof fallback.entries[number]> = [];
             for (const entry of fallback.entries) {
-                if (ignoreMatcher.ignores(entry.relativePath)) {
+                if (isExcluded(entry.relativePath)) {
                     excludedPaths.push(entry.relativePath);
                 } else {
                     kept.push(entry);
@@ -351,7 +358,7 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             }
             candidateEntries = kept;
         }
-        const unreadableDirectories = fallback.unreadableDirectoryPaths.filter(path => !ignoreMatcher?.ignores(`${path}/`));
+        const unreadableDirectories = fallback.unreadableDirectoryPaths.filter(path => !isExcluded(`${path}/`));
         const skippedUnreadableEntries = unreadableDirectories.length > 0;
         if (skippedUnreadableEntries && input.workspaceTransfer.exclusionCandidates) {
             const unreadable = new Set(unreadableDirectories);
@@ -406,11 +413,9 @@ export async function isWorkspacePathSelectedForTransfer(input: Readonly<{
             throw error;
         });
         if (exists || isAdministrativeWorkspacePathWithScmWorkspace({ relativePath: input.path, registry })) return false;
-        const matches = (patterns: readonly string[]) => patterns.length > 0
-            && createGitIgnore({ ignorecase: false }).add([...patterns]).ignores(input.path);
-        // What a link takes in explicitly wins over what it or the folder leaves out.
-        return matches(input.workspaceTransfer.ignoredIncludeGlobs)
-            || !selected.excludedPaths?.includes(input.path) && !matches(input.workspaceTransfer.extraIgnorePatterns ?? []);
+        return !createWorkspaceTransferExclusionMatcher(input.workspaceTransfer)(
+            input.path, selected.excludedPaths?.includes(input.path),
+        );
     });
 }
 
