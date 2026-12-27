@@ -315,7 +315,7 @@ export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResult
  * authorized owner already supplied, never hidden foreign metadata.
  */
 export const MachinePoolErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion('code', [
-  z.strictObject({ code: z.literal('invalid_request'), message: z.string().check(z.minLength(1)) }),
+  z.strictObject({ code: z.enum(['invalid_request', 'unsupported_action']), message: z.string().check(z.minLength(1)) }),
   z.strictObject({ code: z.literal('pool_not_found') }),
   z.strictObject({ code: z.literal('team_seat_required') }),
   z.strictObject({ code: z.literal('pool_changed'), current: z.optional(MachinePoolPrivateViewV1Schema) }),

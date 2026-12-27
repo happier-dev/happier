@@ -761,7 +761,7 @@ export async function resolveMachinePool(params: Readonly<{
 }> & MachineDaemonPresenceSource): Promise<PoolResult<MachinePoolResolveResultV1>> {
     // Worker selection needs exact target status at the Action caller, not server presence alone.
     if (params.input.purpose !== undefined && params.input.purpose !== 'session') {
-        return { ok: false, error: { code: "invalid_request", message: "Worker placement requires the Action resolver." } };
+        return { ok: false, error: { code: "unsupported_action", message: "Worker placement requires the Action resolver." } };
     }
     const stored = await readOwnedPool(db, params.accountId, params.input.poolId);
     if (!stored) return { ok: false, error: { code: "pool_not_found" } };

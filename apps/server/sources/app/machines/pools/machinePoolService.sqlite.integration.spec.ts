@@ -193,7 +193,7 @@ describe("machinePoolService (SQLite integration)", () => {
         });
         await expect(resolveMachinePool({ accountId: ownerId, io: io(["m-fast"]), input: {
             poolId, requestKey: "worker", purpose: "finite", workspace: { serverId: "home", refId: "checkout" },
-        } })).resolves.toMatchObject({ ok: false, error: { code: "invalid_request" } });
+        } })).resolves.toMatchObject({ ok: false, error: { code: "unsupported_action" } });
     });
 
     it("atomically creates, replays, conflicts, mutates by revision, and marks actual changes", async () => {
