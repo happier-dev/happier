@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AxiosError, AxiosHeaders } from 'axios';
+import * as processCommands from '@happier-dev/cli-common/process';
 
 import { createLocalServicePreviewRoutes as createRoutes } from './routes';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol';
@@ -136,6 +137,55 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
             await origin?.close();
             backend.closeAllConnections();
             await new Promise<void>(resolve => backend.close(() => resolve()));
+        }
+    });
+
+    it.each(['darwin', 'win32'] as const)('serves the same %s process after a listener pause and refuses PID reuse', async platform => {
+        const pid = 123;
+        const originalStart = 1_000;
+        const originalScan = normalizeLocalServiceScan({
+            machineId: MACHINE_ID, now: 2_000, previous: null, workspaces: [],
+            listeners: [{ address: '127.0.0.1', port: 5173, protocol: 'tcp', pid }],
+            processes: new Map([[pid, { pid, processStartTimeMs: originalStart, command: 'node vite' }]]),
+        });
+        const entry = { ...originalScan.entries[0]!, endpoint: inventoryEntry().endpoint };
+        const routes = createLocalServicePreviewRoutes({ machineId: MACHINE_ID,
+            registry: createLocalServicePreviewRegistry(), inventoryRegistry: inventoryRegistryWith([entry]) });
+        const opened = await routes.openOrCreate({ machineId: MACHINE_ID, inventoryEntryId: entry.id });
+        if (!opened.ok) throw new Error(opened.reasonCode);
+        const resource = opened.response.preview.resource;
+        const binding = localServicePreviewDirectBindingV1(resource);
+        const listeningOutput = platform === 'darwin' ? 'p123\nf3\ntIPv4\nn127.0.0.1:5173\nTST=LISTEN\n'
+            : ' TCP  127.0.0.1:5173  0.0.0.0:0  LISTENING  123\n';
+        let listening = true;
+        let startTimeMs = originalStart;
+        const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        const census = vi.spyOn(processCensusBoundary, 'readProcessCensus').mockImplementation(async () => ({
+            status: 'ok', capturedAtMs: 2_000, rows: [{
+                pid, ppid: null, name: 'node', start: { startTimeMs }, principal: null, memory: null, cpuTimeUs: null,
+            }],
+        }));
+        const sockets = vi.spyOn(processCommands, 'execFileWithDeadline').mockImplementation(async () => {
+            if (!listening && platform === 'darwin') throw Object.assign(new Error('no matching sockets'), { code: 1, stdout: '', stderr: '' });
+            return { stdout: listening ? listeningOutput : '', stderr: '' };
+        });
+        Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
+        try {
+            await expect(routes.resolveApplication(binding)).resolves.toEqual(resource);
+            listening = false;
+            await expect(routes.resolveApplication(binding)).rejects.toMatchObject({ reasonCode: 'preview_transport_unavailable' });
+            listening = true;
+            await expect(routes.resolveApplication(binding)).resolves.toEqual(resource);
+            startTimeMs = 1_500;
+            await expect(routes.resolveApplication(binding)).rejects.toMatchObject({ reasonCode: 'preview_not_found' });
+            const commands = sockets.mock.calls.map(([command, args]) => [command, args]);
+            const expected = platform === 'darwin' ? ['lsof', ['-nP', '-iTCP', '-F', 'pcftnT', '-a', '-p', String(pid)]]
+                : ['netstat.exe', ['-ano', '-p', 'tcp']];
+            expect(commands).toEqual([expected, expected, expected]);
+        } finally {
+            Object.defineProperty(process, 'platform', platformDescriptor);
+            census.mockRestore();
+            sockets.mockRestore();
         }
     });
 

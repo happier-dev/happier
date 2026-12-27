@@ -47,6 +47,21 @@ describe('Darwin local services', () => {
         expect(result.diagnostics).toEqual([]);
         expect((await result.readProcessFacts?.([99]))?.get(123)).toMatchObject({ pid: 123, ppid: 99 });
     });
+    it('collects only requested Darwin processes while preserving unscoped inventory', async () => {
+        const other = 'p456\nf3\ntIPv4\nn127.0.0.1:8080\nTST=LISTEN\n';
+        const selected = 'p123\nf3\ntIPv4\nn127.0.0.1:5173\nTST=LISTEN\n';
+        const execFile = vi.fn(async (_command: string, args: readonly string[]) => ({
+            stdout: args.includes('-a') && args[args.indexOf('-p') + 1] === '123' && args.includes('-iTCP')
+                ? selected : selected + other,
+        }));
+        const scoped = await readDarwinLocalServiceListeners({ execFile, includeProcessFacts: false, listenerOwnerPids: [123] });
+        expect.soft(scoped.listeners).toEqual([expect.objectContaining({ pid: 123, port: 5173, establishedConnections: null })]);
+        const unscoped = await readDarwinLocalServiceListeners({ execFile, includeProcessFacts: false, listenerOwnerPids: [] });
+        expect(unscoped.listeners).toEqual([
+            expect.objectContaining({ pid: 123, port: 5173, establishedConnections: 0 }),
+            expect.objectContaining({ pid: 456, port: 8080, establishedConnections: 0 }),
+        ]);
+    });
     it('measures listener clients from the same lsof scan and refuses partial zero evidence', async () => {
         // An accepted socket may move to a worker while its listener remains in the parent.
         const output = 'p123\nf3\nn*:5173\nTST=LISTEN\nf5\nn*:8080\nTST=LISTEN\np456\nf4\nn127.0.0.1:5173->127.0.0.1:55000\nTST=ESTABLISHED\n';

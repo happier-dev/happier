@@ -114,7 +114,7 @@ type DarwinPortConnectionStats = {
 
 function parseDarwinListenersWithConnections(
     output: string,
-    degraded: boolean,
+    completeConnectionEvidence: boolean,
 ): LocalServiceListenerFact[] {
     // lsof -F's f record delimits one socket and TST carries its native TCP state.
     // Parse each socket and its endpoint once in O(S), indexing connection stats by port.
@@ -166,7 +166,7 @@ function parseDarwinListenersWithConnections(
     }
 
     return listeners.map(({ listener, ipv4Wildcard }) => {
-        if (degraded || listener.pid === undefined) {
+        if (!completeConnectionEvidence || listener.pid === undefined) {
             return { ...listener, establishedConnections: null };
         }
         const stats = statsByPort.get(listener.port);
@@ -207,9 +207,12 @@ function stdoutTextFromExecFileError(error: unknown): string {
  */
 async function readDarwinTcpListenOutput(
     execFile: DarwinExecFileBoundary,
+    selectedPids: readonly number[] | undefined,
 ): Promise<Readonly<{ output: string; degraded: boolean }>> {
     try {
-        const result = await execFile('lsof', ['-nP', '-iTCP', '-F', 'pcftnT'], {
+        const result = await execFile('lsof', ['-nP', '-iTCP', '-F', 'pcftnT',
+            ...(selectedPids ? ['-a', '-p', selectedPids.join(',')] : []),
+        ], {
             maxBuffer: Number.POSITIVE_INFINITY,
         });
         return { output: stdoutTextFromExecFileResult(result), degraded: false };
@@ -227,9 +230,12 @@ async function readDarwinTcpListenOutput(
 export async function readDarwinLocalServiceListeners(input: Readonly<{
     execFile: DarwinExecFileBoundary;
     includeProcessFacts?: boolean;
+    listenerOwnerPids?: readonly number[];
 }>): Promise<DarwinLocalServiceScanResult> {
-    const listenOutput = await readDarwinTcpListenOutput(input.execFile);
-    const parsed = { listeners: parseDarwinListenersWithConnections(listenOutput.output, listenOutput.degraded) };
+    const selectedPids = input.listenerOwnerPids?.length ? input.listenerOwnerPids : undefined;
+    const listenOutput = await readDarwinTcpListenOutput(input.execFile, selectedPids);
+    // A selected process's sockets cannot establish a count across other workers.
+    const parsed = { listeners: parseDarwinListenersWithConnections(listenOutput.output, !listenOutput.degraded && !selectedPids) };
     if (parsed.listeners.length === 0 && listenOutput.degraded) {
         return {
             listeners: [],
