@@ -20255,7 +20255,7 @@ const german: TeamsTranslationRoot = {
             outcomeUnknown: 'Es konnte nicht bestätigt werden, ob das Team erstellt wurde. Versuche es erneut, um dieselbe Anfrage wiederaufzunehmen.',
         },
         newMembers: {
-            declaredAgents: 'Agenten in der Rechnervoreinstellung',
+            declaredAgents: 'Agenten in der Rechnervorlage',
             title: 'Was neue Mitglieder bekommen',
             description: 'Womit Personen starten, die diesem Team beitreten. Jede Auswahl wird sofort gespeichert.',
             preview: 'Als Mitglied ansehen',

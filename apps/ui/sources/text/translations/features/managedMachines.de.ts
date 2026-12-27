@@ -810,7 +810,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `${machine} einrichten`,
             tab: {
-                attachedPreset: "Angehängte Voreinstellung",
+                attachedPreset: "Verknüpfte Vorlage",
                 attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "Einrichtung",
                 lede: ({ machine }: { machine: string }) => `Womit ${machine} eingerichtet ist. Happier prüft es, wenn du diese Seite öffnest, und bevor es etwas ändert.`,

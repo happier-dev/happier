@@ -1734,7 +1734,7 @@ export const de = {
     policy_show: "Organisationsrichtlinie anzeigen",
     policy_check: "Organisationsrichtlinie prüfen",
     policy_templates: "Vorlagen für Organisationsrichtlinien erstellen",
-    machines_presets_prepare: "Rechnervoreinstellung vorbereiten",
+    machines_presets_prepare: "Rechnervorlage vorbereiten",
     machines_managed_birth_get: "Erstellungsquelle des verwalteten Rechners lesen",
     machines_managed_exec: "Befehl auf verwaltetem Rechner ausführen",
     machines_managed_credentials_install: "Zustellung von Zugangsdaten einrichten",
