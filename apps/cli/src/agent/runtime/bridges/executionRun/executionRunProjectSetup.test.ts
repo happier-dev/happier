@@ -1,7 +1,8 @@
+import { EventEmitter, once } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
-import { createExecutionRunProjectSetupProjection, createExecutionRunProjectSetupProjectionOwner } from './executionRunProjectSetup';
+import { createExecutionRunProjectSetupProjection, createExecutionRunProjectSetupProjectionOwner, projectExecutionRunSetupBase } from './executionRunProjectSetup';
 
 describe('Execution Run setup snapshot publication', () => {
   it('publishes equal progress and owner facts once, and still carries their real changes', () => {
@@ -20,6 +21,57 @@ describe('Execution Run setup snapshot publication', () => {
     expect(publications).toBe(2);
     expect(setup.snapshot()?.progress).toEqual({ kind: 'phase', phase: 'ready', label: 'Ready' });
   });
+  it.each([true, false])('waits for new Run setup progress only when a revision is supplied (%s)', async (sinceRevision) => {
+    const observer = new AbortController();
+    const scope = { accountId: 'account', machineId: 'machine' };
+    const runId = 'run';
+    const runtime = createHostActionOperationRuntime({ machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId });
+    const changes = new EventEmitter();
+    const waitingForChange = Promise.withResolvers<string>();
+    const waitingAgain = Promise.withResolvers<string>();
+    let settled = false;
+    const publish = () => { changes.emit('change', runId); };
+    const setup = createExecutionRunProjectSetupProjection({ runId, scope, signal: new AbortController().signal, publish,
+      readBaseSnapshot: () => projectExecutionRunSetupBase({ runId, startedAtMs: 1,
+        ...(settled ? { status: 'succeeded', finishedAtMs: 2 } : { status: 'running' }) }, scope),
+    });
+    let changesObserved = 0;
+    const detach = runtime.attachOwner(createExecutionRunProjectSetupProjectionOwner({
+      getSetup: id => id === runId ? setup : undefined,
+      listIds: () => [runId],
+      async waitForChange(_id, signal) {
+        const change = once(changes, 'change', { signal });
+        if (changesObserved++ === 0) waitingForChange.resolve('waiting');
+        else waitingAgain.resolve('waiting again');
+        await change;
+      },
+      subscribe(listener) { changes.on('change', listener); return () => { changes.off('change', listener); }; },
+    }));
+    const initial = await runtime.handlers.getV2({ operationId: runId });
+    if (initial.kind !== 'found') throw new Error('Expected to read the Run setup');
+    const read = runtime.handlers.getV2({ operationId: runId, waitForTerminal: true,
+      ...(sinceRevision ? { sinceRevision: initial.operation.revision } : {}) }, { signal: observer.signal });
+    try {
+      expect(await Promise.race([read, waitingForChange.promise])).toBe('waiting');
+      setup.context.operationProgress.update({ phase: 'preparing', label: 'Preparing' });
+      const next = await Promise.race([read, waitingAgain.promise]);
+      if (sinceRevision) {
+        expect(next).toMatchObject({ kind: 'found', operation: { state: 'running', revision: initial.operation.revision + 1,
+          progress: { kind: 'phase', phase: 'preparing', label: 'Preparing' } } });
+      } else {
+        expect(next).toBe('waiting again');
+        settled = true;
+        publish();
+        await expect(read).resolves.toMatchObject({ kind: 'found', operation: { state: 'succeeded', settledAt: 2 } });
+      }
+    } finally {
+      observer.abort();
+      await read.catch(() => undefined);
+      detach();
+    }
+  });
+
   it('does not create a push-refresh feedback loop for equal reviews and publishes a changed review once', async () => {
     const controller = new AbortController();
     const scope = { accountId: 'account', machineId: 'machine' };

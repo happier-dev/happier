@@ -183,7 +183,9 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
     async waitForTerminal(scope, id, signal, options) {
       while (true) {
         const current = await snapshot(read(scope, id));
-        if (!current || current.state !== 'running' && current.state !== 'accepted' || options?.includeSetupReview && current.setupReview) return current;
+        if (!current || (current.state !== 'running' && current.state !== 'accepted')
+          || (options?.includeSetupReview && current.setupReview)
+          || (options?.sinceRevision !== undefined && current.revision > options.sinceRevision)) return current;
         await input.waitForChange(id, signal);
       }
     },
