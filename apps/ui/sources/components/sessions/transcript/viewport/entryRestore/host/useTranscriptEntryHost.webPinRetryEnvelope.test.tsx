@@ -131,6 +131,7 @@ function createEnvelopeHarness(params: Readonly<{
         firstListPaintObservedRef: { current: true },
         hasNativeContentMeasurementForCurrentSession: vi.fn(() => false),
         initialBottomPositionOwner: params.initialBottomPositionOwner,
+        hasMoreOlderRef: { current: true },
         initialFillAbortRef: { current: null },
         initialWebPinStabilizingRef: { current: false },
         invalidateViewportAnchorCapture: vi.fn(),

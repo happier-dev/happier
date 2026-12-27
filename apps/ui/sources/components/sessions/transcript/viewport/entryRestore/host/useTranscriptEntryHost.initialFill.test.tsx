@@ -154,6 +154,7 @@ function createFillHarness(params: Readonly<{
         firstListPaintObservedRef: { current: true },
         hasNativeContentMeasurementForCurrentSession: vi.fn(() => true),
         initialBottomPositionOwner: 'app' as const,
+        hasMoreOlderRef: { current: true },
         initialFillAbortRef: { current: null },
         initialWebPinStabilizingRef: { current: false },
         invalidateViewportAnchorCapture: vi.fn(),

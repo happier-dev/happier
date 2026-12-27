@@ -2154,6 +2154,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         initialWebPinStabilizingRef,
         invalidateViewportAnchorCapture,
         isLoaded: props.isLoaded,
+        hasMoreOlderRef,
         isScrollable: isScrollableForEntryHost,
         isViewportAnchorSeqLoaded,
         isViewportNearOlderEdge,

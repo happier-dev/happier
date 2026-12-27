@@ -142,6 +142,22 @@ describe('ChatList native transcript that shrinks below one viewport after openi
         expect(list.hasEarlierMessagesAction()).toBe(false);
     });
 
+    it('does not fetch exhausted history again when the viewport shrinks and grows', async () => {
+        const list = await openNativeChatList(1_200);
+        loadOlderMessagesSpy.mockResolvedValueOnce({ loaded: 0, hasMore: false, status: 'no_more' });
+        await list.publishContentHeight(500);
+        await vi.waitFor(() => {
+            expect(loadOlderMessagesSpy).toHaveBeenCalledTimes(1);
+            expect(list.hasEarlierMessagesAction()).toBe(false);
+        });
+
+        await list.publishViewportHeight(400);
+        await list.publishViewportHeight(640);
+
+        expect(loadOlderMessagesSpy).toHaveBeenCalledTimes(1);
+        expect(list.hasEarlierMessagesAction()).toBe(false);
+    });
+
     it('uses the current content height when the viewport grows past it', async () => {
         const list = await openNativeChatList(1_200);
         // Still taller than the viewport: scrollability is unchanged.

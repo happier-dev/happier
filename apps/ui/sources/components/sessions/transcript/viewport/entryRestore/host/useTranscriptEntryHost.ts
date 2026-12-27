@@ -162,6 +162,7 @@ type TranscriptEntryHostDeps = Readonly<{
     initialWebPinStabilizingRef: MutableRef<boolean>;
     invalidateViewportAnchorCapture(): void;
     isLoaded: boolean;
+    hasMoreOlderRef: Readonly<MutableRef<boolean | null>>;
     isScrollable(): boolean;
     isViewportAnchorSeqLoaded(seq: number, items: readonly ChatTranscriptListItem[]): boolean;
     /** The older pager's own prefetch-threshold answer for the current physical viewport. */
@@ -1561,6 +1562,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         if (deps.entrySliceWindowRef.current?.sessionId === deps.sessionId) return;
         if (deps.anchorLookupInFlightRef.current || deps.entryRestoreOwner.hasOpenTransaction(deps.sessionId)) return;
         nativeScrollableSessionIdRef.current = null;
+        if (deps.hasMoreOlderRef.current === false) return;
         const runningFill = postSettleFillRef.current;
         if (runningFill && !runningFill.signal.aborted) return;
         runPostSettleFill();
@@ -1568,6 +1570,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.activeTargetWindowTargetRef,
         deps.anchorLookupInFlightRef,
         deps.entryRestoreOwner,
+        deps.hasMoreOlderRef,
         deps.entrySliceWindowRef,
         deps.isLoaded,
         deps.isScrollable,

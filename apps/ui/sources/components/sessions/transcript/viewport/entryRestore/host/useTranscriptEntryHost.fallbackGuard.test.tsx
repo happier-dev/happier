@@ -128,6 +128,7 @@ function createStableMembers(overrides?: {
         firstListPaintObservedRef: { current: true },
         hasNativeContentMeasurementForCurrentSession: vi.fn(() => false),
         initialBottomPositionOwner: 'app' as const,
+        hasMoreOlderRef: { current: true },
         initialFillAbortRef: { current: null },
         initialWebPinStabilizingRef: { current: false },
         invalidateViewportAnchorCapture: vi.fn(),
