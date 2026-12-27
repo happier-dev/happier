@@ -57,7 +57,7 @@ export type RegisterPeerTcpTunnelRelayTerminatorOptions = Readonly<{
     machineId: string;
     socket: PeerTcpTunnelRelaySocket;
     nowMs: () => number;
-    relayAuthorizationTrustRoots: readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[];
+    resolveRelayAuthorizationTrustRoots: () => readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[];
     connectTcp: (target: Readonly<{ host: string; port: number }>) => Promise<PeerTcpTunnelTcpConnection>;
     resolvePreviewApplication?: (binding: LocalServicePreviewDirectBindingV1) => Promise<LocalServicePreviewResourceV1>;
     resolveProviderBrokerApplicationTarget?: (input: Readonly<{
@@ -453,7 +453,7 @@ export function registerPeerTcpTunnelRelayTerminator(
         const verification = verifyPeerTcpTunnelRelayAuthorizationV2({
             authorization: relayAuthorization,
             nowMs: options.nowMs(),
-            trustRoots: options.relayAuthorizationTrustRoots,
+            trustRoots: options.resolveRelayAuthorizationTrustRoots(),
         });
         if (
             !relayAuthorization

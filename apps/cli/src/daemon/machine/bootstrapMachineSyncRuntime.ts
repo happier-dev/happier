@@ -1737,6 +1737,7 @@ export async function bootstrapMachineSyncRuntime(
           accountId: peerTcpTunnelRelayContext.accountId,
           machineId: params.machineId,
           serverFeatures: peerTcpTunnelRelayContext.serverFeatures,
+          resolveRelayAuthorizationTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
           resolvePreviewApplication: params.resolveLocalServicePreviewApplication,
           nowMs,
           eventPort: {

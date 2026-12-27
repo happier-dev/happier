@@ -316,7 +316,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
         const socket = createSocket();
         const terminator = mod.registerPeerTcpTunnelRelayTerminator({
             accountId: 'user_1', machineId: 'machine_1', socket,
-            nowMs: () => 2_000, relayAuthorizationTrustRoots,
+            nowMs: () => 2_000, resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: connectPeerTcpTunnelTcp,
         });
         const decodedFrames = () => socket.emit.mock.calls.flatMap(([, envelope]) => {
@@ -400,7 +400,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             resolveProviderBrokerApplicationTarget,
             maxActiveTunnels: 1,
@@ -451,7 +451,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
         const started = new Promise<void>(resolve => { connecting = resolve; });
         const terminator = mod.registerPeerTcpTunnelRelayTerminator({
             accountId: 'user_1', machineId: 'machine_1', socket, nowMs: Date.now,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             // OS connection establishment is the unresponsive system boundary.
             connectTcp: () => { connecting(); return connection.promise; },
             resolveProviderBrokerApplicationTarget: async () => ({ port: 47_001, localCapability: 'c'.repeat(64) }),
@@ -604,7 +604,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
                 machineId: 'machine_1',
                 socket: daemonSocket,
                 nowMs: () => 2_000,
-                relayAuthorizationTrustRoots,
+                resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
                 connectTcp: vi.fn(),
                 voiceBinaryAppendConsumer: vi.fn(async (input) => ({
                     ok: true as const,
@@ -752,7 +752,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
         });
 
@@ -797,7 +797,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
         });
 
@@ -871,7 +871,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
         });
 
@@ -920,7 +920,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
         });
 
@@ -956,7 +956,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             resolveProviderBrokerApplicationTarget: async ({ signal }) => {
                 proxy = await startFirstBytesLocalCapabilityProxy({ targetPort: 1, abortSignalUntilClaimed: signal });
@@ -1039,7 +1039,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => connection),
         });
 
@@ -1122,7 +1122,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
         });
 
@@ -1206,7 +1206,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             maxFrameBytes: 8,
             maxBinaryHeaderBytes: 512,
@@ -1283,7 +1283,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             voiceBinaryAppendConsumer,
         });
@@ -1345,7 +1345,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => ({ write: vi.fn(), onData: vi.fn(), close: vi.fn() })),
             voiceBinaryAppendConsumer: vi.fn(),
             voiceBinaryTerminalConsumer,
@@ -1405,7 +1405,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => ({ write: vi.fn(), onData: vi.fn(), close: vi.fn() })),
             voiceBinaryAppendConsumer,
             voiceBinaryTerminalConsumer,
@@ -1475,7 +1475,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => ({ write: vi.fn(), onData: vi.fn(), close: vi.fn() })),
             voiceBinaryAppendConsumer,
             voiceBinaryTerminalConsumer,
@@ -1591,7 +1591,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => now,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             voiceBinaryAppendConsumer,
         });
@@ -1661,7 +1661,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket: socketA,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: connectA,
         });
         await socketA.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, open);
@@ -1681,7 +1681,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket: socketB,
             nowMs: () => 2_001,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: connectB,
         });
         await socketB.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createOpenEnvelope(tunnelId, {
@@ -1728,7 +1728,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => connection),
             maxRawPayloadBytes: 64 * 1024,
             voiceBinaryAppendConsumer,
@@ -1793,7 +1793,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => connection),
             maxFramedMessageBytes: 64,
             voiceBinaryAppendConsumer,
@@ -1863,7 +1863,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             voiceBinaryAppendConsumer,
         });
@@ -1924,7 +1924,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             voiceBinaryAppendConsumer,
         });
@@ -1990,7 +1990,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             voiceBinaryAppendConsumer,
         });
@@ -2091,7 +2091,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => connection),
             voiceBinaryAppendConsumer,
         });
@@ -2169,7 +2169,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => connection),
             voiceBinaryAppendConsumer,
         });
@@ -2247,7 +2247,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
             voiceBinaryAppendConsumer,
         });
@@ -2298,7 +2298,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
         });
 
@@ -2348,7 +2348,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
         const connectTcp = vi.fn(async () => await childConnect.promise);
         const terminator = mod.registerPeerTcpTunnelRelayTerminator({
             accountId: 'user_1', machineId: 'machine_1', socket,
-            nowMs: () => 2_000, relayAuthorizationTrustRoots, connectTcp,
+            nowMs: () => 2_000, resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots, connectTcp,
         });
         await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createOpenEnvelope(`pending_${terminal}`));
         const openPromise = socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createBinarySubstreamEnvelope({
@@ -2378,7 +2378,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(),
         });
 
@@ -2422,7 +2422,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp,
         });
 
@@ -2483,7 +2483,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
+            resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
             connectTcp: vi.fn(async () => connection),
             observability: {
                 emit: (event) => emitted.push(event),

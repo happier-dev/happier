@@ -79,7 +79,7 @@ describe('W30-L CLI tunnel, local-service inventory & PTY URL detector hot-path 
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots: trustRoots,
+            resolveRelayAuthorizationTrustRoots: () => trustRoots,
             resolveProviderBrokerApplicationTarget: async () => ({ port: 4100, localCapability: 'c'.repeat(64) }),
             connectTcp: async () => ({
                 write: async (chunk: Uint8Array) => {

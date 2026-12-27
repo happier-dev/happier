@@ -1,3 +1,4 @@
+import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyDirectRouteGrant';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
 import type { FeaturesResponse, PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
@@ -32,6 +33,7 @@ export function registerMachinePeerTcpTunnelRelayRuntime(input: Readonly<{
   machineId: string;
   serverFeatures: FeaturesResponse;
   nowMs: () => number;
+  resolveRelayAuthorizationTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
   eventPort: EventPort;
   observability?: RegisterPeerTcpTunnelRelayTerminatorOptions['observability'];
   voiceBinaryAppendConsumer?: RegisterPeerTcpTunnelRelayTerminatorOptions['voiceBinaryAppendConsumer'];
@@ -49,15 +51,6 @@ export function registerMachinePeerTcpTunnelRelayRuntime(input: Readonly<{
   if (!flowEnabled('tcp_tunnel')
     && !(input.voiceBinaryAppendConsumer && flowEnabled('voice_media'))
     && !(input.resolveProviderBrokerApplicationTarget && flowEnabled('provider_broker'))) return null;
-  const relayAuthorizationTrustRoots = input.serverFeatures.capabilities.machines.peerMediation.grantSigningKeys
-    .filter((key) => key.expiresAt == null || key.expiresAt > input.nowMs())
-    .map((key) => ({
-      keyId: key.keyId,
-      publicKeyBase64Url: key.publicKey,
-      expiresAt: key.expiresAt,
-    }));
-  if (relayAuthorizationTrustRoots.length === 0) return null;
-
   let handler: ((payload?: unknown) => void | Promise<void>) | null = null;
   const unsubscribe = input.eventPort.subscribe((payload) => {
     if (!handler) return;
@@ -75,7 +68,11 @@ export function registerMachinePeerTcpTunnelRelayRuntime(input: Readonly<{
     machineId: input.machineId,
     socket,
     nowMs: input.nowMs,
-    relayAuthorizationTrustRoots,
+    resolveRelayAuthorizationTrustRoots: () => input.resolveRelayAuthorizationTrustRoots().map((key) => ({
+      keyId: key.keyId,
+      publicKeyBase64Url: key.publicKey,
+      expiresAt: key.expiresAt,
+    })),
     connectTcp: connectPeerTcpTunnelTcp,
     ...(input.resolvePreviewApplication ? { resolvePreviewApplication: input.resolvePreviewApplication } : {}),
     maxFrameBytes: caps.maxFrameBytes,

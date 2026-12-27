@@ -273,7 +273,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         }) : null;
         const terminator = registerPeerTcpTunnelRelayTerminator({
             accountId: custodian.id, machineId: broker.id, nowMs: Date.now,
-            relayAuthorizationTrustRoots: trustRoots,
+            resolveRelayAuthorizationTrustRoots: () => trustRoots,
             socket: {
                 on(_event, handler) { brokerReceive = handler; },
                 emit(_event, envelope) {
