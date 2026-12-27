@@ -1231,7 +1231,7 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
   }),
 });
 
-it.each([false, true])('carries alert observations through a later interruption (recovery: %s)', async recovery => {
+it.each(['cooldown', 'recovery', 'retargeting'] as const)('carries alert observations through a later interruption (%s)', async scenario => {
   const { randomUUID } = await import('node:crypto');
   const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
   const { createCliNotificationActionDeps } = await import('@/session/actions/cliActionDeps/notifications');
@@ -1275,9 +1275,9 @@ it.each([false, true])('carries alert observations through a later interruption 
     { ...onlyStep, id: 'follow-up' },
   ] };
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
-  const runAt = async (period: number, metric: number, interrupt: boolean) => {
+  const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0) => {
     const runId = randomUUID();
-    const scheduledFor = (period + 1) * day;
+    const scheduledFor = (period + 1) * day + scheduleOffset;
     const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
       triggerRevision: 1, occurredAt: scheduledFor, evidence: { scheduledFor },
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
@@ -1311,7 +1311,7 @@ it.each([false, true])('carries alert observations through a later interruption 
             const start = index === 6 ? period : index;
             return { period: { from: start * day, to: (start + 1) * day }, value: index === 6 ? metric : 10 };
           }),
-          provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
+          provenance: { viewId, queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
         }) } : interrupt ? { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' } : { kind: 'final_text', text: 'done' },
       }),
     });
@@ -1341,14 +1341,23 @@ it.each([false, true])('carries alert observations through a later interruption 
     history.unshift(storage);
   };
 
-  await runAt(6, 40, !recovery);
+  await runAt(6, 40, scenario !== 'recovery');
   expect(send).toHaveBeenCalledTimes(1);
-  if (recovery) {
+  if (scenario === 'recovery') {
     await runAt(7, 10, true);
     expect(send).toHaveBeenCalledTimes(1);
+    await runAt(8, 40, false);
+    expect(send).toHaveBeenCalledTimes(2);
+  } else {
+    await runAt(7, 40, false);
+    expect(send).toHaveBeenCalledTimes(1);
+    if (scenario === 'retargeting') {
+      // The Views share the underlying query and latest period. The producing
+      // step, condition and trigger all retain their original identities.
+      await runAt(7, 40, false, 'view-b', 1);
+      expect(send).toHaveBeenCalledTimes(2);
+    }
   }
-  await runAt(recovery ? 8 : 7, 40, false);
-  expect(send).toHaveBeenCalledTimes(recovery ? 2 : 1);
 });
 
 async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 'result_ack_lost' | 'admission_ack_lost', memberOrdinal = '0',

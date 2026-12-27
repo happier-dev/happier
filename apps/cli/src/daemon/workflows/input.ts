@@ -15,7 +15,7 @@ import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type 
 import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
-import { deriveMetricSeriesRange, evaluateWorkflowMetricSeries, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { deriveMetricSeriesRange, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 export { isWorkflowJsonObject } from './workflowValues';
 export type { WorkflowJsonValue } from './workflowValues';
@@ -435,14 +435,16 @@ async function evaluateWorkflowConditionLeaf(
 export async function evaluateWorkflowAnomalyCondition(
   condition: WorkflowSeriesCondition,
   runtime: WorkflowValueResolutionRuntime,
-): Promise<Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }>> {
+): Promise<ReturnType<typeof evaluateWorkflowMetricSeries> & Readonly<{ viewId?: string }>> {
   const source = await resolveConditionValue(condition.series, runtime);
   const series = WorkflowMetricSeriesV1Schema.safeParse(source);
   if (!series.success) {
     const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(source);
     throw new WorkflowInputResolutionError(unavailable.success ? unavailable.data.unavailable : 'invalid_condition');
   }
-  return evaluateWorkflowMetricSeries(series.data, condition);
+  const observation = evaluateWorkflowMetricSeries(series.data, condition);
+  const { viewId } = series.data.provenance;
+  return typeof viewId === 'string' ? { ...observation, viewId } : observation;
 }
 
 /** Uses ordinary short-circuit semantics and retains only the top-level winning arm. */

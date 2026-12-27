@@ -118,7 +118,7 @@ describe('declared analytics view series Action', () => {
                 periods: Array.from({ length: mode === 'truncated' ? 3 : 7 }, (_, index) => ({
                     period: { from: range.from + index * week, to: range.from + (index + 1) * week }, value: index,
                 })),
-                provenance: { queryRef, completeness: mode === 'truncated' ? { complete: false, reason: 'response_envelope' } : { complete: true } },
+                provenance: { viewId: viewRef.artifactId, queryRef, completeness: mode === 'truncated' ? { complete: false, reason: 'response_envelope' } : { complete: true } },
                 ...(mode === 'truncated' ? { truncatedTail: { from: range.from + 3 * week, to: range.to } } : {}),
             });
             expect(fixture.databaseCalls().map(({ input }) => input)).toEqual([{

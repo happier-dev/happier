@@ -38,8 +38,12 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
             ...accountAction, title: { key: 'plugins.analytics-views.actions.read-series', fallback: 'Read Data View series' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
             inputSchema: AnalyticsViewSeriesInputV1Schema,
             resultSchema: defineProtocolUnion([WorkflowMetricSeriesResultV1ProtocolSchema, AnalyticsViewSourceEstimateV1Schema]),
-            run(input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext) {
-                return readAnalyticsViewSeries(context, input, runViewStatement, queryReadAction);
+            async run(input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext): ReturnType<typeof readAnalyticsViewSeries> {
+                const result = await readAnalyticsViewSeries(context, input, runViewStatement, queryReadAction);
+                if ('provenance' in result && !('unavailable' in result)) {
+                    Object.assign(result.provenance, { viewId: input.viewRef.artifactId });
+                }
+                return result;
             },
             async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginAccountActionContext) {
                 const view = await readAnalyticsViewSeriesDefinition(context, viewRef);

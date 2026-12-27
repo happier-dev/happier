@@ -293,17 +293,20 @@ export function decideWorkflowMetricAlertObservation(input: Readonly<{
   condition: Readonly<{ cooldownMs: number }>;
   evaluation: MetricAnomalyEvaluation;
   periodTo?: number;
+  viewId?: string;
   prior: WorkflowAlertConditionStateV1 | null;
   now: number;
 }>):
   | Readonly<{ kind: 'skip' }>
   | Readonly<{ kind: 'recovery' | 'cooldown' | 'deliver'; state: WorkflowAlertConditionStateV1 }> {
-  const { condition, evaluation, periodTo, prior, now } = input;
+  const { condition, evaluation, periodTo, viewId, prior, now } = input;
   if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
     return { kind: 'skip' };
   }
 
-  const conditionFingerprint = computeSha256HexDigest(createCanonicalJsonSigningInput(condition));
+  const conditionFingerprint = computeSha256HexDigest(createCanonicalJsonSigningInput(
+    viewId === undefined ? condition : { condition, viewId },
+  ));
   const previous = prior?.conditionFingerprint === conditionFingerprint ? prior : null;
   if (previous && previous.lastObservedPeriodTo >= periodTo) return { kind: 'skip' };
   if (evaluation.kind === 'normal') {
