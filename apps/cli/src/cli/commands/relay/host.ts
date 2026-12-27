@@ -871,16 +871,24 @@ export async function runRelayHostSubcommand(
       for (const line of buildServerUrlReachabilityHintLines(payload.relayUrl)) {
         console.log(chalk.gray(`  ${line}`));
       }
-    } else if (reachable?.kind === 'selected') {
-      if (reachable.chosenBy === 'default') {
-        console.log(chalk.gray('  Reachable from other devices at:'));
+    } else if (reachable) {
+      const showCandidates = reachable.kind === 'ambiguous' || reachable.chosenBy === 'default';
+      if (showCandidates) {
+        const heading = reachable.kind === 'ambiguous'
+          ? '  Candidate addresses for other devices:'
+          : '  Reachable from other devices at:';
+        console.log(chalk.gray(heading));
         for (const candidate of reachable.candidates) {
           console.log(chalk.gray(`    ${candidate.url} (${candidate.label})`));
         }
       }
-      console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
-      if (reachable.chosenBy === 'default') {
-        console.log(chalk.gray('  Run `happier server add` to use a different address.'));
+      if (reachable.kind === 'selected') {
+        console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
+      }
+      if (showCandidates) {
+        console.log(chalk.gray(reachable.kind === 'ambiguous'
+          ? '  Run `happier server add` with the one your other devices can reach.'
+          : '  Run `happier server add` to use a different address.'));
       }
     }
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { CurrentMachineReachableServerUrlCandidateDeps } from '@/server/reachability/currentMachineReachableServerUrlCandidates';
 
 import { reloadConfiguration } from '../../configuration';
 import { readStoredCredentials, writeStoredCredentialsForServerId } from '../../persistence';
@@ -27,6 +28,22 @@ let mockedPreparedPayloadRoot = '';
 let mockedRelayUrl = 'http://127.0.0.1:3005';
 let mockedCandidates: readonly ReachableCandidate[] = [];
 let mockedInteractive = false;
+let defaultRouteTable = '';
+let networkInterfacesFixture: Record<string, Array<{ address: string; family: 'IPv4'; internal: false }>> | undefined;
+
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...actual,
+        readFile: (...args: Parameters<typeof actual.readFile>) =>
+            args[0] === '/proc/net/route' ? Promise.resolve(defaultRouteTable) : actual.readFile(...args),
+    };
+});
+
+vi.mock('node:os', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:os')>();
+    return { ...actual, default: { ...actual, networkInterfaces: () => networkInterfacesFixture ?? actual.networkInterfaces() } };
+});
 let collectCandidatesCalls = 0;
 let promptAnswers: string[] = [];
 let promptedQuestions: string[] = [];
@@ -65,12 +82,21 @@ vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
 });
 
 vi.mock('@/server/reachability/currentMachineReachableServerUrlCandidates', async (importOriginal) => {
-    const actual = await importOriginal<any>();
+    const actual = await importOriginal<typeof import('@/server/reachability/currentMachineReachableServerUrlCandidates')>();
     return {
         ...actual,
-        collectCurrentMachineReachableServerUrlCandidates: async () => {
+        collectCurrentMachineReachableServerUrlCandidates: async (
+            params: Parameters<typeof actual.collectCurrentMachineReachableServerUrlCandidates>[0],
+        ) => {
             collectCandidatesCalls += 1;
-            return mockedCandidates;
+            if (!networkInterfacesFixture) return mockedCandidates;
+            const deps: CurrentMachineReachableServerUrlCandidateDeps = {
+                getNetworkInterfaces: () => networkInterfacesFixture ?? {},
+                resolveTailscaleServeUrl: async () => null,
+                resolveTailscaleIps: async () => [],
+                canConnectToTcpEndpoint: async () => true,
+            };
+            return await actual.collectCurrentMachineReachableServerUrlCandidates(params, deps);
         },
     };
 });
@@ -131,6 +157,8 @@ describe('happier relay host install reachable relay URL selection', () => {
         mockedRelayUrl = 'http://127.0.0.1:3005';
         mockedCandidates = [];
         mockedInteractive = false;
+        defaultRouteTable = '';
+        networkInterfacesFixture = undefined;
         collectCandidatesCalls = 0;
         promptAnswers = [];
         promptedQuestions = [];
@@ -165,6 +193,33 @@ describe('happier relay host install reachable relay URL selection', () => {
         // The download and install are steps, so a long install never looks like a hang.
         expect(logs.join('\n')).toContain('- [✓] Downloading relay');
         expect(logs.join('\n')).toContain('- [✓] Home installed');
+    });
+
+    it.each([
+        { route: 'en0', expected: LAN_CANDIDATE.url },
+        { route: null, expected: 'http://127.0.0.1:3005' },
+    ])('resolves two dialable LAN addresses with default interface $route', async ({ route, expected }) => {
+        const bridgeUrl = 'http://172.17.0.1:3005';
+        networkInterfacesFixture = {
+            docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+            en0: [{ address: '192.168.1.20', family: 'IPv4', internal: false }],
+        };
+        if (route) {
+            defaultRouteTable = [
+                'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask',
+                `${route}\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000`,
+            ].join('\n');
+        }
+
+        const output = (await runInstall(['--expose'])).join('\n');
+
+        const active = await getActiveServerProfile();
+        expect(active.serverUrl).toBe(expected);
+        expect(active.localServerUrl ?? active.serverUrl).toBe(mockedRelayUrl);
+        expect(output).toContain(bridgeUrl);
+        expect(output).toContain(LAN_CANDIDATE.url);
+        if (route) expect(output).toContain(`Using ${expected}`);
+        else expect(output).not.toContain('Using http://');
     });
 
     const savedHomeIdentity = 'srv_original_home';

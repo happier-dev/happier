@@ -26,6 +26,11 @@ export type RelayHostReachableServerUrlOutcome =
     rejectedAnswer?: string;
   }>
   | Readonly<{
+    kind: 'ambiguous';
+    candidates: readonly CurrentMachineReachableServerUrlCandidate[];
+    rejectedAnswer?: string;
+  }>
+  | Readonly<{
     kind: 'selected';
     url: string;
     /** `default` covers both "nobody could be asked" and "nobody answered". */
@@ -61,12 +66,19 @@ function sameUrl(left: string, right: string): boolean {
  * for. Only a relay nothing can reach at its own URL — the loopback default and
  * `--expose`, which reports loopback too — adopts the best candidate instead.
  */
-function resolveDefaultUrl(
+async function resolveDefaultUrl(
   relayUrl: string,
   candidates: readonly CurrentMachineReachableServerUrlCandidate[],
-): string {
+): Promise<string | undefined> {
   const selfCandidate = candidates.find((candidate) => sameUrl(candidate.url, relayUrl));
-  return selfCandidate ? selfCandidate.url : candidates[0].url;
+  if (selfCandidate) return selfCandidate.url;
+
+  const first = candidates[0];
+  if (!first || candidates[1]?.source !== first.source) return first?.url;
+
+  const { readNativeDefaultRouteAddress } = await import('@/machines/reachability/nativeCaddyHostListeners');
+  const address = await readNativeDefaultRouteAddress();
+  return candidates.find(candidate => candidate.source === first.source && new URL(candidate.url).hostname === address)?.url;
 }
 
 export async function resolveRelayHostReachableServerUrl(
@@ -78,9 +90,10 @@ export async function resolveRelayHostReachableServerUrl(
   const candidates = await collectCurrentMachineReachableServerUrlCandidates({
     localServerUrl: params.relayUrl,
   }).catch((): readonly CurrentMachineReachableServerUrlCandidate[] => []);
-  const fallback: RelayHostReachableServerUrlOutcome = candidates.length === 0
-    ? { kind: 'localOnly' }
-    : { kind: 'selected', url: resolveDefaultUrl(params.relayUrl, candidates), chosenBy: 'default', candidates };
+  const defaultUrl = await resolveDefaultUrl(params.relayUrl, candidates);
+  const fallback: RelayHostReachableServerUrlOutcome = defaultUrl
+    ? { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates }
+    : candidates.length > 0 ? { kind: 'ambiguous', candidates } : { kind: 'localOnly' };
   if (!params.interactive) return fallback;
 
   const answer = await promptForCurrentMachineReachableServerUrl({
