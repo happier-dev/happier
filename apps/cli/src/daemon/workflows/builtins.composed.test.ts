@@ -15,6 +15,7 @@ import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import {
   AccountSettingsSchema, ActionIdSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, buildBackendTargetKeyV2, readBackendTargetRefV2,
+  DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   createActionExecutor, type ActionExecutorDeps,
   type ActionExecutorContext, type JsonValue, StrictJsonValueSchema, ActionsSettingsV1Schema, type ActionsSettingsV1,
 
@@ -28,6 +29,7 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { readSessionInputCausalPermissionAuthorityV1, SessionInputRequestV2Schema, settleSessionInputRequestV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
@@ -36,6 +38,7 @@ import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/polic
 import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
@@ -2076,14 +2079,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(verify?.request.permissionMode).toBe('read_only');
     expect(verify?.options).toMatchObject({ reviewVerification: { reviewId, verify: true } });
   });
-  // Someone else's computer never holds the keys of an encrypted Account and can't save these verdicts,
-  // so the encrypted case runs on the person's own computer.
   it.each([
-    { mode: 'plain' as const, custodian: 'installed-account', approvalProfileId: undefined },
-    { mode: 'e2ee' as const, custodian: 'team-reviewer', approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
-  ])('reopens both Team verifier Run verdicts and applies the finding only after the person accepts it ($mode)', ({ mode, custodian, approvalProfileId }) =>
+    { name: 'plain guest', mode: 'plain' as const, custodian: 'installed-account', approvalProfileId: undefined },
+    { name: 'encrypted owner', mode: 'e2ee' as const, custodian: 'team-reviewer', approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+    { name: 'encrypted guest', mode: 'e2ee' as const, custodian: 'installed-account', approvalProfileId: undefined },
+  ])('reopens both Team verifier Run verdicts and applies the finding only after the person accepts it ($name)', ({ mode, custodian, approvalProfileId }) =>
     withConfiguredDaemonTestHome({ prefix: 'team-review-verifier-', machineId: 'machine' }, async ({ homeDir }) => {
-      const requester = 'team-reviewer';
+      const requester = mode === 'e2ee' && custodian === 'installed-account' ? 'encrypted-guest' : 'team-reviewer';
       const workflowRunId = '00000000-0000-4000-8000-000000000a11';
       const { installationId } = await readOrCreateInstallationIdentity();
       const machineAdmission = { actorAccountId: requester, custodianAccountId: custodian,
@@ -2092,7 +2094,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const defaultActions = ActionsSettingsV1Schema.parse({ v: 1 });
       const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
       const secret = new Uint8Array(32).fill(19);
-      const requesterCredentials = { token: tokenFor(requester), encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
+      const requesterCredentials: StoredCredentials = { token: tokenFor(requester), encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null };
       const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: requesterCredentials, mode });
       const encode = (value: unknown) => resource.mode === 'e2ee'
         ? encodeBase64(encryptWithDataKey(value, resource.dataKey))
@@ -2237,8 +2239,16 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           if (!context?.machineAdmission || !context.verifyMachineAdmissionCurrent) throw new Error('Requester admission is missing');
           bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
           const attribution = { accountId: requester, serverId: 'home', machineId: 'machine', installationId };
-          const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials,
+          // The guest's Workflow start brings the one Review's key with its Run key.
+          const launchCredentials = custodian !== requester && resource.mode === 'e2ee'
+            ? bindHeldWorkflowRun({ token: tokenFor(requester), encryption: null }, { runId: workflowRunId, birth: {
+              runDataKey: encodeBase64(new Uint8Array(32).fill(20)), dataEncryptionKey: 'wrapped-workflow-key',
+              launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 4, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+              reviewKey: { discussionId: binding.reviewId, reviewDataKey: encodeBase64(resource.dataKey), dataEncryptionKey: resource.dataEncryptionKey },
+            } }) : requesterCredentials;
+          const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: launchCredentials,
             attribution, machineAdmission: context.machineAdmission, verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent,
+            ...(launchCredentials.heldWorkflowRun ? { actionChoices: projectRequesterActionChoicesV1(defaultActions, 1) } : {}),
             boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
               getObservedServerIdentityId: () => 'srv_home' } });
           if (!prepared) throw new Error('Workflow requester bootstrap is missing');
