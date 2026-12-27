@@ -338,7 +338,7 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
         // ignores, so the selection owner applies them here (Git exclude syntax).
         const extraIgnores = input.workspaceTransfer.extraIgnorePatterns ?? [];
         const ignoreMatcher = extraIgnores.length > 0 ? createGitIgnore({ ignorecase: false }).add([...extraIgnores]) : null;
-        const excludedPaths: string[] = [];
+        const excludedPaths: string[] = [...fallback.nonPortablePaths];
         let candidateEntries = fallback.entries;
         if (ignoreMatcher) {
             const kept: Array<typeof fallback.entries[number]> = [];
@@ -359,7 +359,8 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             entries,
             selectionSource: 'filesystem',
             ...(excludedPaths.length ? { excludedPaths } : {}),
-            ...(fallback.unsupportedFilePaths.length ? { unsupportedFilePaths: fallback.unsupportedFilePaths } : {}),
+            ...(fallback.unsupportedFilePaths.length || fallback.nonPortablePaths.length
+                ? { unsupportedFilePaths: [...fallback.unsupportedFilePaths, ...fallback.nonPortablePaths] } : {}),
             ...(skippedUnreadableEntries ? { skippedUnreadableEntries: true } : {}),
             workspaceIntegrationMetadata: null,
             safeFilterPolicy: entries.length > 0

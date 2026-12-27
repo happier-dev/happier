@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,7 +7,31 @@ import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/register
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
+import { materializeLocalWorkspaceSyncSeed } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { isWorkspacePathSelectedForTransfer } from './workspaceTransferResolution';
+
+it.skipIf(process.platform === 'win32')('omits literal backslash names while copying the distinct portable entries in a plain folder', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'workspace-portable-copy-'));
+  const sourcePath = join(root, 'source');
+  const targetPath = join(root, 'target');
+  try {
+    await mkdir(join(sourcePath, 'docs', 'drafts'), { recursive: true });
+    await mkdir(join(sourcePath, 'docs\\drafts'));
+    await writeFile(join(sourcePath, 'docs\\readme.txt'), 'literal file');
+    await writeFile(join(sourcePath, 'docs\\drafts', 'notes.txt'), 'literal directory');
+    await writeFile(join(sourcePath, 'docs', 'readme.txt'), 'nested file');
+    await writeFile(join(sourcePath, 'docs', 'drafts', 'notes.txt'), 'nested directory');
+    const copied = await materializeLocalWorkspaceSyncSeed({
+      operationId: 'plain-folder-copy', sourcePath, targetPath, activeServerDir: root,
+      workspaceTransfer: { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [], contentOnly: true },
+      registry: createScmBackendRegistry([]),
+    });
+    await copied.commit();
+    expect(await readFile(join(targetPath, 'docs', 'readme.txt'), 'utf8')).toBe('nested file');
+    expect(await readFile(join(targetPath, 'docs', 'drafts', 'notes.txt'), 'utf8')).toBe('nested directory');
+    expect(copied.excludedPaths).toEqual(['docs\\drafts', 'docs\\readme.txt']);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 describe('isWorkspacePathSelectedForTransfer', () => {
   const roots: string[] = [];
