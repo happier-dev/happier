@@ -136,6 +136,39 @@ describe('machine pool Account lifetime', () => {
         vi.restoreAllMocks();
     });
 
+    it('publishes labels that become readable at the same revision and retains an identical refresh', async () => {
+        const serverId = boundary.activeServerId;
+        const readRows = () => getStorage().getState().machinePoolListByServerId[serverId];
+        const unavailable = {
+            ...alicePoolWire, pool: { ...alicePoolWire.pool, name: { kind: 'unavailable' }, description: { kind: 'unavailable' } },
+        } satisfies MachinePoolPrivateViewV1;
+        const repaired = {
+            ...alicePoolWire, pool: { ...alicePoolWire.pool, description: {
+                kind: 'available', label: { content: { t: 'plain', v: 'Pool description' }, recipientEnvelope: null },
+            } },
+        } satisfies MachinePoolPrivateViewV1;
+        async function refresh(pool: MachinePoolPrivateViewV1) {
+            const index = boundary.pendingResponses.length;
+            const pending = refreshMachinePools(serverId);
+            await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(index + 1));
+            boundary.pendingResponses[index]!.resolve(Response.json({ pools: [pool] }));
+            return pending;
+        }
+
+        const [initial] = await refresh(unavailable);
+        expect(initial?.pool.name).not.toBe(alicePool.pool.name);
+        expect(initial?.pool.description).toBeNull();
+        expect(readRows()).toEqual([initial]);
+
+        const [opened] = await refresh(repaired);
+        expect(opened?.pool).toMatchObject({ name: alicePool.pool.name, description: 'Pool description', revision: initial?.pool.revision });
+        expect(readRows()).toEqual([opened]);
+        const updatedRows = readRows();
+
+        await refresh(repaired);
+        expect(readRows()).toBe(updatedRows);
+    });
+
     it('does not publish an Alice response after the same Home switches to Bob', async () => {
         unexpectedPaths.length = 0;
         const pending = refreshMachinePools(boundary.activeServerId);

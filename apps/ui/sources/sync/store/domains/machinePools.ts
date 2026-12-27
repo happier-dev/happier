@@ -31,6 +31,8 @@ const normalizeAccountId = (value: string) => value.trim();
 const samePoolView = (a: MachinePoolViewV1, b: MachinePoolViewV1) => (
     a.pool.id === b.pool.id
     && a.pool.revision === b.pool.revision
+    && a.pool.name === b.pool.name
+    && a.pool.description === b.pool.description
     && sameStrictJsonValue(a.pool.members, b.pool.members)
     && a.availability.state === b.availability.state
     && (a.availability.state !== 'known' || (
