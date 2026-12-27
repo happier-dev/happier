@@ -113,12 +113,6 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
                 const code = readUnexpectedActionErrorDiagnosticV1({ code: observed.diagnostic.code }).errorCode;
                 if (code !== null) facts.push(`code ${code}`);
             }
-            if (requestedBy.kind === 'timeout') {
-                throw new SystemTaskExecutionError('remote_command_timeout', `Native guest command timed out (${facts.join('; ')}).`,
-                    { details: { kind: 'managedNative', nativeCause: {
-                        localCause: 'native_command_failed', command: 'run', exitCode: observed.kind === 'exit' ? observed.exitCode : null,
-                    } } });
-            }
             throw new SystemTaskExecutionError('provider_unavailable', `Native guest command failed (${facts.join('; ')}).`);
         }
         return { status: result.termination.observed.exitCode,

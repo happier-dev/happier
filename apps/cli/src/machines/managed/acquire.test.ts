@@ -47,7 +47,7 @@ import { createManagedProviderOperationAuthority } from '@/daemon/connectedServi
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createActionPurposeBindingAdmission } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
-import { fixture as nativeFixture, roles as nativeRoles, roleActionId, roleResult } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
+import { fixture as nativeFixture, nativeResource, roles as nativeRoles, roleActionId, roleResult } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
@@ -1897,7 +1897,6 @@ describe('opaque managed preset admission', () => {
         const { defineProtocolObject, defineProtocolString } = await import('@happier-dev/protocol/plugins/actions/protocol-composable-schema');
         const { createManagedMachinePresetPreparationBindingV1 } = await import('@happier-dev/cli-common/machines/managed');
         const launchSchema = defineProtocolObject({ image: defineProtocolString() }, { policy: 'closed' });
-        const nativeResource = defineProtocolObject({ guest: defineProtocolString({ minLength: 1 }).optional() }, { policy: 'closed' });
         const nativeSchemas = defineMachineProvisionerSchemas({ launch: launchSchema, resource: nativeResource });
         const nativeOperation = defineProtocolObject({ requestId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' });
         const reconciliation = defineMachineProvisionerReconciliationSchemas({ launch: launchSchema,
