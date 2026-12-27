@@ -1343,7 +1343,7 @@ describe('plugin app page host route (EU-5b)', () => {
                 <AuthProvider initialCredentials={pageConnection!.credentials}>
                 <DestinationInstanceHost tabId="phone-triage" ref={{ kind: 'plugin:happier.triage:triage', params: { pluginId, localId } }}
                     pathname={path} phone focused visible
-                    navigation={{ push() {}, replace: value => { routerReplacements.push(value); }, back() {} }}>
+                    navigation={{ push() {}, replace: value => { routerReplacements.push(value); }, back() {}, canGoBack: () => false }}>
                     {children}
                 </DestinationInstanceHost>
                 </AuthProvider>
@@ -1351,7 +1351,19 @@ describe('plugin app page host route (EU-5b)', () => {
             const list = await renderPage({ pluginId, localId, projection, wrap: wrap(root) });
             // The Home line is code-split; it arrives once its chunk resolves.
             await vi.waitFor(() => expect(list.findByTestId('main-tab-nav-row')).toBeTruthy());
+            // Opened from More and not kept on the bar, the page's own head leads back, as on every such screen.
+            await list.pressByTestIdAsync('plugin-app-page:back');
+            expect(routerReplacements.at(-1)).toBe('/');
             await list.unmount();
+
+            // A page without a toolbar keeps its name in the bar, and the same Back beside it.
+            const plain = await renderPage({ pluginId, localId, wrap: wrap(root),
+                projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' } }) });
+            routerReplacements.length = 0;
+            expect(plain.findByTestId('workspace-destination-header')!.findAllByType(DefaultBackButton)).toHaveLength(1);
+            await plain.pressByTestIdAsync('plugin-app-page:back');
+            expect(routerReplacements).toEqual(['/']);
+            await plain.unmount();
 
             const detail = await renderPage({ pluginId, localId, subPath, projection, wrap: wrap(pathname) });
             expect(detail.findByTestId('plugin-app-page-host')).toBeTruthy();

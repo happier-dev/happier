@@ -27,6 +27,7 @@ import {
     PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginCanvasPageFrameStyle, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState, type PluginOriginPagePicker } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { PluginPagePresentation } from './PluginPagePresentation';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -554,6 +555,12 @@ export function PluginPageContent(props: Readonly<{
     }, [consumePageBack, rootPath, router]);
     const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={pageLabel} onPress={takeEntryBack} />,
         [pageLabel, takeEntryBack]);
+    // A phone's main screen opened from More, and not kept on the bar, leads back from its head: the same rule and the
+    // same Back as the App's own such screens.
+    const destinationBack = usePhoneDestinationBack('plugin-app-page:back');
+    const MainScreenBack = props.appChrome === true && mainScreen ? destinationBack : null;
+    const headerBack = React.useMemo(() => phoneEntry ? headerFallbackLeft : MainScreenBack ? () => <MainScreenBack style={null} /> : null,
+        [MainScreenBack, headerFallbackLeft, phoneEntry]);
     // A canvas page draws no host header, so it takes the Back that header would draw, from the same owner (the
     // tab's navigation when hosted): an entry pushed on a phone takes its fallback step; otherwise the stack's Back,
     // which a main screen hides because its tab bar is the way around. A phone canvas page claims the bottom and has
@@ -583,9 +590,9 @@ export function PluginPageContent(props: Readonly<{
         title: entityLabel?.trim() || (chromeTitle ?? ''),
         headerTitle,
         ...(mainScreen ? { headerBackVisible: false } : {}),
-        ...(phoneEntry ? hosted ? { headerFallbackLeft } : ownChromeHeaderLeft(headerFallbackLeft) : {}),
+        ...(headerBack ? hosted ? { headerFallbackLeft: headerBack } : ownChromeHeaderLeft(headerBack) : {}),
         ...ownChromeHeaderRight(() => routeActions),
-    }), [chromeTitle, entityLabel, headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
+    }), [chromeTitle, entityLabel, headerBack, headerTitle, hosted, mainScreen, routeActions]);
     // A phone's top-level collection page (an app page whose header is its Collection toolbar) leads with its name as
     // its large title under the navigation row, as the Inbox tab does (lab `merged-list` 390, `phone-P4`); the bar then
     // carries Back and the page's controls only. Wide layouts keep the name in the toolbar row.
@@ -677,6 +684,7 @@ export function PluginPageContent(props: Readonly<{
         // it): the plugin owns its scrolling, so its host keeps what that chrome covers within reach.
         // A pinned footer inside it (a pushed detail's actions) then clears that chrome once, not again (D17).
         <RetainedPanelSurface isActive={isVisible}>
+                {mainScreenHead ? <PhonePageBackLine control={MainScreenBack} /> : null}
                 {/* The Home line stands on the screen's own edge, as on every main screen, not on the page's inset. */}
                 {mainScreenHead ? (
                     <React.Suspense fallback={null}>
