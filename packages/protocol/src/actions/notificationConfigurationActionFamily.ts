@@ -213,6 +213,11 @@ function createNotificationConfigurationActionSpecs() {
   ...(id === 'notifications.webhooks.signingSecret.set' ? {
     projectObservationInput: redactObservationInputPaths('secret'), approvalInputCustody: 'live_only' as const,
   } : {}),
+  // People a Session is shared with read its transcript: a webhook's address, also inside an older id, isn't theirs.
+  ...(id === 'notifications.webhooks.list' ? { projectObservationOutput: (value: unknown) => {
+    const result = NotificationConfigurationActionOutputSchemas['notifications.webhooks.list'].safeParse(value);
+    return result.success ? { items: result.data.items.map(({ url: _url, channelId: _channelId, ...row }) => row) } : {};
+  } } : {}),
   ...(id === 'notifications.push.tokens.list' ? { projectObservationOutput: (value: unknown) => {
     const result = NotificationConfigurationActionOutputSchemas['notifications.push.tokens.list'].safeParse(value);
     return result.success ? { tokens: result.data.tokens.map(row => ({ ...row,
