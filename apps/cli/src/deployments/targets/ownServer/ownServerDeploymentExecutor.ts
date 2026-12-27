@@ -690,8 +690,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         const source = await captureOwnServerDeploymentSource({ source: recovery.source,
                             admission: recovery.runtime.source, sharedBinds: render.sharedData?.bindings, namedVolumes });
                         generation = await publishOwnServerDeploymentReceiptContentForHost(generation,
-                            { ...generation.content, ownServer: { ...generation.content.ownServer, approvedInputBasis: generationBasis,
-                                sources: replaceOwnServerDeploymentSource(generation.content.ownServer?.sources, source) } },
+                            { ...generation.content,
+                                machineResults: generation.content.machineResults.map(row =>
+                                    row.machineId === host.machineId && row.installationId === input.installationId && row.adoptedComposeActivation
+                                        ? { ...row, adoptedComposeActivation: activated.project.removalInventory() } : row),
+                                ownServer: { ...generation.content.ownServer, approvedInputBasis: generationBasis,
+                                    sources: replaceOwnServerDeploymentSource(generation.content.ownServer?.sources, source) } },
                             input.request.context, host.writeTransition);
                         const handles = await produceEnvironmentProjectServices({ owner: recovery.runtime.projectManagedServices,
                             serverId: recovery.homeServerIdentityId, release: recovery.source, specIdentity: generation.deployment.id,

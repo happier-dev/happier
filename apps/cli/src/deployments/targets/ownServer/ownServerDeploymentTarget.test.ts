@@ -1118,7 +1118,7 @@ describe('own-server target at the Action host boundary', () => {
                 // Later boundary mutations must not rewrite its expected CAS.
                 if (input.content.platform) throw new Error('The own-server fixture admits only own-server receipt content');
                 receipt.content = structuredClone(input.content);
-                if (uploadedVolume && input.deploymentId === serving.deployment.id) {
+                if ((uploadedVolume || repositoryVolumeRestore) && input.deploymentId === serving.deployment.id) {
                     Object.assign(serving, structuredClone(receipt));
                 }
                 if (previewCopy) {
@@ -4307,6 +4307,52 @@ describe('own-server target at the Action host boundary', () => {
                     expect(await target.restore({ input: { ...input, mode: 'confirm', prepareOperationId: 'volume-prepare' }, prepared,
                         context: { ...context, operationAcceptance: { operationId: 'volume-confirm', accept() {} } } }))
                         .toMatchObject({ kind: 'restored', verified: true });
+                    const activated = await docker.readContainerIds(projectName);
+                    const replacements = activated.filter(id => !incumbent.includes(id));
+                    expect(replacements.length).toBeGreaterThan(0);
+                    const [sharedNetwork] = await docker.readNetworkIds(projectName);
+                    if (!sharedNetwork) throw new Error('Expected the adopted network beside the restored workload');
+                    const neighborProject = 'neighbor-compose-project';
+                    await docker.setImageContainerReference(`sha256:${'e'.repeat(64)}`, 'running', neighborProject, sharedNetwork);
+                    const neighbor = await docker.readContainerIds(neighborProject);
+                    expect(neighbor).toHaveLength(1);
+
+                    let candidate: OwnServerDeploymentReceipt['content'] | undefined;
+                    const teardown = createOwnServerTeardownForHost({ ...host,
+                        async *readHistoryHeaders() { yield serving.deployment; },
+                        readBuildHistory: () => (async function* () { yield structuredClone(serving); })(),
+                        findReceipt: async () => null,
+                        async createCandidate(_environment, content) {
+                            candidate = DeploymentOwnServerContentV1Schema.parse(content);
+                            return { contentArtifactId: 'remove-restored-app', contentHeaderVersion: 1, contentBodyVersion: 1 };
+                        },
+                    });
+                    const link = environment.targetLinks[0]!.targetLink;
+                    const preparedRemoval = await teardown.prepare({
+                        input: { serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id,
+                            reason: 'manual', requestKey: 'remove-restored-app' },
+                        context: sourceContext,
+                        readWorkflowInvocation: async () => { throw new Error('Manual teardown has no Workflow invocation'); },
+                    });
+                    expect(preparedRemoval, JSON.stringify(preparedRemoval)).not.toHaveProperty('errorCode');
+                    if (!('input' in preparedRemoval) || !('contentArtifactId' in preparedRemoval.input) || !candidate)
+                        throw new Error('Expected the prepared removal');
+                    expect(await teardown.admit(environment, link.id, candidate, preparedRemoval.input, sourceContext)).toBeNull();
+                    const { requestKey, contentArtifactId, contentHeaderVersion, contentBodyVersion } = preparedRemoval.input;
+                    receipt = { content: candidate, deployment: { ...serving.deployment,
+                        requestKey, contentArtifactId, contentHeaderVersion, contentBodyVersion,
+                        id: 'remove-restored-app', operation: 'teardown', state: 'queued', revision: 1,
+                        actionOperationId: 'remove-restored-operation' } };
+                    const removed = await teardown.execute({
+                        actionId: 'deployments.teardown', input: preparedRemoval.input,
+                        context: { ...sourceContext, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } },
+                        receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                            deploymentId: receipt.deployment.id, deploymentRevision: 1, state: 'queued' },
+                    });
+                    expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true, state: 'succeeded' });
+                    expect(await docker.readContainerIds(projectName)).toEqual([]);
+                    expect(await docker.readContainerIds(neighborProject)).toEqual(neighbor);
+                    expect(await docker.readNetworkIds(projectName)).toContain(sharedNetwork);
                     return;
                 }
                 if (scenario === 'standalone_public_restore_mongo') {
