@@ -8,6 +8,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readProjectManifestDocument } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { resolveProjectDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
 import { reviewProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -893,15 +894,20 @@ describe('ProjectScriptsBody setup affordance', () => {
     }
   });
 
-  it('edits a setup just for you and imports .env.example names into it, never writing the repository file (A U2)', async () => {
+  it.each(['valid', 'invalid'] as const)('saves and reopens personal setup with a %s repository file', async (repository) => {
     isolateManifestDrafts();
     shared.organizations = [{ key: { kind: 'project-organization', serverId: workspace.serverId, projectKey: 'w1' },
       revision: 4, value: { pinned: true } }];
-    shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [],
+    retirePresentationNotice();
+    onTestFinished(() => retirePresentationNotice());
+    const invalid = repository === 'invalid';
+    shared.inspection = { definition: invalid ? { basis: { kind: 'present', hash }, document: readProjectManifestDocument('{') }
+      : presentDefinition(declared), detection, importCandidates: [],
       environmentImport: { kind: 'environment', file: '.env.example', diagnostics: [],
         requirements: [{ name: 'STRIPE_TEST_KEY', kind: 'config', required: false }] } };
-    const screen = await render('page', 'scripts.edit');
-    await screen.pressByTestIdAsync('scripts.edit');
+    const openEditor = invalid ? 'scripts.openEditor' : 'scripts.edit';
+    const screen = await render('page', openEditor);
+    await screen.pressByTestIdAsync(openEditor);
     await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.target:personal')).toBeTruthy());
     await screen.pressByTestIdAsync('project-manifest-editor.target:personal');
     await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.environment.import')).toBeTruthy());
@@ -914,6 +920,14 @@ describe('ProjectScriptsBody setup affordance', () => {
     // Stored plain content is base64 envelope bytes; the imported name is in the saved setup, never a value.
     expect(artifacts.list().map(artifact => Buffer.from(String(artifact.body), 'base64').toString()).join('\n')).toContain('STRIPE_TEST_KEY');
     expect(shared.calls.filter(call => call.actionId === 'projects.manifest.update')).toHaveLength(0);
+    if (invalid) {
+      await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'warning', code: 'invalid_manifest' }));
+    } else {
+      expect(readPresentationNotice()).toBeNull();
+    }
+    await screen.pressByTestIdAsync('project-manifest-editor.target:repository');
+    await screen.pressByTestIdAsync('project-manifest-editor.target:personal');
+    await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.environment:STRIPE_TEST_KEY')).toBeTruthy());
   });
 
   it.each(['available', 'missing'] as const)('reserves cold authoring provenance and reads only its exact Session once per mount, with no idle reads (%s)', async availability => {

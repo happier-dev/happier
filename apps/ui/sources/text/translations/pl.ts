@@ -21305,6 +21305,7 @@ settingsSession: {
         },
         definition: {
             inspecting: "Szukanie poleceń projektu…",
+            compositionUnavailable: "Połączona konfiguracja jest niedostępna.",
             partial: "Nie udało się odczytać niektórych definicji",
             invalid: "Plik projektu wymaga poprawy",
             conflict: "Ten plik zmienił się poza edytorem",

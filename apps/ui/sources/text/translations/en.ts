@@ -23908,6 +23908,7 @@ const enProjects = {
     },
     definition: {
       inspecting: "Finding project commands…",
+      compositionUnavailable: "Combined setup is unavailable.",
       partial: "Some definitions could not be read",
       invalid: "Project file needs fixing",
       conflict: "This file changed outside the editor",

@@ -21597,6 +21597,7 @@ settingsSession: {
             },
             definition: {
                 inspecting: "Projektbefehle werden gesucht…",
+                compositionUnavailable: "Die zusammengeführte Konfiguration ist nicht verfügbar.",
                 partial: "Einige Definitionen konnten nicht gelesen werden",
                 invalid: "Die Projektdatei muss korrigiert werden",
                 conflict: "Diese Datei wurde außerhalb des Editors geändert",

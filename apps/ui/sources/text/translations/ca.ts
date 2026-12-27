@@ -20360,6 +20360,7 @@ La meva pregunta: `,
             },
             definition: {
                 inspecting: "S’estan cercant les ordres del projecte…",
+                compositionUnavailable: "La configuració combinada no està disponible.",
                 partial: "No s’han pogut llegir algunes definicions",
                 invalid: "Cal corregir el fitxer de projecte",
                 conflict: "Aquest fitxer ha canviat fora de l’editor",

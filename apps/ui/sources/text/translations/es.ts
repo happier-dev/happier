@@ -21487,6 +21487,7 @@ settingsSession: {
         },
         definition: {
             inspecting: "Buscando comandos del proyecto…",
+            compositionUnavailable: "La configuración combinada no está disponible.",
             partial: "Algunas definiciones no se pudieron leer",
             invalid: "El archivo de proyecto necesita corrección",
             conflict: "Este archivo cambió fuera del editor",

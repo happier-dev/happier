@@ -21369,6 +21369,7 @@ settingsSession: {
         },
         definition: {
             inspecting: "Recherche des commandes du projet…",
+            compositionUnavailable: "La configuration combinée est indisponible.",
             partial: "Certaines définitions n’ont pas pu être lues",
             invalid: "Le fichier de projet doit être corrigé",
             conflict: "Ce fichier a été modifié hors de l’éditeur",

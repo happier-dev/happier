@@ -21116,6 +21116,7 @@ settingsSession: {
         },
         definition: {
             inspecting: "正在查找项目命令…",
+            compositionUnavailable: "合并后的配置不可用。",
             partial: "部分定义无法读取",
             invalid: "项目文件需要修正",
             conflict: "此文件在编辑器之外被修改",

@@ -19946,7 +19946,10 @@ cannot establish a fact. The Action returns presence and path facts only. It
 does not return example values or execute a health check.
 Explicit `reviewSharedSetup` demands add the typed `sharedSetupChange` comparison.
 `projects.setup.set` is the acknowledged organization-CAS writer for shared
-selection and personal overrides. Source-selected `artifact.get` adds the exact
+selection and personal overrides. Personal edits and detaching Shared setup can
+succeed with `effectiveDefinition: null` and `compositionUnavailable` carrying
+the reason when the repository Project file cannot be inspected or parsed.
+Source-selected `artifact.get` adds the exact
 `projectSourceId` parent to its request. These are current-source contracts,
 requiring matching development components; no released skew fallback, alternate
 trust store or migration is introduced.

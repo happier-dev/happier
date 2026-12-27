@@ -2,6 +2,7 @@ import type { ActionId } from '@happier-dev/protocol';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { CliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import type { WorkflowAuthoringActionId } from '@happier-dev/protocol/actions/workflowAuthoringAction';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 
@@ -111,6 +112,20 @@ async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
   };
 }
 
+async function loadProjectSetupPresentation(): Promise<ActionCliPresentation> {
+  const { ProjectSetupSetOutputV1Schema } = await import('@happier-dev/protocol/projects/projectSetupSetV1');
+  return {
+    describeSuccessWarning: (payload) => {
+      const { data } = ProjectSetupSetOutputV1Schema.safeParse(payload);
+      const reason = data?.ok && data.effectiveDefinition === null ? data.compositionUnavailable : undefined;
+      if (!reason) return null;
+      return reason.code === 'invalid_manifest'
+        ? 'Combined Project setup is unavailable. The repository Project file needs fixing.'
+        : `Combined Project setup is unavailable. The repository Project file could not be read (${reason.failureCause?.errorCode ?? reason.code}).`;
+    },
+  };
+}
+
 async function loadProviderOutputPresentation(): Promise<ActionCliPresentation> {
   const { readProviderOutputRefusalV1 } = await import('@happier-dev/protocol/providers/refusalTextV1');
   return { classifyResult: payload => {
@@ -175,6 +190,7 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'localServices.actions.stopManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'localServices.actions.restartManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'projects.open': loadProjectOpenPresentation,
+  [PROJECT_SETUP_SET_ACTION_ID_V1]: loadProjectSetupPresentation,
   'localServices.actions.terminateDetected': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'projects.execution.output.read': async () => (
     await import('./outputPresentation')

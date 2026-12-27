@@ -47,6 +47,8 @@ import type { readRecordedProjectOwner } from '@/sync/ops/teams/shareRecordTrans
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { randomUUID } from '@/platform/randomUUID';
 import { HappyError } from '@/utils/errors/errors';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { t } from '@/text';
 
 type ActionInvocation = (
   actionId: 'projects.inspect' | 'projects.manifest.update' | 'projects.script.run' | 'projects.prepare' | 'projects.organization.update' | 'projects.setup.set' | 'artifact.get' | 'artifact.create' | 'projects.sources.update' | typeof PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID,
@@ -188,8 +190,20 @@ export function createProjectManifestActionClient(
     return outcome.value;
   }
 
-  function setSetup(request: Omit<ProjectSetupSetInputV1, 'workspace'>) {
-    return invoke('projects.setup.set', ProjectSetupSetInputV1Schema.parse({ ...request, workspace: input.workspace }), ProjectSetupSetOutputV1Schema);
+  async function setSetup(request: Omit<ProjectSetupSetInputV1, 'workspace'>) {
+    const result = await invoke('projects.setup.set', ProjectSetupSetInputV1Schema.parse({ ...request, workspace: input.workspace }), ProjectSetupSetOutputV1Schema);
+    if (result.ok && result.effectiveDefinition === null) {
+      const { code, failureCause } = result.compositionUnavailable;
+      const reason = code === 'invalid_manifest' ? t('projects.scripts.definition.invalid')
+        : t('errors.errorWithCode', { message: t('projects.scripts.definition.partial'), code: failureCause?.errorCode ?? code });
+      publishPresentationNotice({
+        key: `project-setup:${request.projectRef.serverId}:${request.projectRef.projectKey}`,
+        severity: 'warning',
+        message: `${t('projects.scripts.definition.compositionUnavailable')} ${reason}`,
+        code,
+      });
+    }
+    return result;
   }
 
   return {

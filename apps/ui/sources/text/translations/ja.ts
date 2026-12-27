@@ -21405,6 +21405,7 @@ settingsSession: {
         },
         definition: {
             inspecting: "プロジェクトのコマンドを探しています…",
+            compositionUnavailable: "統合されたセットアップは利用できません。",
             partial: "一部の定義を読み取れませんでした",
             invalid: "プロジェクトファイルの修正が必要です",
             conflict: "このファイルはエディタの外で変更されました",

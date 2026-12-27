@@ -17014,6 +17014,7 @@ settingsSession: {
             },
             definition: {
                 inspecting: "正在尋找專案指令…",
+                compositionUnavailable: "合併後的設定無法使用。",
                 partial: "部分定義無法讀取",
                 invalid: "專案檔案需要修正",
                 conflict: "此檔案在編輯器之外被修改",
