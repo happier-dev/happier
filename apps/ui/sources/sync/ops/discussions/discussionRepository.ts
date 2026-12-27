@@ -1660,9 +1660,12 @@ export function createDiscussionRepository(options: Readonly<{
         const outcome = await operation();
         if (!isCurrentOperation(epoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
         if ((outcome.kind === 'succeeded' || outcome.kind === 'checking') && outcome.value !== undefined) {
-            if (outcome.value !== null && typeof outcome.value === 'object' && 'access' in outcome.value
-                && outcome.value.access === null) purgeDiscussion(discussionId, 'discussion_read_denied');
-            else if (refresh) {
+            const value = outcome.value;
+            const unchangedInvitation = refresh === 'invitation' && outcome.kind === 'succeeded'
+                && value !== null && typeof value === 'object' && 'changed' in value && value.changed === false;
+            if (value !== null && typeof value === 'object' && 'access' in value
+                && value.access === null) purgeDiscussion(discussionId, 'discussion_read_denied');
+            else if (refresh && !unchangedInvitation) {
                 await refreshDiscussion(discussionId, signal);
                 if (!isCurrentOperation(epoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             }

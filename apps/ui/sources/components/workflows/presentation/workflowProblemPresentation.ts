@@ -80,6 +80,7 @@ export type WorkflowProblemPresentation = Readonly<{
     repair: WorkflowProblemRepair;
     startRecovery?: 'choose_own_machine';
     declinedByAccountId?: string;
+    approval?: Readonly<{ artifactId: string; serverId: string }>;
     /** The Agent the Run's computer didn't have; the Run's page names it with that computer. */
     missingAgentId?: string;
     /** A refused start's way to the computer it concerns, or to the Run that computer works for, for whoever draws the refusal. */

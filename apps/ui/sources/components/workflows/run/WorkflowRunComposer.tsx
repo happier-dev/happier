@@ -40,6 +40,8 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { readOptionSourceEmptyState } from '@/components/widgets/add/optionSourceEmptyState';
 import { inputTypeOptionsSourceId } from '@happier-dev/protocol/inputs/inputTypes';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
@@ -379,6 +381,8 @@ export function WorkflowRunComposer(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const shortcutLabel = useKeyboardShortcutLabel('workflow.run');
+  const router = useRouter();
+  const invitationApproval = props.startProblem?.approval;
   // The key is said once: not beside a trigger that already names it, and not on a phone, which has no keys.
   const phone = useDeviceType() === 'phone';
   // In the phone Start sheet the one primary sits at the sheet's foot at full width (lab flows PSPEC),
@@ -1335,6 +1339,11 @@ export function WorkflowRunComposer(
                 </Text>
               </View>
             )}
+            {invitationApproval ? (
+              <ActionApprovalPendingNotice presentation="line" testID={`${prefix}-start-problem-approval`}
+                message={t('approvals.waitingForYou')}
+                onOpenApproval={() => router.pushRetainingCurrent(buildApprovalHref(invitationApproval.artifactId, invitationApproval.serverId))} />
+            ) : null}
             {props.startProblem?.machineLink ? (
               <WorkflowRefusalMachineLink link={props.startProblem.machineLink} onLeave={props.onCancel}
                 testID={`${prefix}-start-problem-machine`} />

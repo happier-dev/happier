@@ -2465,13 +2465,28 @@ it.each([
 it.each([
     { text: '', refusal: null, code: 'discussion_invalid_content' },
     { text: 'A question', refusal: 'discussion_invalid_mention', code: 'discussion_invalid_mention' },
+    { text: '@Reviewer Can you check this?', refusal: null, code: 'outcome_unknown' },
 ])('preserves the Discussion cause before Workflow admission ($code)', async ({ text, refusal, code }) => {
     const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
     const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
     const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
     const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
     const { discussionFailureLabel } = await import('./discussionFailureLabel');
-    const { serverId } = await prepareLongDiscussion();
+    const { serverId, roster, setRoster, accountLifetime } = await prepareLongDiscussion();
+    if (code === 'outcome_unknown') {
+        const { buildDiscussionModelSlotMentionPayload } = await import('./discussionComposerDocument');
+        const { DiscussionModelParticipantV1Schema } = await import('@happier-dev/protocol/discussions/participants');
+        setRoster({ ...roster, participants: [DiscussionModelParticipantV1Schema.parse({
+            participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId: null,
+            launch: { executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } } },
+            answerPolicy: 'when_addressed', createdAt: 1,
+        })] });
+        writeDiscussionSessionDraft({ scope: accountLifetime.scope, address: { kind: 'discussion', discussionId: 'committed-thread' },
+            patch: { text, mentions: [{ ...buildDiscussionModelSlotMentionPayload('reviewer-slot', 'Reviewer'),
+                tokenText: '@Reviewer', start: 0, end: 9 }] } });
+        homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { dispatchThenFail: true });
+    }
     if (refusal) homes.answer(serverId, 'POST /v1/discussions/committed-thread/messages', {
         select: () => ({ status: 400, body: { error: refusal } }),
     });
@@ -2490,7 +2505,7 @@ it.each([
     expect(failure).toBeInstanceOf(WorkflowActionError);
     expect(failure).toMatchObject({ rawCode: code });
     expect(resolveWorkflowProblemPresentation(failure)).toMatchObject({ message: discussionFailureLabel(code), repair: 'none' });
-    if (text === '') expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(0);
+    if (!refusal) expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(0);
     await screen.unmount();
 });
 

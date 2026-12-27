@@ -814,7 +814,11 @@ export function useWorkflowRunNowController(
                             target: { serverId: requestLifetime.scope.serverId, machineId },
                             ...(page ? { page, agentId: described.missingAgentId } : {}) } } : described;
                     if (request.refusal === 'inline') {
-                        requestState.refusals.set(key, discussionQuestionPosted && !admission.unresolved ? {
+                        const approval = error instanceof WorkflowActionError ? error.approval : undefined;
+                        requestState.refusals.set(key, approval && !admission.unresolved ? {
+                            ...problem,
+                            approval: { artifactId: approval.artifactId, serverId: requestLifetime.scope.serverId },
+                        } : discussionQuestionPosted && !admission.unresolved ? {
                             ...problem,
                             message: t('session.collaboration.discussion.controls.questionPostedStartFailed', { reason: problem.message }),
                         } : problem);

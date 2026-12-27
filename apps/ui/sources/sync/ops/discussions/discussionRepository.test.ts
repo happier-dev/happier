@@ -49,6 +49,32 @@ import {
 
 import { address, scope, summary, message, listResult, readResult, client } from './discussionRepository.testkit';
 
+it('only rereads the Discussion after an invitation changes its participants', async () => {
+    const discussionId = 'discussion-a';
+    const get = vi.fn<DiscussionRepositoryClient['get']>().mockResolvedValue({
+        kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: summary(discussionId, null, 0) },
+    });
+    const read = vi.fn<DiscussionRepositoryClient['read']>().mockResolvedValue({
+        kind: 'succeeded', value: readResult([], false, 0),
+    });
+    const invited = { discussionId, ownerAccountId: scope.accountId, access: 'owner' as const, grants: [] };
+    const inviteExecutableParticipant = vi.fn<DiscussionRepositoryClient['inviteExecutableParticipant']>()
+        .mockResolvedValueOnce({ kind: 'succeeded', value: { ...invited, changed: false } })
+        .mockResolvedValueOnce({ kind: 'succeeded', value: { ...invited, changed: true } });
+    const repository = createDiscussionRepository({ scope, address, client: client({ get, read, inviteExecutableParticipant }) });
+    const input = { discussionId, selection: { kind: 'session' as const, session: { ...address, sessionId: 'reviewer' } } };
+    try {
+        await expect(repository.inviteExecutableParticipant(input)).resolves.toMatchObject({ kind: 'succeeded', value: { changed: false } });
+        expect(get).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+        await expect(repository.inviteExecutableParticipant(input)).resolves.toMatchObject({ kind: 'succeeded', value: { changed: true } });
+        expect(get.mock.calls.map(([id]) => id)).toEqual([discussionId]);
+        expect(read.mock.calls.map(([id]) => id)).toEqual([discussionId]);
+    } finally {
+        repository.clear();
+    }
+});
+
 it.each(['focused', 'secondary'] as const)('refreshes only the mounted settings for the Discussion whose override changed (%s Home)', async home => {
     const settingsReads: string[] = [];
     let afterTurns = 3;
