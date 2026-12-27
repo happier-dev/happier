@@ -75,7 +75,7 @@ export function readExecutionRunCliBackendTarget(raw: string): BackendTargetRefV
     const v2Key = BackendTargetKeyV2Schema.safeParse(value);
     if (v2Key.success) {
       const target = parseBackendTargetKeyV2(v2Key.data);
-      if (target.kind === 'backend') return readBackendTargetRefV2(target);
+      if (target.kind === 'backend' || target.definitionId) return readBackendTargetRefV2(target);
       const backendId = resolveBundledAgentRoutingIdV1(target.identity)
         ?? buildQualifiedPluginContributionKey(target.identity);
       return { kind: 'backend', backendId, sourceKind: 'built_in' };

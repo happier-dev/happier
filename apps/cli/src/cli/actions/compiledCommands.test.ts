@@ -3,8 +3,12 @@ import { z } from 'zod/mini';
 import { SessionSpawnNewInputV2Schema as BeforeCommitObservationInputSchema } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation';
 
 import type { ActionSpec } from '@happier-dev/protocol';
-import { getActionSpec, listActionCliCommandDeclarations } from '@happier-dev/protocol';
+import { createActionExecutor, getActionSpec, listActionCliCommandDeclarations } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveActionDynamicOptionsForCliCompletion } from '@/cli/commands/completionDynamicOptions';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import {
   compileActionCliCommandSet,
@@ -1177,6 +1181,63 @@ describe('parseActionCliInput without a declared command path', () => {
       context: { actionId: command.actionId, invocationId: 'invocation_1', output: 'json' },
     });
   }
+
+  it('passes configured Agent completion values unchanged to Run Start and List', async () => {
+    const items = ['writer', 'reviewer'].map(definitionId => ({
+      targetKey: buildBackendTargetKeyV2({
+        kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId,
+      }),
+      label: definitionId,
+      enabled: true,
+    }));
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      agentsBackendsList: async () => ({ items }),
+    });
+    const candidates = await resolveActionDynamicOptionsForCliCompletion({
+      actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys', optionsSourceId: 'execution.backends.enabled',
+      draftInput: {}, query: '', committedArgv: [], acceptsServerId: false,
+    }, {
+      readCredentialsFn: async () => ({ token: 'test-token', encryption: null, credentialProvenance: 'stored_session' }),
+      getServerProfileFn: async () => null,
+      createExecutorFn: () => ({
+        execute: executor.execute,
+        resolveSessionTarget: async () => { throw new Error('Session resolution is unnecessary for this inventory'); },
+      }),
+    });
+    expect(candidates).toEqual(items.map(item => item.targetKey));
+    const inputs = [
+      ...candidates.map((value, index) => ({ value, id: items[index]!.label })),
+      { value: buildBackendTargetKey({ kind: 'configuredAcpBackend', backendId: 'legacy' }), id: 'legacy' },
+    ];
+    for (const [operation, flags] of [['start', ['--intent', 'review']], ['list', []]] as const) {
+      for (const { value, id } of inputs) {
+        expect(composeCompiled(['session', 'run', operation], ['session_1', ...flags, '--agent', value]), value)
+          .toMatchObject({
+            ok: true,
+            input: { sessionId: 'session_1', backendTarget: { kind: 'backend', backendId: id, configuredBackendId: id, sourceKind: 'configured' } },
+          });
+      }
+    }
+  });
+
+  it.each([
+    ['--mentioned-account-ids', 'account-a'],
+    ['--message-local-id', 'flag-retry-id'],
+  ])('refuses %s when canonical Discussion JSON already supplies the first message', (flag, value) => {
+    const firstMessage = {
+      localId: 'json-retry-id',
+      content: { v: 1, parts: [{ t: 'text', text: 'Review the release.' }] },
+      mentionedAccountIds: [],
+    };
+    expect(composeCompiled(['discussions', 'create'], [
+      '--input-json', JSON.stringify({ title: 'Release review', firstMessage }), flag, value,
+    ])).toMatchObject({
+      ok: false,
+      code: 'invalid_arguments',
+      message: expect.stringContaining('firstMessage either with friendly arguments or with --input-json'),
+    });
+  });
 
   it('preserves declared settings JSON types and the optional page filter through the real parser', () => {
     for (const value of [true, 1.1, 'compact', null, { nested: true }]) {
