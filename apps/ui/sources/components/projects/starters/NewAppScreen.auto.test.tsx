@@ -610,6 +610,12 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
       expect(onClose).not.toHaveBeenCalled();
       expect(routerMock.spies.push).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('newApp.back');
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('newApp.auto.recommendations')).toBeTruthy();
+        expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false);
+      });
+      expect(screen.getTextContent()).toContain('Self-hosted analytics');
     } else {
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
       const review = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'newApp.deploy.catalogReview');

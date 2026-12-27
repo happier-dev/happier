@@ -331,9 +331,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : null);
   const [deployFrame, setDeployFrame] = React.useState<DeploymentDraftFrame | null>(null);
   const leaveDeploy = React.useCallback(() => {
-    setStep('start');
+    setStep(deploySource?.kind === 'catalogApp' && deploySource.targetId ? 'auto' : 'start');
     setDeployFrame(null);
-  }, []);
+  }, [deploySource]);
   const [footerLogOutlet] = React.useState(createHappierNodeOutlet);
   const deploySteps = React.useMemo(() => ({
     onFrame: setDeployFrame,
