@@ -28,7 +28,7 @@ import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalP
 import { presentsDeliveredApprovalReceipt } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { readApprovalResultReceipt } from './references/approvalResultInput';
 import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
-import { readSessionReactionWakeMetaV1, type SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import type { SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { formatSessionReactionWakeDisplayText } from './userMessageDisplayText';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -666,7 +666,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     props.message,
     props.messageDisplayCommon.debugInformationEnabled,
   ) === 'hidden') return null;
-  const reactionWake = props.message.kind === 'user-text' ? readSessionReactionWakeMetaV1(props.message.meta) : null;
+  const reactionWake = props.message.kind === 'user-text' ? props.message.admittedReactionWake ?? null : null;
   const isHostSent = props.message.kind === 'user-text' && isHostSentLocalId(props.message.localId);
   const sentByAgent = props.message.kind === 'user-text' && isAgentSentInput(props.message);
   const isHostFollowInput = isHostSent || (props.message.kind === 'user-text' && !sentByAgent && isHostAuthoredInputMeta(props.message.meta));

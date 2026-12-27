@@ -2,7 +2,7 @@ import type { UserTextMessage } from '@happier-dev/session-core/messages';
 
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 
-type PendingMessageUserTextSource = Pick<PendingMessage, 'id' | 'localId' | 'createdAt' | 'text' | 'displayText' | 'rawRecord' | 'accountActor'>;
+type PendingMessageUserTextSource = Pick<PendingMessage, 'id' | 'localId' | 'createdAt' | 'text' | 'displayText' | 'rawRecord' | 'accountActor' | 'admittedReactionWake'>;
 
 export function readPendingMessageMeta(message: Pick<PendingMessage, 'rawRecord'>): UserTextMessage['meta'] {
     const record: unknown = message.rawRecord;
@@ -24,6 +24,7 @@ export function pendingMessageAsUserText(message: PendingMessageUserTextSource):
         text: message.text,
         ...(message.displayText === undefined ? {} : { displayText: message.displayText }),
         ...(meta === undefined ? {} : { meta }),
+        ...(message.admittedReactionWake ? { admittedReactionWake: message.admittedReactionWake } : {}),
         ...(message.accountActor === undefined ? {} : { accountActor: message.accountActor }),
     };
 }

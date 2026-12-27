@@ -1,6 +1,7 @@
 import { AgentEvent } from "../raw/index.js";
 import type { MessageStructuredPresentationV1, SessionPermissionDecisionActorV1, TranscriptPeerSenderV1 } from '@happier-dev/protocol';
 import { MessageMeta } from "./messageMetaTypes.js";
+import type { SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { TranscriptObservationMetadata } from "./transcriptObservationProvenance.js";
 import type { TranscriptAccountActorMetadata } from "./transcriptAccountActor.js";
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
@@ -82,6 +83,7 @@ export type UserTextMessage = {
     localId: string | null;
     createdAt: number;
     text: string;
+    admittedReactionWake?: SessionReactionWakeMetaV1;
     displayText?: string; // Optional text to display in UI instead of actual text
     meta?: MessageMeta;
     structuredPresentation?: MessageStructuredPresentationV1;

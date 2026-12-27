@@ -44,11 +44,17 @@ export function readSessionReactionWakeMetaV1(meta: unknown): SessionReactionWak
   return parsed.success ? parsed.data : null;
 }
 
+export function isSessionReactionWakeAdmissionV1(
+  receipt: SessionInputAdmissionReceiptV1 | undefined,
+): receipt is Extract<SessionInputAdmissionReceiptV1, { issuer: 'authenticatedAccount' }> & { eventKind: 'reaction' } {
+  return receipt?.issuer === 'authenticatedAccount' && receipt.eventKind === 'reaction';
+}
+
 export function readAdmittedSessionReactionWakeV1(
   meta: unknown,
   receipt: SessionInputAdmissionReceiptV1 | undefined,
 ): Readonly<{ actorAccountId: string; reaction: SessionReactionWakeMetaV1 }> | null {
-  if (receipt?.issuer !== 'authenticatedAccount' || receipt.eventKind !== 'reaction') return null;
+  if (!isSessionReactionWakeAdmissionV1(receipt)) return null;
   const reaction = readSessionReactionWakeMetaV1(meta);
   return reaction ? { reaction, actorAccountId: receipt.actorAccountId } : null;
 }

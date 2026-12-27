@@ -22,7 +22,6 @@ import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/mess
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
 import { readReturnedAnswerInputMeta } from '@/sync/domains/session/input/returnedAnswer';
-import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
@@ -126,7 +125,7 @@ export function pendingMessageStatesBlockedReason(visualState: PendingMessageVis
 /** The actual pending paint, shared by the presenter, reorder binding and transcript measurement. */
 export type PendingMessageContentPresentation = Readonly<{
     isHostInput: boolean;
-    reactionWake: boolean;
+    reactionWake: PendingMessage['admittedReactionWake'];
     /** A new Bot's first-run seed: a quiet host line the person cannot copy, edit or resend; its delivery fails at the Session, not here. */
     hostOnboarding: boolean;
     followInput: SessionFollowInputV1 | null;
@@ -179,7 +178,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const hostOnboarding = contentOpen && isHostOnboardingInputMeta(message.rawRecord?.meta);
     const approvalResult = contentOpen
         && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
-    const reactionWake = contentOpen && readSessionReactionWakeMetaV1(message.rawRecord?.meta) !== null;
+    const reactionWake = contentOpen ? message.admittedReactionWake : undefined;
     const answer = contentOpen ? readReturnedAnswerInputMeta(message.rawRecord?.meta) : null;
     const sentByAgent = contentOpen && isAgentSentInput({ localId: message.localId, meta: message.rawRecord?.meta });
     const quotedAnswer = answer && (answer.senderSessionId || answer.sourceMessageRef) ? answer : null;
@@ -187,7 +186,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
-        isHostInput: hostOnboarding || reactionWake || approvalResult
+        isHostInput: hostOnboarding || reactionWake !== undefined || approvalResult
             || (contentOpen && !quotedAnswer && (isHostSentLocalId(message.localId) || (!sentByAgent && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)))),
         sentByAgent,
         approvalResult,

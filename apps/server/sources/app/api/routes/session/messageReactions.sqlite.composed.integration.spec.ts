@@ -18,6 +18,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '../../../../../../cli/src/api/encryption';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+import { sessionPendingRoutes } from './pendingRoutes';
 import { readSessionMessagePages } from './readSessionMessagePages';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
@@ -123,7 +124,10 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             sessionId: session.id, seq, messageRole: 'agent', content: { t: 'plain', v: { text: `message ${seq}` } },
         } })));
         const messagesUrl = `/v1/sessions/${session.id}/messages`;
-        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerSessionMessageRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
             const page = (accountId: string) => app.inject({ url: messagesUrl, headers: accountHeaders(accountId) });
             const react = (accountId: string, messageId: string) => app.inject({
                 method: 'PUT', url: `${messagesUrl}/${messageId}/reactions`, headers: accountHeaders(accountId),
@@ -182,6 +186,32 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             expect(removed.statusCode, removed.body).toBe(200);
             expect(removed.json()).toStrictEqual({ facts: result.json().facts, wakeStatus: 'removed' });
             expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, status: 'queued' } })).toBe(0);
+
+            const pendingUrl = `/v2/sessions/${session.id}/pending`;
+            const wake = buildSessionReactionWakeMessageV1({ emoji: thumbsUp.emoji, quote: 'An earlier message' });
+            const ordinary = await app.inject({
+                method: 'POST', url: pendingUrl, headers: accountHeaders(owner.id), payload: {
+                    localId: 'ordinary-with-reaction-meta', messageRole: 'user',
+                    content: { t: 'plain', v: {
+                        role: 'user', content: { type: 'text', text: 'Keep my note' },
+                        meta: { sessionReactionV1: wake.meta.sessionReactionV1 },
+                    } },
+                },
+            });
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            expect((await ownerReact({ ...ownerReaction, wake: { t: 'plain', v: wake } })).json().wakeStatus).toBe('queued');
+
+            const pending = await app.inject({ url: pendingUrl, headers: accountHeaders(owner.id) });
+            expect(pending.statusCode, pending.body).toBe(200);
+            const rows = pending.json().pending;
+            expect(rows).toHaveLength(2);
+            const ordinaryRow = rows.find((row: { localId: string }) => row.localId === 'ordinary-with-reaction-meta');
+            expect(ordinaryRow.content.v.content.text).toBe('Keep my note');
+            expect(readSessionReactionWakeMetaV1(ordinaryRow.content.v.meta)).toEqual(wake.meta.sessionReactionV1);
+            expect(ordinaryRow).not.toHaveProperty('reactionWakeAdmitted');
+            const wakeRow = rows.find((row: { localId: string }) => row.localId !== ordinaryRow.localId);
+            expect(wakeRow.reactionWakeAdmitted).toBe(true);
+            expect(wakeRow).not.toHaveProperty('inputAdmissionReceipt');
         });
     });
 

@@ -1028,7 +1028,7 @@ describe('MessageView Account attribution', () => {
         });
         const message: UserTextMessage = {
             kind: 'user-text', id: 'reaction-message', localId: 'reaction:change', createdAt: 1,
-            text: wake.content.text, meta: wake.meta,
+            text: wake.content.text, meta: wake.meta, admittedReactionWake: wake.meta.sessionReactionV1,
             ...(removed ? { reactionWithdrawn: true as const } : {}),
             accountActor: {
                 v: 1, serverId: 'home-a', accountId: 'collaborator',

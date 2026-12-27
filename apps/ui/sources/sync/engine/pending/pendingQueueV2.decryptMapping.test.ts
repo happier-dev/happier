@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { pendingMessageAsUserText } from '@/components/sessions/pending/pendingMessageUserText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 
 import { storage } from '@/sync/domains/state/storage';
 import {
@@ -39,6 +42,27 @@ const fetchAndApplyPendingMessagesV2 = (
 describe('pendingQueueV2 decrypt mapping', () => {
     beforeEach(async () => {
         await resetPendingQueueState();
+    });
+
+    it('keeps ordinary text and renders only the admitted reaction after opening a pending row', async () => {
+        const sessionId = 'pending-reaction-projection';
+        const encryption = await createPendingQueueEncryption({ sessionId });
+        const wake = buildSessionReactionWakeMessageV1({ emoji: '🎉', quote: 'Ship it?' });
+        const rawRecord = { role: 'user', content: { type: 'text', text: 'Keep my note' },
+            meta: { sessionReactionV1: wake.meta.sessionReactionV1 } } as const;
+        const content = { t: 'encrypted', c: await encryptRawRecordForPending({ encryption, sessionId, rawRecord }) };
+        const row = { messageRole: 'user', content, status: 'queued', createdAt: 1, updatedAt: 1 };
+        await fetchAndApplyPendingMessagesV2({ sessionId, encryption, request: async () => Response.json({
+            pending: [
+                { ...row, localId: 'ordinary', position: 0 },
+                { ...row, localId: 'reaction:admitted', position: 1, reactionWakeAdmitted: true },
+            ],
+        }) });
+        const rows = storage.getState().sessionPending[sessionId]?.messages ?? [];
+        expect(rows.map(message => message.localId)).toEqual(['ordinary', 'reaction:admitted']);
+        const text = rows.map(message => prepareUserTextMessageBody(pendingMessageAsUserText(message)).text);
+        expect(text[0]).toBe('Keep my note');
+        expect(text[1]).toContain('Ship it?');
     });
 
     it.each(['plain', 'encrypted'] as const)('reads retained terminal Follow authority through the stored Pending reader (%s)', async mode => {

@@ -1,3 +1,4 @@
+import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -199,6 +200,7 @@ function buildPreparedPendingComposerRecord<T extends RawRecord>(
 type PendingRow = {
     failure?: DiscardedPendingMessage['pendingFailure'];
     hostFollowInput?: PendingMessage['pendingHostFollowInput'];
+    reactionWakeAdmitted?: true;
     recovery?: PendingMessage['pendingRecovery'];
     sentWithLimitedAccess?: true;
     autonomousExchangeRoot?: PendingMessage['pendingAutonomousExchangeRoot'];
@@ -1065,6 +1067,7 @@ function parsePendingRows(raw: unknown, serverId: string): { rows: PendingRow[];
         const hostFollowInput = SessionFollowReceiptDeliveryV1Schema.safeParse(item.hostFollowInput);
         out.push({
             ...(hostFollowInput.success ? { hostFollowInput: hostFollowInput.data } : {}),
+            ...(item.reactionWakeAdmitted === true ? { reactionWakeAdmitted: true as const } : {}),
             ...(recovery.success ? { recovery: recovery.data } : {}),
             ...(item.sentWithLimitedAccess === true ? { sentWithLimitedAccess: true as const } : {}),
             ...(failure.success ? { failure: failure.data } : {}),
@@ -1127,6 +1130,10 @@ function resolvePendingDeliveryBlockedReason(row: Pick<PendingRow, 'status' | 'd
     return reason ? { reason } : { reason: 'unknown', rawReason: row.deliveryBlockedReason };
 }
 
+function readPendingAdmittedReactionWake(row: PendingRow, rawRecord: RawRecord | undefined | null) {
+    return row.reactionWakeAdmitted === true ? readSessionReactionWakeMetaV1(rawRecord?.meta) ?? undefined : undefined;
+}
+
 function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, message: T): T {
     const pendingDeliveryStatus = resolvePendingDeliveryStatus(row);
     const { reason: pendingDeliveryBlockedReason, rawReason: pendingDeliveryBlockedReasonRaw } = resolvePendingDeliveryBlockedReason(row);
@@ -1141,6 +1148,7 @@ function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, mes
         ...message,
         // An absent/malformed newer projection withdraws old identity, even when content is reused.
         pendingHostFollowInput: row.hostFollowInput,
+        admittedReactionWake: readPendingAdmittedReactionWake(row, message.rawRecord),
         ...(row.recipient ? { recipient: row.recipient } : {}),
         ...(row.activationHoldReason ? { pendingActivationHoldReason: row.activationHoldReason } : {}),
         ...(row.autonomousExchangeRoot ? { pendingAutonomousExchangeRoot: row.autonomousExchangeRoot } : {}),
@@ -2470,6 +2478,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             displayText: coerced.displayText,
             rawRecord: coerced.rawRecord,
             pendingSentWithLimitedAccess: r.sentWithLimitedAccess,
+            admittedReactionWake: readPendingAdmittedReactionWake(r, coerced.rawRecord),
             ...discardedDetails,
         });
     }

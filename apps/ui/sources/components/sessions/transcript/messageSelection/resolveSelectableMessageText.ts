@@ -29,7 +29,7 @@ export function resolveSelectableMessageText(input: {
     const { message } = input;
 
     if (message.kind === 'user-text') {
-        const text = input.isStructuredOnly
+        const text = input.isStructuredOnly && !message.admittedReactionWake
             ? readableMessageText(message.text, message.meta)
             : prepareTranscriptMessageBody(message, input).text;
         if (text == null) return null;

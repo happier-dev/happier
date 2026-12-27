@@ -9,9 +9,12 @@ import {
 } from '@/sync/api/session/sessionMessageReactions';
 import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
-import { resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
-import type { PendingMessage } from '@/sync/domains/state/storageTypes';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
+import { projectTranscriptFindText } from '@/components/sessions/transcript/find/transcriptFindText';
+import { resolveSelectableMessageText } from '@/components/sessions/transcript/messageSelection/resolveSelectableMessageText';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import type { Message } from '@happier-dev/session-core/messages';
 
 afterEach(() => {
     clearSessionMessageReactions();
@@ -61,33 +64,52 @@ describe('Plan E Session reaction page clearing and wake event presentation', ()
         expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toEqual([]);
     });
 
-    it('presents reaction wake metadata as a compact event row rather than a user bubble', () => {
+    it('keeps ordinary text and renders only the admitted reaction through the transcript, Find, and copy paths', async () => {
         const wake = buildSessionReactionWakeMessageV1({ emoji: '🎉', quote: 'Ship it?' });
-        const committed = prepareUserTextMessageBody({
-            kind: 'user-text',
-            id: 'msg-wake-1',
-            localId: 'reaction:1',
-            createdAt: 1_700_000_000_000,
-            text: wake.content.text,
-            displayText: wake.meta.displayText,
-            meta: wake.meta,
+        const raw = { role: 'user', content: { type: 'text', text: 'Keep my note' }, meta: {
+            sessionReactionV1: wake.meta.sessionReactionV1,
+        } };
+        const receipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bob', sessionRelationship: 'sharedEditor' };
+        const rows = [
+            { id: 'ordinary', inputAdmissionReceipt: receipt },
+            { id: 'reaction', inputAdmissionReceipt: { ...receipt, eventKind: 'reaction' } },
+        ];
+        const prefetchedPage = SessionMessagesPageV1Schema.parse({
+            messages: rows.map((row, i) => ({
+                ...row, seq: i + 1, createdAt: 1_700_000_000_000 + i,
+                content: { t: 'plain', v: raw },
+            })),
+            hasMore: false,
         });
-        expect(committed.text).toContain('🎉');
-        expect(committed.text).toContain('Ship it?');
-        expect(committed.text).not.toContain('<happier_reaction');
+        const messages = new Map<string, Message>();
+        const state = createReducer();
+        await runSessionMessagesPagePipeline({
+            sessionId: 'sess-1',
+            purpose: 'initial',
+            page: { direction: 'initial', scope: 'main', requestPath: '/v1/sessions/sess-1/messages' },
+            prefetchedPage,
+            lifecyclePolicy: 'emit',
+            sessionEncryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request: async () => new Response('{}'),
+            sessionReceivedMessages: new Map(),
+            applyMessages: (_sessionId, normalized) => {
+                for (const message of reducer(state, normalized).messages) messages.set(message.realID ?? message.id, message);
+            },
+            log: { log: () => {} },
+        });
 
-        const pending: PendingMessage = {
-            id: 'pending-wake-1',
-            localId: 'reaction:1',
-            createdAt: 1_700_000_000_000,
-            updatedAt: 1_700_000_000_000,
-            text: wake.content.text,
-            displayText: wake.meta.displayText,
-            rawRecord: { role: 'user', content: wake.content, meta: wake.meta },
-        };
-        expect(resolvePendingMessageContentPresentation(pending).isHostInput).toBe(true);
-        const pendingText = readableMessageText(pending.displayText ?? pending.text, pending.rawRecord?.meta);
-        expect(pendingText).toContain('🎉');
-        expect(pendingText).toContain('Ship it?');
+        const ordinary = messages.get('ordinary');
+        const reaction = messages.get('reaction');
+        if (ordinary?.kind !== 'user-text' || reaction?.kind !== 'user-text') throw new Error('Missing transcript rows');
+        expect(prepareUserTextMessageBody(ordinary).text).toBe('Keep my note');
+        expect(prepareUserTextMessageBody(reaction).text).toContain('Ship it?');
+        const copyText = (message: Message) => resolveSelectableMessageText({
+            message, isStructuredOnly: false, hasAttachmentBlockToStrip: false,
+        })?.text;
+        expect(copyText(ordinary)).toBe('Keep my note');
+        expect(copyText(reaction)).toContain('🎉');
+        expect(projectTranscriptFindText(ordinary).map(block => block.sourceText)).toEqual(['Keep my note']);
+        expect(projectTranscriptFindText(reaction)[0]?.sourceText).toContain('Ship it?');
     });
 });

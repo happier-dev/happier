@@ -4,6 +4,8 @@ import { FollowDeliveryProjectionV1Schema, type FollowDeliveryProjectionV1 } fro
 import type { SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import type { MessageActionReferenceV1, SessionMessageDeliveryResolutionV1, SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
 import type { SessionMessageToolOutputAvailability } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { isSessionReactionWakeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { TranscriptAccountActorMetadata } from "./transcriptAccountActor.js";
 
 /** Server row presentation metadata, independent of decrypted transcript content. */
@@ -19,6 +21,8 @@ export type TranscriptObservationMetadata = {
     sourceUpdatedAt?: number;
     transcriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
     deliveryResolution?: SessionMessageDeliveryResolutionV1;
+    /** Home admitted this row as a reaction wake. */
+    reactionWakeAdmitted?: true;
     reactionWithdrawn?: true;
     notDelivered?: SessionMessageNotDeliveredV1;
     followDeliveryProjection?: FollowDeliveryProjectionV1;
@@ -28,7 +32,7 @@ export type TranscriptObservationMetadata = {
 
 export function applyTranscriptObservationMetadata(
     target: TranscriptObservationMetadata,
-    source: Readonly<TranscriptObservationMetadata> | null | undefined,
+    source: Readonly<TranscriptObservationMetadata & { inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 }> | null | undefined,
 ): void {
     if (source?.toolOutputAvailability !== undefined) target.toolOutputAvailability = source.toolOutputAvailability;
     if (source?.sourceCreatedAt !== undefined) target.sourceCreatedAt = source.sourceCreatedAt;
@@ -37,6 +41,9 @@ export function applyTranscriptObservationMetadata(
         target.transcriptObservationProvenance = source.transcriptObservationProvenance;
     }
     if (source?.deliveryResolution !== undefined) target.deliveryResolution = source.deliveryResolution;
+    if (source?.reactionWakeAdmitted === true || isSessionReactionWakeAdmissionV1(source?.inputAdmissionReceipt)) {
+        target.reactionWakeAdmitted = true;
+    }
     if (source?.reactionWithdrawn === true) target.reactionWithdrawn = true;
     if (source?.notDelivered !== undefined) target.notDelivered = source.notDelivered;
     if (source) {

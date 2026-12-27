@@ -483,10 +483,8 @@ describe('PendingMessagesTranscriptBlock', () => {
         const ownWake: PendingMessage = {
             ...queuedMessage('own-wake', 1), localId: 'reaction:own',
             accountActor: { v: 1, serverId: homeB, accountId: 'account-b', profile: null },
-            rawRecord: { role: 'user', content: { type: 'text', text: 'reacted' }, meta: {
-                sessionReactionV1: { v: 1, emoji: '👍', quote: 'Ship it?',
-                    target: { messageId: 'committed-1', equalityToken } },
-            } },
+            admittedReactionWake: { v: 1, emoji: '👍', quote: 'Ship it?',
+                target: { messageId: 'committed-1', equalityToken } },
         };
         const anotherWake: PendingMessage = {
             ...ownWake, id: 'another-wake', localId: 'reaction:another',

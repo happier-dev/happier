@@ -3,6 +3,7 @@ import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessi
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PendingRequestedActionV1StoredSchema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { isSessionReactionWakeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
@@ -45,6 +46,7 @@ export type PendingMessageRow = {
     localId: string;
     /** Public original only; private rule/permission witnesses stay in admission custody. */
     hostFollowInput?: SessionFollowInputV1;
+    reactionWakeAdmitted?: true;
     autonomousExchangeRoot?: import('@happier-dev/protocol/sessions/messages/autonomousExchangeV1').AutonomousExchangeRootV1;
     activationHoldReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationHoldReasonV1;
     /** The Session's owner asked for the start this guest's message waits for: their computer then ends an older Stop for it. */
@@ -139,6 +141,7 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
     return {
         localId: row.localId,
         ...(failure ? { failure } : {}),
+        ...(isSessionReactionWakeAdmissionV1(receipt) ? { reactionWakeAdmitted: true as const } : {}),
         ...(receipt?.admittedTarget && receipt.followDeliveryV1 ? { hostFollowInput: receipt.followDeliveryV1 } : {}),
         ...(receipt?.issuer === 'authenticatedAccount' && receipt.startAskedByOwner ? { startAskedByOwner: true as const } : {}),
         ...(receipt?.verifiedPresentUser && receipt.sessionRelationship === 'owner'

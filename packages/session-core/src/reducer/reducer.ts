@@ -364,6 +364,7 @@ function hasMetadataUpdateFields(source: TranscriptMessageMetadataUpdate): boole
         || source.sourceUpdatedAt !== undefined
         || source.transcriptObservationProvenance !== undefined
         || source.deliveryResolution !== undefined
+        || source.reactionWakeAdmitted === true
         || source.reactionWithdrawn === true
         || source.notDelivered !== undefined
         || source.followDeliveryProjection !== undefined

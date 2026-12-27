@@ -31,7 +31,6 @@ export {
     prepareUserTextMessageBody,
     readableMessageText,
     readableMessageTextWithReferences,
-    readSessionReactionWakeDisplayText,
     stripLegacyAttachmentsBlock,
 } from './userMessageDisplayText';
 

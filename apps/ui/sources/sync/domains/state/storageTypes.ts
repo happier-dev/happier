@@ -230,6 +230,7 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** Home-recorded author, including rows without a byline projection. */
     authorAccountId?: string | null;
     /** Home-projected Follow original, separate from person-authored encrypted content. */
+    admittedReactionWake?: import('@happier-dev/protocol/sessions/messages/sessionReactionWakeV1').SessionReactionWakeMetaV1;
     pendingHostFollowInput?: import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1').SessionFollowInputV1;
     recipient?: Extract<import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientRoutingIdentityV1, { kind: 'execution_run' }>;
     id: string;

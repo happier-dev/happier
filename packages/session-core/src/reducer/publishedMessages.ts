@@ -1,4 +1,5 @@
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { Message } from '../messages/messageTypes.js';
 import type { TranscriptObservationMetadata } from '../messages/transcriptObservationProvenance.js';
 import type { ReducerMessage, ReducerState } from './reducer.js';
@@ -146,6 +147,7 @@ function projectReducerMessage(
             : {}),
     } : null;
     if (reducerMsg.role === 'user' && reducerMsg.text !== null) {
+        const admittedReactionWake = reducerMsg.reactionWakeAdmitted ? readSessionReactionWakeMetaV1(reducerMsg.meta) : null;
         const displayText = typeof reducerMsg.meta?.displayText === 'string' ? reducerMsg.meta.displayText : undefined;
         return {
             id: reducerMsg.id,
@@ -155,6 +157,7 @@ function projectReducerMessage(
             localId: reducerMsg.localId,
             createdAt: reducerMsg.createdAt,
             kind: 'user-text',
+            ...(admittedReactionWake ? { admittedReactionWake } : {}),
             text: reducerMsg.text,
             ...(displayText !== undefined ? { displayText } : {}),
             meta: reducerMsg.meta,
