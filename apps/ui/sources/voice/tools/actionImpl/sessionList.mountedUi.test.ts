@@ -75,6 +75,24 @@ describe('mounted Session lists and Voice disclosure', () => {
                 .map(request => new URL(request.path, request.serverUrl).pathname);
             expect(requestedPaths.filter(path => path === '/v2/sessions')).toHaveLength(3);
             expect(requestedPaths.filter(path => /^\/v2\/sessions\/(?!read-batch$)[^/]+$/.test(path))).toEqual([]);
+
+            const sharedTitle = createPlainSessionWithDisplayRecordFixture({ id: 'named', metadata: {
+                path: '/work/repo', host: 'work-laptop', summary: { text: 'Title from the shared row', updatedAt: 20 },
+            } });
+            const untitled = createPlainSessionWithDisplayRecordFixture({ id: 'untitled', metadata: {
+                path: '/work/private-allocation', host: 'work-laptop', sessionDirectoryV1: { v: 1, kind: 'managed' },
+            } });
+            home.answer(serverId, '/v2/sessions', { body: createSessionListSourceFixture({
+                sessions: [sharedTitle, untitled], nextCursor: null, hasNext: false,
+            }) });
+            const awareness = await listSessionsForVoiceTool({ view: 'awareness', serverId, context: mountedRequest.context });
+            expect(awareness).toMatchObject({ view: 'awareness', sessions: expect.arrayContaining([
+                expect.objectContaining({ sessionId: 'named', title: 'Title from the shared row' }),
+                expect.objectContaining({ sessionId: 'untitled' }),
+            ]) });
+            if (!('view' in awareness) || awareness.view !== 'awareness') throw new Error('Expected awareness list');
+            expect(awareness.sessions.find(session => 'sessionId' in session && session.sessionId === 'untitled'))
+                .not.toHaveProperty('title');
         } finally { await connection.dispose(); }
     });
 });

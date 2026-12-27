@@ -17,13 +17,12 @@ import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/works
 import { fetchSessionListQueryPageForHome, readOrdinarySessionListLifecycle } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { projectProtocolSessionAwareness, type ProtocolSessionAwarenessResult } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectProtocolSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { HappyError } from '@/utils/errors/errors';
 import { StaleServerGenerationError } from '@/sync/http/client';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { readAwarenessPresence } from '@/sync/domains/session/attention/runtimePresentation';
 
@@ -225,12 +224,7 @@ export async function listSessionsForVoiceTool(params: Readonly<{
         if (params.view === 'awareness') {
           const pageResult = {
             ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
-            sessions: sessions.map((session) => {
-              const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, Date.now());
-              return isSessionAwarenessContentReadableV1(awareness.encryption)
-                ? { ...awareness, title: getSessionName(session, serverId) }
-                : awareness;
-            }),
+            sessions: sessions.map((session) => projectProtocolSessionAwareness(session, Date.now())),
             nextCursor: page.nextCursor,
             hasNext: page.hasNext,
             ...(metadataUpgradeRequiredCount > 0 ? { metadataUpgradeRequiredCount } : {}),
