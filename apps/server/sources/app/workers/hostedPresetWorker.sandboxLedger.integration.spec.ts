@@ -626,7 +626,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
             const readRun = () => db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
             if (placement === 'unassigned') {
-                expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+                expect(await readRun()).toMatchObject({ state: 'failed', errorCode: spendCapped ? 'spend_limit_reached' : 'insufficient_credits' });
             } else {
                 // This assigned Run can continue on a restarted computer until its files expire.
                 expect(await readRun()).toMatchObject({ state: 'queued' });

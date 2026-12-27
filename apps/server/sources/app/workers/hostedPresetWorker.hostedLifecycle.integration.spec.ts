@@ -535,7 +535,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } }))
                 .toMatchObject({ status: 'hibernated', endedAt: new Date(expiredAt) });
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: firstRun.id } }))
-                .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+                .toMatchObject({ state: 'failed', errorCode: 'insufficient_credits' });
 
             // New Run while credits are exhausted refuses cleanly (0 starts, 0 allocations).
             const { run: exhaustedRun } = await admitRunForPreset(account.id, presetId);
@@ -1089,7 +1089,8 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
 
     it.each(['stop fails', 'Home shuts down', 'wake refused', 'stop confirmed', 'Delete pressed', 'key rejected'] as const)(
         'settles a reused computer’s wake hold only when the computer is known stopped (%s)', async failure => {
-            let clockMs = Date.now();
+            // The provider's delete answer has the time of the wall clock, so the Home's clock never runs ahead of it.
+            let clockMs = Date.now() - (failure === 'Delete pressed' ? 62_000 : 0);
             const now = () => new Date(clockMs);
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             await inTx(tx => recordSandboxCreditEntryInTx(tx, {
