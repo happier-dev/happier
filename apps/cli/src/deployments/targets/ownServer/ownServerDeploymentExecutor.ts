@@ -11,7 +11,7 @@ import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReceiptFactsV1, readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentEnvironmentDetailV1, OwnServerDeploymentInputBasisV1, OwnServerDeploymentRuntimeProjectionV1, DeploymentMachineResultV1 } from '@happier-dev/deployments/contracts/v1';
@@ -1729,7 +1729,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const restoreBackupId = !restored && request.actionId === 'deployments.rollback'
                         && 'restoreBackupId' in request.input ? request.input.restoreBackupId : undefined;
                     if (restoreBackupId !== undefined) {
-                        const restoreStepId = 'own-server-database-restore';
+                        const restoreStepId = OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1;
                         const existing = receipt.content.steps.find(step => step.id === restoreStepId);
                         if (!firstRuntime) {
                             if (existing?.state !== 'succeeded') refuse('outcome_unknown');

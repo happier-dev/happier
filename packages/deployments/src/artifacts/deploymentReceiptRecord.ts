@@ -22,6 +22,7 @@ export type { DeploymentSourceIntentV1, DeploymentSourceMethodV1, DeploymentPend
     DeploymentPendingDeployIntentV1, DeploymentPendingDeployV1 } from '@happier-dev/protocol';
 export { DeploymentStepV1Schema };
 export type DeploymentStepV1 = z.infer<typeof DeploymentStepV1Schema>;
+export const OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 = 'own-server-database-restore';
 export { DeploymentReceiptFailureV1Schema, type DeploymentReceiptFailureV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 export {
     DeploymentImageV1Schema,

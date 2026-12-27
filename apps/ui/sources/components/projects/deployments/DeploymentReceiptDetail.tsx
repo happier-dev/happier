@@ -522,6 +522,19 @@ export const DeploymentReceiptDetail = React.memo(
     const codeTarget = facts.failure?.code !== 'deployment_migration_failed' && (!migrationRan || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
       && deployment.state === 'failed' && !laterReleaseServes && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
     const rollbackTarget = backupTarget ?? codeTarget;
+    const automaticRecovery = facts.automaticRecovery;
+    const recoveryData = automaticRecovery?.data;
+    const recoveryCode = automaticRecovery?.code;
+    const recoveryDataLine = !automaticRecovery ? null
+      : recoveryData === 'succeeded' ? t('projects.deployments.receipt.recoveryDataRestored')
+        : recoveryData === 'failed' ? t('projects.deployments.receipt.recoveryDataFailed')
+          : recoveryData === undefined ? t('projects.deployments.receipt.recoveryDataUnrecorded')
+            : t('projects.deployments.receipt.recoveryDataStatus', { status: deploymentStateLabel(recoveryData === 'pending' ? 'queued' : recoveryData) });
+    const recoveryCodeLine = recoveryCode === undefined ? null
+      : recoveryCode === 'succeeded' || recoveryCode === 'running_unverified' ? t('projects.deployments.receipt.recoveryCodeRestored')
+        : recoveryCode === 'skipped' ? t('projects.deployments.receipt.recoveryCodeSkipped')
+          : recoveryCode === 'failed' ? t('projects.deployments.receipt.recoveryCodeFailed')
+            : t('projects.deployments.receipt.recoveryCodeStatus', { status: deploymentStateLabel(recoveryCode) });
     const retryRollbackTo = deployment.state === 'failed' && !laterReleaseServes && deployment.operation === 'rollback' && rollback !== null
       && !rollbackTarget && deployment.rollbackOfDeploymentId !== missingRollbackContent
       ? deployment.rollbackOfDeploymentId ?? null : null;
@@ -793,6 +806,7 @@ export const DeploymentReceiptDetail = React.memo(
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
                   // What it left behind is over once a later release serves; the facts below name that one.
                   laterReleaseServes ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
+                  recoveryDataLine, recoveryCodeLine,
                   causeInLog ? null : recovery?.remedy, rollbackUnavailable]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
@@ -818,6 +832,11 @@ export const DeploymentReceiptDetail = React.memo(
                 } : recoveryNext ? { ...recoveryNext, display: 'default' } : againAction}
                 // Recovery leads when there is one; finding out why is the way forward beside it.
                 control={investigateControl}
+                secondaryAction={automaticRecovery ? {
+                  label: t('projects.deployments.receipt.recoveryReceipt'),
+                  testID: 'project-deployments.receipt.outcome.failed.recoveryReceipt',
+                  onPress: () => props.onOpenReceipt(automaticRecovery.deploymentId),
+                } : null}
                 // One way forward leads (lab envFail: Investigate, then the cause's fix, then a quiet Deploy again):
                 // beside a rollback the cause's fix stays quiet; beside the cause's fix, Deploy again does.
                 moreActions={rollbackTarget || retryRollbackTo ? [rollbackCodeAction, recoveryNext].filter(action => action !== null)

@@ -1,11 +1,12 @@
 import type { DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentReceiptFailureV1, DeploymentStepV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { deploymentRevisionShortLabelV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol/v1';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
+import { getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { areDeploymentSourceLabelsEqualV1, projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
 type Version = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }>;
@@ -31,7 +32,7 @@ export type DeploymentReceiptRetainedHistoryV1 = Readonly<{
 }>;
 
 type RetainedHistoryFacts = Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'retainedPreviousCount'
-    | 'retainedRollbackTarget' | 'retainedRollbackContentMissing' | 'releasePruned'>;
+    | 'retainedRollbackTarget' | 'retainedRollbackContentMissing' | 'releasePruned' | 'automaticRecovery'>;
 
 /** Every displayed retained-history fact comes from the same opened history prefix. */
 export function selectDeploymentReceiptRetainedHistoryV1(input: DeploymentReceiptRetainedHistoryV1):
@@ -84,8 +85,20 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const completeMachineHistory = input.placement === 'machine' && input.complete;
     const releasePruned = completeMachineHistory && released && active !== undefined
         && active.id !== input.receipt.id && lineage.has(input.receipt.targetLinkId) && candidate === undefined;
+    const recoveryRequestKey = input.placement === 'machine' && input.receipt.operation === 'deploy' && input.receipt.state === 'failed'
+        ? `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${input.receipt.id}` : null;
+    const recovery = recoveryRequestKey === null ? undefined
+        : entries.find(row => row.operation === 'rollback' && row.requestKey === recoveryRequestKey);
+    const automaticRecovery: DeploymentReceiptFactsV1['automaticRecovery'] = recovery ? {
+        deploymentId: recovery.id,
+        data: recovery.steps?.find(step => step.id === OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1)?.state,
+        code: recovery.failure?.phase === 'restore' ? 'skipped' : recovery.state,
+    } : undefined;
+    // The automatic rollback is requested after this deploy; older pages cannot contain it.
+    const oldest = input.items.at(-1);
     const needsOlderPages = !input.complete && (
-        (input.runtime.activeDeploymentId !== undefined && !active)
+        (recoveryRequestKey !== null && !recovery && (!oldest || oldest.requestedAtMs >= input.receipt.requestedAtMs))
+        || (input.runtime.activeDeploymentId !== undefined && !active)
         || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
             : (released && !previous) || (!!active && !candidate)));
     return { needsOlderPages, facts: { previousVersion,
@@ -93,6 +106,7 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source } : null,
         ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
+        ...(automaticRecovery ? { automaticRecovery } : {}),
         ...(distinct && !available ? { retainedRollbackContentMissing: distinct.candidate.id } : {}) } };
 }
 
@@ -126,6 +140,12 @@ export type DeploymentReceiptFactsV1 = Readonly<{
     previousVersion: Version | null | undefined;
     /** The target's currently serving release beside a failed attempt, when its revision is available. */
     servingVersion?: Version & Readonly<{ requestedAtMs: number }>;
+    /** The rollback requested by this failed deploy, as recorded on the rollback receipt. */
+    automaticRecovery?: Readonly<{
+        deploymentId: string;
+        data: DeploymentStepV1['state'] | undefined;
+        code: DeploymentReceiptHeaderV1['state'];
+    }>;
     retainedPreviousCount: number | null;
     retainedRollbackTarget: Version | null;
     /** Complete Machine history places this previous receipt outside the retention policy. */

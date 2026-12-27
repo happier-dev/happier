@@ -56,6 +56,15 @@ type ReceiptCopy = Readonly<{
   restoreInspectManagedDatabase: string;
   restoreSafetyBackupRetained: string;
   restoreAccessNotReturned: string;
+  recoveryDataRestored: string;
+  recoveryDataFailed: string;
+  recoveryDataUnrecorded: string;
+  recoveryDataStatus: (params: { status: string }) => string;
+  recoveryCodeRestored: string;
+  recoveryCodeSkipped: string;
+  recoveryCodeFailed: string;
+  recoveryCodeStatus: (params: { status: string }) => string;
+  recoveryReceipt: string;
   publicAddressFailed: string;
   publicAddressHttpError: (params: { address: string; status: number }) => string;
   removedPerson: string;
@@ -95,6 +104,15 @@ type ReceiptCopy = Readonly<{
 
 export const deploymentReceiptTranslations = {
   "en": {
+    recoveryDataRestored: "Data was restored.",
+    recoveryDataFailed: "The data restore failed.",
+    recoveryDataUnrecorded: "No data restore was recorded.",
+    recoveryDataStatus: ({ status }) => `Data restore: ${status}`,
+    recoveryCodeRestored: "The previous version was restored.",
+    recoveryCodeSkipped: "Code rollback didn’t run.",
+    recoveryCodeFailed: "Code rollback failed.",
+    recoveryCodeStatus: ({ status }) => `Code rollback: ${status}`,
+    recoveryReceipt: "View recovery receipt",
     cleanupWarningTitle: "Cleanup incomplete",
     cleanupWarningBody: ({ machines }) => `Some deployment artifacts remain on ${machines}. Check storage on the affected Machines.`,
     cleanupFirewallBody: ({ machines }) => `Happier couldn’t change its firewall on ${machines}, so a port that is no longer used there stays open. Check Happier’s administrator access on the Machine.`,
@@ -185,6 +203,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Fix the build, then Deploy again on the environment",
   },
   "fr": {
+    recoveryDataRestored: "Les données ont été restaurées.",
+    recoveryDataFailed: "La restauration des données a échoué.",
+    recoveryDataUnrecorded: "Aucune restauration des données n’a été enregistrée.",
+    recoveryDataStatus: ({ status }) => `Restauration des données : ${status}`,
+    recoveryCodeRestored: "La version précédente a été rétablie.",
+    recoveryCodeSkipped: "Le retour à la version précédente n’a pas été lancé.",
+    recoveryCodeFailed: "Le retour à la version précédente a échoué.",
+    recoveryCodeStatus: ({ status }) => `Retour à la version précédente : ${status}`,
+    recoveryReceipt: "Voir le compte rendu de récupération",
     cleanupWarningTitle: "Nettoyage incomplet",
     cleanupWarningBody: ({ machines }) => `Des éléments du déploiement restent sur ${machines}. Vérifiez le stockage des Machines concernées.`,
     cleanupFirewallBody: ({ machines }) => `Happier n’a pas pu modifier son pare-feu sur ${machines} : un port qui n’y est plus utilisé reste ouvert. Vérifiez l’accès administrateur de Happier sur la machine.`,
@@ -275,6 +302,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Corrigez la compilation, puis cliquez sur Déployer à nouveau sur l’environnement",
   },
   "de": {
+    recoveryDataRestored: "Die Daten wurden wiederhergestellt.",
+    recoveryDataFailed: "Die Datenwiederherstellung ist fehlgeschlagen.",
+    recoveryDataUnrecorded: "Es wurde keine Datenwiederherstellung aufgezeichnet.",
+    recoveryDataStatus: ({ status }) => `Datenwiederherstellung: ${status}`,
+    recoveryCodeRestored: "Die vorherige Version wurde wiederhergestellt.",
+    recoveryCodeSkipped: "Das Code-Rollback wurde nicht ausgeführt.",
+    recoveryCodeFailed: "Das Code-Rollback ist fehlgeschlagen.",
+    recoveryCodeStatus: ({ status }) => `Code-Rollback: ${status}`,
+    recoveryReceipt: "Wiederherstellungsprotokoll ansehen",
     cleanupWarningTitle: "Bereinigung unvollständig",
     cleanupWarningBody: ({ machines }) => `Auf ${machines} sind Bereitstellungsartefakte verblieben. Prüfe den Speicher der betroffenen Rechner.`,
     cleanupFirewallBody: ({ machines }) => `Happier konnte seine Firewall auf ${machines} nicht ändern. Dort bleibt ein Port offen, der nicht mehr gebraucht wird. Prüfe den Administratorzugriff von Happier auf dem Rechner.`,
@@ -365,6 +401,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Behebe den Build und klicke dann in der Umgebung auf Erneut bereitstellen",
   },
   "es": {
+    recoveryDataRestored: "Se restauraron los datos.",
+    recoveryDataFailed: "La restauración de los datos falló.",
+    recoveryDataUnrecorded: "No se registró ninguna restauración de datos.",
+    recoveryDataStatus: ({ status }) => `Restauración de los datos: ${status}`,
+    recoveryCodeRestored: "Se restauró la versión anterior.",
+    recoveryCodeSkipped: "No se revirtió el código.",
+    recoveryCodeFailed: "No se pudo revertir el código.",
+    recoveryCodeStatus: ({ status }) => `Reversión del código: ${status}`,
+    recoveryReceipt: "Ver el registro de recuperación",
     cleanupWarningTitle: "Limpieza incompleta",
     cleanupWarningBody: ({ machines }) => `Quedan artefactos del despliegue en ${machines}. Comprueba el almacenamiento de las máquinas afectadas.`,
     cleanupFirewallBody: ({ machines }) => `Happier no pudo cambiar su cortafuegos en ${machines}, así que sigue abierto un puerto que ya no se usa. Comprueba el acceso de administrador de Happier en la máquina.`,
@@ -455,6 +500,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Corrige la compilación y pulsa Desplegar de nuevo en el entorno",
   },
   "it": {
+    recoveryDataRestored: "I dati sono stati ripristinati.",
+    recoveryDataFailed: "Il ripristino dei dati non è riuscito.",
+    recoveryDataUnrecorded: "Non è stato registrato alcun ripristino dei dati.",
+    recoveryDataStatus: ({ status }) => `Ripristino dei dati: ${status}`,
+    recoveryCodeRestored: "È stata ripristinata la versione precedente.",
+    recoveryCodeSkipped: "Il rollback del codice non è stato eseguito.",
+    recoveryCodeFailed: "Il rollback del codice non è riuscito.",
+    recoveryCodeStatus: ({ status }) => `Rollback del codice: ${status}`,
+    recoveryReceipt: "Vedi il resoconto del ripristino",
     cleanupWarningTitle: "Pulizia incompleta",
     cleanupWarningBody: ({ machines }) => `Su ${machines} restano artefatti del deployment. Controlla lo spazio di archiviazione delle macchine interessate.`,
     cleanupFirewallBody: ({ machines }) => `Happier non ha potuto modificare il suo firewall su ${machines}, quindi resta aperta una porta che non serve più. Controlla l’accesso amministratore di Happier sulla macchina.`,
@@ -545,6 +599,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Correggi la build, poi clicca su Distribuisci di nuovo nell’ambiente",
   },
   "pt": {
+    recoveryDataRestored: "Os dados foram restaurados.",
+    recoveryDataFailed: "A restauração dos dados falhou.",
+    recoveryDataUnrecorded: "Nenhuma restauração de dados foi registrada.",
+    recoveryDataStatus: ({ status }) => `Restauração dos dados: ${status}`,
+    recoveryCodeRestored: "A versão anterior foi restaurada.",
+    recoveryCodeSkipped: "A reversão do código não foi executada.",
+    recoveryCodeFailed: "A reversão do código falhou.",
+    recoveryCodeStatus: ({ status }) => `Reversão do código: ${status}`,
+    recoveryReceipt: "Ver o registro da recuperação",
     cleanupWarningTitle: "Limpeza incompleta",
     cleanupWarningBody: ({ machines }) => `Ainda há artefatos da implantação em ${machines}. Verifique o armazenamento das máquinas afetadas.`,
     cleanupFirewallBody: ({ machines }) => `O Happier não conseguiu alterar o firewall dele em ${machines}, então uma porta que não é mais usada continua aberta. Verifique o acesso de administrador do Happier na máquina.`,
@@ -635,6 +698,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Corrija a compilação e clique em Implantar novamente no ambiente",
   },
   "ca": {
+    recoveryDataRestored: "S’han restaurat les dades.",
+    recoveryDataFailed: "La restauració de les dades ha fallat.",
+    recoveryDataUnrecorded: "No s’ha registrat cap restauració de dades.",
+    recoveryDataStatus: ({ status }) => `Restauració de les dades: ${status}`,
+    recoveryCodeRestored: "S’ha restaurat la versió anterior.",
+    recoveryCodeSkipped: "No s’ha revertit el codi.",
+    recoveryCodeFailed: "No s’ha pogut revertir el codi.",
+    recoveryCodeStatus: ({ status }) => `Reversió del codi: ${status}`,
+    recoveryReceipt: "Mostra el registre de recuperació",
     cleanupWarningTitle: "Neteja incompleta",
     cleanupWarningBody: ({ machines }) => `Encara queden artefactes del desplegament a ${machines}. Comprova l’emmagatzematge de les màquines afectades.`,
     cleanupFirewallBody: ({ machines }) => `Happier no ha pogut canviar el seu tallafoc a ${machines}, així que hi continua obert un port que ja no s’utilitza. Comprova l’accés d’administrador de Happier a la màquina.`,
@@ -725,6 +797,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Corregeix la compilació i prem Torna a desplegar a l’entorn",
   },
   "pl": {
+    recoveryDataRestored: "Dane zostały przywrócone.",
+    recoveryDataFailed: "Przywracanie danych nie powiodło się.",
+    recoveryDataUnrecorded: "Nie odnotowano przywrócenia danych.",
+    recoveryDataStatus: ({ status }) => `Przywracanie danych: ${status}`,
+    recoveryCodeRestored: "Przywrócono poprzednią wersję.",
+    recoveryCodeSkipped: "Nie uruchomiono wycofywania kodu.",
+    recoveryCodeFailed: "Wycofanie kodu nie powiodło się.",
+    recoveryCodeStatus: ({ status }) => `Wycofanie kodu: ${status}`,
+    recoveryReceipt: "Zobacz raport odzyskiwania",
     cleanupWarningTitle: "Niepełne czyszczenie",
     cleanupWarningBody: ({ machines }) => `Na ${machines} pozostały artefakty wdrożenia. Sprawdź pamięć masową tych maszyn.`,
     cleanupFirewallBody: ({ machines }) => `Happier nie mógł zmienić swojej zapory na ${machines}, więc nieużywany już port pozostaje otwarty. Sprawdź dostęp administratora Happier na tej maszynie.`,
@@ -815,6 +896,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Napraw budowanie, a następnie wybierz Wdróż ponownie w środowisku",
   },
   "ru": {
+    recoveryDataRestored: "Данные восстановлены.",
+    recoveryDataFailed: "Не удалось восстановить данные.",
+    recoveryDataUnrecorded: "Восстановление данных не было зафиксировано.",
+    recoveryDataStatus: ({ status }) => `Восстановление данных: ${status}`,
+    recoveryCodeRestored: "Предыдущая версия восстановлена.",
+    recoveryCodeSkipped: "Откат кода не запускался.",
+    recoveryCodeFailed: "Не удалось откатить код.",
+    recoveryCodeStatus: ({ status }) => `Откат кода: ${status}`,
+    recoveryReceipt: "Открыть отчёт о восстановлении",
     cleanupWarningTitle: "Очистка не завершена",
     cleanupWarningBody: ({ machines }) => `На ${machines} остались артефакты развёртывания. Проверьте хранилище этих машин.`,
     cleanupFirewallBody: ({ machines }) => `Happier не удалось изменить свой брандмауэр на ${machines}, поэтому порт, который больше не используется, остаётся открытым. Проверьте права администратора Happier на этой машине.`,
@@ -905,6 +995,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "Исправьте сборку, затем нажмите Развернуть снова в окружении",
   },
   "ja": {
+    recoveryDataRestored: "データを復元しました。",
+    recoveryDataFailed: "データの復元に失敗しました。",
+    recoveryDataUnrecorded: "データを復元した記録はありません。",
+    recoveryDataStatus: ({ status }) => `データの復元：${status}`,
+    recoveryCodeRestored: "以前のバージョンに戻しました。",
+    recoveryCodeSkipped: "コードのロールバックは実行されませんでした。",
+    recoveryCodeFailed: "コードのロールバックに失敗しました。",
+    recoveryCodeStatus: ({ status }) => `コードのロールバック：${status}`,
+    recoveryReceipt: "復旧の記録を見る",
     cleanupWarningTitle: "クリーンアップが未完了です",
     cleanupWarningBody: ({ machines }) => `${machines} にデプロイの成果物が残っています。対象マシンのストレージを確認してください。`,
     cleanupFirewallBody: ({ machines }) => `Happier が ${machines} のファイアウォールを変更できなかったため、使われなくなったポートが開いたままです。そのマシンでの Happier の管理者アクセスを確認してください。`,
@@ -995,6 +1094,15 @@ export const deploymentReceiptTranslations = {
     partialFixThenDeployAgain: "ビルドを修正してから、環境で再デプロイしてください",
   },
   "zh-Hans": {
+    recoveryDataRestored: "数据已恢复。",
+    recoveryDataFailed: "数据恢复失败。",
+    recoveryDataUnrecorded: "没有数据恢复记录。",
+    recoveryDataStatus: ({ status }) => `数据恢复：${status}`,
+    recoveryCodeRestored: "已恢复到上一版本。",
+    recoveryCodeSkipped: "未执行代码回滚。",
+    recoveryCodeFailed: "代码回滚失败。",
+    recoveryCodeStatus: ({ status }) => `代码回滚：${status}`,
+    recoveryReceipt: "查看恢复记录",
     cleanupWarningTitle: "清理未完成",
     cleanupWarningBody: ({ machines }) => `${machines} 上仍有部署产物。请检查相关机器的存储空间。`,
     cleanupFirewallBody: ({ machines }) => `Happier 无法更改 ${machines} 上的防火墙，因此一个不再使用的端口仍然开放。请检查 Happier 在该机器上的管理员权限。`,

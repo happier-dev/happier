@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
@@ -9,8 +9,10 @@ function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploym
   return { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' };
 }
 import { DeploymentOwnServerContentV1Schema, type OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { t } from '@/text';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -449,6 +451,61 @@ describe('failed deployment migration recovery', () => {
       await installed?.dispose();
       await connection?.dispose();
       await act(async () => { controller.retire(); account.dispose(); });
+    }
+  });
+
+  it.each([
+    { restored: true, data: 'Data was restored.', code: 'The previous version was restored.' },
+    { restored: false, data: 'The data restore failed.', code: 'Code rollback didn’t run.' },
+  ])('reopens the failed deploy after automatic recovery with restored=$restored', async ({ restored, data, code }) => {
+    const homeId = `srv_${'c'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'Recovery history', serverUrl: 'https://recovery-history.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'failed-deploy', state: 'failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
+      content: { ...base.content, failure: { code: 'deployment_activation_not_observed', phase: 'activate' } },
+    });
+    const recovery = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'automatic-recovery', operation: 'rollback',
+        requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}`,
+        rollbackOfDeploymentId: base.deployment.id, state: restored ? 'succeeded' : 'failed', requestedAtMs: 3000, startedAtMs: 3001, settledAtMs: 3100 }),
+      content: { ...base.content, steps: [{ id: 'own-server-database-restore', label: 'Restore database',
+        state: restored ? 'succeeded' : 'failed' }], ...(restored ? {} : { failure: { code: 'restore_failed', phase: 'restore' } }) },
+    });
+    const unrelated = { ...recovery, deployment: { ...recovery.deployment, id: 'manual-rollback', requestKey: 'manual-rollback' } };
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: environment }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [unrelated, recovery, receipt, base].map(row => {
+          const facts = projectDeploymentReceiptHistoryEntryV1(row);
+          return { ...row.deployment, source: facts.source, steps: [...facts.steps], failure: facts.failure };
+        }), nextCursor: null } }),
+        readReceipt: async () => ({ ok: true, value: receipt }),
+      } });
+    const openReceipt = vi.fn();
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={openReceipt} />);
+      try {
+        await vi.waitFor(() => {
+          const text = screen.getTextContent();
+          expect(text).toContain(t('projects.deployments.failureInterrupted'));
+          expect(text).toContain(data);
+          expect(text).toContain(code);
+        });
+        await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.recoveryReceipt');
+        expect(openReceipt).toHaveBeenCalledWith(recovery.deployment.id);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      controller.retire();
     }
   });
 
