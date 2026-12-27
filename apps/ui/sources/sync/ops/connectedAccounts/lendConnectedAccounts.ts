@@ -150,7 +150,8 @@ async function readSignInsInContext(account: LazyActionAccountContext,
  * saved keys those connections use. It holds no account and no key, and there is no computer to ask yet.
  */
 export async function readHeldSignInChoicesInContext(account: LazyActionAccountContext,
-    needs: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, signal?: AbortSignal) {
+    needs: Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'agentTargets' | 'connectedServices' | 'providerConnectionIds'>,
+    signal?: AbortSignal) {
     const chosen = await readSignInChoicesInContext(account, needs, '', signal);
     const { providerConnectionIds } = needs;
     const providers = providerConnectionIds.size > 0 ? readRunProvidersV1(providerConnectionIds, { snapshot: await readProviderCatalogInContext(account, signal),

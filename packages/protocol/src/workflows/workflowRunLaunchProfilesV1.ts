@@ -3,6 +3,7 @@ import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/
 import type { prepareRestrictedStartContentOmissionsV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import type { MaterializedWorkflowLeafV1 } from '../account/settings/admitAgentStartV1.js';
+import type { ReadKeptWorkflowSignInsV1 } from '../automations/automationArmedWorkflowMaterialV1.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
 import { projectActionWorkflowSelectionInputV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
@@ -211,10 +212,7 @@ function visitWorkflowDefinitionStartChoicesV1({ root, inputs, read }: WorkflowD
 }
 
 /** The selections of new Sessions, drawn only from the operands that start them. */
-export function readWorkflowRunLaunchSelectionsV1(input: Readonly<{
-  request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
-  savedSources: readonly WorkflowRunSavedSourceV1[];
-}>): readonly WorkflowLaunchSelection[] {
+export function readWorkflowRunLaunchSelectionsV1(input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]): readonly WorkflowLaunchSelection[] {
   const choices = readWorkflowRunDefinitionChoicesV1(input);
   return choices ? readWorkflowDefinitionLaunchSelectionsV1(choices) : [];
 }
@@ -461,9 +459,8 @@ export function readWorkflowStartContentProbesV1(input: Parameters<typeof readWo
   return starts;
 }
 
-export function readKeptWorkflowStartContentProbesV1(start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0] & Readonly<{
-  definition: Readonly<{ workspace?: Readonly<{ directory: string }> | undefined }>;
-}>, agentTargets: Iterable<AgentExecutionTargetV1>) {
+export function readKeptWorkflowStartContentProbesV1(
+  start: Pick<Parameters<ReadKeptWorkflowSignInsV1>[0], 'definition' | 'workflowCopy'>, agentTargets: Iterable<AgentExecutionTargetV1>) {
   const { definition, workflowCopy } = start;
   return readWorkflowStartContentProbesV1({
     request: { source: workflowCopy?.target?.definition ?? definition.inlineDefinition, inputs: definition.inputs },
