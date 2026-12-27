@@ -468,6 +468,11 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
       if (error instanceof PersonalHomeArchiveError && error.code === 'resource_limit') throw new PersonalHomeRestoreError('insufficient_space', 'Insufficient filesystem capacity for Personal Home archive extraction');
       throw error;
     }
+    // Older Homes can omit file roots that the restore journal requires us to promote.
+    for (const relativePath of ['files', 'files/public', 'files/private']) {
+      const path = join(stage, relativePath);
+      if (await mkdir(path, { recursive: true, mode: 0o700 })) await protectPersonalHomeRestorePath(path, 'directory');
+    }
     const secret = await readFile(join(stage, 'secrets/handy-master-secret.txt')); if (fingerprintMasterSecret(secret) !== manifest.masterSecretFingerprint) throw new PersonalHomeRestoreError('restore_failed', 'Restored Home master secret fingerprint does not match manifest');
     if (!params.sqliteMaintenance) throw new PersonalHomeRestoreError('restore_failed', 'Canonical SQLite maintenance is required for restore');
     const stagedDatabasePath = join(stage, 'database/home.sqlite');

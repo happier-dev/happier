@@ -17,6 +17,7 @@ import { readSqliteMigrationCatalog } from '../sqliteMigrationCatalog.js';
 import { resolveInstalledPersonalHomeSqliteMigrationPaths } from './stagedMigrationFrontier.js';
 import { resolvePersonalHomeRuntimeLayout } from './layout.js';
 import { normalizePersonalHomeRestorableConfigurationV1 } from './configuration.js';
+import { assertPersonalHomeBootAdmission } from './bootAdmission.js';
 import {
   applyPersonalHomeSanitizedConfiguration,
   claimPersonalHomeOwnerWithServerCommand,
@@ -451,11 +452,15 @@ describe('Personal Home production adapters', () => {
     }
   });
 
-  it('aborts only the verified relocation candidate and preserves pre-existing config and backups', { timeout: 120_000 }, async () => {
+  it.each([
+    ['aborts only the verified relocation candidate and preserves pre-existing config and backups', false],
+    ['commits a relocation candidate missing its private file root and finalizes the restore', true],
+  ] as const)('%s', { timeout: 120_000 }, async (_name, commit) => {
     const sourceHomeDir = await mkdtemp(join(tmpdir(), 'happier-home-relocation-candidate-source-'));
     const destinationHomeDir = await mkdtemp(join(tmpdir(), 'happier-home-relocation-candidate-destination-'));
     try {
-      await seedPersonalHome({ homeDir: sourceHomeDir, homeServerIdentityId: 'srv_home_source', marker: 'source' });
+      const source = await seedPersonalHome({ homeDir: sourceHomeDir, homeServerIdentityId: 'srv_home_source', marker: 'source' });
+      if (commit) await rm(source.layout.privateFilesDir, { recursive: true });
       const sourceOperations = await createCanonicalPersonalHomeOperations({
         homeDir: sourceHomeDir, platform: 'linux', mode: 'user', readHappierVersion: async () => '0.0.0-test',
         readPurpose: async () => ({ kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43110' }),
@@ -471,24 +476,40 @@ describe('Personal Home production adapters', () => {
       await mkdir(join(defaults.dataDir, 'backups'), { recursive: true });
       await writeFile(join(defaults.configDir, 'server.env'), configText);
       await writeFile(join(defaults.dataDir, 'backups', 'preexisting.tar'), 'preexisting-backup');
+      const layout = resolvePersonalHomeRuntimeLayout({ homeDir: destinationHomeDir, platform: 'linux', mode: 'user' });
       const owner = await createCanonicalPersonalHomeRelocationDestinationOwner({
         homeDir: destinationHomeDir, platform: 'linux', mode: 'user', channel: 'stable',
-        quarantine: async () => undefined, activate: async () => undefined,
+        quarantine: async () => undefined, activate: () => assertPersonalHomeBootAdmission(layout),
         readServiceStatus: async () => ({ running: false, quarantined: true }),
         attestActivatedHome: async () => ({ authenticated: true, homeServerIdentityId: 'srv_home_source', accountCount: 1, sessionCount: 0 }),
-        attestStagedHome: async () => ({ authenticated: true, homeServerIdentityId: 'srv_home_source', accountCount: 1, sessionCount: 0 }),
+        attestStagedHome: async ({ operationId }) => {
+          await assertPersonalHomeBootAdmission(layout, { kind: 'relocation-maintenance', operationId, action: 'attest' });
+          return { authenticated: true, homeServerIdentityId: 'srv_home_source', accountCount: 1, sessionCount: 0 };
+        },
         runMigrationProcess: async () => undefined,
         materializeEndpoint: async () => ({ connectionDescriptor: { v: 1, homeServerIdentityId: 'srv_home_source', canonicalServerUrl: 'https://destination.example.test', revision: 3, endpoints: [{ kind: 'https', url: 'https://destination.example.test' }] } }),
       });
       const input = {
-        operationId: 'operation-candidate-abort', archivePath: bundle.path, bundleSha256: bundle.sha256,
+        operationId: 'operation-candidate', archivePath: bundle.path, bundleSha256: bundle.sha256,
         expectedHomeServerIdentityId: 'srv_home_source', expectedCanonicalServerUrl: 'http://127.0.0.1:43110', sourceDescriptorRevision: 1,
       };
-      await expect(owner.stage(input)).resolves.toMatchObject({ status: 'quarantined' });
+      const staged = await owner.stage(input);
+      expect(staged.status).toBe('quarantined');
+      if (commit) {
+        expect(staged.connectionDescriptor).toBeDefined();
+        const active = await owner.commit({ operationId: input.operationId, publishedDescriptor: staged.connectionDescriptor! });
+        expect(active.status).toBe('active');
+        expect(active.cleanupNeedsAttention).toBeUndefined();
+        await expect(readFile(join(layout.publicFilesDir, 'public.txt'), 'utf8')).resolves.toBe('source-public');
+        expect((await stat(layout.privateFilesDir)).isDirectory()).toBe(true);
+        await expect(stat(join(layout.dataDir, '.operations', 'restore-journal.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(assertPersonalHomeBootAdmission(layout)).resolves.toBeUndefined();
+        return;
+      }
       await expect(owner.abort(input.operationId)).resolves.toMatchObject({ status: 'aborted' });
       await expect(readFile(join(defaults.configDir, 'server.env'), 'utf8')).resolves.toBe(configText);
       await expect(readFile(join(defaults.dataDir, 'backups', 'preexisting.tar'), 'utf8')).resolves.toBe('preexisting-backup');
-      await expect(stat(resolvePersonalHomeRuntimeLayout({ homeDir: destinationHomeDir }).databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(layout.databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(sourceHomeDir, { recursive: true, force: true });
       await rm(destinationHomeDir, { recursive: true, force: true });

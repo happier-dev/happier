@@ -19,6 +19,8 @@ import { createPersonalHomeBackup, listPersonalHomeBackupArchives } from './back
 import { createPersonalHomeArchive, PERSONAL_HOME_BACKUP_QUICK_INSPECTION_MAX_MANIFEST_BYTES, verifyPersonalHomeArchive } from './archive.js';
 import { resolvePersonalHomeRuntimeLayout, type PersonalHomeRuntimeLayout } from './layout.js';
 import { fingerprintMasterSecret, serializePersonalHomeManifest, type PersonalHomeBackupManifestV1 } from './manifest.js';
+import { inspectPersonalHomeRestoreRecovery } from './restore.js';
+import { createPersonalHomeRestorePointWithLease, openPersonalHomeRestorePointWithLease } from './restorePoint.js';
 import { acquirePersonalHomeOperationLock } from './lock.js';
 import { assertPersonalHomeBootAdmission } from './bootAdmission.js';
 import type { ManagedRelayPurpose } from './personalHomeRuntimeSpec.js';
@@ -470,6 +472,129 @@ describe('PersonalHomeOperations facade', () => {
       await expect(createPersonalHomeOperations(makeDeps(layout).deps).inspect()).resolves.toMatchObject({
         storage: { destinationEmpty: true },
       });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['private', 'both'] as const)('restores a backup missing %s file roots and discards the destination files', { timeout: 60_000 }, async (missing) => {
+    const source = await fixture('missing-roots-source');
+    const destination = await fixture('missing-roots-destination');
+    try {
+      await rm(source.layout.privateFilesDir, { recursive: true });
+      if (missing === 'both') await rm(source.layout.publicFilesDir, { recursive: true });
+      const backup = await createPersonalHomeOperations(makeDeps(source.layout).deps).backup();
+      const { deps, events } = makeDeps(destination.layout);
+      const start = deps.lifecycle.start;
+      const ops = createPersonalHomeOperations({
+        ...deps,
+        lifecycle: {
+          ...deps.lifecycle,
+          start: async () => {
+            await assertPersonalHomeBootAdmission(destination.layout);
+            await start();
+          },
+        },
+      });
+      await rm(join(destination.layout.publicFilesDir, 'nested'), { recursive: true });
+      await writeFile(join(destination.layout.publicFilesDir, 'old.txt'), 'old public');
+      await writeFile(join(destination.layout.privateFilesDir, 'secret.txt'), 'old private');
+
+      const restored = await ops.restore({ archivePath: backup.path, confirmOverwrite: true });
+      expect(restored.outcome, restored.error).toBe('restored');
+      expect(events).toContain('home:start');
+      await expect(readdir(destination.layout.privateFilesDir)).resolves.toEqual([]);
+      await expect(readdir(destination.layout.publicFilesDir)).resolves.toEqual(missing === 'both' ? [] : ['nested']);
+      if (missing === 'private') {
+        await expect(readFile(join(destination.layout.publicFilesDir, 'nested', 'readme.txt'), 'utf8')).resolves.toBe('public');
+      }
+      await expect(stat(join(destination.layout.dataDir, '.operations', 'restore-journal.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(ops.inspect()).resolves.toMatchObject({ restoreRecovery: { status: 'none' } });
+      await expect(assertPersonalHomeBootAdmission(destination.layout)).resolves.toBeUndefined();
+    } finally {
+      await rm(source.root, { recursive: true, force: true });
+      await rm(destination.root, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers an interrupted updater restore point missing both file roots and finalizes on retry', { timeout: 60_000 }, async () => {
+    const { root, layout } = await fixture('restore-point-missing-roots');
+    try {
+      await rm(layout.publicFilesDir, { recursive: true });
+      await rm(layout.privateFilesDir, { recursive: true });
+      const { deps } = makeDeps(layout);
+      const identity = await deps.readIdentity(layout);
+      const owner = {
+        layout,
+        schemaVersion: identity.schemaVersion,
+        readIdentityFromDatabase: (databasePath: string) => deps.readIdentityFromDatabase!(layout, databasePath),
+        readDataCountsFromDatabase: (databasePath: string) => deps.readDataCountsFromDatabase!(layout, databasePath),
+        finalizeConfiguration: (artifact: string) => deps.finalizeConfiguration!(layout, artifact),
+        recoverConfiguration: (artifact: string) => deps.recoverConfiguration(layout, artifact),
+        operationLeaseHeld: true,
+      } as const;
+      const releaseBackup = await acquirePersonalHomeOperationLock(layout.dataDir, 'upgrade');
+      let archivePath: string;
+      try {
+        const point = await createPersonalHomeRestorePointWithLease({
+          ...owner,
+          homeServerIdentityId: identity.homeServerIdentityId,
+          happierVersion: '0.2.0',
+          configuration: await deps.readConfiguration(layout),
+          sqlite: await deps.sqliteMaintenance(layout.databasePath),
+        });
+        archivePath = point.backup.path;
+      } finally {
+        await releaseBackup();
+      }
+      const publicFile = join(layout.publicFilesDir, 'new-public.txt');
+      const privateFile = join(layout.privateFilesDir, 'new-private.txt');
+      await mkdir(layout.publicFilesDir, { recursive: true });
+      await mkdir(layout.privateFilesDir, { recursive: true });
+      await writeFile(publicFile, 'new public');
+      await writeFile(privateFile, 'new private');
+      const releaseRestore = await acquirePersonalHomeOperationLock(layout.dataDir, 'upgrade');
+      try {
+        const point = await openPersonalHomeRestorePointWithLease({ ...owner, archivePath, expectedHomeServerIdentityId: identity.homeServerIdentityId });
+        const hooks = {
+          sqliteMaintenance: deps.sqliteMaintenance,
+          prepareConfiguration: (configuration: Parameters<PersonalHomeOperationsDeps['prepareConfiguration']>[1]) => deps.prepareConfiguration(layout, configuration),
+          inspectConfigurationStorage: (configuration: Parameters<PersonalHomeOperationsDeps['prepareConfiguration']>[1]) => deps.inspectConfigurationStorage!(layout, configuration),
+        };
+        let running = false;
+        const interrupted = await point.restore({
+          ...hooks,
+          isHomeRunning: async () => running,
+          stopHome: async () => { throw new Error('test process has not stopped'); },
+          startHome: async () => {
+            running = true;
+            throw new Error('test process did not finish starting');
+          },
+        });
+        expect(interrupted.outcome, interrupted.error).toBe('recovery_required');
+        await expect(inspectPersonalHomeRestoreRecovery(layout)).resolves.toMatchObject({ status: 'rollback_available', phase: 'activating' });
+        await expect(readdir(layout.publicFilesDir)).resolves.toEqual([]);
+        await expect(readdir(layout.privateFilesDir)).resolves.toEqual([]);
+        // The updater recovers the interrupted attempt after stopping its candidate process.
+        running = false;
+        const recovered = await point.recover();
+        expect(recovered.outcome, recovered.error).toBe('rolled_back');
+        await expect(readFile(publicFile, 'utf8')).resolves.toBe('new public');
+        await expect(readFile(privateFile, 'utf8')).resolves.toBe('new private');
+        await expect(inspectPersonalHomeRestoreRecovery(layout)).resolves.toMatchObject({ status: 'none' });
+
+        const restored = await point.restore({ ...hooks, startHome: () => assertPersonalHomeBootAdmission(layout) });
+        expect(restored.outcome, restored.error).toBe('restored');
+        const finalized = await point.finalize();
+        expect(finalized.outcome, finalized.error).toBe('finalized');
+        await expect(readdir(layout.publicFilesDir)).resolves.toEqual([]);
+        await expect(readdir(layout.privateFilesDir)).resolves.toEqual([]);
+        await point.dispose();
+      } finally {
+        await releaseRestore();
+      }
+      await expect(createPersonalHomeOperations(deps).inspect()).resolves.toMatchObject({ restoreRecovery: { status: 'none' } });
+      await expect(assertPersonalHomeBootAdmission(layout)).resolves.toBeUndefined();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
