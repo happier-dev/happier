@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { resolveApprovalHomeSentenceName } from '@/components/approvals/approvalRequesterLabels';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
 import { useInboxEmptyFocusRequest } from '@/activity/source/pendingNavigationRuntime';
@@ -612,7 +613,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             {otherHomeFailures?.map(({ serverId, retry }) => (
                 <FreshnessSlot key={serverId} page={page}>
                     <SurfaceFreshnessLine testID={`inbox.approvals_unavailable.${serverId}`}
-                        reason={joinHappierFacts(resolveApprovalHomeSentenceName(serverId), t('inbox.work.stale.sources'))} glyph="warning"
+                        reason={joinHappierFacts(resolveHomeDisplayLabel(getServerProfileById(serverId), serverId), t('inbox.work.stale.sources'))} glyph="warning"
                         action={{ label: t('common.retry'), onPress: retry }} />
                 </FreshnessSlot>
             ))}

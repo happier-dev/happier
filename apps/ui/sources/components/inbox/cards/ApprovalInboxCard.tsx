@@ -22,7 +22,6 @@ import {
   readApprovalRequestViewerDecision,
   readDirectApprovalRequesterAccountId,
   readApprovalRequesterSurface,
-  resolveApprovalHomeName,
   resolveApprovalHomeSentenceName,
 } from '@/components/approvals/approvalRequesterLabels';
 import { readApprovalSessionName, useApprovalSessionReading } from '@/components/approvals/useApprovalSessionReading';
@@ -31,6 +30,8 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
 import { readDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
+import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -224,12 +225,14 @@ export const ApprovalInboxCard = React.memo(
       : legacySessionTitle;
     // What tells this request from its siblings, on one line like every other Inbox row: where it comes
     // from, the Action's name when the title does not already say it, the session that asked (by name,
-    // or by where it lives when this device does not have it; never its id, its Home's address or its folder path),
+    // or by where it lives when this device does not have it; never its id or its folder path),
     // the Home only when the Inbox spans several, and when it was asked. The viewer's approval
     // status is the fallback line and is always part of the accessible name.
     const isFact = (value: string | null | undefined): value is string =>
       typeof value === 'string' && value.trim().length > 0;
-    const homeName = resolveApprovalHomeName(serverId);
+    const showHome = props.showHome && Boolean(serverId);
+    const homeProfile = showHome ? getServerProfileById(serverId) : null;
+    const homeName = showHome ? resolveHomeDisplayLabel(homeProfile, serverId) : null;
     // While the Home's list is still being read, no claim is made about where the session lives.
     const askingSession = isHappierGuardApproval(parsedApproval?.request ?? null, builtIn)
       ? t('detailPages.approval.requesterGuard')
@@ -237,7 +240,7 @@ export const ApprovalInboxCard = React.memo(
       (sessionId && !(serverId && scopedReading.status === 'resolving')
         ? describeUnnamedApprovalRequester(
             requesterSurface,
-            resolveApprovalHomeSentenceName(serverId),
+            showHome ? resolveHomeSentenceLabel(homeProfile, serverId) : resolveApprovalHomeSentenceName(serverId),
           )
         : null);
     // An agent's cleanup or stop proposal says what it holds (lab `ra` A5): "7 items, all safe · …".
@@ -283,7 +286,7 @@ export const ApprovalInboxCard = React.memo(
       actionTitle && actionTitle !== title && !proposalFacts && !draft?.firstLine
         ? actionTitle
         : null,
-      props.showHome && homeName && requester !== describeUnnamedApprovalSession(homeName) ? homeName : null,
+      homeName && requester !== describeUnnamedApprovalSession(homeName) ? homeName : null,
     ].filter(isFact);
     const quickActions = React.useMemo(
       () =>

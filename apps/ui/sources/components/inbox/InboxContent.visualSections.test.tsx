@@ -654,6 +654,27 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(needsYou.tree.root.findAllByProps({ testID: 'inbox.snoozed.snoozed' })).toHaveLength(0);
     });
 
+    it('names the unreadable peer Home by its Home switcher label and retries that read', async () => {
+        const { InboxContent } = await import('./InboxContent');
+        const { removeServerProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
+        const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
+        const serverUrl = 'https://unreadable-peer.example.test';
+        const profile = await upsertServerProfile({ serverUrl, name: serverUrl });
+        try {
+            const retry = vi.fn();
+            const base = createModel();
+            const model = { ...base, artifactSource: { ...base.artifactSource,
+                otherHomeApprovalFailures: [{ serverId: profile.id, approvals: [], failed: true, retry }],
+            } };
+            const { tree } = await renderScreen(<InboxContent model={model} />);
+            const line = tree.findByType(SurfaceFreshnessLine);
+            expect(line.props.reason).toBe(joinHappierFacts(resolveHomeDisplayLabel(profile, profile.id), 'inbox.work.stale.sources'));
+            line.props.action.onPress();
+            expect(retry).toHaveBeenCalledOnce();
+        } finally { await removeServerProfile(profile.id); }
+    });
+
     it('says once that the workflow input is stale while keeping the last-known rows', async () => {
         const { InboxContent } = await import('./InboxContent');
         const model = createModel({ workflowStale: true, heldStep: { invocationId: 'inv-1', label: 'Write changelog' } });

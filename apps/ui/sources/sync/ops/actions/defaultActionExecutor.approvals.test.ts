@@ -2160,6 +2160,63 @@ describe('createDefaultActionExecutor approvals', () => {
     });
 
 
+    it('runs an Agent Widget approval on the addressed Home while another Home is active', async ({ onTestFinished }) => {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const foreground = await activateStorageAccountScope({ serverId: homeId, accountId: 'account-a' });
+        onTestFinished(() => foreground.dispose());
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(homes.request);
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { areServerAccountScopesEqual } = await import('@/sync/domains/scope/serverAccountScope');
+        const otherIdentity = 'srv_widget_approval_peer';
+        const otherHomeId = await homes.addHome({
+            name: 'Widget Approval Peer', serverUrl: 'https://widget-approval-peer.test',
+            serverIdentityId: otherIdentity, accountId: 'account-b', currentAccount: true, active: false,
+        });
+        expect(areServerAccountScopesEqual(getActiveServerAccountScope(), { serverId: homeId, accountId: 'account-a' })).toBe(true);
+        const firstContext = { surface: 'ui', authority: 'present_user', serverId: homeId, expectedAccountId: 'account-a' } as const;
+        const secondContext = { ...firstContext, serverId: otherHomeId, expectedAccountId: 'account-b' };
+        const boardId = 'c2c9511f-36e5-4e88-bf02-5c723d73c590';
+        for (const [context, name] of [[firstContext, 'Foreground board'], [secondContext, 'Approval board']] as const) {
+            const created = await executor.execute('boards.apply', {
+                intent: { kind: 'create', board: { id: boardId, name } },
+            }, context);
+            expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { board: { id: boardId, name } } });
+        }
+        const owner = { kind: 'workBoard', boardId } as const;
+        const surface = { serverId: otherIdentity, accountId: 'account-b', owner };
+        const instance = { v: 1, id: 'approved-widget', definition: { kind: 'builtin', id: 'your_home' }, bindings: {} } as const;
+        const artifactId = 'widget-approval-other-home';
+        const request = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'agent-on-peer' }, requestedSurface: 'agent',
+            approval: { flow: 'deferred', result: 'required' },
+            actionId: 'widgets.item.add', actionArgs: { surface, instance }, summary: 'Add Your Home widget',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'agent-on-peer', starterDepth: 0, turnDepth: 0 },
+                serverId: otherIdentity, serverIdentityId: otherIdentity, accountId: 'account-b',
+                sessionId: 'agent-on-peer', machineId: 'machine-on-peer', target: { kind: 'machine', machineId: 'machine-on-peer' },
+                actionId: 'widgets.item.add', requestId: artifactId },
+        });
+        const seeded = await homes.artifacts(otherHomeId).handle('/v1/artifacts', {
+            method: 'POST', body: JSON.stringify({
+                id: artifactId, header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            }),
+        });
+        expect(seeded?.ok).toBe(true);
+        const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, secondContext);
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(otherHomeId).readPlainBody(artifactId) ?? 'null')))
+            .toMatchObject({ status: 'executed', execution: { ok: true } });
+        expect(await executor.execute('widgets.item.list', { surface }, secondContext))
+            .toMatchObject({ ok: true, result: { instances: [{ instance }] } });
+        expect(await executor.execute('widgets.item.list', { surface: { serverId: homeId, accountId: 'account-a', owner } }, firstContext))
+            .toMatchObject({ ok: true, result: { instances: [] } });
+        expect(areServerAccountScopesEqual(getActiveServerAccountScope(), { serverId: homeId, accountId: 'account-a' })).toBe(true);
+        expect(outgoing).toEqual([]);
+    });
+
     it('exposes the approval replay entry point through the app client executor', async () => {
         await expect(executor.replayApprovedApprovalRequest({ artifactId: 'artifact-missing' }))
             .resolves.toMatchObject({ ok: false, errorCode: 'approval_not_found' });

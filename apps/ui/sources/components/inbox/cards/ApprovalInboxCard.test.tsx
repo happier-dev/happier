@@ -652,9 +652,11 @@ describe('ApprovalInboxCard', () => {
     expect(screen.getTextContent()).toContain('Home B');
   });
 
-  it('distinguishes identical Workflow approvals by Home in the row and its accessible name', async () => {
+  it.each([true, false])('distinguishes identical Workflow approvals by Home, including accessible names (named peer: %s)', async (named) => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
-    await upsertServerProfile({ serverUrl: 'https://home-a.example.test', name: 'Home A' });
+    const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
+    const serverUrl = 'https://home-a.example.test';
+    await upsertServerProfile({ serverUrl, name: named ? 'Home A' : serverUrl });
     const profile = await setServerProfileIdentityForUrl('https://home-a.example.test', 'srv_approval_home_a');
     if (!profile) throw new Error('Expected the second approval Home profile');
     try {
@@ -671,7 +673,8 @@ describe('ApprovalInboxCard', () => {
           header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }} onPress={() => {}} showHome />;
       };
       const screen = await renderScreen(<>{row(profile.id)}{row(serverIdB)}</>);
-      for (const [serverId, name, other] of [[profile.id, 'Home A', 'Home B'], [serverIdB, 'Home B', 'Home A']]) {
+      const peerLabel = resolveHomeDisplayLabel(profile, profile.id);
+      for (const [serverId, name, other] of [[profile.id, peerLabel, 'Home B'], [serverIdB, 'Home B', peerLabel]]) {
         const rowId = `inbox.approval.${serverId}`;
         const factsNode = screen.findHostByTestId(`${rowId}.summary:facts`);
         expect(factsNode).not.toBeNull();
