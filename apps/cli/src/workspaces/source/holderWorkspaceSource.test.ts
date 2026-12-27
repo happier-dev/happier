@@ -19,6 +19,9 @@ import { attachSessionHolderWorkspaceClient, openSessionHolderWorkspaceChannel, 
 import { createHolderWorkspaceSource } from './holderWorkspaceSource';
 import { runWithWorkspaceSource, workspaceTargetUnavailable, type WorkspaceSourcePlacement } from './workspaceSource';
 import { createScmBackendRegistry } from '@/scm/registry';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { startScmWorkspaceWatch } from '@/scm/watch/startScmWorkspaceWatch';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { readTransferPayloadChunk } from '@/machines/transfer/transferPayloadSource';
 import { runWithScmAccountScope } from '@/scm/accountScope';
@@ -448,6 +451,47 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         await expect(source.lstat(join(root, 'dir'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(source.writeFile(join(root, 'escape/x'), Buffer.from('x'))).rejects.toBeTruthy();
     }, 60_000);
+
+    it('observes worktree edits and Git ignore metadata created after attachment', async () => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: registration.id }, qualifiedId: 'scm-git/git',
+            executableDefinition: registration.runtime!, registration,
+        })]);
+        const info = join(root, '.git/info');
+        const excludes = join(info, 'exclude');
+        const worktreeFile = join(root, 'a.txt');
+        const worktreeContents = await source.readFile(worktreeFile);
+        await source.rm(info, { recursive: true });
+
+        const changed = vi.fn();
+        const unavailable = vi.fn();
+        const attached = Promise.withResolvers<void>();
+        const stop = startScmWorkspaceWatch({
+            source, directory: root, registry, onChange: changed, onReady: attached.resolve,
+            onUnavailable: reason => {
+                unavailable(reason);
+                attached.reject(new Error(reason.message));
+            },
+        });
+        try {
+            await attached.promise;
+            await source.writeFile(worktreeFile, Buffer.from('edited worktree content'));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 10_000 });
+            changed.mockClear();
+            await source.mkdir(info, { recursive: true });
+            await source.writeFile(excludes, Buffer.from('ignored-first\n'));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 10_000 });
+            changed.mockClear();
+            await source.writeFile(excludes, Buffer.from('ignored-next\n'));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 10_000 });
+            expect(unavailable).not.toHaveBeenCalled();
+        } finally {
+            stop();
+            await source.writeFile(worktreeFile, worktreeContents);
+        }
+    }, 40_000);
 
     it('answers a watch in its own context when an earlier caller opened the shared channel', async () => {
         const caller = new AsyncLocalStorage<string>();

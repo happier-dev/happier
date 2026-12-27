@@ -693,9 +693,69 @@ export function createHolderWorkspaceSource(input: Readonly<{
     },
     watchFile: (target, onChange, options) => {
       const directory = addressedPath.dirname(target);
-      const dispose = watch(directory, false, (event) => {
-        if (event.path === target) void onChange(target);
-      }, () => { void options?.onWatcherAttached?.(); if (options?.emitInitial) void onChange(target); }, options?.onWatcherUnavailable);
+      if (options?.recovery !== 'events') {
+        return watch(directory, false, (event) => {
+          if (event.path === target) void onChange(target);
+        }, () => { void options?.onWatcherAttached?.(); if (options?.emitInitial) void onChange(target); }, options?.onWatcherUnavailable);
+      }
+
+      relative(target);
+      let stopped = false;
+      let closeWatch: (() => void) | undefined;
+      const dispose = () => {
+        stopped = true;
+        closeWatch?.();
+      };
+      const unavailable = (error: unknown) => {
+        if (stopped) return;
+        dispose();
+        options.onWatcherUnavailable?.(error instanceof Error ? error : new Error('Workspace file watch unavailable'));
+      };
+      const isDirectory = async (candidate: string): Promise<boolean> => {
+        try {
+          return (await source.stat(candidate)).isDirectory();
+        } catch (error) {
+          if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return false;
+          throw error;
+        }
+      };
+      const attach = async (initial: boolean) => {
+        let ancestor = directory;
+        while (!await isDirectory(ancestor)) {
+          if (stopped) return;
+          const parent = addressedPath.dirname(ancestor);
+          if (ancestor === root || parent === ancestor) throw errno('ENOENT', 'Workspace file watch ancestor is missing');
+          ancestor = parent;
+        }
+        if (stopped) return;
+        const [childName] = addressedPath.relative(ancestor, directory).split(addressedPath.sep, 1);
+        const child = childName ? addressedPath.join(ancestor, childName) : undefined;
+        const reattach = () => {
+          if (stopped || closeWatch !== close) return;
+          closeWatch = undefined;
+          close();
+          void attach(false).catch(unavailable);
+        };
+        const close = watch(ancestor, false, (event) => {
+          if (stopped || closeWatch !== close) return;
+          if ((event.path === child && event.event === 'create')
+            || (event.path === ancestor && event.event === 'delete')) {
+            reattach();
+          } else if (event.path === target) {
+            void onChange(target);
+          }
+        }, () => {
+          if (stopped || closeWatch !== close) return;
+          void options.onWatcherAttached?.();
+          if (!initial || options.emitInitial) void onChange(target);
+          // The next parent may have appeared between the stat and the native attachment.
+          if (child) void isDirectory(child).then(exists => {
+            if (exists) reattach();
+          }, error => { if (closeWatch === close) unavailable(error); });
+        }, error => { if (closeWatch === close) unavailable(error); });
+        closeWatch = close;
+      };
+      void attach(true).catch(unavailable);
       return dispose;
     },
   };
