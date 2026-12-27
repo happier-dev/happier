@@ -613,7 +613,13 @@ export const VoiceProviderSettingsPresentationSchema = lazyZodSchema(() => z.str
     privacy: z.optional(z.string().check(z.url(), z.maxLength(2_048))),
   }).check(z.superRefine((links, context) => {
     Object.entries(links).forEach(([name, raw]) => {
-      const url = new URL(raw);
+      let url: URL;
+      try {
+        url = new URL(raw);
+      } catch {
+        // The link field already reports URL syntax errors.
+        return;
+      }
       if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
         context.addIssue({ code: 'custom', path: [name], message: 'Voice settings presentation links must use HTTPS without embedded credentials.' });
       }

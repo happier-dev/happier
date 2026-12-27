@@ -65,6 +65,20 @@ describe('Voice provider structured settings declarations', () => {
       [{ id: 'account', titleKey: 'account', fieldPaths: ['agentId'], includeCredentials: true }, { id: 'other', titleKey: 'other', fieldPaths: [], includeCredentials: true }],
     ]) expect(VoiceProviderSettingsPresentationSchema.safeParse({ ...presentation, groups }).success).toBe(false);
   });
+  it('reports an invalid settings link at its field without throwing', () => {
+    const presentation = {
+      kind: 'voice.provider-settings.v1', modes: ['byo'],
+      credential: { kind: 'none', catalog: null }, fields: [],
+    };
+    expect(VoiceProviderSettingsPresentationSchema.safeParse({
+      ...presentation, links: { privacy: 'https://example.test/privacy' },
+    }).success).toBe(true);
+    for (const privacy of ['http://example.test/privacy', 'https://name@example.test/privacy', '/privacy']) {
+      expect(VoiceProviderSettingsPresentationSchema.safeParse({ ...presentation, links: { privacy } }))
+        .toMatchObject({ success: false, error: { issues: [{ path: ['links', 'privacy'] }] } });
+    }
+  });
+
   it('accepts one canonical rich settings presentation for nested provider fields', () => {
     const parsed = PluginContributesV2Schema.parse({
       voiceProviders: [{
