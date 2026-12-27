@@ -46,7 +46,7 @@ import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
 import { activePlanGrantWhere, readActivePlanGrantInTx, reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
-import { pickAccountBillingPlan, pickActiveProviderBillingPlan } from "@/app/billing/billingFacts";
+import { isLiveProductionStorePlan, pickAccountBillingPlan, pickActiveProviderBillingPlan } from "@/app/billing/billingFacts";
 import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "@/app/billing/billingQueueFacts";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
@@ -596,7 +596,7 @@ export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: Readonly<{
     if (!table.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
     const order = table.planOrder;
     if (provider.verified && provider.candidates.some((candidate) =>
-        (candidate.source === "app_store" || candidate.source === "play")
+        isLiveProductionStorePlan(candidate, input.now)
         && order.indexOf(candidate.planId) >= order.indexOf(input.planId))) {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
@@ -41,6 +41,7 @@ const storeSdk = vi.hoisted(() => ({
     logIn: vi.fn(async (_id: string) => ({})),
     restorePurchases: vi.fn<() => Promise<unknown>>(),
     getOfferings: vi.fn<() => Promise<unknown>>(),
+    getCustomerInfo: vi.fn<() => Promise<unknown>>(),
     getProducts: vi.fn<(products: string[]) => Promise<unknown>>(),
     purchaseSubscriptionOption: vi.fn<(option: unknown) => Promise<unknown>>(),
     purchasePackage: vi.fn<(pkg: unknown) => Promise<unknown>>(),
@@ -318,6 +319,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             endsAt: null, renews: true, graceEndsAt: null, overdue: false,
         } satisfies NonNullable<AccountPlanResponseV1['plan']>;
         let plan: AccountPlanResponseV1['plan'] = null;
+        let personalStorePlans: { id: string; source: 'app_store'; endsAt: number | null }[] | undefined;
         storeSdk.restorePurchases.mockResolvedValue({
             ...restoredCustomer, originalAppUserId: accountId, activeSubscriptions: ['plus.ios'], entitlements: { all: { plus: { isActive: true, identifier: 'plus' } } },
         });
@@ -326,7 +328,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         let homeUnreadable = false;
         homes.answer(serverId, 'GET /v1/account/plan', { select: () => homeUnreadable
             ? { status: 503, body: { error: 'unavailable' } }
-            : { body: { ...free, plan, supporter } } });
+            : { body: { ...free, plan, supporter, personalStorePlans } } });
         homes.answer(serverId, 'POST /v1/billing/refresh', { select: () => {
             homeUnreadable = failAfterRefresh;
             return { body: { ok: true } };
@@ -350,6 +352,21 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             plan = monthlyStorePlan;
             expect(await restore()).toMatchObject({ ok: true, result: { restored: true } });
 
+            // Team Pro governs limits while the same personal purchase remains restorable and manageable.
+            plan = { ...monthlyStorePlan, id: 'pro', name: 'Pro', via: 'team', source: 'team' };
+            personalStorePlans = [{ id: 'plus', source: 'app_store', endsAt: null }];
+            expect.soft(await restore()).toMatchObject({ ok: true, result: { restored: true } });
+            await homes.setActionPolicy(serverId, BILLING_MANAGE_OPEN_ACTION_ID_V1, 'ui', 'allowed');
+            const managementURL = 'https://apps.apple.com/account/subscriptions';
+            storeSdk.getCustomerInfo.mockResolvedValue({ ...restoredCustomer, managementURL, originalAppUserId: accountId });
+            const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+            try {
+                const managed = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, {}, { surface: 'ui', serverId, expectedAccountId: accountId });
+                expect.soft(managed).toMatchObject({ ok: true });
+                expect.soft(openURL).toHaveBeenCalledWith(managementURL);
+            } finally { openURL.mockRestore(); }
+
+            personalStorePlans = undefined;
             // The one-time Supporter pack has no plan: the Store and the Home each have to call it active.
             plan = null;
             const activePack = { active: true, since: 1000, number: 44, recurringSince: null };

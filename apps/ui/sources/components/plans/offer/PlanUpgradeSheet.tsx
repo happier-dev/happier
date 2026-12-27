@@ -137,8 +137,8 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const replacing = current?.price != null && current.price.amountMinor > 0;
   // A new period moves the date and the amount, so it waits until the person has seen both.
   const { loadSwitchEstimate, loadCheckoutPrice, estimateScope } = props;
-  const reviewingSwitch = !loadCheckoutPrice && (replacing || props.requireSwitchEstimate === true);
-  const needsEstimate = !loadStorePrice && reviewingSwitch && (props.requireSwitchEstimate || interval !== billedInterval);
+  const reviewingSwitch = !loadStorePrice && !loadCheckoutPrice && (replacing || props.requireSwitchEstimate === true);
+  const needsEstimate = reviewingSwitch && (props.requireSwitchEstimate || interval !== billedInterval);
   const loadPrice = loadStorePrice ? undefined : reviewingSwitch ? loadSwitchEstimate : interval === 'month' ? loadCheckoutPrice : undefined;
   const [quote, setQuote] = React.useState<{ load: LoadSwitchEstimate | LoadCheckoutPrice; interval: PlanInterval; amount: SwitchEstimate | CheckoutPrice } | null>(null);
   const [attempt, setAttempt] = React.useState(0);

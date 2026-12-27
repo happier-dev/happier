@@ -7,7 +7,7 @@ import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageSer
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
-import { isPolarAccountPlanInterval } from "@/app/billing/billingFacts";
+import { isLiveProductionStorePlan, isPolarAccountPlanInterval } from "@/app/billing/billingFacts";
 import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
 import { resolvePolarSupporterProduct } from "@/app/billing/supporterCheckout";
@@ -146,11 +146,15 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             table, entitlement, alwaysOnCapacity, vaultGenerationStart,
         }) : null;
     const availability = params.bits.plans ? await readSubscriberOffersInTx(tx, config, now, params.accountId) : null;
-    const planCandidates = params.bits.plans && !team && account.planSource === "polar" && resolved.plan
+    const showsPolarContract = !team && account.planSource === "polar" && resolved.plan !== null;
+    const planCandidates = params.bits.plans && (revenueCat || showsPolarContract)
         ? await readProviderPlanCandidatesInTx(tx, params.accountId, now, {
             ...account, planVoiceBillingBlocked: account.planVoiceBillingBlocked ?? false,
         }) : null;
-    const polarPlan = planCandidates?.verified ? planCandidates.candidates.find(candidate =>
+    const personalStorePlans = revenueCat ? planCandidates?.candidates.flatMap(candidate => isLiveProductionStorePlan(candidate, now)
+        ? [{ id: candidate.planId, source: candidate.source, endsAt: candidate.endsAt?.getTime() ?? null }]
+        : []) : undefined;
+    const polarPlan = showsPolarContract && planCandidates?.verified ? planCandidates.candidates.find(candidate =>
         candidate.source === "polar" && candidate.planId === resolved.plan?.id
         && (candidate.endsAt?.getTime() ?? null) === endsAt) : undefined;
     const usesPublicSupporterCheckout = params.bits.supporter && table.ok && config === null && billingReference === "supporter_code";
@@ -191,6 +195,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                     && (endsAt < now.getTime() || (team ?? account).planVoiceBillingBlocked === true),
             }
             : null,
+        ...(personalStorePlans && { personalStorePlans }),
         limits: table.ok ? {
             ...withAlwaysOnLimits(resolved.limits, alwaysOnCapacity),
             artifactStorageBytes: artifactUsage?.limitBytes ?? null,

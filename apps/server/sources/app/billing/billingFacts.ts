@@ -96,19 +96,22 @@ export function isMonthlyRevenueCatPlanProduct(plan: BillingPlan, store: string,
         && readPlanStoreProductId(price, store) === productId);
 }
 
-/** A store plan whose period is over while the store reports neither its renewal, nor a cancellation, nor a failed payment. */
-export function isStorePlanRenewalUnconfirmed(
-    subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[],
-    current: Readonly<{ plan: string | null; planSource: string | null }>, now: Date,
-): boolean {
-    const plan = plans.find(({ id }) => id === current.plan);
-    const productId = plan && subscriber?.entitlements[plan.id]?.product_identifier;
-    const subscription = productId ? subscriber?.subscriptions[productId] : undefined;
-    return Boolean(plan && productId && subscription?.expires_date && new Date(subscription.expires_date) <= now
-        && isMonthlyRevenueCatPlanProduct(plan, subscription.store, productId)
-        && current.planSource === (subscription.store === "play_store" ? "play" : "app_store")
-        && !subscription.is_sandbox && !subscription.refunded_at && !subscription.unsubscribe_detected_at
-        && !subscription.billing_issues_detected_at && !subscription.grace_period_expires_date);
+export function isProductionStorePlan<T extends { source: string }>(
+    plan: T,
+): plan is T & { source: "app_store" | "play" } {
+    return plan.source === "app_store" || plan.source === "play";
+}
+
+export function isLiveProductionStorePlan<T extends { source: string; endsAt: Date | null }>(
+    plan: T, now: Date,
+): plan is T & { source: "app_store" | "play" } {
+    return isProductionStorePlan(plan) && (plan.endsAt === null || plan.endsAt > now);
+}
+
+export function isStoreRenewalUnresolved(plan: Readonly<{
+    source: string; renews: boolean; endsAt: Date | null;
+}>, now: Date): boolean {
+    return isProductionStorePlan(plan) && plan.renews && plan.endsAt !== null && plan.endsAt <= now;
 }
 
 /** The only reader of `HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS`: comma-separated purchase references (Account ids on a billing server). */
@@ -124,10 +127,12 @@ export function readSandboxSupporterRefs(env: NodeJS.ProcessEnv): ReadonlySet<st
 export function deriveRevenueCatFacts(
     subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date,
     options: Readonly<{ sandboxEarnsSupporter?: boolean }> = {},
-): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[]; paid: DerivedPaidPlans } {
+): DerivedBillingFacts & { planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[]; paid: DerivedPaidPlans } {
     const sandboxEarns = options.sandboxEarnsSupporter === true;
     const planOrder = plans.map(({ id }) => id);
     const facts: DerivedBillingFacts[] = [];
+    const planCandidates: DerivedPlanFacts[] = [];
+    const lastPeriodByStore = new Map<string, number>();
     const subscriberTerms: SubscriberTerm[] = [];
     const paidPlans: PaidPlan[] = [];
     const paidEnds: (Date | null)[] = [];
@@ -150,7 +155,20 @@ export function deriveRevenueCatFacts(
         const productionSubscription = plan && qualifies && subscription && (sandboxEarns || !sandbox) ? subscription : null;
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
-        const currentPlan = plan && live;
+        // A production period can finish before the Store confirms its renewal. Retain its
+        // existing period for recovery, while only a live period may grant access.
+        const renewing = Boolean(subscription && !sandbox && !subscription.unsubscribe_detected_at);
+        const candidate: DerivedPlanFacts | null = plan ? {
+            planId: kind,
+            source: sandbox ? `${store}_sandbox` : store,
+            endsAt,
+            renews: renewing,
+            voiceBillingBlocked: Boolean(expiry && (expiry <= now || (grace && grace > expiry))),
+        } : null;
+        const unconfirmed = candidate && isStoreRenewalUnresolved(candidate, now)
+            && !subscription?.refunded_at && !subscription?.billing_issues_detected_at && !grace;
+        if (candidate && (live || unconfirmed)) planCandidates.push(candidate);
+        if (candidate && endsAt) lastPeriodByStore.set(candidate.source, Math.max(endsAt.getTime(), lastPeriodByStore.get(candidate.source) ?? 0));
         const ownPurchase = plan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared" ? subscription : null;
         if (ownPurchase && live && (expiry === null || expiry > now)) subscriberTerms.push({ planId: kind, endsAt: expiry });
         if (ownPurchase && !live) paidEnds.push(ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt);
@@ -159,13 +177,7 @@ export function deriveRevenueCatFacts(
                 firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
         }
         facts.push({
-            plan: currentPlan ? {
-                planId: kind,
-                source: sandbox ? `${store}_sandbox` : store,
-                endsAt,
-                renews: !sandbox && !subscription?.unsubscribe_detected_at,
-                voiceBillingBlocked: Boolean(expiry && (expiry <= now || (grace && grace > expiry))),
-            } : null,
+            plan: live ? candidate : null,
             supporter: {
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || purchases.some((item) => !item.refunded_at),
                 revoked: Boolean(productionSubscription?.refunded_at) || purchases.some((item) => item.refunded_at),
@@ -176,5 +188,8 @@ export function deriveRevenueCatFacts(
             },
         });
     }
-    return { ...combineBillingFacts(facts, planOrder), subscriberTerms, paid: { plans: paidPlans, endedAt: latestDate(paidEnds) } };
+    // A plan the person left for another one in the same Store can end without a cancellation. Only the Store's last period can still renew.
+    const currentCandidates = planCandidates.filter(candidate => !isStoreRenewalUnresolved(candidate, now)
+        || candidate.endsAt?.getTime() === lastPeriodByStore.get(candidate.source));
+    return { ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms, paid: { plans: paidPlans, endedAt: latestDate(paidEnds) } };
 }

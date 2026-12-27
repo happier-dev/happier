@@ -18,7 +18,6 @@ import { eraseExpiredBackupVaultForAccount, reconcileVerifiedBackupVaultInTx, re
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
 import { readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
-import { isStorePlanRenewalUnconfirmed } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
@@ -35,7 +34,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { latestDate } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
@@ -278,6 +277,13 @@ export async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrd
     })), planOrder);
 }
 
+function hasUnresolvedStoreRenewal(
+    account: Readonly<{ plan: string | null; planSource: string | null }>, candidates: readonly DerivedPlanFacts[], now: Date,
+): boolean {
+    return candidates.some(candidate => candidate.planId === account.plan && candidate.source === account.planSource
+        && isStoreRenewalUnresolved(candidate, now));
+}
+
 /**
  * The next plan columns for an Account from derived facts. Never writes `plan = null`: with no live
  * source, an existing provider plan ends now (`planEndsAt = min(existing, now)`, not renewing) so
@@ -345,7 +351,8 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
     const restoredTeamGrace = teamGrace && teamGrace.endsAt > new Date(now.getTime() - table.graceDays * 86_400_000)
         ? { plan: teamGrace.planId, planSource: "team" as const, planEndsAt: teamGrace.endsAt,
             planRenews: false, planVoiceBillingBlocked: teamGrace.voiceBillingBlocked } : null;
-    const plan = await writeAccountPlanStateInTx(tx, accountId, restoredTeamGrace ?? nextPlanColumns(account, winner, now) ?? {});
+    const plan = await writeAccountPlanStateInTx(tx, accountId, restoredTeamGrace
+        ?? nextPlanColumns(account, winner, now, hasUnresolvedStoreRenewal(account, knownPaidFloor, now)) ?? {});
     const addOnConfig = table.config?.alwaysOn;
     let addOnsChanged = false;
     if (addOnConfig) {
@@ -408,7 +415,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         } : null;
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
-        const providerPlans = revenueCat.plan ? [...polar.planCandidates, revenueCat.plan] : polar.planCandidates;
+        const providerPlans = [...polar.planCandidates, ...revenueCat.planCandidates];
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
         const subscriberFacts = {
@@ -517,7 +524,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     } else if (checkoutCredit) {
                         checkoutReceipt = { status: "settled", purchasedMinutes: checkoutCredit.purchasedSeconds / 60 };
                     } else if (!voicePackOrders.some(order => order.id === checkoutOrder.id)) {
-                        checkoutReceipt = { status: "settled" };
+                        const kind = resolvePolarBillingProductKind(checkoutOrder, table.config?.plans ?? []);
+                        const bought = subscriptions.find(({ id }) => id === checkoutOrder.subscription_id);
+                        // One that has ended since then has still settled its checkout.
+                        const waitingForPlan = kind !== null && table.planOrder.includes(kind) && checkoutOrder.subscription_id != null
+                            && (!bought || bought.status === "incomplete");
+                        if (!waitingForPlan) checkoutReceipt = { status: "settled" };
                     }
                 }
                 let backupVaultChanged = false;
@@ -532,7 +544,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 const grant = await readActivePlanGrantInTx(tx, account.id, table.planOrder, now);
                 const selectedPlan = pickAccountBillingPlan(providerPlans, grant, table.planOrder, now) ?? facts.plan;
                 const planColumns = nextPlanColumns(account, selectedPlan, now,
-                    isStorePlanRenewalUnconfirmed(subscriber, table.config?.plans ?? [], account, now));
+                    hasUnresolvedStoreRenewal(account, providerPlans, now));
                 const clearRing = (supporter.revokedNow || id === movedFrom)
                     && await shouldClearSupporterRingAfterGrantLossInTx(tx, account.id);
                 const ringHint = (supporter.changed && id === destination.id) || id === movedFrom

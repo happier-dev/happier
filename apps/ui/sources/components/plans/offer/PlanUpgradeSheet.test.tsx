@@ -175,6 +175,21 @@ describe('PlanUpgradeSheet', () => {
         }
     });
 
+    it.each(['ios', 'android'] as const)('quotes only the actual Store amount for a paid upgrade on %s', async (os) => {
+        Platform.OS = os;
+        const columns = ladder('plus');
+        const screen = await renderScreen(
+            <PlanUpgradeSheet checkout={checkout} current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
+                loadStorePrice={async () => 'CA$23.99'} billedBy={os === 'ios' ? 'App Store' : 'Google Play'}
+                onClose={vi.fn()} onConfirm={async () => 'opened'} />,
+        );
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('CA$23.99'));
+            expect(screen.getTextContent()).not.toContain('$6.99');
+            expect(screen.getTextContent()).not.toContain('from today');
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the limits beyond the printed facts behind "Compare all features", opened in place', async () => {
         const columns = buildPlanLadder({
             baseLimits: limits({ registeredPersistentMachinesMax: 15, concurrentInteractiveRuns: 30 }),

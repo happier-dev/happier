@@ -227,12 +227,27 @@ export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV
     return store !== null && getNativeStoreBillingReference() === 'account' && Boolean(price && (readPlanStoreProductId(price, store) || price.storeOfferingId));
 }
 
-/** The Plan publishes its provider using the same store family used by Restore. */
-export function isCurrentNativeStorePlan(plan: AccountPlanResponseV1['plan']): boolean {
+type PersonalStorePlan = NonNullable<AccountPlanResponseV1['personalStorePlans']>[number];
+
+function readPersonalStorePlans(data: AccountPlanResponseV1): readonly PersonalStorePlan[] {
+    if (data.personalStorePlans) return data.personalStorePlans;
+    // Older Homes publish the Store contract only when it supplies the effective Plan.
+    const { plan } = data;
+    const source = normalizePlanBillingSource(plan?.source ?? null);
+    return plan?.via === 'account' && (source === 'app_store' || source === 'play')
+        && resolveAccountPlanStandingV1(plan).state === 'current' && !plan.overdue
+        ? [{ id: plan.id, source, endsAt: plan.endsAt }]
+        : [];
+}
+
+function readNativeStorePlanSource(): PersonalStorePlan['source'] | null {
     const store = readNativePurchaseStore();
-    const source = store === 'play_store' ? 'play' : store;
-    return source !== null && plan?.via === 'account' && resolveAccountPlanStandingV1(plan).state === 'current'
-        && normalizePlanBillingSource(plan.source) === source;
+    return store === 'play_store' ? 'play' : store;
+}
+
+export function readNativeStorePlans(data: AccountPlanResponseV1 | null): readonly PersonalStorePlan[] {
+    const source = readNativeStorePlanSource();
+    return data && source ? readPersonalStorePlans(data).filter(plan => plan.source === source) : [];
 }
 
 /** Quote the requested period from the current signed Plan projection. */
@@ -436,15 +451,23 @@ function resolveBillingManageTarget(source: string | null): 'app_store' | 'play'
     const billingSource = normalizePlanBillingSource(source);
     if (billingSource === 'app_store' || billingSource === 'play') {
         if (supportsHostedCheckout()) return billingSource;
-        return getNativeStoreBillingReference() === 'account' ? 'store' : null;
+        if (getNativeStoreBillingReference() !== 'account') return null;
+        return billingSource === readNativeStorePlanSource() ? 'store' : billingSource;
     }
     return supportsHostedCheckout() ? 'polar' : null;
 }
 
-export function canManageAccountPlanHere(plan: NonNullable<AccountPlanResponseV1['plan']>): boolean {
-    const source = normalizePlanBillingSource(plan.source);
-    return plan.via === 'account' && (source === 'polar' || source === 'app_store' || source === 'play')
-        && resolveBillingManageTarget(source) !== null;
+export function readAccountPlanManageSource(data: AccountPlanResponseV1): 'app_store' | 'play' | 'polar' | null {
+    const { plan } = data;
+    const source = normalizePlanBillingSource(plan?.source ?? null);
+    if (plan?.via === 'account' && source === 'polar' && supportsHostedCheckout()) return source;
+    const personalPlans = readPersonalStorePlans(data);
+    const store = readNativeStorePlanSource();
+    const preferred = personalPlans.find(plan => plan.source === (store ?? source)) ?? personalPlans[0];
+    if (preferred && resolveBillingManageTarget(preferred.source)) return preferred.source;
+    // Preserve the portal for an ended or overdue plan that still appears in the personal Plan record.
+    return plan?.via === 'account' && (source === 'app_store' || source === 'play') && resolveBillingManageTarget(source)
+        ? source : null;
 }
 
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */
@@ -490,7 +513,7 @@ export async function restoreStorePurchases(accountId: string, transport?: Purch
     const { status, data } = getAccountPlanEntry();
     if (status !== 'ready' || !data) return { error: 'plans_unavailable' } as const;
     const entitlements = restored.entitlements.all;
-    const planRestored = data.plan && isCurrentNativeStorePlan(data.plan) && entitlements[data.plan.id]?.isActive === true;
+    const planRestored = readNativeStorePlans(data).some(plan => entitlements[plan.id]?.isActive === true);
     const supporterRestored = data.supporter.active && data.supporter.number !== null
         && entitlements.supporter?.isActive === true;
     if (planRestored || supporterRestored) return { restored: true as const };

@@ -7,6 +7,7 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
+import { isProductionStorePlan, isStoreRenewalUnresolved } from "./billingFacts";
 import type { MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
@@ -163,6 +164,7 @@ async function selectDueAccountBillingIds(
     });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
     const upcomingRenewals = new Map<string, number>();
+    const now = new Date(nowMs);
     const accountIds = new Set(accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
         const products = discovered.get(id);
@@ -184,6 +186,8 @@ async function selectDueAccountBillingIds(
         }
         if (planRenews && (planSource === "polar" || planSource === "play") && customerReferralRewards.length) return true;
         if (!snapshot?.verified || !snapshot.subscriberOccupancyVerified) return true;
+        // Older reconciliations kept only the Account's expired, still-renewing Store projection.
+        if (planSource && isStoreRenewalUnresolved({ source: planSource, renews: planRenews, endsAt: planEndsAt }, now)) return true;
         // An expired manual overlay can hide a still-current provider plan.
         if (planSource === "manual" && planEndsAt !== null && planEndsAt.getTime() <= nowMs
             && snapshot.candidates.length > 0) return true;
@@ -376,8 +380,9 @@ export function projectProviderQueueFacts(value: string | undefined): ProviderQu
     const storeCount = queue.revenueCat?.livePlanSubscriptionCount;
     // The RevenueCat snapshot can prove a production store plan is live without
     // enumerating every billed subscription. That one plan still counts against Polar.
-    const hasStorePlan = queue.revenueCat !== null && snapshot?.candidates.some(({ source }) =>
-        source === "app_store" || source === "play");
+    const storeVerifiedAt = queue.revenueCat ? Date.parse(queue.revenueCat.lastVerifiedAt) : null;
+    const hasStorePlan = storeVerifiedAt !== null && snapshot?.candidates.some(candidate =>
+        isProductionStorePlan(candidate) && (candidate.endsAtMs === null || candidate.endsAtMs > storeVerifiedAt));
     const duplicateSubscriptions = polarCount + (storeCount ?? Number(Boolean(hasStorePlan))) > 1;
     return { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate, duplicateSubscriptions };
 }
@@ -409,7 +414,8 @@ export async function readProviderPlanCandidatesInTx(
         });
         const candidates: DerivedPlanFacts[] = account?.plan && account.planSource
             && account.planSource !== "manual" && account.planSource !== "team"
-            && (!account.planEndsAt || account.planEndsAt > now)
+            && (!account.planEndsAt || account.planEndsAt > now
+                || isStoreRenewalUnresolved({ source: account.planSource, endsAt: account.planEndsAt, renews: account.planRenews }, now))
             ? [{ planId: account.plan, source: account.planSource as DerivedPlanFacts["source"],
                 endsAt: account.planEndsAt, renews: account.planRenews, voiceBillingBlocked: account.planVoiceBillingBlocked }]
             : [];

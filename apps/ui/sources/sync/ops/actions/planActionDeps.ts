@@ -17,6 +17,7 @@ import {
     applySupporterCode,
     claimGithubSponsorship,
     openBillingManage,
+    readAccountPlanManageSource,
     openHappierVoicePackCheckout,
     openPlanCheckout,
     openSupporterCheckout,
@@ -197,7 +198,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             const plan = await readFocusedPlan();
             if (!plan) return refusal('plans_unavailable');
             const result = await openBillingManage(plan.offers?.portalUrl ?? null, {
-                accountId: account.accountId, source: plan.plan?.source ?? null,
+                accountId: account.accountId, source: readAccountPlanManageSource(plan),
             });
             if (result === 'opened') return opened;
             return refusal(result === 'customer_not_found' ? 'billing_portal_customer_not_found' : 'billing_manage_open_failed');

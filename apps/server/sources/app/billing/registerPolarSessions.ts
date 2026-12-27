@@ -42,7 +42,7 @@ import { resolvePolarSupporterProduct } from "./supporterCheckout";
 import { readAccountReferral } from './accountReferralAttribution';
 import { preparePolarCustomerReferralCredit, readPolarCustomerReferralCredit } from './customerReferralRewards';
 import { materializePolarCustomerFirstMonthDiscount, readPolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
-import { isPolarAccountPlanInterval } from "./billingFacts";
+import { isLiveProductionStorePlan, isPolarAccountPlanInterval, isStoreRenewalUnresolved } from "./billingFacts";
 
 import { isNewAccountSubscriberIntake, readSubscriberIntakeInTx } from "./subscriberIntake";
 
@@ -110,10 +110,22 @@ async function readPlanCheckoutPrice(
     return amount === null ? null : firstCharge(amount);
 }
 
-async function readActiveStorePlan(accountId: string, now: Date) {
-    const { candidates } = await inReadSnapshot(tx => readProviderPlanCandidatesInTx(tx, accountId, now));
-    return candidates.find(({ source, endsAt }) =>
-        (source === "app_store" || source === "play") && (endsAt === null || endsAt > now));
+async function readStorePlanCheckoutBlock(accountId: string, now: Date) {
+    return inReadSnapshot(async tx => {
+        const { candidates, hasSnapshot } = await readProviderPlanCandidatesInTx(tx, accountId, now);
+        const active = candidates.find(candidate => isLiveProductionStorePlan(candidate, now));
+        if (active) return { error: "store_subscription_active", store: active.source === "play" ? "play_store" : "app_store" } as const;
+        const unavailable = { error: "provider_unavailable" } as const;
+        if (candidates.some(candidate => isStoreRenewalUnresolved(candidate, now))) return unavailable;
+        if (!hasSnapshot) return null;
+        // A pre-upgrade snapshot could omit a late renewal still recorded on the Account.
+        const account = await tx.account.findUnique({
+            where: { id: accountId }, select: { planSource: true, planEndsAt: true, planRenews: true },
+        });
+        return account?.planSource && isStoreRenewalUnresolved({
+            source: account.planSource, endsAt: account.planEndsAt, renews: account.planRenews,
+        }, now) ? unavailable : null;
+    });
 }
 
 /** Find the one live contract both checkout and plan change must respect. */
@@ -240,7 +252,10 @@ export function registerPolarSessions(
         if (!config.config) return reply.send(empty);
         const { price } = resolvePolarPlanPrice(config.config, product);
         const now = new Date();
-        if (!price?.polarProductId || await readActiveStorePlan(request.userId, now)) return reply.send(empty);
+        if (!price?.polarProductId) return reply.send(empty);
+        const storeBlock = await readStorePlanCheckoutBlock(request.userId, now);
+        if (storeBlock?.error === "provider_unavailable") return reply.code(503).send(storeBlock);
+        if (storeBlock) return reply.send(empty);
         try {
             if (checkoutReturnUrl !== undefined) {
                 const destination = parsePlanReturnUrl(checkoutReturnUrl);
@@ -309,11 +324,9 @@ export function registerPolarSessions(
             if (!config.config) return unavailable();
             const { plan, productId } = resolvePolarPlanPrice(config.config, `plan:${offerId}:${interval}`);
             if (!plan || !productId) return unavailable();
-            const activeStore = await readActiveStorePlan(request.userId, new Date());
-            if (activeStore) return reply.code(409).send({
-                error: "store_subscription_active",
-                store: activeStore.source === "play" ? "play_store" : "app_store",
-            });
+            const storeBlock = await readStorePlanCheckoutBlock(request.userId, new Date());
+            if (storeBlock?.error === "provider_unavailable") return reply.code(503).send(storeBlock);
+            if (storeBlock) return reply.code(409).send(storeBlock);
             const result = await changePolarAccountPlanSubscription(polar, request.userId, config.config, productId, requestEnv,
                 undefined, makeAccountSubscriberAdmission(env, plan.id, productId));
             switch (result.status) {
@@ -460,11 +473,9 @@ export function registerPolarSessions(
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;
         try {
             if (isPlan) {
-                const activeStore = await readActiveStorePlan(request.userId, new Date());
-                if (activeStore) return reply.code(409).send({
-                    error: "store_subscription_active",
-                    store: activeStore.source === "play" ? "play_store" : "app_store",
-                });
+                const storeBlock = await readStorePlanCheckoutBlock(request.userId, new Date());
+                if (storeBlock?.error === "provider_unavailable") return reply.code(503).send(storeBlock);
+                if (storeBlock) return reply.code(409).send(storeBlock);
             }
             let affonsoReferral: string | null = null;
             let discountId: string | undefined;

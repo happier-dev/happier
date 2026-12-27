@@ -583,6 +583,12 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     /** The plan renews but its last payment failed (`endsAt` ahead) or is unconfirmed (`endsAt` passed, as after a lost webhook). */
     overdue: z.boolean(),
   })),
+  /** Live personal Store subscriptions, even when a Team or another grant supplies the effective plan. */
+  personalStorePlans: z.optional(z.array(z.object({
+    id: z.string(),
+    source: z.enum(['app_store', 'play']),
+    endsAt: z.nullable(z.int()),
+  }))),
   limits: AccountLimitsV1Schema,
   usage: z.object({
     pinnedSessions: z.int().check(z.minimum(0)),

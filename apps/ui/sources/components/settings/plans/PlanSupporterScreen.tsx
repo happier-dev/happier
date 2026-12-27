@@ -62,7 +62,7 @@ import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/syn
 import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { canApplySupporterCode, canManageAccountPlanHere, canPurchasePlanHere, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, resolvePlanReturnUrl, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, canPurchasePlanHere, completeSupporterGitHubClaim, readAccountPlanManageSource, readNativePlanPrice, readNativeStorePlans, resolvePlanReturnUrl, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -176,6 +176,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         kind: 'plan';
         checkoutId?: string;
         nativeStore?: true;
+        storePlanAtOpen?: ReturnType<typeof readNativeStorePlans>[number];
         planId: string;
         interval: PlanInterval;
         planAtOpen: AccountPlanResponseV1['plan'];
@@ -264,7 +265,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
             const nativeStore = opened.storePurchaseCompleted || opened.storeRedemptionPending;
             setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan,
-                ...(nativeStore ? { nativeStore: true } : {}), editionLabel, scope, enableRingByDefault });
+                ...(nativeStore ? { nativeStore: true, storePlanAtOpen: readNativeStorePlans(data).find(plan => plan.id === chosenId) } : {}),
+                editionLabel, scope, enableRingByDefault });
             return nativeStore ? 'store_pending' : 'opened';
         } finally {
             setBusyPlanId(null);
@@ -381,12 +383,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         && projectedPlan?.id === pendingPlan.planId && projectedPlan.via === 'account' && projectedPlan.source === 'polar'
         && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
         && !sameCheckoutPlanPublication(pendingPlan.planAtOpen, projectedPlan) ? projectedPlan : null;
-    const planAtOpen = pendingPlan?.planAtOpen;
     const matchingNativePlan = entry.status === 'ready' && pendingPlan?.nativeStore === true
-        && projectedPlan?.id === pendingPlan.planId && isCurrentNativeStorePlan(projectedPlan)
-        && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
-        && (planAtOpen?.id !== projectedPlan.id || planAtOpen.source !== projectedPlan.source
-            || planAtOpen.interval !== projectedPlan.interval || planAtOpen.endsAt !== projectedPlan.endsAt);
+        && readNativeStorePlans(data).some(plan => plan.id === pendingPlan.planId
+            && (plan.source !== pendingPlan.storePlanAtOpen?.source || plan.endsAt !== pendingPlan.storePlanAtOpen?.endsAt));
     React.useEffect(() => {
         if (!pendingPlan?.nativeStore) return;
         const retirement = pendingPlan.scope.onRetire(clearPendingCheckout);
@@ -449,7 +448,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const currentPlan = planStanding.state === 'current' ? planStanding.plan : null;
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
     // Its receipts and payment details stay with the billing provider after a plan ends.
-    const manageablePlan = paidPlans && projectedPlan !== null && canManageAccountPlanHere(projectedPlan);
+    const manageablePlan = paidPlans && data !== null && readAccountPlanManageSource(data) !== null;
+    const managesEffectivePlan = manageablePlan && projectedPlan?.via === 'account';
     let overdueNotice: string | null = null;
     if (currentPlan?.overdue) {
         if (currentPlan.via === 'team') {
@@ -682,7 +682,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         billing={planBilling}
                         onSwitchInterval={changeSubscription && data.plan?.renews ? switchInterval : null}
                         onChoosePlan={(chosenId) => choosePlan(chosenId, interval)}
-                        onMovePlan={manageablePlan ? () => void manage() : null}
+                        onMovePlan={managesEffectivePlan ? () => void manage() : null}
                         resubscribe={endedColumn ? {
                             planId: endedColumn.id,
                             onPress: () => hostedCheckout
@@ -778,7 +778,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             </View>
                             <View style={styles.grow} />
                             <View style={styles.ctaRow}>
-                                {manageablePlan ? manageButton : null}
+                                {managesEffectivePlan ? manageButton : null}
                                 {currentPlan.overdue ? (
                                     <RoundButton size="normal" display="inverted" title={t('planSurface.checkAgain')} loading={checking} action={checkAgain} />
                                 ) : null}

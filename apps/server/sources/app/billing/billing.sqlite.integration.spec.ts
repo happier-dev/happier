@@ -45,6 +45,7 @@ import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
 import { clearProviderPlanCandidatesInTx, readDueAccountBillingIds, readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { billingRoutes } from "./registerBillingRoutes";
+import { createRevenueCatClient } from "./revenueCatClient";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient, type PolarClient, readPolarConfig } from "./polarClient";
@@ -257,7 +258,7 @@ describe("Polar billing end to end on a real database", () => {
             fake.state.subscriptions.push(sub);
             fake.state.orders.push({
                 ...order(account.id, "plus", "paid"), paid: true, product_id: yearlyId, checkout_id: checkoutId,
-                customer: { external_id: account.id },
+                subscription_id: sub.id, customer: { external_id: account.id },
             });
             expect((await check()).json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
             await db.hostedUsageBucket.create({ data: {
@@ -1187,6 +1188,182 @@ describe("Polar billing end to end on a real database", () => {
             expect((await purchase()).json()).toMatchObject({ ok: true, kind: "checkout" });
             expect(checkout).toHaveBeenCalledTimes(2);
             expect(await recorded()).toBe(1);
+        } finally { await app.close(); }
+    });
+
+    it("keeps a paid plan receipt pending until the matching subscription is visible under a higher grant", async () => {
+        const polar = createFakePolar();
+        const productId = randomUUID();
+        const checkoutId = randomUUID();
+        const customerId = randomUUID();
+        const { accountId } = await createAccountWithSessions(0);
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, supporter: null, teams: null, plans: [
+                    { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+                    { ...ENTRY, id: "pro", name: "Pro" },
+                ],
+            }),
+        };
+        const app = await buildApp(env, (input, init) => new URL(String(input)).pathname === `/v1/checkouts/${checkoutId}`
+            ? Promise.resolve(Response.json({ status: "succeeded", product_id: productId,
+                external_customer_id: accountId, customer_id: customerId }))
+            : polar.fetchImpl(input, init));
+        const headers = { "x-test-user-id": accountId };
+        const receipt = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers, payload: { checkoutId } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().checkoutReceipt;
+        };
+        try {
+            const paid = subscription(accountId, "plus", { product_id: productId, customer_id: customerId });
+            polar.state.orders.push({ ...order(accountId, "plus", "paid"), paid: true, product_id: productId,
+                subscription_id: paid.id, checkout_id: checkoutId, customer_id: customerId });
+            expect.soft(await receipt()).toEqual({ status: "pending" });
+            polar.state.subscriptions.push({ ...paid, id: randomUUID() });
+            expect.soft(await receipt()).toEqual({ status: "pending" });
+
+            await db.planGrant.create({ data: { accountId, planId: "pro", startsAt: new Date(), source: "manual" } });
+            polar.state.subscriptions.push(paid);
+            expect(await receipt()).toEqual({ status: "settled" });
+            const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
+            expect((await readPlan()).plan).toMatchObject({ id: "pro", source: "manual" });
+            const changes = () => db.accountChange.count({ where: { accountId } });
+            const beforeReplay = await changes();
+            expect(await receipt()).toEqual({ status: "settled" });
+            expect(await changes()).toBe(beforeReplay);
+
+            polar.state.subscriptions.splice(0, polar.state.subscriptions.length, { ...paid, status: "canceled", ended_at: new Date().toISOString() });
+            expect(await receipt()).toEqual({ status: "settled" });
+        } finally { await app.close(); }
+    });
+
+    it("lets a person buy on the web again after leaving one Store plan for another that ended", async () => {
+        const { accountId } = await createAccountWithSessions(0);
+        const now = new Date();
+        const plusProduct = PLUS.prices[0].storeProductId;
+        const proProduct = "dev.happier.app.pro.monthly";
+        const at = (days: number) => new Date(now.getTime() + days * DAY_MS).toISOString();
+        const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, teams: null, supporter: null,
+            plans: [{ ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: randomUUID() }] },
+                { ...ENTRY, id: "pro", name: "Pro", prices: [{ ...ENTRY.prices[0], storeProductId: proProduct }] }],
+        }) };
+        const revenueCat = createRevenueCatClient("fixture", async () => Response.json({ subscriber: {
+            entitlements: { plus: { product_identifier: plusProduct }, pro: { product_identifier: proProduct } },
+            subscriptions: {
+                [plusProduct]: { purchase_date: at(-90), expires_date: at(-60), store: "app_store", is_sandbox: false },
+                [proProduct]: { purchase_date: at(-60), expires_date: at(-1), unsubscribe_detected_at: at(-5), store: "app_store", is_sandbox: false },
+            },
+            non_subscriptions: {},
+        } }));
+        await reconcileBillingForRef(accountId, { env, revenueCat, now: () => now });
+        const polar = createFakePolar();
+        const app = await buildApp(env, (input, init) => new URL(String(input)).pathname === "/v1/checkouts/"
+            ? Promise.resolve(Response.json({ url: "https://buy.polar.sh/test" }))
+            : polar.fetchImpl(input, init));
+        try {
+            const checkout = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": accountId },
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(checkout.statusCode, checkout.body).toBe(200);
+        } finally { await app.close(); }
+    });
+
+    it("sweeps an unresolved Store renewal again without a webhook", async () => {
+        const { accountId } = await createAccountWithSessions(0);
+        const wallNow = new Date();
+        const now = new Date(wallNow.getTime() - 2 * DAY_MS);
+        const productId = PLUS.prices[0].storeProductId;
+        let endsAt = new Date(now.getTime() + DAY_MS);
+        const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, supporter: null, teams: null,
+            plans: [ENTRY, { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: randomUUID() }] }],
+        }) };
+        const fetchImpl: typeof fetch = async () => Response.json({ subscriber: {
+            entitlements: { plus: { product_identifier: productId } },
+            subscriptions: { [productId]: { purchase_date: now.toISOString(), expires_date: endsAt.toISOString(),
+                store: "app_store", is_sandbox: false } },
+            non_subscriptions: {},
+        } });
+        const revenueCat = createRevenueCatClient("fixture", fetchImpl);
+        const reconcile = (at: Date) => reconcileBillingForRef(accountId, { env, revenueCat, now: () => at });
+        const sweep = async (at: Date) => {
+            for await (const dueId of readDueAccountBillingIds(at, false)) {
+                if (dueId === accountId) await reconcile(at);
+            }
+        };
+        const read = () => db.account.findUniqueOrThrow({ where: { id: accountId } });
+        await reconcile(now);
+        const expired = endsAt;
+        await sweep(wallNow);
+        expect(await read()).toMatchObject({ plan: "plus", planRenews: true, planEndsAt: expired });
+        const polar = createFakePolar();
+        const app = await buildApp(env, (input, init) => new URL(String(input)).pathname === "/v1/checkouts/"
+            ? Promise.resolve(Response.json({ url: "https://buy.polar.sh/test" }))
+            : polar.fetchImpl(input, init));
+        try {
+            const headers = { "x-test-user-id": accountId };
+            const plan = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
+            const checkout = () => app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect((await plan()).limits.pinnedSessions).toBe(2);
+            expect((await plan()).limits.pinnedSessions).toBe(2);
+            const unresolved = await checkout();
+            expect.soft(unresolved.statusCode).toBe(503);
+            expect.soft(unresolved.json()).toEqual({ error: "provider_unavailable" });
+
+            endsAt = new Date(wallNow.getTime() + 30 * DAY_MS);
+            await sweep(new Date(wallNow.getTime() + DAY_MS));
+            expect(await read()).toMatchObject({ plan: "plus", planRenews: true, planEndsAt: endsAt });
+            expect((await plan()).limits.pinnedSessions).toBe(4);
+            const active = await checkout();
+            expect(active.statusCode).toBe(409);
+            expect(active.json()).toEqual({ error: "store_subscription_active", store: "app_store" });
+        } finally { await app.close(); }
+    });
+
+    it("restores the lower paid Store floor when the higher Store period expires", async () => {
+        const { accountId } = await createAccountWithSessions(0);
+        const now = new Date();
+        const plusProduct = PLUS.prices[0].storeProductId;
+        const proProduct = "dev.happier.app.pro.monthly";
+        const proEnd = new Date(now.getTime() + DAY_MS);
+        const plusEnd = new Date(now.getTime() + 30 * DAY_MS);
+        const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, teams: { freeSeats: 2, limitsFromPlanId: "pro", seatPrices: [] },
+            supporter: null, plans: [{ ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: randomUUID() }] }, {
+                ...ENTRY, id: "pro", name: "Pro", prices: [{ ...ENTRY.prices[0], storeProductId: proProduct }],
+            }],
+        }) };
+        const revenueCat = createRevenueCatClient("fixture", async () => Response.json({ subscriber: {
+            entitlements: { plus: { product_identifier: plusProduct }, pro: { product_identifier: proProduct } },
+            subscriptions: {
+                [plusProduct]: { purchase_date: now.toISOString(), expires_date: plusEnd.toISOString(), store: "play_store", is_sandbox: false },
+                [proProduct]: { purchase_date: now.toISOString(), expires_date: proEnd.toISOString(), store: "app_store", is_sandbox: false },
+            },
+            non_subscriptions: {},
+        } }));
+        const read = () => db.account.findUniqueOrThrow({ where: { id: accountId } });
+        await reconcileBillingForRef(accountId, { env, revenueCat, now: () => now });
+        expect(await read()).toMatchObject({ plan: "pro", planSource: "app_store", planEndsAt: proEnd });
+        await reconcileBillingForRef(accountId, { env, localOnly: true, now: () => new Date(now.getTime() + 2 * DAY_MS) });
+        expect(await read()).toMatchObject({ plan: "plus", planSource: "play", planEndsAt: plusEnd });
+
+        const app = await buildApp(env, createFakePolar().fetchImpl);
+        try {
+            const headers = { "x-test-user-id": accountId };
+            const checkout = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(checkout.statusCode).toBe(409);
+            const team = await db.team.create({ data: { name: "Paid fixture Team", paidSeats: 1, planEndsAt: plusEnd } });
+            await db.teamMembership.create({ data: { accountId, teamId: team.id, role: "member", status: "active" } });
+            const response = await app.inject({ url: "/v1/account/plan", headers });
+            expect(response.statusCode).toBe(200);
+            expect(AccountPlanResponseV1Schema.parse(response.json())).toMatchObject({
+                plan: { id: "pro", via: "team", source: "team" },
+                personalStorePlans: expect.arrayContaining([{ id: "plus", source: "play", endsAt: plusEnd.getTime() }]),
+            });
         } finally { await app.close(); }
     });
 
