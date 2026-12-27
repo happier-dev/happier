@@ -1,4 +1,4 @@
-import { projectAppCallsUsageV1 } from '@happier-dev/plugin-sdk/usage';
+import { projectAppCallsUsageV1, readUsageAppCallsAccounting } from '@happier-dev/plugin-sdk/usage';
 import { expect, it } from 'vitest';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -6,8 +6,11 @@ import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/po
 import * as database from '@happier-dev/database-protocol';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
-import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { createCaptureSelectedSourceReaders } from './actions.js';
 import { createCaptureRuntime } from './runtime.js';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
@@ -59,6 +62,57 @@ it('persists numeric GenAI operands only for the admitted app-cost opt-in and ne
             } finally { await receiver.release(); }
         }
     } finally { await f.runtime.ingest.settled(); f.close(); }
+});
+
+it.each([60, 90])('keeps App calls on the viewer calendar at UTC+%i minutes through the collector', async timeZoneOffsetMinutes => {
+    const f = await fixture();
+    try {
+        const offsetMs = timeZoneOffsetMinutes * 60_000;
+        const monday = Date.parse('2026-04-06T00:00:00Z') - offsetMs;
+        const dayMs = 86_400_000;
+        const since = monday - 3 * dayMs;
+        const until = monday + 17 * dayMs;
+        await f.runtime.store.write([monday - 60_000, monday + 60_000, monday + dayMs, monday + 14 * dayMs]
+            .map((at, index) => ({ id: String(index), kind: 'span', source: 'otlp', worktree: partition,
+                at, genAi: metadata })));
+        const collector = createCaptureSelectedSourceReaders({ source, partition, runtime: f.runtime });
+        const read = async (granularity: 'day' | 'week' | 'month') => {
+            const request = UsageAnalyticsQueryRequestSchema.parse({
+                dateRange: { startMs: since, endMs: until }, granularity, timeZoneOffsetMinutes,
+            });
+            const full = UsageAnalyticsQueryResponseSchema.parse(await readUsageAppCallsAccounting({
+                execute: async (id, value) => {
+                    if (id === 'deployments.environments.list') return { ok: true, nextCursor: null, items: [
+                        createDeploymentEnvironmentHeaderV1({ id: source.environmentId, serverId: source.serverId, telemetryMachineId: 'collector' }),
+                    ] };
+                    if (!value || typeof value !== 'object' || !('input' in value)) throw new Error('Expected collector Action input');
+                    return collector.readCapturedCosts(database.DatabaseCaptureCostsReadInputV1Schema.parse(value.input));
+                },
+                serverId: source.serverId, request, environmentIds: [source.environmentId],
+                readCatalog: async () => catalog, readOverrides: () => ({}),
+            }));
+            return [full, projectUsageAnalyticsSummary(full, request)];
+        };
+        const before = f.queryRows.length;
+        for (const result of await read('week')) {
+            expect(result.series?.map(bucket => [bucket.bucketStartMs, bucket.bucketEndMs, bucket.eventCount])).toEqual([
+                [monday - 7 * dayMs, monday, 1],
+                [monday, monday + 7 * dayMs, 2],
+                [monday + 14 * dayMs, until, 1],
+            ]);
+        }
+        expect(f.queryRows.slice(before)).toContain(3); // SQLite returns weekly operands, not one row per call.
+        for (const result of await read('day')) {
+            expect(result.series?.map(bucket => [bucket.bucketStartMs, bucket.eventCount])).toEqual([
+                [monday - dayMs, 1], [monday, 1], [monday + dayMs, 1], [monday + 14 * dayMs, 1],
+            ]);
+        }
+        for (const result of await read('month')) {
+            expect(result.series?.map(bucket => [bucket.bucketStartMs, bucket.bucketEndMs, bucket.eventCount])).toEqual([
+                [Date.parse('2026-04-01T00:00:00Z') - offsetMs, until, 4],
+            ]);
+        }
+    } finally { f.close(); }
 });
 
 it('reads one selected cost aggregate through the published Action and prices it using real Usage with the invoking viewer preference', async () => {

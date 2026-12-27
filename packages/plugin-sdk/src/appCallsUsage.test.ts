@@ -80,6 +80,13 @@ describe('App calls Usage projection', () => {
         ]);
         expect(toSeries(project({ ...raw, items: [{ ...row, modelId: 'unlisted' }] }, catalog, {}, { granularity: 'hour' })))
             .toEqual([{ since: 1000, until: 3_600_000, unit: 'USD', count: 2 }]);
+        const mixed = { ...raw, items: [row, { ...row, modelId: 'unlisted', callCount: 1 }],
+            coverage: { ...raw.coverage, callCount: 3, tokenCategoryCallCount: 3 } };
+        expect(toSeries(project(mixed, catalog, {}, { granularity: 'hour' })))
+            .toEqual([{ since: 1000, until: 3_600_000, unit: 'USD', count: 3 }]);
+        expect(toSeries(project(raw, catalog, { model: { kind: 'rates', inputUsdPerMillion: 0,
+            outputUsdPerMillion: 0, cacheReadUsdPerMillion: 0, cacheWriteUsdPerMillion: 0 } }, { granularity: 'hour' })))
+            .toEqual([{ since: 1000, until: 3_600_000, value: 0, unit: 'USD', count: 2 }]);
     });
     it('prices the same aggregate with each viewer prices and retains catalog provenance across existing chart data', () => {
         const original = structuredClone(raw);

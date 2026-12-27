@@ -1,7 +1,7 @@
 import { readDeploymentEnvironmentInventoryPagesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageModelPriceReadResultSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
-import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import { canonicalUsageModelPriceId, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DatabaseCaptureCostsReadResultV1Schema } from './database/databaseCaptureCosts.js';
@@ -110,9 +110,7 @@ export async function readUsageAppCallsAccounting(
 ): Promise<UsageAnalyticsQueryResponse> {
   const until = input.request.dateRange?.endMs ?? Date.now();
   const since = Math.min(input.request.dateRange?.startMs ?? 0, until - 1);
-  // The collector buckets by hour or day; coarser Usage periods draw its days.
-  const granularity =
-    input.request.granularity === 'hour' ? ('hour' as const) : ('day' as const);
+  const { granularity, timeZoneOffsetMinutes } = input.request;
   const listed = new Map(
     (
       await listUsageAppEnvironments(
@@ -127,12 +125,25 @@ export async function readUsageAppCallsAccounting(
     const environment = listed.get(environmentId);
     if (!environment) throw failure('telemetry_collector_unavailable');
     const read = await readAppCallsOperandsV1(input.execute, environment.collectorMachineId, {
-      source: { kind: 'environment', serverId: environment.serverId, environmentId }, since, until, granularity,
+      source: { kind: 'environment', serverId: environment.serverId, environmentId }, since, until,
+      granularity: granularity === 'month' ? 'day' : granularity, timeZoneOffsetMinutes,
     }, input.signal);
     return { source: usageAppCallsSourceId(environmentId), label: environment.name, read };
   }));
   input.signal?.throwIfAborted();
-  const parts = reads.flatMap(read => read.status === 'fulfilled' ? [read.value] : []);
+  const selectedModels = new Set(input.request.filters?.modelIds?.map(id => canonicalUsageModelPriceId(id) ?? 'unknown'));
+  const parts = reads.flatMap(result => {
+    if (result.status !== 'fulfilled') return [];
+    const part = result.value;
+    if (selectedModels.size === 0) return [part];
+    const items = part.read.items.filter(item => selectedModels.has(canonicalUsageModelPriceId(item.modelId ?? item.requestedModel) ?? 'unknown'));
+    const counts = items.reduce((sum, item) => ({
+      callCount: sum.callCount + item.callCount,
+      tokenCategoryCallCount: sum.tokenCategoryCallCount + (item.tokenCategories === null ? 0 : item.callCount),
+      reportedCostCallCount: sum.reportedCostCallCount + (item.reportedCost === null ? 0 : item.callCount),
+    }), { callCount: 0, tokenCategoryCallCount: 0, reportedCostCallCount: 0 });
+    return [{ ...part, read: { ...part.read, items, coverage: { ...part.read.coverage, ...counts } } }];
+  });
   const firstRefusal = reads.find(read => read.status === 'rejected');
   if (parts.length === 0 && firstRefusal) throw firstRefusal.reason;
   const unavailableSources = reads.flatMap((read, index) => read.status === 'rejected'
@@ -143,5 +154,5 @@ export async function readUsageAppCallsAccounting(
     readCatalog: modelIds => input.readCatalog(modelIds, input.signal),
   });
   return projectAppCallsUsageSourcesV1(parts, pricing.catalog, pricing.viewerOverrides,
-    { granularity, costMode: input.request.costMode, unavailableSources }).accounting;
+    { granularity, timeZoneOffsetMinutes, costMode: input.request.costMode, unavailableSources }).accounting;
 }

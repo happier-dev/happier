@@ -2,6 +2,7 @@ import type { DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseValue } 
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import { DATABASE_CAPTURE_COST_TOKEN_FIELDS_V1, type DatabaseCaptureCostOperandV1,
     type DatabaseCaptureCostsReadInputV1 } from '@happier-dev/database-protocol';
+import { resolveUsageBucketBounds } from '@happier-dev/plugin-sdk/usage';
 import { REQUEST_ANCESTRY_SQL_CTE, REQUEST_SPANS_SQL_CTES } from '../analysis/requests.js';
 
 /** Numeric GenAI operands share span identity, partition and retention; no cost ledger or price snapshot. */
@@ -42,8 +43,14 @@ export function createCostStore(queryPage: <T extends DaemonDatabaseRow>(stateme
         for (const [field, value] of [['serviceName', input.serviceName], ['serviceVersion', input.serviceVersion]] as const) {
             if (value !== undefined) { filters.push(`${field}=?`); params.push(value); }
         }
-        const bucketMs = input.granularity === 'hour' ? 3_600_000 : input.granularity === 'day' ? 86_400_000 : null;
-        const bucket = bucketMs === null ? String(input.since) : `CAST(at/${bucketMs} AS INTEGER)*${bucketMs}`;
+        let bucket = String(input.since);
+        if (input.granularity !== undefined) {
+            const { bucketStartMs: origin, bucketEndMs } = resolveUsageBucketBounds(
+                input.granularity, input.since, input.timeZoneOffsetMinutes ?? 0);
+            const width = bucketEndMs - origin;
+            // Selected timestamps are at or after this grid origin, so SQLite's integer division floors.
+            bucket = `MAX(0,${origin} + CAST((at - (${origin})) / ${width} AS INTEGER) * ${width})`;
+        }
         const metadata = ['provider', 'modelId', 'requestedModel', 'operation'] as const;
         const field = (path: string) => `json_extract(genAi,'$.${path}')`;
         const categoriesKnown = "json_type(genAi,'$.tokenCategories')='object'";

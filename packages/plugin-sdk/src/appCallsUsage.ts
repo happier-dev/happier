@@ -1,5 +1,6 @@
-import type { UsageAnalyticsBreakdownEntry, UsageAnalyticsContribution, UsageAnalyticsQueryResponse, UsageAnalyticsSeriesBucket, UsageAnalyticsTotals, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageAnalyticsBreakdownEntry, UsageAnalyticsContribution, UsageAnalyticsGranularity, UsageAnalyticsQueryResponse, UsageAnalyticsSeriesBucket, UsageAnalyticsTotals, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { addUsageMeasuredTokens, aggregateUsageCosts, createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCostProjection';
 import { resolveUsageCostBasis, type UsageCostMode } from '@happier-dev/protocol/usage/usageCostFacts';
 import { buildUsageBreakdownList } from '@happier-dev/protocol/usage/usageLeaderProjection';
@@ -88,7 +89,8 @@ export function projectAppCallsUsageV1(read: AppCallsUsageWindowV1, catalog: Usa
 /** Several source windows as one App calls population. */
 export function projectAppCallsUsageSourcesV1(parts: readonly AppCallsUsagePartV1[], catalog: UsageModelPriceCatalog,
     viewerOverrides: UsageModelPriceOverridesV1,
-    options: Readonly<{ granularity?: 'hour' | 'day'; costMode?: UsageCostMode; unavailableSources?: readonly string[] }>): AppCallsUsageV1 {
+    options: Readonly<{ granularity?: UsageAnalyticsGranularity; timeZoneOffsetMinutes?: number; costMode?: UsageCostMode;
+        unavailableSources?: readonly string[] }>): AppCallsUsageV1 {
     const since = Math.min(...parts.map(part => part.read.since));
     const until = Math.max(...parts.map(part => part.read.until));
     const rows = parts.flatMap(part => part.read.items.map(item => ({ item, source: part.source })));
@@ -103,17 +105,24 @@ export function projectAppCallsUsageSourcesV1(parts: readonly AppCallsUsagePartV
             : createEmptyUsageCost(),
     }));
     let series: UsageAnalyticsSeriesBucket[] = [];
-    if (options.granularity) {
+    const { granularity, timeZoneOffsetMinutes } = options;
+    if (granularity) {
+        const offset = timeZoneOffsetMinutes ?? 0;
         const bucketRows = new Map<number, UsageAnalyticsContribution[]>();
         for (let index = 0; index < rows.length; index++) {
-            const start = rows[index]!.item.bucketStartMs;
+            const operandStart = rows[index]!.item.bucketStartMs;
+            // A whole local day always belongs to exactly one local month.
+            const start = granularity === 'month'
+                ? Math.max(0, resolveUsageBucketBounds('month', operandStart, offset).bucketStartMs)
+                : operandStart;
             const bucket = bucketRows.get(start) ?? [];
             bucket.push(contributions[index]!);
             bucketRows.set(start, bucket);
         }
-        const bucketWidthMs = options.granularity === 'hour' ? 3_600_000 : 86_400_000;
         series = [...bucketRows].sort(([a], [b]) => a - b).map(([start, bucket]) => ({
-            bucketStartMs: Math.max(since, start), bucketEndMs: Math.min(until, start + bucketWidthMs), ...totals(bucket),
+            bucketStartMs: timeZoneOffsetMinutes === undefined ? Math.max(since, start) : start,
+            bucketEndMs: Math.min(until, resolveUsageBucketBounds(granularity, start, offset).bucketEndMs),
+            ...totals(bucket),
         }));
     }
     const coverage: AppCallsUsageCoverageV1 = parts.reduce((sum, { read }) => ({
@@ -157,6 +166,6 @@ export function projectAppCallsCostMetricSeriesV1(usage: AppCallsUsageV1): reado
     return (usage.accounting.series ?? []).map(bucket => {
         const cost = resolveUsageCostBasis(bucket.cost, 'api_equivalent');
         return { since: bucket.bucketStartMs, until: bucket.bucketEndMs, unit: 'USD', count: bucket.eventCount,
-            ...(cost ? { value: cost.amountUsd } : {}) };
+            ...(cost && !cost.partial ? { value: cost.amountUsd } : {}) };
     });
 }

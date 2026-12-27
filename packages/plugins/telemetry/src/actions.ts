@@ -207,7 +207,8 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         async readCapturedCosts(input: database.DatabaseCaptureCostsReadInputV1) {
             return { ok: true as const, source: selected.source, ...await readCaptureCostWindow(selected.runtime, {
                 worktree: selected.partition, since: input.since, until: input.until, serviceName: input.serviceName,
-                serviceVersion: input.serviceVersion, granularity: input.granularity, groupByRoute: input.groupByRoute,
+                serviceVersion: input.serviceVersion, granularity: input.granularity,
+                timeZoneOffsetMinutes: input.timeZoneOffsetMinutes, groupByRoute: input.groupByRoute,
             }) };
         },
         async captureStatus(_input: database.DatabaseCaptureStatusInputV1): Promise<Extract<database.DatabaseCaptureStatusResultV1, { ok: true }>> {
