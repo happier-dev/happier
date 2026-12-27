@@ -158,7 +158,7 @@ function normalizeReviewContent(params: Readonly<{
     // Remaining model fields are Agent prose; the host-owned fields below replace any model copy.
     ...redactTranscriptSecrets(modelContent),
     reviewOutcome,
-    ...(quality.success ? { quality: quality.data } : {}),
+    ...(quality.success ? { quality: redactTranscriptSecrets(quality.data) } : {}),
     ...(fileCount !== undefined ? { fileCount } : {}),
     // The comparison binding is captured by the host, never by model JSON.
     comparisonId: params.intentInput && typeof params.intentInput === 'object'

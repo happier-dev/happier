@@ -6,6 +6,7 @@ import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineR
 import { CODEX_PROVIDER_OWNED_ENV_KEYS } from '../../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
+import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { createExecutionRunCodedError, projectExecutionRunError } from '../errors';
 
@@ -102,6 +103,13 @@ describe.each(['session_owned', 'detached'] as const)('%s Run on a computer with
       { CODEX_API_KEY: 'the-preset-own-key', DEPLOY_TOKEN: 'deploy' });
     expect(Object.keys(launch.values)).not.toContain('CODEX_API_KEY');
     expect(launch.values.DEPLOY_TOKEN).toBe('deploy');
+  });
+});
+
+it.each(['session_owned', 'detached'] as const)("keeps the picked Provider's key out of what a %s Run writes", async scope => {
+  await runInExecutionRunTranscriptSecretScope(new Map(), async () => {
+    await openRun(scope, async () => ({ ...binding, additionalRedactionValues: ['fixture-run-provider-key'], cleanup: async () => {} }));
+    expect(redactTranscriptSecrets('Using fixture-run-provider-key now.')).toBe(`Using ${TRANSCRIPT_SECRET_REDACTED} now.`);
   });
 });
 

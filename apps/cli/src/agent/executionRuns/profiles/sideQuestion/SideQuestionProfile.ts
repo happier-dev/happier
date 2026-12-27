@@ -1,6 +1,7 @@
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 
@@ -32,9 +33,8 @@ export const SideQuestionProfile: ExecutionRunIntentProfile = {
     sideQuestionReplaySeed,
     `Side question:\n${instructions.trim()}`,
   ].filter(Boolean).join('\n\n'),
-  onBoundedComplete: ({ rawText }) => ({
-    status: 'succeeded',
-    summary: rawText,
-    toolResultOutput: rawText,
-  }),
+  onBoundedComplete: ({ rawText }) => {
+    const answer = redactTranscriptSecrets(rawText);
+    return { status: 'succeeded', summary: answer, toolResultOutput: answer };
+  },
 };

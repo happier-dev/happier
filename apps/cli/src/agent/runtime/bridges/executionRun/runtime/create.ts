@@ -575,8 +575,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     return await failStartup(error);
                 }
             }
-            const diagnosticValues = [...Object.values(secretReferenceEnvironment), ...presetEnvironment.secretValues];
-            // The admitted overlay values and the Preset's own secret values are this Run's secrets: kept out of its process output and,
+            const diagnosticValues = [...Object.values(secretReferenceEnvironment), ...presetEnvironment.secretValues,
+                ...(providerLaunch?.additionalRedactionValues ?? [])];
+            // The admitted overlay values, the Preset's own secret values and the picked Provider's key are this Run's secrets: kept out of its process output and,
             // in the Run's own transcript scope, out of what its Agent writes.
             if (diagnosticValues.length > 0) {
                 secretReferenceRedaction = createProviderRedactionLease({
