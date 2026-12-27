@@ -1375,7 +1375,10 @@ function BulkEditor(
     kinds: {},
     sources: {},
   }));
-  const input = editor.bulkInput ?? initialInput;
+  // While a save runs the editor takes no edits and hands out no text: the file being saved stays as it was written.
+  const written = React.useRef(initialInput);
+  const input = editor.bulkInput ?? (props.saving ? written.current : initialInput);
+  written.current = input;
   const { text, kinds, sources: created } = input;
   const [error, setError] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);

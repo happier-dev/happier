@@ -161,6 +161,19 @@ it('says a secret was not saved instead of blaming its valid name', async () => 
   expect(screen.getTextContent()).not.toContain(t('projects.deployments.variableInvalid'));
 });
 
+it('keeps the edited file as it is while its save runs, without calling it not saved', async () => {
+  const setBindings = vi.fn(() => new Promise<never>(() => {}));
+  const { screen } = await mount(true, undefined, undefined, undefined,
+    { readEnvironment: async () => ({ ok: false, failure: { code: 'not_found', retryable: false } }), setBindings });
+  const bulk = 'project-deployments.environment.variables.bulk';
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.mode:bulk');
+  await act(async () => screen.changeTextByTestId(`${bulk}.text`, '# nothing left'));
+  await screen.pressByTestIdAsync(`${bulk}.save`);
+  await vi.waitFor(() => expect(setBindings).toHaveBeenCalledTimes(1));
+  expect(screen.findHostByTestId(`${bulk}.text`)?.props.value).toBe('# nothing left');
+  expect(screen.getTextContent()).not.toContain(t('projects.deployments.bulkFailed'));
+});
+
 it('says nothing about a Compose name the Environment already has', async () => {
   const { screen } = await mount(true, undefined, undefined, undefined, undefined,
     { composeDocument: 'services:\n  app:\n    image: app\n    environment: [API_KEY]\n' });
