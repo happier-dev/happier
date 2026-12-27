@@ -134,16 +134,17 @@ export function createMemberComputerRuntimeChannel(pipes: Readonly<{
       const executableId = await publishExecutable(parameters.executablePath);
       await request({ kind: 'driver.open', driverId, executableId, provider: parameters.provider });
       let closePromise: Promise<void> | undefined;
+      // Only what the request has fields for crosses the pipe; a local cancel signal stays here.
       return {
         async listTargets(options) { return ComputerTargetsListResponseV1Schema.shape.targets.parse(
-          await request({ kind: 'listTargets', driverId, ...options })); },
+          await request({ kind: 'listTargets', driverId, includeThumbnails: options?.includeThumbnails })); },
         async checkPermissions() { return ComputerGrantStatusV1Schema.parse(await request({ kind: 'checkPermissions', driverId })); },
         async capture(target, options) {
-          const { pngBase64, ...capture } = captureSchema.parse(await request({ kind: 'capture', driverId, target, ...options }));
+          const { pngBase64, ...capture } = captureSchema.parse(await request({ kind: 'capture', driverId, target, includeAccessibility: options?.includeAccessibility }));
           return { ...capture, png: Buffer.from(pngBase64, 'base64') };
         },
         async captureFrame(target, options) {
-          const { pngBase64, ...frame } = frameSchema.parse(await request({ kind: 'captureFrame', driverId, target, ...options }));
+          const { pngBase64, ...frame } = frameSchema.parse(await request({ kind: 'captureFrame', driverId, target, maxImageDimension: options?.maxImageDimension }));
           return { ...frame, png: Buffer.from(pngBase64, 'base64') };
         },
         async input(target, captureId, operation, context) {

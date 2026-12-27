@@ -172,6 +172,12 @@ describe('personal desktop composed route and private process', () => {
       const machineSource = registry.list().find(entry => entry.computer?.sourceIdentity.kind === 'machine-person');
       expect(machineSource?.computer?.sourceIdentity).toEqual({ kind: 'machine-person', personId: 'alice' });
       if (!machineSource) throw new Error('Expected Machine-person source');
+      const live = { ...requester('alice'), signal: new AbortController().signal };
+      const queried = { status: 'queried', target: { displayId: ':80' } };
+      expect(await routes.dispatch('computer.query', { machineId: 'machine', sourceId: machineSource.sourceId }, live)).toMatchObject(queried);
+      expect(await routes.dispatch('computer.targets.list', { machineId: 'machine' }, live))
+        .toMatchObject({ targets: [{ target: { displayId: ':80' } }] });
+      expect(await routes.dispatch('computer.query', { machineId: 'machine', sourceId: machineSource.sourceId }, live)).toMatchObject(queried);
       const machineRequest = { sourceId: machineSource.sourceId, streamFamily: machineSource.streamFamily };
       expect(await routes.admitSourceViewing(machineRequest, requester('alice'))).toMatchObject({ ok: true });
       expect(await routes.admitSourceViewing(machineRequest, requester('bob')))
