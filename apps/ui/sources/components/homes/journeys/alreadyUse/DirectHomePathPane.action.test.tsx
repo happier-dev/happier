@@ -133,7 +133,7 @@ it('explains when a saved address now answers as another Home', async () => {
     const address = 'https://changed-home.test';
     const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
     const saved = await adoptHomeProfile({ descriptor: {
-        canonicalServerUrl: address, homeServerIdentityId: 'srv_original_home', displayName: 'Original Home',
+        serverUrl: address, canonicalServerUrl: address, homeServerIdentityId: 'srv_original_home', displayName: 'Original Home',
     }, source: 'manual' });
     const features = createRootLayoutFeaturesResponse({ capabilities: {
         server: { canonicalServerUrl: address },

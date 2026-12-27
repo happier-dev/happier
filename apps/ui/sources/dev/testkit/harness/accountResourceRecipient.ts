@@ -7,13 +7,14 @@ import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-d
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { encodeHex } from '@/encryption/hex';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { AddHomeOptions, HomeGovernanceHarness } from './homeGovernanceHarness';
 
 export function makeClassicalAccountResourceRecipient(contentPublicKey: Uint8Array) {
     const signing = nacl.sign.keyPair();
     return {
-        publicKey: Buffer.from(signing.publicKey).toString('hex'),
+        publicKey: encodeHex(signing.publicKey).toLowerCase(),
         contentPublicKey,
         contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }),
     };

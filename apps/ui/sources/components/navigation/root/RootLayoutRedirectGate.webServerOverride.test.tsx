@@ -169,7 +169,7 @@ describe('supplied Home admission before shell mount', () => {
         const retainedAddress = new URL('/a', window.location.href).href;
         const suppliedAddress = new URL('/b', window.location.href).href;
         const retained = await profiles.adoptHomeProfile({ descriptor: {
-            canonicalServerUrl: retainedAddress, homeServerIdentityId: 'srv_gateway_a',
+            serverUrl: retainedAddress, canonicalServerUrl: retainedAddress, homeServerIdentityId: 'srv_gateway_a',
         }, source: 'manual' });
         await profiles.setActiveServerId(retained.id, { scope: 'device' });
         const credentials = { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' };

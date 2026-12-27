@@ -305,7 +305,7 @@ describe('connectHomeAtAddress', () => {
         const identityA = 'srv_gateway_a';
         const identityB = 'srv_gateway_b';
         const homeA = await profiles.adoptHomeProfile({ descriptor: {
-            canonicalServerUrl: addressA, homeServerIdentityId: identityA,
+            serverUrl: addressA, canonicalServerUrl: addressA, homeServerIdentityId: identityA,
         }, source: 'manual' });
         await profiles.setActiveServerId(homeA.id, { scope: 'device' });
         const credentials = { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' };
