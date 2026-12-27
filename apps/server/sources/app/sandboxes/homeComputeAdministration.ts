@@ -16,7 +16,7 @@ import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeat
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
-import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { admitManagedControl, hasActiveBoundManagedLifecycle } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineAccountContext, createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy,
@@ -259,16 +259,19 @@ export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: 
             where: { id: { in: teamIds } }, select: { id: true, name: true },
         }) : [];
         const teamNames = new Map(teams.map(team => [team.id, team.name]));
-        const ending = new Map((await tx.managedMachine.findMany({ where: { id: { in: page.map(row => row.managedMachineId) },
-            desired: { in: ['stop', 'delete'] } }, select: { id: true, desired: true } }))
-            .map(row => [row.id, row.desired === 'delete' ? 'deleting' as const : 'stopping' as const]));
+        const machines = new Map((await tx.managedMachine.findMany({ where: { id: { in: page.map(row => row.managedMachineId) } },
+            select: { id: true, desired: true, creationState: true, allocation: true, presetId: true, launch: true, resource: true } }))
+            .map(row => [row.id, row]));
         const showsSupporters = page.some(row => row.account.supporterRing === true) && await isServerFeatureEnabledForHome('supporter', { tx });
         return { ok: true, result: { items: page.map(row => {
             const teamName = row.teamId === null ? undefined : teamNames.get(row.teamId);
+            const machine = machines.get(row.managedMachineId);
+            const status = machine?.desired === 'delete' ? 'deleting' : machine?.desired === 'stop' ? 'stopping'
+                : row.status === 'reserved' ? 'starting' : 'running';
             return { managedId: row.managedMachineId, accountId: row.accountId,
                 profile: projectAccountDisplayProfileV1(row.account, showsSupporters), ...(teamName === undefined ? {} : { teamName }),
-                providerId: row.provider, size: hostedComputeSizeForTier(row.resourceTier),
-                status: ending.get(row.managedMachineId) ?? (row.status === 'reserved' ? 'starting' as const : 'running' as const),
+                providerId: row.provider, size: hostedComputeSizeForTier(row.resourceTier), status,
+                canStop: (status === 'starting' || status === 'running') && machine !== undefined && hasActiveBoundManagedLifecycle(machine),
                 since: (row.startedAt ?? row.createdAt).getTime() };
         }), nextCursor: rows.length > limit ? encodeKeysetCursorV1({ queryKey: MACHINES_QUERY, parts: [page.at(-1)!.id] }) : null } };
     });

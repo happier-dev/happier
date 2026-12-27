@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { accountDisplayProfileFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
@@ -43,7 +43,7 @@ const provider = (id: string, choice: typeof e2b, more: Partial<HomeComputeReadV
 const twoProviders = () => [provider('first', boat, { running: 1 }), provider('second', e2b)];
 
 /** A Home that keeps what is written to it and refuses a write made against an older state. */
-async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; read?: Partial<HomeComputeReadV1>; machines?: readonly object[] }> = {}) {
+async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[] }> = {}) {
     const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-ada' });
     const projection = homeGovernanceProjectionFixture();
     harness.answer(serverId, '/v1/home/governance/get', { body: options.role === 'admin'
@@ -232,22 +232,34 @@ describe('Cloud computers', () => {
         expect(modal.spies.confirm).not.toHaveBeenCalled();
     });
 
-    it('shows whose computers are on and stops one', async () => {
-        const home = await openHome({ read: { providers: twoProviders() }, machines: [{ managedId: 'm1', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
-            providerId: 'first', size: 'large', status: 'running', since: Date.now() - 2 * 3_600_000 }] });
+    it('shows Stop for a bound restart and a running computer', async () => {
+        const machine = { accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'large' as const, since: Date.now() - 2 * 3_600_000 };
+        const home = await openHome({ read: { providers: twoProviders() }, machines: [
+            { ...machine, managedId: 'unbound', status: 'starting', canStop: false },
+            { ...machine, managedId: 'lost-create', status: 'starting', canStop: false },
+            { ...machine, managedId: 'restart', status: 'starting', canStop: true },
+            { ...machine, managedId: 'running', status: 'running', canStop: true },
+        ] });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
         await appears(page, 'home-compute-tab:running');
         await page.pressByTestIdAsync('home-compute-tab:running');
-        await appears(page, 'home-compute-machine:m1');
+        for (const id of ['unbound', 'lost-create', 'restart', 'running']) {
+            await appears(page, `home-compute-machine:${id}`);
+        }
         expect(page.getTextContent()).toContain('Mia Chen');
-        await page.pressByTestIdAsync('home-compute-stop:m1');
+        expect(page.getTextContent()).toContain('homeGovernance.compute.starting');
+        expect(ids(page)).not.toContain('home-compute-stop:unbound');
+        expect(ids(page)).not.toContain('home-compute-stop:lost-create');
+        await appears(page, 'home-compute-stop:restart');
+        await page.pressByTestIdAsync('home-compute-stop:running');
         await appears(page, 'home-compute-running-empty');
-        expect(sent('machines/stop')).toEqual([{ managedId: 'm1' }]);
+        expect(sent('machines/stop')).toEqual([{ managedId: 'running' }]);
     });
 
     it('appends the paying Team to the Running row subtitle', async () => {
-        const machine = { accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
-            providerId: 'first', size: 'small', status: 'running', since: Date.now() };
+        const machine: Omit<HomeComputeMachineV1, 'managedId'> = { accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'small', status: 'running', canStop: true, since: Date.now() };
         const home = await openHome({ read: { providers: twoProviders() }, machines: [
             { ...machine, managedId: 'personal' },
             { ...machine, managedId: 'team-funded', teamName: 'Research' },
@@ -264,7 +276,7 @@ describe('Cloud computers', () => {
 
     it('says that a computer is being deleted, with nothing left to stop', async () => {
         const home = await openHome({ read: { providers: twoProviders() }, machines: [{ managedId: 'm1', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
-            providerId: 'first', size: 'large', status: 'deleting', since: Date.now() - 2 * 3_600_000 }] });
+            providerId: 'first', size: 'large', status: 'deleting', canStop: false, since: Date.now() - 2 * 3_600_000 }] });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
         await appears(page, 'home-compute-tab:running');
         await page.pressByTestIdAsync('home-compute-tab:running');

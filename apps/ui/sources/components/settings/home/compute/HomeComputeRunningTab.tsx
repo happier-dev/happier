@@ -122,13 +122,13 @@ const MachineRow = React.memo(function MachineRow(props: Readonly<{
       subtitleAccessory={<Text variant="meta" style={styles.quiet}>{state}</Text>}
       subtitleLines={2}
       showChevron={false}
-      rightElement={machine.status === 'stopping' || machine.status === 'deleting' ? undefined : (
+      rightElement={machine.canStop ? (
         <View>
           <RoundButton testID={`home-compute-stop:${machine.managedId}`} size="small" display="secondary" title={t('homeGovernance.compute.stop')}
             accessibilityLabel={`${t('homeGovernance.compute.stop')}: ${person.name}`} loading={props.isStopping}
             disabled={props.disabled || props.isStopping} onPress={() => props.onStop(machine, person.name)} />
         </View>
-      )}
+      ) : undefined}
     />
   );
 });

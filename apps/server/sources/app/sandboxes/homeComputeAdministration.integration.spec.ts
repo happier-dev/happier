@@ -66,23 +66,27 @@ async function openHome() {
     return { web, owner, signIn, read, connect };
 }
 
-async function orderComputer({ owner, web }: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = web.request) {
+async function requestComputer({ owner }: Awaited<ReturnType<typeof openHome>>): Promise<string> {
     const presetId = randomUUID();
     const saved = await owner.post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: owner.id },
         contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
         content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' } } }, recipients: [] });
     expect(saved.status, saved.text).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
-    const onError = vi.fn();
-    const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch, onError });
-    onTestFinished(() => worker.stop());
     const requestId = randomUUID();
     const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
     const originalActionEnvelope = { v: 1 as const, requestId, input };
     const pressed = await owner.post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
     expect(pressed.status, pressed.text).toBe(200);
-    const managedId: string = pressed.body.machine.id;
+    return pressed.body.machine.id;
+}
+
+async function orderComputer(home: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = home.web.request) {
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch, onError });
+    onTestFinished(() => worker.stop());
+    const managedId = await requestComputer(home);
     const isAt = async (status: string) => { await vi.waitFor(async () => {
         expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).status,
             onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n')).toBe(status);
@@ -224,6 +228,47 @@ it('names only the paying Team in the Running list', async () => {
     expect(afterDeletion.items.get('team-funded')).not.toHaveProperty('teamName');
 }, 60_000);
 
+it('lists a new request as starting without offering Stop before allocation', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const managedId = await requestComputer(home);
+    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).toMatchObject({ allocation: 'unsubmitted' });
+    const listed = await home.owner.post('/v1/home/compute/machines/list', {});
+    expect(listed).toMatchObject({ status: 200, body: { items: [{ managedId, status: 'starting', canStop: false }] } });
+    expect(await home.owner.post('/v1/home/compute/machines/stop', { managedId })).toMatchObject({ status: 409 });
+}, 60_000);
+
+it('offers Stop while an already bound computer is starting again', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const allowConnect = Promise.withResolvers<void>();
+    let restarting = false;
+    const { managedId, isAt } = await orderComputer(home, async (url, init) => {
+        if (restarting && String(url).endsWith('/connect')) await allowConnect.promise;
+        return home.web.request(url, init);
+    });
+    await isAt('running');
+    const stop = () => home.owner.post('/v1/home/compute/machines/stop', { managedId });
+    expect(await stop()).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+
+    restarting = true;
+    try {
+        const { intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        const start = await home.owner.post('/v1/machines/managed/controller/admit-control', {
+            action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId, when: 'now', expectedRevision: intentRevision, intent: 'start' },
+        });
+        expect(start).toMatchObject({ status: 200 });
+        await isAt('reserved');
+        const listed = await home.owner.post('/v1/home/compute/machines/list', {});
+        expect(listed).toMatchObject({ status: 200, body: { items: [{ managedId, status: 'starting', canStop: true }] } });
+        expect(await stop()).toMatchObject({ status: 200 });
+    } finally {
+        allowConnect.resolve();
+    }
+}, 90_000);
+
 it('shows a computer that is on, stops it, and only lets go of the provider or its account once no computer is left', async () => {
     const home = await openHome();
     await home.connect();
@@ -233,7 +278,7 @@ it('shows a computer that is on, stops it, and only lets go of the provider or i
     expect(connected).toMatchObject({ running: 1, stopped: 0, lastStart: { result: 'started' } });
     const operator = await home.signIn('owner');
     const listed = HomeComputeMachinesListResultV1Schema.parse((await operator.post('/v1/home/compute/machines/list', {})).body);
-    expect(listed).toMatchObject({ items: [{ managedId, accountId: home.owner.id, providerId: id, size: 'small', status: 'running' }], nextCursor: null });
+    expect(listed).toMatchObject({ items: [{ managedId, accountId: home.owner.id, providerId: id, size: 'small', status: 'running', canStop: true }], nextCursor: null });
 
     const remove = async () => home.owner.post('/v1/home/compute/providers/remove', { expectedRevision: (await home.read()).revision, providerId: id });
     const replace = async (next: string) => home.owner.post('/v1/home/compute/providers/key/replace', { expectedRevision: revision, providerId: id, key: next });
@@ -276,6 +321,9 @@ it('keeps the key while a start is open whose answer got lost, because another a
         expect(home.web.state.failure).toBe(500); }, { timeout: 20_000 });
     await worker.stop();
     expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).toMatchObject({ status: 'reserved', providerResourceId: null });
+    const listed = await home.owner.post('/v1/home/compute/machines/list', {});
+    expect(listed).toMatchObject({ status: 200, body: { items: [{ managedId, status: 'starting', canStop: false }] } });
+    expect(await home.owner.post('/v1/home/compute/machines/stop', { managedId })).toMatchObject({ status: 409 });
 
     Object.assign(home.web.state, { failure: undefined, acceptedKey: 'e2b_other_account', seesNothing: true });
     const { revision, providers } = await home.read();
@@ -367,7 +415,7 @@ it('wakes pending deletion when the operator replaces a refused key', async () =
     await worker.settled();
     expect(home.web.sandboxes.size).toBe(1);
     const listed = await home.owner.post('/v1/home/compute/machines/list', {});
-    expect(HomeComputeMachinesListResultV1Schema.parse(listed.body).items).toMatchObject([{ managedId, status: 'deleting' }]);
+    expect(HomeComputeMachinesListResultV1Schema.parse(listed.body).items).toMatchObject([{ managedId, status: 'deleting', canStop: false }]);
 
     const wake = vi.fn();
     onTestFinished(subscribeHostedPresetWake(wake));

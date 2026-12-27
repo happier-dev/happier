@@ -275,6 +275,14 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
     return admit ? inManagedMachinePublicationTx(input, execute) : inReadSnapshot(execute);
 }
 
+export function hasActiveBoundManagedLifecycle(
+    row: Pick<StoredManagedMachine, 'creationState' | 'presetId' | 'launch' | 'allocation' | 'resource'>,
+    cleanup?: Readonly<{ canceled: boolean; pending: boolean }>,
+): boolean {
+    return (row.creationState === 'active' || cleanup?.canceled === true)
+        && (hasBoundManagedLifecycle(row) || cleanup?.pending === true);
+}
+
 /** Same-row admission owns immediate CAS, fire-time idle intent, policy and future controller custody. */
 export async function admitManagedControl(params: Readonly<{
     actorAccountId: string; custodianAccountId: string; authentication?: TeamOperationAuthenticationContext;
@@ -426,8 +434,9 @@ export async function admitManagedControl(params: Readonly<{
             const canceledCleanup = request.action === 'machines.managed.delete' && request.input.when === 'now'
                 && row.creationState === 'canceled' && row.archivedAt === null
                 && row.desired === 'delete' && row.desiredWhen === 'now';
-            if ((row.creationState !== "active" && !canceledCleanup)
-                || (!hasBoundManagedLifecycle(row) && !pendingCleanup)) throw new ManagedMachineError("resource_mismatch");
+            if (!hasActiveBoundManagedLifecycle(row, { canceled: canceledCleanup, pending: pendingCleanup })) {
+                throw new ManagedMachineError('resource_mismatch');
+            }
             if (isStoredOpaquePresetMachine(row)) {
                 // Private provisioner capabilities live in the opened preset on
                 // the controller.  This owner retains only the structural

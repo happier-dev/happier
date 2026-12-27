@@ -96,6 +96,7 @@ export const HomeComputeMachinesListResultV1Schema = lazyZodSchema(() => z.stric
     providerId: text(),
     size: HomeComputeSizeV1Schema,
     status: z.enum(['starting', 'running', 'stopping', 'deleting']),
+    canStop: z.boolean(),
     since: count(),
   })),
   nextCursor: z.nullable(cursor()),
