@@ -2287,8 +2287,11 @@ describe('Project deployments page', () => {
     })), linkedDatabase] };
     await context.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
       header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
-    for (const row of detail.targetLinks) await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
-      header: { kind: 'deployment-target-link.v1', title: 'acme-web' }, body: JSON.stringify(row.content) });
+    for (const row of detail.targetLinks) {
+      if (row.targetLink.contentArtifactId === null) throw new Error('Expected a target link content artifact');
+      await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
+        header: { kind: 'deployment-target-link.v1', title: 'acme-web' }, body: JSON.stringify(row.content) });
+    }
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
       environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}/deployments`,
@@ -4473,8 +4476,11 @@ describe('Project deployments page', () => {
     await answerExistingDeploymentCheckout(detail, sourceResponse);
     await context.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
       header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
-    for (const row of detail.targetLinks) await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
-      header: { kind: 'deployment-target-link.v1', title: 'Upload site' }, body: JSON.stringify(row.content) });
+    for (const row of detail.targetLinks) {
+      if (row.targetLink.contentArtifactId === null) throw new Error('Expected a target link content artifact');
+      await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
+        header: { kind: 'deployment-target-link.v1', title: 'Upload site' }, body: JSON.stringify(row.content) });
+    }
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
       environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}/deployments`,

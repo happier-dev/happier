@@ -480,6 +480,7 @@ async function render(
         if (isRequesterOperationActionIdV1(actionId) && root.success
           && root.data.envelope.v === 2 && root.data.envelope.requesterOperationRead) {
           const { envelope, executionAuthorization, machineId } = root.data;
+          if (!executionAuthorization) throw new Error('Expected installed requester operation authorization');
           const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization,
             machineId, installationId: 'test-installation', serverIdentityId: workspace.serverId,
             installationXWing: installationXWingFixture(installationKeys.secretKey) });

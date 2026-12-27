@@ -104,7 +104,8 @@ describe('template editor catalog demand', () => {
         }));
         network.setRpcAckResponder(async request => {
             if (request.method !== describe) return { ok: false, error: 'Unexpected fixture RPC' };
-            const { sectionDemand, sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            const payload = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            const { sectionDemand, sectionRead } = payload.selection === undefined ? payload : {};
             return { ok: true, result: sectionRead
                 ? daemonProjection.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests)
                 : daemonProjection.describe(sectionDemand) };
@@ -148,7 +149,9 @@ describe('template editor catalog demand', () => {
         const recipeDigest = daemonProjection.manifest.sections['familiesById.machineRecipes'];
         expect(recipeDigest).toBeDefined();
         const softwareReads = () => reads().filter(request => {
-            const { sectionDemand, sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            const payload = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            if (payload.selection !== undefined) return false;
+            const { sectionDemand, sectionRead } = payload;
             return sectionDemand?.includes('familiesById.machineRecipes') || (sectionRead && sectionRead.digest === recipeDigest);
         });
         const pickers = () => screen.tree.root.findAllByType(AgentInputChipPickerPopover);
