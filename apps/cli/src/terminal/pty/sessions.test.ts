@@ -563,10 +563,10 @@ describe('TerminalPtySessionManager', () => {
       const toString = Buffer.prototype.toString;
       let decodedBytes = 0;
       const observeDecoding = vi.spyOn(Buffer.prototype, 'toString').mockImplementation(function (
-        this: Buffer, encoding?: BufferEncoding, start?: number, end?: number,
-      ) {
-        if (encoding === 'utf8' && start === undefined && end === undefined) decodedBytes += this.length;
-        return toString.call(this, encoding, start, end);
+        this: Buffer, ...args: unknown[]
+      ): string {
+        if (args.length === 1 && args[0] === 'utf8') decodedBytes += this.length;
+        return Reflect.apply(toString, this, args);
       });
       try {
         for (let i = 0; i < arrivals; i += 1) pty.emitByteHookData(quiet);
