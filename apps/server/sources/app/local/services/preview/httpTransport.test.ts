@@ -659,14 +659,15 @@ describe("preview native HTTP transport", () => {
             expect(loader.statusCode).toBe(200);
             expect(loader.headers['content-type']).toContain('javascript');
             expect(requests).toBe(1);
-            const button = Object.assign(new EventTarget(), { getAttribute: () => null, innerText: 'Click' });
+            const button = Object.assign(new EventTarget(), { getAttribute: () => null, innerText: 'Click',
+                getClientRects: () => [{ width: 80, height: 24 }] });
             let clicks = 0;
             button.addEventListener('click', () => { clicks += 1; });
             const parent = { postMessage: (data: string) => messages.push(JSON.parse(data)) };
             const messages: Array<Record<string, unknown>> = [];
             let stopped = false;
             const guest = Object.assign(new EventTarget(), { parent, stop() { stopped = true; }, location: { href: 'http://preview.example.test/' },
-                localStorage: { length: 0 }, sessionStorage: { length: 0 } });
+                localStorage: { length: 0 }, sessionStorage: { length: 0 }, getComputedStyle: () => ({ visibility: 'visible' }) });
             runInNewContext(loader.body, { window: guest, document: { title: 'Preview', readyState,
                 documentElement: { nodeType: 1 }, querySelectorAll: (selector: string) => selector === '#button' ? [button] : [] },
                 console: { log() {}, info() {}, warn() {}, error() {}, debug() {} }, performance: { getEntriesByType: () => [] }, Event });
