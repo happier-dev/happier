@@ -18,6 +18,8 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { createCoalescedAsyncPass } from '@/utils/async/createCoalescedAsyncPass';
+import { logger } from '@/ui/logger';
 
 type LogsReference = Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.logs' | 'machines.services.list' | 'deployments.logs' | 'deployments.health.edge' | 'database.connection' | 'telemetry.capture' | 'database.insightSource' }>;
 type ReadObservation = Omit<NonNullable<NonNullable<ActionExecutorContext['machineServiceLogsResource']>['observation']>, 'emit'>
@@ -188,25 +190,42 @@ export function createDaemonHostResourceRead(input: Readonly<{
                     throw new PluginError({ code: 'service_unavailable' });
                 }
                 let lastDigest: string | undefined;
-                const onChange = projection.subscribe(() => {
-                    if (signal.aborted) return;
-                    void readAdmitted(reference, machineId, context).then(async value => {
-                        if (signal.aborted || value.digest === lastDigest) return;
+                let disposed = false;
+                const pass = createCoalescedAsyncPass(async () => {
+                    if (disposed || signal.aborted) return;
+                    try {
+                        const value = await readAdmitted(reference, machineId, context);
+                        if (disposed || signal.aborted) return;
+                        if (lastDigest !== undefined && value.digest !== lastDigest) {
+                            await emit(value.digest, [{ contentType: 'application/json',
+                                bytesBase64: value.bytes.toString('base64'), digest: value.digest }]);
+                        }
                         lastDigest = value.digest;
-                        await emit(value.digest, [{ contentType: 'application/json',
-                            bytesBase64: value.bytes.toString('base64'), digest: value.digest }]);
-                    }).catch(error => {
-                        if (!signal.aborted) end({ code: 'unavailable',
+                        return value;
+                    } catch (error) {
+                        if (lastDigest === undefined) throw error;
+                        if (!disposed && !signal.aborted) end({ code: 'unavailable',
                             diagnostics: [isPluginError(error) ? error.code : 'plugin_resource_unavailable'] });
-                    });
+                    }
+                });
+                // Include changes during the baseline read in its trailing pass.
+                const onChange = projection.subscribe(() => {
+                    if (!signal.aborted) void pass.trigger();
                 }, { environmentId: reference.input.environmentId, targetLinkId: reference.input.targetLinkId,
                     ...(reference.input.domainIds ? { domainIds: reference.input.domainIds } : {}) });
+                const dispose = async () => {
+                    disposed = true;
+                    onChange.dispose();
+                    await lease.release();
+                };
                 try {
-                    const initial = await readAdmitted(reference, machineId, context);
-                    lastDigest ??= initial.digest;
-                    return { digest: initial.digest, ...initialDelivery(initial),
-                        async dispose() { onChange.dispose(); await lease.release(); } };
-                } catch (error) { onChange.dispose(); await lease.release(); throw error; }
+                    const initial = await pass.trigger();
+                    if (!initial) throw new PluginError({ code: 'service_transport_unavailable' });
+                    return { digest: initial.digest, ...initialDelivery(initial), dispose };
+                } catch (error) {
+                    await dispose().catch(() => logger.warnLocalFile('[PLUGIN RESOURCE WATCH] Could not release the edge health binding'));
+                    throw error;
+                }
             }
             const unavailable = (error: unknown) => {
                 if (!signal.aborted) end({ code: 'unavailable',

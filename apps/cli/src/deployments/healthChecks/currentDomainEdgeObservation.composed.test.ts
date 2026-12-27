@@ -9,6 +9,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 import { createDaemonHostResourceRead } from '@/rpc/handlers/daemonHostResourceRead';
+import { createDeferred } from '@/testkit/async/deferred';
 import { finiteHealthCheckResult } from './finiteHealthCheckResult';
 
 describe('current Domain edge through the installed Action and Resource watch', () => {
@@ -121,6 +122,12 @@ describe('current Domain edge through the installed Action and Resource watch', 
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         const signal = new AbortController();
+        const baselineRead = createDeferred();
+        const releaseBaseline = createDeferred();
+        const firstEmission = createDeferred();
+        const releaseEmission = createDeferred();
+        const finalEmission = createDeferred<string>();
+        const settleReadyWork = () => new Promise<void>(resolve => setImmediate(resolve));
         let watch: Awaited<ReturnType<ReturnType<typeof createDaemonHostResourceRead>['observeAdmitted']>> | undefined;
         try {
             const observer = { machineId: 'machine-a', installationId: 'installation-a' };
@@ -160,15 +167,22 @@ describe('current Domain edge through the installed Action and Resource watch', 
                     { notBefore: 0, notAfter: 9000 }),
             });
             let refuseSelected = false;
+            let domainReads = 0;
             const requestPaths: string[] = [];
             vi.spyOn(axios, 'request').mockImplementation(async request => {
                 const path = new URL(String(request.url)).pathname;
                 requestPaths.push(path);
                 if (path === `/v1/deployments/environments/${environment.id}`) return { status: 200,
                     data: { ok: true, environment, targetLinks: [targetLink] } };
-                if (path === `/v1/deployments/environments/${environment.id}/domains`) return { status: 200,
-                    data: refuseSelected ? { ok: false, error: 'deployment_access_denied' }
-                        : { ok: true, environmentId: environment.id, revision: environment.revision, domains: [selectedDomain, offPageDomain], nextCursor: null } };
+                if (path === `/v1/deployments/environments/${environment.id}/domains`) {
+                    if (++domainReads === 1) {
+                        baselineRead.resolve();
+                        await releaseBaseline.promise;
+                    }
+                    return { status: 200, data: refuseSelected ? { ok: false, error: 'deployment_access_denied' }
+                        : { ok: true, environmentId: environment.id, revision: environment.revision,
+                            domains: [selectedDomain, offPageDomain], nextCursor: null } };
+                }
                 if (path === `/v1/deployments/environments/${environment.id}/domains/${selectedDomain.id}`) return { status: 200,
                     data: refuseSelected ? { ok: false, error: 'deployment_access_denied' }
                         : { ok: true, environmentId: environment.id, revision: environment.revision, domain: selectedDomain } };
@@ -190,17 +204,41 @@ describe('current Domain edge through the installed Action and Resource watch', 
                     targetLinkId: targetLink.id, domainIds: [selectedDomain.id] } };
             const context = { signal: signal.signal, localActionContext: { surface: 'cli' as const,
                 authority: 'present_user' as const, serverId: 'home', runtimeAccountId: 'account-owner' } };
-            let changed = (_digest: string) => {};
-            const invalidated = new Promise<string>(resolve => { changed = resolve; });
-            watch = await resource.observeAdmitted(reference, observer.machineId, context, signal.signal, changed, () => {});
-            const initial = await resource.read(reference, observer.machineId, context);
-            expect(initial.value).toMatchObject({ ok: true, observation: { status: 'up', machineId: 'machine-edge' },
+            const delivered: string[] = [];
+            const opening = resource.observeAdmitted(reference, observer.machineId, context, signal.signal, async (digest) => {
+                delivered.push(digest);
+                if (delivered.length === 1) {
+                    firstEmission.resolve();
+                    await releaseEmission.promise;
+                } else finalEmission.resolve(digest);
+            }, () => {}, true);
+            await baselineRead.promise;
+            publishOffPage('down', 2100);
+            publishOffPage('up', 2200);
+            publishOffPage('down', 2300);
+            await settleReadyWork();
+            const readsWhileOpening = domainReads;
+            releaseBaseline.resolve();
+            watch = await opening;
+            expect(readsWhileOpening).toBe(1);
+            const initial = await watch.readInitialContent?.();
+            expect(JSON.parse(Buffer.from(initial?.bytesBase64 ?? '', 'base64').toString('utf8')))
+                .toMatchObject({ ok: true, observation: { status: 'up', machineId: 'machine-edge' },
                 domainHealth: [{ domainId: selectedDomain.id }] });
-            publishOffPage('down', 3000);
-            const nextDigest = await invalidated;
+            await firstEmission.promise;
+            expect(domainReads).toBe(2);
+            publishOffPage('up', 2400);
+            publishOffPage('down', 2500);
+            publishOffPage('up', 2600);
+            await settleReadyWork();
+            expect(domainReads).toBe(2);
+            expect(delivered).toHaveLength(1);
+            releaseEmission.resolve();
+            const nextDigest = await finalEmission.promise;
+            expect(domainReads).toBe(3);
             const updated = await resource.read(reference, observer.machineId, context);
             expect(nextDigest).toBe(updated.digest);
-            expect(updated.value).toMatchObject({ ok: true, observation: { status: 'down', machineId: 'machine-edge' },
+            expect(updated.value).toMatchObject({ ok: true, observation: { status: 'up', machineId: 'machine-edge' },
                 domainHealth: [{ domainId: selectedDomain.id }] });
             await watch.dispose();
             watch = undefined;
@@ -213,6 +251,13 @@ describe('current Domain edge through the installed Action and Resource watch', 
             expect(requestPaths.map(path => path.split('/').at(-1))).toEqual([
                 environment.id, environment.id, 'domains',
             ]);
-        } finally { signal.abort(); await watch?.dispose(); vi.restoreAllMocks(); await mounted.dispose(); }
+        } finally {
+            releaseBaseline.resolve();
+            releaseEmission.resolve();
+            signal.abort();
+            await watch?.dispose();
+            vi.restoreAllMocks();
+            await mounted.dispose();
+        }
     });
 });
