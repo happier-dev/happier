@@ -853,10 +853,9 @@ export function createActionOperationRunner(deps: Readonly<{
       return deps.store.readRequesterWorkAttribution(operationId)?.installationId === installationId;
     }
     if (purpose === 'get') return false;
-    // The person's own running Environment read on this installation, as its start was signed.
+    // The person's own running Environment operation on this installation, as its start was signed.
     const started = active.get(operationId)?.authorization?.binding;
-    const read = started?.deploymentReadAdmission;
-    return !!started && !!read && !('access' in read && read.access !== 'read')
+    return !!started?.deploymentReadAdmission
       && started.accountId === scope.accountId && started.machineId === scope.machineId
       && started.installationId === installationId;
   };

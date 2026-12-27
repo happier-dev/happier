@@ -8,7 +8,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
 
-it('lets a person the owner record does not name find and stop only their own running Environment read', async () => {
+it.each(['read', 'write'] as const)('lets a requester without a Machine share find and stop only their own running Environment %s', async mode => {
   const machineId = 'machine', installationId = 'installation', serverId = 'srv_home';
   let sequence = 0;
   const runtime = createHostActionOperationRuntime({ serverId, machineId, resolveAccountId: async () => 'owner',
@@ -57,12 +57,12 @@ it('lets a person the owner record does not name find and stop only their own ru
   const refused = { rpcErrorCode: 'machine_owner_share_required', message: 'The owner has to share this computer with you first.' };
 
   try {
-    const own = await start('guest', 'own-read', { deploymentReadAdmission: read });
+    const own = await start('guest', `own-${mode}`, { deploymentReadAdmission: mode === 'read' ? read : write });
     const closed = [
       await start('owner', 'owner-read', { deploymentReadAdmission: read }),
       await start('reader', 'reader-read', { deploymentReadAdmission: read }),
       await start('guest', 'own-other-work'),
-      await start('guest', 'own-write', { deploymentReadAdmission: write }),
+      await start('owner', 'owner-write', { deploymentReadAdmission: write }),
       await start('guest', 'other-installation', { deploymentReadAdmission: read, installationId: 'replaced-installation' }),
     ];
 
@@ -75,18 +75,19 @@ it('lets a person the owner record does not name find and stop only their own ru
     }
     expect(await find('guest', 'never-started')).toEqual(nothing);
     await expect(stop('guest', 'never-started')).rejects.toMatchObject(refused);
-    // Without the exact request it lists nothing, also not their own read.
+    // Without the exact request it lists nothing, even while their operation is running.
     expect(await runtime.handlers.listV2({}, ask('guest', ACTION_OPERATION_LIST_ACTION_ID_V1, {}))).toEqual(nothing);
 
     for (const other of ['reader', 'stranger']) {
       expect(await find(other, own.requestId)).toEqual(nothing);
       await expect(stop(other, own.operationId)).rejects.toMatchObject(refused);
     }
-    expect(await find('guest', own.requestId)).toMatchObject({ items: [{ operationId: own.operationId, state: 'running' }] });
+    expect(state(own)).toBe('running');
+    expect.soft(await find('guest', own.requestId)).toMatchObject({ items: [{ operationId: own.operationId, state: 'running' }] });
     expect(await stop('guest', own.operationId)).toEqual({ kind: 'requested' });
     await runs[0];
     expect(state(own)).toBe('cancelled');
-    // An ended read is no longer a running one.
+    // A settled operation is no longer visible to an unlisted requester.
     expect(await find('guest', own.requestId)).toEqual(nothing);
     await expect(stop('guest', own.operationId)).rejects.toMatchObject(refused);
 
