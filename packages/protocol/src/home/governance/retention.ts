@@ -53,7 +53,7 @@ export const HOME_RETENTION_DOMAINS = Object.freeze([
     { key: 'publicShareAccessLogs', titleKey: 'server.retention.publicShareAccessLogs', title: "Public share access logs", runsWhenDeletionOff: true },
     { key: 'terminalAuthRequests', titleKey: 'server.retention.terminalAuthRequests', title: "Terminal auth requests" },
     { key: 'accountAuthRequests', titleKey: 'server.retention.accountAuthRequests', title: "Account auth requests" },
-    { key: 'authPairingSessions', titleKey: 'server.retention.authPairingSessions', title: "Auth pairing sessions", runsWhenDeletionOff: true },
+    { key: 'authPairingSessions', titleKey: 'server.retention.authPairingSessions', title: "Auth pairing sessions", runsWhenDeletionOff: true, expiresAutomatically: true },
     { key: 'repeatKeys', titleKey: 'server.retention.repeatKeys', title: "Repeat keys", runsWhenDeletionOff: true, expiresAutomatically: true },
     { key: 'globalLocks', titleKey: 'server.retention.globalLocks', title: "Global locks" },
 ] as const);

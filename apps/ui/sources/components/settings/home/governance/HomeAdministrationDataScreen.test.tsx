@@ -478,4 +478,24 @@ describe('HomeAdministrationDataScreen', () => {
         expect(textUnder(screen.findByTestId('home-retention:usageEvents')))
             .toContain('server.retention.deleteOlderThanDays(count=365)');
     });
+
+    it('offers no age rule for records that expire by themselves', async () => {
+        const serverId = await addHome();
+        const base = dataProjection();
+        harness.answer(serverId, SETTINGS_GET, { body: { ...base, entries: [
+            ...base.entries,
+            ...homeRetentionDomainEntriesFixture({ domain: 'authPairingSessions', envName: 'AUTH_PAIRING_SESSIONS', group: 'system' }),
+            ...homeRetentionDomainEntriesFixture({ domain: 'repeatKeys', envName: 'REPEAT_KEYS', group: 'system' }),
+        ] } });
+        const screen = await renderData(serverId);
+        await act(async () => { await screen.pressByTestIdAsync('home-retention-system.header'); });
+
+        for (const domain of ['authPairingSessions', 'repeatKeys']) {
+            expect(textUnder(screen.findByTestId(`home-retention:${domain}`)))
+                .toContain('homeGovernance.data.expiresAutomatically');
+        }
+        const controls = collectRenderedTestIds(screen.tree.toJSON()).filter((id) => id.includes('.mode:'));
+        expect(controls.some((id) => id.includes('accountChanges'))).toBe(true);
+        expect(controls.filter((id) => /authPairingSessions|repeatKeys/.test(id))).toEqual([]);
+    });
 });

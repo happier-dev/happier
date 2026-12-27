@@ -232,6 +232,9 @@ Keep-forever continues to preserve RepeatKeys whose intrinsic expiry is still in
 not extend an expired authentication transaction's validity or physical lifetime. The API bounds each
 attempt row's payload size and lifetime but does not impose an arbitrary per-account count quota.
 
+Device pairing sessions work the same way: each one is deleted after its own expiry. The
+`AUTH_PAIRING_SESSIONS` and `REPEAT_KEYS` keys are kept for older clients and change nothing.
+
 Example:
 
 ```bash

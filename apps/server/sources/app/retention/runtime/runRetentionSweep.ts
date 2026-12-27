@@ -113,7 +113,7 @@ export async function runRetentionSweep(params: {
                 active.delete(rule.id);
             }
         }
-        if (!roundMadeProgress) {
+        if (!roundMadeProgress && readClockMs() < deadline) {
             for (const id of active) details[id]!.stopReason = 'stalled';
             active.clear();
         }

@@ -113,13 +113,13 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         let dryRunOffset = 0;
         return {
             id: 'accountChanges',
-            run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
+            run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, now }) => {
                 const domain = resolveEffectiveRetentionDomains(policy).accountChanges;
                 if (domain.mode === 'keep_forever') return { id: 'accountChanges', deleted: 0, hasMore: false };
                 const cutoff = new Date(now.getTime() - domain.days * 24 * 60 * 60 * 1000);
                 const result = await runAccountChangeRetentionRule({
                     cutoff,
-                    batchSize,
+                    batchSize: Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize),
                     dryRun,
                     dryRunOffset: dryRun ? dryRunOffset : undefined,
                     maxDeletesPerRulePerRun,

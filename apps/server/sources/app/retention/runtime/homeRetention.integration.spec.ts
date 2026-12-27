@@ -186,6 +186,30 @@ describe("Home retention", () => {
         expect(await rows()).toEqual([0, 0]);
     });
 
+    it("examines no more account changes than the sweep allows, previewing and deleting", async () => {
+        const now = new Date();
+        const old = new Date(now.getTime() - 40 * DAY_MS);
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_SERVER_RETENTION__ENABLED: "true",
+            HAPPIER_SERVER_RETENTION__DRY_RUN: "false",
+            HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(now.getTime() - 3 * DAY_MS).toISOString(),
+            HAPPIER_SERVER_RETENTION__NOTICE_DAYS: "1",
+            HAPPIER_SERVER_RETENTION__ACCOUNT_CHANGES__MODE: "delete_older_than",
+            HAPPIER_SERVER_RETENTION__ACCOUNT_CHANGES__DAYS: "7",
+        };
+        const owner = await db.account.create({ data: { encryptionMode: "plain", seq: 3 } });
+        await db.accountChange.createMany({ data: [1, 2, 3].map(cursor => ({
+            accountId: owner.id, cursor, kind: "session", entityId: `entity-${cursor}`, changedAt: old,
+        })) });
+        const policy = { ...readRetentionPolicyFromEnv(env), batchSize: 2, maxCandidatesPerRulePerRun: 1 };
+
+        for (const dryRun of [true, false]) {
+            expect((await runRetentionSweep({ env, policy: { ...policy, dryRun }, now })).details.accountChanges)
+                .toMatchObject({ candidatesExamined: 1, stopReason: "candidate_budget" });
+        }
+        expect(await db.accountChange.count({ where: { accountId: owner.id } })).toBe(2);
+    });
+
     it("keeps an expired encryption change's staged copies within the sweep's limit", async () => {
         const now = new Date();
         const env: NodeJS.ProcessEnv = {

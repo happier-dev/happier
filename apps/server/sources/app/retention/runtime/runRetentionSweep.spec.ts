@@ -14,7 +14,8 @@ const dbMocks = createDbMocks({
     accountLiveActivityTarget: ['findMany', 'deleteMany'],
     automationRun: ['findMany'],
     automation: ['findMany'],
-    simpleCache: ['findUnique', 'upsert'],
+    simpleCache: ['findUnique', 'findMany', 'upsert'],
+    session: ['findMany'],
 } as const);
 
 dbMocks.db.globalLock.findMany.mockImplementation((...args: unknown[]) => findMany(...args));
@@ -32,6 +33,7 @@ dbMocks.db.accountLiveActivityTarget.deleteMany.mockResolvedValue({ count: 0 });
 dbMocks.db.automationRun.findMany.mockResolvedValue([]);
 dbMocks.db.automation.findMany.mockResolvedValue([]);
 dbMocks.db.simpleCache.findUnique.mockResolvedValue(null);
+dbMocks.db.simpleCache.findMany.mockResolvedValue([]);
 dbMocks.db.simpleCache.upsert.mockResolvedValue({ key: '' });
 installDbModuleMock({ db: dbMocks.db });
 
@@ -95,5 +97,25 @@ describe('runRetentionSweep', () => {
             batches: 3,
             stopReason: 'row_budget',
         });
+    });
+
+    it('says the time ran out, not that a rule stalled, when a round without progress outlasts the budget', async () => {
+        let clockMs = 0;
+        dbMocks.db.session.findMany.mockImplementationOnce(async () => {
+            clockMs += 2_000;
+            return [{ id: 'session-1', accountId: 'account-1' }];
+        });
+        const policy = createPolicy();
+
+        const result = await runRetentionSweep({
+            policy: {
+                ...policy, startsAt: 0, noticeDays: 1, sweepTimeBudgetMs: 1_000,
+                domains: { ...policy.domains, sessions: { mode: 'delete_inactive', inactivityDays: 7 } },
+            },
+            now: new Date('2025-01-08T00:00:00.000Z'),
+            readClockMs: () => clockMs,
+        });
+
+        expect(result.details.sessions).toMatchObject({ candidatesExamined: 0, stopReason: 'time_budget' });
     });
 });
