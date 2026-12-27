@@ -72,7 +72,8 @@ function pricingKeyPart(value: string | null | undefined): string {
     return value == null ? '-' : `${value.length}:${value}`;
 }
 
-function groupKey(modelId: string | null, categories: UsageObservationTokens | null, raw: UsageObservationCost, states: Group['selection']) {
+function groupKey(modelId: string | null, categories: UsageObservationTokens | null, tokens: UsageObservationTokens,
+    raw: UsageObservationCost, states: Group['selection']) {
     let categoryKey = '-';
     if (categories !== null) {
         let missingFields = 0;
@@ -81,7 +82,9 @@ function groupKey(modelId: string | null, categories: UsageObservationTokens | n
         }
         categoryKey = `${Number((categories.cacheRead ?? 0) > 0)}${Number((categories.cacheWrite ?? 0) > 0)}${Number(hasZeroUsageTokens(categories))}${missingFields}:`;
     }
-    let key = pricingKeyPart(modelId) + categoryKey + pricingKeyPart(raw.currency)
+    // A measured zero can complete savings even when the row has no tariff.
+    // The measured-token fold would otherwise hide an unknown cache read beside it.
+    let key = Number(tokens.cacheRead === 0) + pricingKeyPart(modelId) + categoryKey + pricingKeyPart(raw.currency)
         + pricingKeyPart(raw.costSource) + pricingKeyPart(raw.billingContext)
         + pricingKeyPart(states.auto) + pricingKeyPart(states.reported) + pricingKeyPart(states.estimated);
     for (const fact of resolveUsageCostFacts(raw)) {
@@ -110,7 +113,7 @@ function prepareUsagePricingOperand(row: UsagePricingOperand, shared: UsagePrici
         reportedTotalId: _total, reportedTotalContributionIds: _scope, ...raw } = cost;
     const reports = resolveUsagePricingReportCosts(row, cost, shared);
     const states = readUsagePricingSelection(cost, reports ?? { auto: cost, reported: cost, estimated: cost });
-    const signature = groupKey(row.modelId, categories, raw, states);
+    const signature = groupKey(row.modelId, categories, row.tokens, raw, states);
     const selected = mode === undefined ? undefined
         : selectResolvedUsageCost(mode === 'api_equivalent' ? cost : reports?.[mode] ?? cost, mode);
     return { categories, cost, raw, states, signature, selected };
@@ -234,7 +237,7 @@ function* prepareUsagePricingPopulationSteps(rows: readonly UsagePricingOperand[
 export function mergeUsagePricingPopulations(populations: readonly UsagePricingPopulation[]): UsagePricingPopulation {
     const grouped = new Map<string, Group>();
     for (const population of populations) for (const group of population.groups) {
-        const key = groupKey(group.modelId, group.categories, group.cost, group.selection);
+        const key = groupKey(group.modelId, group.categories, group.tokens, group.cost, group.selection);
         const previous = grouped.get(key);
         if (!previous) { grouped.set(key, group); continue; }
         const cost = addUsageCost(restoreCost(previous.cost, previous.costUnits), restoreCost(group.cost, group.costUnits));

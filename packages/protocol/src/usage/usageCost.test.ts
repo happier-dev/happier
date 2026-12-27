@@ -8,7 +8,7 @@ import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, Us
 import { addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, createEmptyUsageCost, createEmptyUsageTokens, resolveUsageContributionCosts } from './usageAggregation.js';
 import { projectUsageAgentAccountingCalendar } from './usageAgentCalendar.js';
 import { projectUsageContributionTotals, projectUsageRecordedActivity } from './usageActivityProjectionFacts.js';
-import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, priceUsagePricingPopulation,
+import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, mergeUsagePricingPopulations, priceUsagePricingPopulation,
   resolveUsagePricingPopulationStates, type UsagePricingOperand } from './usagePricingPopulation.js';
 
 import { createUsageModelCostEstimator, estimateUsageModelCost } from './usageCostProjection.js';
@@ -538,6 +538,37 @@ it('reads cache-savings operands only for ranked responses with insights', () =>
     expect(readMoney.mock.calls.filter(([, field]) => field === 'cacheSavingsUsd')).toHaveLength(count);
     expect(ordinaryReads).toBe(0);
   } finally { readMoney.mockRestore(); }
+});
+
+it('keeps an unknown cache read distinct from zero when repricing compact savings', () => {
+  const catalog = { ...bundledUsageModelPriceCatalog, models: {
+    priced: { inputUsdPerMillion: 7, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 2 },
+  } };
+  const hit = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 1_000_000, cacheWrite: 0, total: 2_000_000 };
+  const zero = { ...createEmptyUsageTokens(), cacheRead: 0 };
+  const unknown = { ...zero, cacheRead: null };
+  const cost = createEmptyUsageCost();
+  const request = UsageAnalyticsQueryRequestSchema.parse({ includeInsights: true });
+
+  for (const [tokens, expected] of [[[hit, zero], 5], [[hit, zero, unknown], undefined]] as const) {
+    const contributions = tokens.map((tokens, index) => ({
+      id: String(index), observedAtMs: 100 + index, eventCount: 1, tokens, cost,
+      tokenCategories: index === 0 ? hit : null, modelId: index === 0 ? 'priced' : 'unpriceable',
+      sessionId: null, turnId: null, agentId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
+    }));
+    const rich = repriceUsageAnalyticsResponse({ v: 1, contributions,
+      totals: { eventCount: contributions.length, tokens: hit, cost },
+      insights: { activeDays: 1, longestStreakDays: 1, sessionsUsed: 0, messagesUsed: 0, modelsTried: 2, favoriteModelChangeCount: 0 },
+    }, catalog);
+    const summary = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(projectUsageAnalyticsSummary(rich, request))));
+    const compact = repriceUsageAnalyticsResponse(summary, catalog);
+    const merged = priceUsagePricingPopulation(mergeUsagePricingPopulations(
+      contributions.map(row => buildUsagePricingPopulation([row]))), catalog, {}, 'auto');
+
+    expect(rich.insights?.cacheSavingsUsd).toBe(expected);
+    expect(compact.insights?.cacheSavingsUsd).toBe(expected);
+    expect(merged.cacheSavingsComplete ? merged.cacheSavingsUsd : undefined).toBe(expected);
+  }
 });
 
 it('reads grouped savings only for the Insights total, independent of priced rankings', () => {
