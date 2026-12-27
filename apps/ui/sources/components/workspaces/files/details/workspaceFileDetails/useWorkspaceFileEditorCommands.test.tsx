@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FilesystemWriteFileInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import type { WorkspaceFileEditorDraft } from './workspaceFileEditorDraft';
 import { ScopeActionOutputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
 
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -48,20 +49,25 @@ function editorFor(id: FileId): WorkspaceFileEditorState {
     return editor;
 }
 
-function RetainedEditor({ id, focused }: Readonly<{ id: FileId; focused: boolean }>) {
-    const account = useActiveServerAccountScope(scope.serverId);
+function RetainedEditor({ id, focused, target = scope, path = `src/${id}.ts`, drafts }: Readonly<{
+    id: FileId; focused: boolean; target?: typeof scope; path?: string;
+    drafts?: Map<FileId, WorkspaceFileEditorDraft>;
+}>) {
+    const account = useActiveServerAccountScope(target.serverId);
     const mountedRef = React.useRef(true);
     React.useEffect(() => () => { mountedRef.current = false; }, []);
     const [fileWriteSupported, setFileWriteSupported] = React.useState(true);
     const editor = useWorkspaceFileEditorState({
-        scope, accountId: account?.accountId ?? null, filePath: `src/${id}.ts`, displayMode: 'file',
+        scope: target, accountId: account?.accountId ?? null, filePath: path, displayMode: 'file',
+        persistedDraft: drafts?.get(id),
+        persistDraft: draft => { if (draft) drafts?.set(id, draft); else drafts?.delete(id); },
         fileText: `base ${id}`, fileHash: `base-${id}`, fileWriteSupported, setFileWriteSupported,
         fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
         filesEditorAutoSave: false, filesEditorChangeDebounceMs: 100, mountedRef, refreshAll,
     });
-    const header = useWorkspaceFileEditorCommands({ editor, tabKey: `file:src/${id}.ts`,
-        file: { scope, path: `src/${id}.ts` },
-        serverId: scope.serverId, accountId: account?.accountId ?? null, focused, onStart: editor.startEditingFile });
+    const header = useWorkspaceFileEditorCommands({ editor, tabKey: `file:${path}`,
+        file: { scope: target, path },
+        serverId: target.serverId, accountId: account?.accountId ?? null, focused, onStart: editor.startEditingFile });
     editors.set(id, editor);
     headers.set(id, header);
     return null;
@@ -104,6 +110,80 @@ describe('mounted file editor commands through the real editor, keyboard and Act
         });
         await cleanupWorkspaceFileDetailsActionBoundary();
         browser.restore();
+    });
+
+    it.each([
+        { machineId: 'm1', rootPath: '/other' },
+        { machineId: 'm2', rootPath: '/repo' },
+    ])('discards only the named draft when another workspace has the same path (%j)', async other => {
+        const path = 'src/shared.ts';
+        const first = scope;
+        const second = { ...other, serverId: scope.serverId };
+        const drafts = new Map<FileId, WorkspaceFileEditorDraft>();
+        const context = { serverId: scope.serverId, runtimeAccountId: 'account-a' };
+        const tree = () => <KeyboardShortcutProvider handlers={{}}>
+            <RetainedEditor id="a" focused={false} target={first} path={path} drafts={drafts} />
+            <RetainedEditor id="b" focused target={second} path={path} drafts={drafts} />
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(tree());
+        try {
+            await act(async () => {
+                editorFor('a').startEditingFile();
+                editorFor('b').startEditingFile();
+            });
+            await act(async () => {
+                editorFor('a').onEditorChange('first draft');
+                editorFor('b').onEditorChange('second draft');
+            });
+            const namedFirst = readWorkspaceFileEditorHolder(first, 'account-a', path)!.tabId;
+            expect(readWorkspaceFileEditorHolder(second, 'account-a', path)?.file?.read().text).toBe('second draft');
+            await act(async () => {
+                expect(await invokeScopeAction('file.editor.save', { tabId: `file:${path}` }, context))
+                    .toEqual({ status: 'unavailable' });
+            });
+            actionBoundary.read.mockResolvedValueOnce({ success: true, hash: 'saved-a' });
+            await act(async () => {
+                expect(await invokeScopeAction('file.editor.save', { tabId: namedFirst }, context))
+                    .toEqual({ status: 'saved', hash: 'saved-a' });
+            });
+            expect(writtenRequests()).toEqual([{ path: '/repo/src/shared.ts', content: 'first draft', expectedHash: 'base-a' }]);
+            await act(async () => editorFor('a').onEditorChange('new first draft'));
+            await act(async () => {
+                expect(await invokeScopeAction('file.editor.resolve', { tabId: namedFirst, resolution: 'discardDraft' }, context))
+                    .toMatchObject({ status: 'resolved' });
+            });
+            expect(editorFor('b').getEditorText()).toBe('second draft');
+            expect(editorFor('a').readSnapshot().isEditingFile).toBe(false);
+            await act(async () => {
+                expect(await invokeScopeAction('file.editor.resolve', { tabId: `file:${path}`, resolution: 'discardDraft' }, context))
+                    .toEqual({ status: 'unavailable' });
+            });
+            expect(drafts.get('b')?.editorText).toBe('second draft');
+        } finally { await screen.unmount(); }
+        const reopened = await renderScreen(tree());
+        try {
+            expect(editorFor('a').readSnapshot().isEditingFile).toBe(false);
+            expect(editorFor('b').getEditorText()).toBe('second draft');
+        } finally { await reopened.unmount(); }
+    });
+
+    it('saves a named file that is also open elsewhere without being edited', async () => {
+        const path = 'src/shared.ts';
+        const context = { serverId: scope.serverId, runtimeAccountId: 'account-a' };
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+            <RetainedEditor id="a" focused path={path} />
+            <RetainedEditor id="b" focused={false} path={path} />
+        </KeyboardShortcutProvider>);
+        try {
+            await act(async () => editorFor('a').startEditingFile());
+            await act(async () => editorFor('a').onEditorChange('edited once'));
+            actionBoundary.read.mockResolvedValueOnce({ success: true, hash: 'saved-a' });
+            await act(async () => {
+                expect(await invokeScopeAction('file.editor.save', { tabId: editorFor('a').documentId }, context))
+                    .toEqual({ status: 'saved', hash: 'saved-a' });
+            });
+            expect(writtenRequests()).toEqual([{ path: '/repo/src/shared.ts', content: 'edited once', expectedHash: 'base-a' }]);
+        } finally { await screen.unmount(); }
     });
 
     it('refuses an Action save without writing or losing the draft when its engine snapshot is unconfirmed', async () => {

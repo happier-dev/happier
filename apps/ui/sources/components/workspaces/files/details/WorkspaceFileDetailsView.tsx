@@ -1255,7 +1255,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         // A retained destination keeps its local File tab selected, but cannot own current-File commands.
         // A Project can show a Code reader and a Details file together. The
         // active Details file owns current-file commands, as it does in Sessions.
-        tabId: tabKey, active: isActive && destinationFocused
+        tabId: editorState.documentId, legacyTabId: tabKey, active: isActive && destinationFocused
             && (presentedDetailsFilePath === null || (isDetailsFileSurface && presentedDetailsFilePath === filePath)), serverId: scope?.serverId ?? null,
         accountId: editorAccountScope?.accountId ?? null,
         mode: isEditorSelected ? 'edit' : headerModel.modes.find(option => option.displayMode === displayMode)?.id ?? 'view',

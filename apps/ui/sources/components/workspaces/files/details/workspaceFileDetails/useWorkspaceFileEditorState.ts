@@ -51,6 +51,7 @@ type Input = Readonly<{
 }>;
 
 export type WorkspaceFileEditorState = Readonly<{
+    documentId: string;
     editorSurfaceEnabled: boolean; isEditingFile: boolean; editorResetKey: number;
     editorOriginalText: string | null; editorOriginalHash: string | null; editorSeedText: string;
     editorHandleRef: React.MutableRefObject<TextEditorHandle | null>; onEditorChange(value: string, change?: CodeEditorDocumentChange): void; getEditorText(): string;
@@ -567,7 +568,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         hash: isCurrentOwner() ? baseRef.current.hash : null, encoding: isCurrentOwner() ? baseRef.current.encoding : undefined,
         dirty: isCurrentOwner() && editing.current && text.current !== baseRef.current.text,
         conflict: isCurrentOwner() ? conflictNow() : null }), [conflictNow, isCurrentOwner]);
-    return { editorSurfaceEnabled, isEditingFile, editorResetKey, editorOriginalText: base.text, editorOriginalHash: base.hash,
+    return { documentId: ownerKey, editorSurfaceEnabled, isEditingFile, editorResetKey, editorOriginalText: base.text, editorOriginalHash: base.hash,
         editorSeedText, editorHandleRef, onEditorChange, getEditorText, history, liveValue, isSavingEdits, editorDirty,
         editorStatus: conflict ? 'conflict' : isSavingEdits ? 'saving' : editorDirty ? 'dirty' : 'clean', conflict, refusal,
         draftPersistenceFailed: editorDirty && (draftPersistenceFailed || input.panePersistenceFailed === true),

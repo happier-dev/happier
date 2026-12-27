@@ -191,6 +191,7 @@ vi.mock('@/hooks/workspaces/scm/useWorkspaceFileScmStageActions', () => ({
 
 const markdownBuffer = vi.hoisted(() => ({ text: '# Title\n\nbody', listeners: new Set<() => void>() }));
 const editorState = vi.hoisted(() => ({
+    documentId: 'document',
     editorSurfaceEnabled: true,
     editorResetKey: 0,
     editorOriginalText: '# Title\n\nbody',

@@ -91,8 +91,16 @@ export function subscribeShellColumnActionOwners(listener: () => void): () => vo
   return () => { columnOwnerListeners.delete(listener); };
 }
 
-export type FileEditorActionOwner = Readonly<{
+type FileActionAddress = Readonly<{
   tabId: string;
+  legacyTabId?: string;
+}>;
+
+function matchesFileActionAddress(owner: FileActionAddress, tabId: string): boolean {
+  return owner.tabId === tabId || owner.legacyTabId === tabId;
+}
+
+export type FileEditorActionOwner = FileActionAddress & Readonly<{
   serverId: string | null;
   accountId: string | null;
   editing?: boolean;
@@ -125,15 +133,14 @@ export function readWorkspaceFileEditorHolder(scope: WorkspaceScopeBase, account
 
 /** The registration exposes commands/readers only; the mounted hook owns the buffer and writes. */
 export function registerFileEditorActionOwner(read: () => FileEditorActionOwner): () => void {
-  // Tab ids are scope-local; the token gives each mounted registration its exact cleanup.
+  // Each mounted registration has its own cleanup.
   const owner = { read };
   fileEditorOwners.add(owner);
   notifyFileEditorActionOwnersChanged();
   return () => { fileEditorOwners.delete(owner); notifyFileEditorActionOwnersChanged(); };
 }
 
-export type FileViewActionOwner = Readonly<{
-  tabId: string;
+export type FileViewActionOwner = FileActionAddress & Readonly<{
   active: boolean;
   serverId: string | null;
   accountId: string | null;
@@ -163,7 +170,7 @@ export function registerFileViewActionOwner(key: string, read: () => FileViewAct
 function selectFileViewActionOwner(tabId: string | undefined,
   context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>): FileViewActionOwner | null {
   const owners = [...fileViewOwners.values()].map(read => read()).filter(owner =>
-    (tabId ? owner.tabId === tabId : owner.active)
+    (tabId ? matchesFileActionAddress(owner, tabId) : owner.active)
     && (!context?.serverId || owner.serverId === context.serverId)
     && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
   // Ambiguous unaddressed surfaces cannot choose another page's state.
@@ -305,10 +312,13 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
   if (actionId === 'file.editor.save' || actionId === 'file.editor.resolve') {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
     const owners = [...fileEditorOwners].map(owner => owner.read()).filter(owner =>
-      owner.editing !== false && (!input.tabId || owner.tabId === input.tabId)
-      && (!context?.serverId || owner.serverId === context.serverId)
+      (!context?.serverId || owner.serverId === context.serverId)
       && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
-    const owner = owners.at(-1);
+    const tabId = input.tabId;
+    const named = tabId ? owners.filter(owner => matchesFileActionAddress(owner, tabId)) : owners;
+    // One file can be mounted twice. Two different files under one older pane id are ambiguous.
+    if (tabId && new Set(named.map(owner => owner.tabId)).size > 1) return { status: 'unavailable' };
+    const owner = named.findLast(owner => owner.editing !== false);
     if (!owner) return { status: 'unavailable' };
     return actionId === 'file.editor.save' ? owner.save()
       : owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
@@ -319,7 +329,7 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     const owner = currentVoiceFile ? selectFileViewActionOwner(undefined, context)
       : mountedOwner?.kind === 'file.view' ? mountedOwner.read() : selectFileViewActionOwner(input.tabId, context);
     if (!owner) return unavailable('client_surface_unavailable');
-    if ((!currentVoiceFile && input.tabId && owner.tabId !== input.tabId)
+    if ((!currentVoiceFile && input.tabId && !matchesFileActionAddress(owner, input.tabId))
       || (context?.serverId && owner.serverId !== context.serverId)
       || (context?.runtimeAccountId && owner.accountId !== context.runtimeAccountId)) return unavailable('client_surface_unavailable');
     if (actionId === FILE_VIEW_GET_ACTION_ID_V1) return { tabId: owner.tabId, mode: owner.mode, blame: owner.blame,

@@ -1,3 +1,4 @@
+import { ScopeActionOutputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -120,9 +121,11 @@ describe('SessionScmReviewDetailsView (comparison)', () => {
         const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
         await screen.update(fixture.wrap(<SessionFileDetailsView sessionId="s1" serverId={fixture.scope.serverId}
             scopeId="session:s1" filePath="src/earlier.ts" presentation="screen" />));
-        await vi.waitFor(async () => expect(await invokeScopeAction('file.view.get', {}, {
-            serverId: fixture.scope.serverId, runtimeAccountId: 'alice',
-        })).toMatchObject({ tabId: 'file:src/earlier.ts', mode: 'view' }));
+        const context = { serverId: fixture.scope.serverId, runtimeAccountId: 'alice' };
+        const fileView = await vi.waitFor(async () =>
+            ScopeActionOutputSchemas['file.view.get'].parse(await invokeScopeAction('file.view.get', {}, context)));
+        expect(fileView.mode).toBe('view');
+        expect(await invokeScopeAction('file.view.get', { tabId: fileView.tabId }, context)).toEqual(fileView);
         await screen.unmount();
         expect(await invokeScopeAction('file.view.get', {}, { serverId: fixture.scope.serverId, runtimeAccountId: 'alice' }))
             .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
