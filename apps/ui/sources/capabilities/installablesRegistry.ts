@@ -364,7 +364,9 @@ export function getInstallablesRegistryEntries(
 
     const entries: InstallableRegistryEntry[] = [];
     for (const projected of readInstallableProjectionInputs(params)) {
-        const ui = uiByKey[projected.key as InstallableKey] ?? buildGenericInstallableUi(projected);
+        const ui = Object.hasOwn(uiByKey, projected.key)
+            ? uiByKey[projected.key as InstallableKey]
+            : buildGenericInstallableUi(projected);
         if (!ui) continue;
         entries.push({
             key: projected.key,

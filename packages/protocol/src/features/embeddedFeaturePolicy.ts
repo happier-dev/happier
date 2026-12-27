@@ -31,6 +31,7 @@ export function mergeFeatureBuildPolicies(base: FeatureBuildPolicy, override: Fe
   return {
     allow: [...new Set<FeatureBuildPolicy['allow'][number]>([...base.allow, ...override.allow])],
     deny: [...new Set<FeatureBuildPolicy['deny'][number]>([...base.deny, ...override.deny])],
+    allowlistSupplied: Boolean(base.allowlistSupplied || override.allowlistSupplied),
   };
 }
 

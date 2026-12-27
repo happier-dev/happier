@@ -42,4 +42,15 @@ describe('feature build policy', () => {
     expect(evaluateFeatureBuildPolicy(parsed, 'automations')).toBe('neutral');
     expect(evaluateFeatureBuildPolicy(parsed, 'voice')).toBe('deny');
   });
+
+  it('denies every feature when a supplied allowlist names only unknown features', () => {
+    const parsed = parseFeatureBuildPolicy({ allowRaw: 'misspelled-feature' });
+
+    expect(evaluateFeatureBuildPolicy(parsed, 'voice')).toBe('deny');
+    expect(evaluateFeatureBuildPolicy(parsed, 'automations')).toBe('deny');
+  });
+
+  it.each([undefined, null, '', ' ', ' , '])('treats a blank allowlist (%j) as unset', (allowRaw) => {
+    expect(evaluateFeatureBuildPolicy(parseFeatureBuildPolicy({ allowRaw }), 'voice')).toBe('neutral');
+  });
 });

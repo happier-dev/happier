@@ -32,6 +32,20 @@ describe('getInstallablesRegistryEntries', () => {
         }] });
     });
 
+    it('gives a projected tool keyed like an object member its generic presentation', () => {
+        const [entry] = getInstallablesRegistryEntries({ projectedInstallables: [{
+            id: 'constructor',
+            key: 'constructor',
+            capabilityId: 'dep.constructor',
+            sourceKind: 'github_release_binary',
+            display: { name: 'Constructor tool' },
+            defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'notify' },
+            experimental: false,
+        }] });
+        expect(entry?.title).toBe('Constructor tool');
+        expect(entry?.buildLatestVersionDetectRequest().requests).toHaveLength(1);
+    });
+
     it.each([
         AZ_INSTALLABLE_DESCRIPTOR,
         COMPUTER_AGENT_DESKTOP_INSTALLABLE_DESCRIPTOR,
