@@ -6,6 +6,7 @@ export type ProbeServerVersionResult =
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { urlToHttpOptions } from 'node:url';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
@@ -134,9 +135,8 @@ function parseRawHttpResponse(raw: string): ReadUrlTextResult {
 function readLoopbackHttpUrlTextViaNet(parsedUrl: URL, timeoutMs: number): Promise<ReadUrlTextResult> {
   return new Promise((resolve, reject) => {
     const port = parsedUrl.port ? Number(parsedUrl.port) : 80;
-    const host = parsedUrl.hostname;
+    const { hostname: host } = urlToHttpOptions(parsedUrl);
     const path = `${parsedUrl.pathname}${parsedUrl.search}`;
-    const hostHeader = parsedUrl.port ? `${host}:${port}` : host;
 
     const socket = net.connect({ host, port });
     socket.setEncoding('utf8');
@@ -148,7 +148,7 @@ function readLoopbackHttpUrlTextViaNet(parsedUrl: URL, timeoutMs: number): Promi
     let raw = '';
     socket.on('connect', () => {
       socket.write(
-        `GET ${path} HTTP/1.1\r\nHost: ${hostHeader}\r\nAccept: application/json, text/plain;q=0.9, */*;q=0.8\r\nConnection: close\r\n\r\n`,
+        `GET ${path} HTTP/1.1\r\nHost: ${parsedUrl.host}\r\nAccept: application/json, text/plain;q=0.9, */*;q=0.8\r\nConnection: close\r\n\r\n`,
       );
     });
 
@@ -187,11 +187,12 @@ function readUrlText(parsedUrl: URL, timeoutMs: number): Promise<ReadUrlTextResu
 
     const req = client.request(
       {
-        hostname: parsedUrl.hostname,
+        hostname: urlToHttpOptions(parsedUrl).hostname,
         port: parsedUrl.port,
         path: `${parsedUrl.pathname}${parsedUrl.search}`,
         method: 'GET',
         headers: {
+          host: parsedUrl.host,
           accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
         },
         // Some environments install global proxy agents. Use an explicit Agent for loopback probes
