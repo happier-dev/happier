@@ -60,23 +60,20 @@ async function spawnWindowsDetachedDaemonStartSync(params: Readonly<{
   filePath: string;
   args: string[];
   env: NodeJS.ProcessEnv;
-  cwd?: string;
+  cwd: string;
   stderrPath: string;
 }>): Promise<DetachedDaemonStartProcess> {
-  const workingDirectory = typeof params.cwd === 'string' && params.cwd.trim().length > 0
-    ? params.cwd
-    : process.cwd();
   const invocation = buildWindowsDetachedDaemonCreateInvocation({
     filePath: params.filePath,
     args: params.args,
     env: params.env,
-    cwd: workingDirectory,
+    cwd: params.cwd,
     stderrPath: params.stderrPath,
   });
 
   return await new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.args, {
-      cwd: workingDirectory,
+      cwd: params.cwd,
       env: params.env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -158,7 +155,8 @@ export async function spawnDetachedDaemonStartSync(
   const selectedLaunchSpec = scoped?.launchSpec ?? launchSpec;
   const selectedEnvironment = scoped?.environment ?? env;
 
-  const { logsDir } = resolveCliHomeStoragePaths(resolveCliHappyHomeDir(env));
+  const happyHomeDir = resolveCliHappyHomeDir(env);
+  const { logsDir } = resolveCliHomeStoragePaths(happyHomeDir);
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   // A launcher PID identifies this attempt even when systemd-run or PowerShell
   // owns the first child. The daemon writes its own PID when startup begins.
@@ -175,12 +173,13 @@ export async function spawnDetachedDaemonStartSync(
         filePath: launchSpec.filePath,
         args: launchSpec.args,
         env,
-        cwd: typeof spawnOptions.cwd === 'string' ? spawnOptions.cwd : undefined,
+        cwd: happyHomeDir,
         stderrPath,
       });
     }
     return spawn(selectedLaunchSpec.filePath, selectedLaunchSpec.args, {
       ...spawnOptions,
+      cwd: happyHomeDir,
       env: selectedEnvironment,
       detached: true,
       stdio: ['ignore', 'ignore', stderrFd],

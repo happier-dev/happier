@@ -135,7 +135,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   // This child is the custodian controller, before native Agent UID delegation.
   // Keep its physical cwd accessible; the Session carries its admitted directory
   // to the existing Exec owner, which enters it after switching to the member.
-  const params = { ...input, directory: process.cwd() };
+  const params = { ...input, directory: input.happyHomeDir };
   const revalidateBeforeCommit = withTakeoverAdmissionCommitRevalidation(
     params.takeoverAdmission,
     params.revalidateBeforeCommit,

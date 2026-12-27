@@ -846,7 +846,7 @@ export function createSessionHostPlacement(params: Readonly<{
 }> {
   let host: DaemonSessionHost | null = null;
   const place = (): DaemonSessionHost =>
-    host ??= createDaemonSessionHost({ ...params, directory: process.cwd() });
+    host ??= createDaemonSessionHost({ ...params, directory: configuration.happyHomeDir });
   return {
     place,
     isCurrentHostProcess: pid => host?.isCurrentHostProcess?.(pid) === true,
