@@ -1247,6 +1247,8 @@ pending, a Session the Account cannot reach, and an answer not listed in
 anything. If the answer cannot be delivered, the call rejects with a typed host
 error.
 
+On hosts that support `includeWaitingAnswer: true`, pass it to `respondToSessionPermission` and `readSession` to receive `waiting: true` on the reply and the pending permission, and to `watchSession` for updates when that waiting state changes.
+
 These are client host methods of a mounted surface. They are not daemon
 Actions: a plugin's daemon code still cannot answer a permission request as the
 person.

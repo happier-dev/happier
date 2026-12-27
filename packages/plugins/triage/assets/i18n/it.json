@@ -568,6 +568,7 @@
   "plugins.triage.surface.detail.permission.title": "L'agente vuole eseguire {tool}",
   "plugins.triage.surface.detail.permission.titleNamed": "{session} vuole eseguire {tool}",
   "plugins.triage.surface.detail.permission.allowOnce": "Consenti una volta",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "L’agente la riceverà quando il suo computer sarà acceso",
   "plugins.triage.surface.detail.permission.allowForSession": "Sempre per questa sessione",
   "plugins.triage.surface.detail.permission.deny": "Nega",
   "plugins.triage.surface.detail.permission.notYours": "Deve rispondere chi può approvare questa sessione.",

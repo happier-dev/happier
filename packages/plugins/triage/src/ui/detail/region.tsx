@@ -1269,7 +1269,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // command titles. Only changed titles propagate back into the shell's commands.
   const liveSessionId = header.linkedSessions[0]?.sessionId ?? null;
   const linkedSessionIds = React.useMemo(() => header.linkedSessions.map((session) => session.sessionId), [header.linkedSessions]);
-  const linkedSessionStates = useSessionStates(linkedSessionIds, { includeActivity: tabSelection.value === 'activity' }).sessions;
+  const linkedSessionStates = useSessionStates(linkedSessionIds, {
+    includeActivity: tabSelection.value === 'activity',
+    includeWaitingAnswer: true,
+  }).sessions;
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
   // A Happier Task's own read (state, last Run, live claim); its claiming Session is one of its links, so a released
   // claim is read from the same Session states.

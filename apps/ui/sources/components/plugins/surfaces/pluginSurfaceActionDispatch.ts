@@ -1003,7 +1003,11 @@ function createClientActionUi(
             if (!sessionReader || !hasSessionScope()) throw new PluginError({ code: 'plugin_action_session_read_unavailable' });
             const cancellation = mergeAbortSignals([signal, options?.signal]);
             try {
-                const result = await sessionReader.readSession(sessionId, { signal: cancellation.signal, includeActivity: options?.includeActivity });
+                const result = await sessionReader.readSession(sessionId, {
+                    signal: cancellation.signal,
+                    includeActivity: options?.includeActivity,
+                    includeWaitingAnswer: options?.includeWaitingAnswer,
+                });
                 const failure = readPluginSurfaceHostApiErrorPayload(result);
                 if (failure) throw new PluginError(createPluginSurfaceHostApiPluginErrorData(failure.code, failure.diagnostics, failure.message, failure));
                 assertCurrent();

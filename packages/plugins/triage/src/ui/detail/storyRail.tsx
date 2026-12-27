@@ -329,7 +329,14 @@ export function TriagePermissionCard(props: Readonly<{
       })}
       footer={(
         <Stack gap="small">
-          {choices.length === 0 ? (
+          {props.request.waiting ? (
+            <Status
+              tone="success"
+              presentation="singleLineNotice"
+              labelKey="plugins.triage.surface.detail.permission.answerWaitsForComputer"
+              label="The agent gets this once its computer is on"
+            />
+          ) : choices.length === 0 ? (
             <Text
               variant="micro"
               tone="secondary"
@@ -349,7 +356,7 @@ export function TriagePermissionCard(props: Readonly<{
               ))}
             </Row>
           )}
-          {refused ? (
+          {refused && !props.request.waiting ? (
             <Status
               tone="warning"
               labelKey="plugins.triage.surface.detail.permission.refused"

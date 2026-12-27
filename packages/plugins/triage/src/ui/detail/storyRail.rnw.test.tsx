@@ -147,7 +147,7 @@ it('reads a selected PR Review once when the Overview has no linked Sessions, an
 });
 
 const renderRail = defineUiSurface(function Rail(_context: RenderContext): React.ReactElement {
-  const live = useSessionState('session-a');
+  const live = useSessionState('session-a', { includeWaitingAnswer: true });
   return (
     <>
       {live.state?.pendingPermissions.map((request) => (
@@ -383,6 +383,16 @@ describe('the story rail\'s live agent', () => {
       expect.objectContaining({ sessionId: 'session-a', requestId: 'request-1', answer: 'allowOnce' }),
       expect.objectContaining({ sessionId: 'session-a', requestId: 'request-1', answer: 'deny' }),
     ]);
+  });
+
+  it('shows a retained answer on reopening and removes the answer buttons', async () => {
+    const rail = await mountRail([], {
+      ...SESSION,
+      pendingPermissions: SESSION.pendingPermissions.map((request) => ({ ...request, waiting: true })),
+    });
+    await expect(rail.getByText('The agent gets this once its computer is on')).resolves.toBeDefined();
+    await expect(rail.queryByRole('button', { name: 'Allow once' })).resolves.toBeUndefined();
+    await expect(rail.queryByRole('button', { name: 'Deny' })).resolves.toBeUndefined();
   });
 
   it('offers the choices an Agent brought itself, and answers with the one pressed', async () => {

@@ -920,6 +920,8 @@ export interface PluginUiHostApi {
         includeActivity?: boolean;
         /** Adds `modelSelection`: the model and connection this Session runs on, when the viewer owns that choice. */
         includeModelSelection?: boolean;
+        /** Include waiting answers on pending permissions when the Home still holds them. */
+        includeWaitingAnswer?: true;
     }>): Promise<SessionStateV1 | null>;
     /** Read a visible Machine's display name in this mounted Account; another Home or unknown id is unavailable. */
     readMachineDisplayName(request: ReadMachineDisplayNameRequest, options?: PluginCancellationOptions): Promise<ReadMachineDisplayNameResult>;
@@ -943,6 +945,8 @@ export interface PluginUiHostApi {
         options?: PluginCancellationOptions & Readonly<{
             /** Match the read's activity demand; false ignores transcript-only changes. Defaults to true. */
             includeActivity?: boolean;
+            /** Match the read's demand for waiting-answer changes. */
+            includeWaitingAnswer?: true;
         }>,
     ): Promise<Disposable>;
     /** View one source for this mounted occurrence. Host sources require Action approval. */

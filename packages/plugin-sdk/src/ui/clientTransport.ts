@@ -1172,6 +1172,7 @@ export async function createPluginUiHostApiClientFromTransport(
             const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
                 ...(requestOptions?.includeActivity !== undefined ? { includeActivity: requestOptions.includeActivity } : {}),
                 ...(requestOptions?.includeModelSelection !== undefined ? { includeModelSelection: requestOptions.includeModelSelection } : {}),
+                ...(requestOptions?.includeWaitingAnswer ? { includeWaitingAnswer: requestOptions.includeWaitingAnswer } : {}),
             });
             if (!payload.success) {
                 throw new PluginUiHostApiClientError('invalid_payload', 'readSession request is invalid.');
@@ -1222,6 +1223,7 @@ export async function createPluginUiHostApiClientFromTransport(
         watchSession: async (sessionId, listener, requestOptions) => {
             const payload = PluginUiWatchSessionRequestV1Schema.safeParse({ sessionId,
                 ...(requestOptions?.includeActivity !== undefined ? { includeActivity: requestOptions.includeActivity } : {}),
+                ...(requestOptions?.includeWaitingAnswer ? { includeWaitingAnswer: requestOptions.includeWaitingAnswer } : {}),
             });
             if (!payload.success) {
                 throw new PluginUiHostApiClientError('invalid_payload', 'watchSession request is invalid.');

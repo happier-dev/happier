@@ -348,6 +348,7 @@ export const PluginUiSessionPendingPermissionV1Schema = lazyZodSchema(() => z.st
   nativeChoices: z.optional(NativePermissionChoicesV1Schema),
   nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
   permissionOwnerLabel: z.optional(z.string()),
+  waiting: z.optional(z.literal(true)),
 }));
 export type PluginUiSessionPendingPermissionV1 =
   z.infer<typeof PluginUiSessionPendingPermissionV1Schema>;
@@ -415,6 +416,8 @@ export const PluginUiReadSessionRequestV1Schema = lazyZodSchema(() => z.strictOb
   includeActivity: z.optional(z.boolean()),
   /** Asked for explicitly, so readers built before this field never receive it. */
   includeModelSelection: z.optional(z.boolean()),
+  /** Opts in to the waiting-answer field on pending permission requests. */
+  includeWaitingAnswer: z.optional(z.literal(true)),
 }));
 export type PluginUiReadSessionRequestV1 = z.infer<typeof PluginUiReadSessionRequestV1Schema>;
 /** `null` is a Session this Account's client cannot reach, never an error. */
@@ -447,6 +450,8 @@ export const PluginUiRespondToSessionPermissionRequestV1Schema = lazyZodSchema((
   requestId: z.string().check(z.trim(), z.minLength(1)),
   answer: z.optional(PluginUiSessionPermissionAnswerV1Schema),
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
+  /** Opts in to the waiting-answer field on the reply. */
+  includeWaitingAnswer: z.optional(z.literal(true)),
 }).check(z.refine((value) => value.answer !== undefined || value.nativeChoice !== undefined, 'A permission answer is required')));
 export type PluginUiRespondToSessionPermissionRequestV1 =
   z.infer<typeof PluginUiRespondToSessionPermissionRequestV1Schema>;
@@ -455,6 +460,7 @@ export const PluginUiRespondToSessionPermissionResultV1Schema = lazyZodSchema(()
   z.strictObject({ status: z.literal('answered'),
     followUp: NativePermissionChoiceV1Schema.shape.followUp,
     errorCode: z.optional(z.string()),
+    waiting: z.optional(z.literal(true)),
   }),
   z.strictObject({
     status: z.literal('refused'),

@@ -11,6 +11,7 @@ import { useSessionAwareness } from '@/sync/domains/session/awareness/useSession
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
@@ -451,9 +452,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         },
         useWaitingAnswer: (request) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
-            return useStorage((state) => (request ? state.sessionPending[normalizedSessionId]?.messages : undefined)
-                ?.find(({ pendingNativeAnswer: answer }) => answer?.id === request?.id
-                    && (request?.turnId === undefined || answer?.turnId === request.turnId))?.pendingNativeAnswer ?? null,
+            return useStorage((state) => readWaitingSessionAnswer(state.sessionPending[normalizedSessionId]?.messages, request),
             { sessionPending: request ? [normalizedSessionId] : EMPTY_IDS });
         },
         useSessionRestart: () => useSessionField(readSessionRestart),

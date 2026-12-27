@@ -568,6 +568,7 @@
   "plugins.triage.surface.detail.permission.title": "Агент хочет запустить {tool}",
   "plugins.triage.surface.detail.permission.titleNamed": "{session} хочет запустить {tool}",
   "plugins.triage.surface.detail.permission.allowOnce": "Разрешить один раз",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "Агент получит ответ, когда его компьютер включится",
   "plugins.triage.surface.detail.permission.allowForSession": "Всегда для этой сессии",
   "plugins.triage.surface.detail.permission.deny": "Отклонить",
   "plugins.triage.surface.detail.permission.notYours": "Ответить должен тот, кто может одобрять эту сессию.",

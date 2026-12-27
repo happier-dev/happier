@@ -568,6 +568,7 @@
   "plugins.triage.surface.detail.permission.title": "Agent chce uruchomić {tool}",
   "plugins.triage.surface.detail.permission.titleNamed": "{session} chce uruchomić {tool}",
   "plugins.triage.surface.detail.permission.allowOnce": "Zezwól raz",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "Agent otrzyma ją, gdy jego komputer się włączy",
   "plugins.triage.surface.detail.permission.allowForSession": "Zawsze w tej sesji",
   "plugins.triage.surface.detail.permission.deny": "Odmów",
   "plugins.triage.surface.detail.permission.notYours": "Odpowiedzieć musi ktoś, kto może zatwierdzać tę sesję.",

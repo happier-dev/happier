@@ -809,6 +809,35 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         mounted.dispose();
     });
 
+    it('publishes a Home-retained permission answer on the receipt and on reopening the plugin page', async () => {
+        const serverUrl = 'https://plugin-approval.test';
+        const serverId = await homes.addHome({ name: 'Plugin approval Home', serverUrl, accountId: 'account-a', currentAccount: true });
+        const scope = { serverId, accountId: 'account-a' };
+        installSessionActionFixture({ homes, storage, serverId, session: waitingSession() });
+        mockSessionRpcWithPreferredSessionScope.mockResolvedValue({ ok: true, pendingAnswerLocalId: '0123456789abcdef0123456789abcdef' });
+        const restoreHome = applyRevealHome(serverId, serverUrl);
+        try {
+            const mounted = mountSurface(scope);
+            const events: ResourceSubscriptionEvent[] = [];
+            try {
+                await mounted.api.watchSession('linked-1', event => { events.push(event); }, { includeActivity: false, includeWaitingAnswer: true });
+                await expect(mounted.api.respondToSessionPermission({
+                    sessionId: 'linked-1', requestId: 'req-1', answer: 'allowOnce', includeWaitingAnswer: true,
+                })).resolves.toEqual({ status: 'answered', waiting: true });
+                await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'invalidated' })));
+            } finally { mounted.dispose(); }
+
+            const reopened = mountSurface(scope);
+            try {
+                const legacy = await reopened.api.readSession('linked-1', { includeActivity: false });
+                expect(legacy?.pendingPermissions[0]).toMatchObject({ requestId: 'req-1' });
+                expect(legacy?.pendingPermissions[0]).not.toHaveProperty('waiting');
+                await expect(reopened.api.readSession('linked-1', { includeActivity: false, includeWaitingAnswer: true }))
+                    .resolves.toMatchObject({ pendingPermissions: [{ requestId: 'req-1', waiting: true }] });
+            } finally { reopened.dispose(); }
+        } finally { restoreHome(); }
+    });
+
     it('reads and answers an opaque offered permission through the real plugin UI bridge', async () => {
         const serverId = await homes.addHome({ name: 'Native approval Home', serverUrl: 'https://native-approval.test', accountId: 'account-a' });
         const nativeChoices = { requirementId: 'native-requirement', source: 'native-test', choices: [{

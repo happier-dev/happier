@@ -568,6 +568,7 @@
   "plugins.triage.surface.detail.permission.title": "代理想要运行 {tool}",
   "plugins.triage.surface.detail.permission.titleNamed": "{session} 想要运行 {tool}",
   "plugins.triage.surface.detail.permission.allowOnce": "允许一次",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "智能体的电脑开机后就会收到",
   "plugins.triage.surface.detail.permission.allowForSession": "此会话始终允许",
   "plugins.triage.surface.detail.permission.deny": "拒绝",
   "plugins.triage.surface.detail.permission.notYours": "需要能批准此会话的人来回答。",
