@@ -50,6 +50,8 @@ type ActiveServerAuthReadinessDeps = Readonly<{
   readMachineRegistrationFn?: typeof readMachineRegistration;
   validateTokenFn?: (token: string, signal?: AbortSignal) => Promise<ActiveServerStoredTokenValidationResult>;
   signal?: AbortSignal;
+  /** Reads the facts only: the saved sign-in is neither renewed nor reconciled with the Home. */
+  preview?: boolean;
 }>;
 
 export async function resolveActiveServerAuthReadiness(
@@ -64,7 +66,7 @@ export async function resolveActiveServerAuthReadiness(
   let credentialReadReason: CliReloginRequiredError['code'] | null = null;
   const [credentials, registration] = await Promise.all([
     readCredentialsFn().then(async (stored) => {
-      if (!stored) return stored;
+      if (!stored || deps.preview) return stored;
       // A sign-in that only ran out while the computer was idle isn't a rejected one.
       const { renewStoredProfileCredential } = await import('./refreshStoredCredentials');
       return await renewStoredProfileCredential(configuration.activeServerId, stored, { signal: deps.signal });
@@ -106,9 +108,15 @@ export async function resolveActiveServerAuthReadiness(
 
   const validation = await validateTokenFn(credentials.token, deps.signal);
   deps.signal?.throwIfAborted();
-  const credentialState: CredentialReadinessState = validation.state;
+  let credentialState: CredentialReadinessState = validation.state;
+  if (deps.preview && credentialState === 'invalid' && credentials.refreshCredential) {
+    // A real run renews this sign-in before the Home sees it, so its ended token is no refusal.
+    const { storedSignInNeedsRenewal } = await import('./refreshStoredCredentials');
+    if (storedSignInNeedsRenewal(credentials)) credentialState = 'valid';
+  }
   if (
-    credentialState === 'valid'
+    !deps.preview
+    && credentialState === 'valid'
     && credentials.credentialProvenance === 'stored_session'
     && credentials.encryption?.type === 'legacy'
   ) {
@@ -127,7 +135,7 @@ export async function resolveActiveServerAuthReadiness(
     credentialState,
     authenticated: credentialState === 'valid',
     unusableReason: rejected ? 'credentials-rejected' : null,
-    credentialReason: validation.state === 'valid' ? null : validation.reasonCode,
+    credentialReason: credentialState === 'valid' || validation.state === 'valid' ? null : validation.reasonCode,
     accountLabel: validation.state === 'valid' ? validation.accountLabel ?? null : null,
     machineId,
     machineRegistrationState,

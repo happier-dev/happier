@@ -480,17 +480,25 @@ export async function runWithServerProfileSelection<T>(
   profileSelector: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const previous = new Map<string, string | undefined>(
-    SERVER_SELECTION_ENV_KEYS.map((key) => [key, process.env[key]]),
-  );
   const profile = await getServerProfile(profileSelector);
-  applySelectionEnv({
+  return await runWithResolvedServerSelection({
     homeTarget: await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id }),
     serverUrl: profile.serverUrl,
     localServerUrl: profile.localServerUrl ?? null,
     webappUrl: profile.webappUrl,
     activeServerId: profile.id,
-  });
+  }, run);
+}
+
+/** The same finite scope for a selection that was resolved but not applied. */
+export async function runWithResolvedServerSelection<T>(
+  selection: Omit<ResolvedServerSelection, 'application'>,
+  run: () => Promise<T>,
+): Promise<T> {
+  const previous = new Map<string, string | undefined>(
+    SERVER_SELECTION_ENV_KEYS.map((key) => [key, process.env[key]]),
+  );
+  applySelectionEnv(selection);
   reloadConfiguration();
   try {
     return await run();

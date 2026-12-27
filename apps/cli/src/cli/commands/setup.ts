@@ -31,8 +31,9 @@ import {
     applyServerSelectionFromArgs,
     prepareServerSelectionFromArgs,
     resolveServerSelectionFromArgs,
+    runWithResolvedServerSelection,
 } from '@/server/serverSelection';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import {
     parseCliHomeTargetArgs,
     projectCliHomeTargetToServerSelectionArgs,
@@ -1189,6 +1190,7 @@ export async function handleSetupCommand(
     // planning must never switch the active relay, persist a profile, or rewrite env.
     let plannedRelayUrl: string | null = null;
     let plannedHomeTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
+    let plannedSelection: Parameters<typeof runWithResolvedServerSelection>[0] | null = null;
     let pendingHomeProfileId: string | null = null;
     if (explicitDescriptor) {
         const descriptor = explicitDescriptor;
@@ -1200,6 +1202,14 @@ export async function handleSetupCommand(
         if (planMode) {
             plannedRelayUrl = resolved.canonicalAuthUrl;
             plannedHomeTarget = resolved;
+            const saved = await readSavedCliHomeProfile(descriptor.homeServerIdentityId);
+            plannedSelection = {
+                homeTarget: resolved,
+                serverUrl: resolved.canonicalAuthUrl,
+                localServerUrl: null,
+                webappUrl: resolved.webappUrl,
+                activeServerId: saved?.id ?? descriptor.homeServerIdentityId,
+            };
         } else {
             const adopted = await adoptHomeDescriptorFn({
                 descriptor,
@@ -1234,6 +1244,12 @@ export async function handleSetupCommand(
             argsAfterServerSelection = [...resolution.rest];
             plannedRelayUrl = resolution.selection?.serverUrl ?? null;
             plannedHomeTarget = resolution.selection?.homeTarget ?? null;
+            // A run that names a saved Home by its address keeps that entry's sign-in.
+            const saved = resolution.selection && explicitRelayUrl
+                ? await readSavedCliHomeProfile(resolution.selection.serverUrl)
+                : null;
+            plannedSelection = resolution.selection
+                && { ...resolution.selection, activeServerId: saved?.id ?? resolution.selection.activeServerId };
         } else {
             const prepared = await prepareServerSelectionFromArgsFn(serverSelectionArgs);
             argsAfterServerSelection = [...prepared.rest];
@@ -1252,13 +1268,17 @@ export async function handleSetupCommand(
         yes: yesFlag,
     } = execution;
 
+    const readSelectedHomeReadiness = async () => await resolveActiveServerAuthReadiness({
+        readCredentialsFn,
+        readMachineRegistrationFn: deps.readMachineRegistrationFn,
+        ...(planMode ? { preview: true } : {}),
+        ...(signal ? { signal } : {}),
+    });
     readiness = readiness && !relaySelectionChanged
         ? readiness
-        : await resolveActiveServerAuthReadiness({
-            readCredentialsFn,
-            readMachineRegistrationFn: deps.readMachineRegistrationFn,
-            ...(signal ? { signal } : {}),
-        });
+        : plannedSelection
+            ? await runWithResolvedServerSelection(plannedSelection, readSelectedHomeReadiness)
+            : await readSelectedHomeReadiness();
     if (readiness === null) throw new Error('Setup readiness was not resolved for the selected Home.');
     const readinessDecision = decideSetupReadiness({
         credentialState: readiness.credentialState,

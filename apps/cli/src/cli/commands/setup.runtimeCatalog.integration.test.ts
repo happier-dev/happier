@@ -2,6 +2,8 @@ import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabil
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 
 import type { BackgroundServiceSetupGuidance } from '@happier-dev/cli-common/systemTasks';
@@ -3100,6 +3102,134 @@ function withoutAgentCliPathOverrides(): () => void {
         use: params.use,
       });
     }
+
+    const ACTIVE_HOME_ENV = {
+      HAPPIER_SERVER_URL: undefined,
+      HAPPIER_LOCAL_SERVER_URL: undefined,
+      HAPPIER_PUBLIC_SERVER_URL: undefined,
+      HAPPIER_WEBAPP_URL: undefined,
+      HAPPIER_ACTIVE_SERVER_ID: undefined,
+    } as const;
+
+    function signInToken(account: string, expiresInSeconds: number): string {
+      const claims = { sub: account, sid: `sign-in-${account}`, session: 'paired-terminal', exp: Math.floor(Date.now() / 1000) + expiresInSeconds };
+      return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+    }
+
+    /** Saves a Home this computer is signed in to and registered with; returns its credential file. */
+    async function seedSignedInHome(params: Readonly<{
+      name: string; serverUrl: string; use: boolean; token: string; refreshCredential?: string;
+    }>): Promise<string> {
+      await seedServerProfile(params);
+      reloadConfiguration();
+      const { getServerProfile } = await import('@/server/serverProfiles');
+      const { writeStoredCredentialsForServerId } = await import('@/persistence');
+      const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const profile = await getServerProfile(params.name);
+      await writeStoredCredentialsForServerId(profile.id, {
+        token: params.token,
+        encryption: null,
+        ...(params.refreshCredential ? { refreshCredential: params.refreshCredential } : {}),
+      });
+      await updateMachineRegistration(() => ({ machineId: `machine-${params.name}`, confirmedByServer: true }), profile.id);
+      return join(configuration.serversDir, profile.id, 'access.key');
+    }
+
+    async function withCountingHome(run: (home: Readonly<{ url: string; requests: string[] }>) => Promise<void>): Promise<void> {
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(`${request.method} ${request.url}`);
+        response.writeHead(503).end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        await run({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests });
+      } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
+
+    async function planJson(args: readonly string[]): Promise<Readonly<{ relayUrl: string; steps: readonly Readonly<{ id: string }>[] }>> {
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      output.restore();
+      const jsonOutput = captureStdoutJsonOutput<{ data: { relayUrl: string; steps: readonly { id: string }[] } }>();
+      try {
+        await handleSetupCommand(['plan', ...args, '--json']);
+        return jsonOutput.json().data;
+      } finally {
+        jsonOutput.restore();
+        output = captureConsoleLogAndMuteStdout();
+      }
+    }
+
+    it('plans signing in to a chosen Home without touching the active one, whose sign-in is due for renewal', async () => {
+      await withTempDir('happier-setup-plan-unsigned-home-', async (homeDir) => {
+        await withCountingHome(async (active) => {
+          envScope.patch({ HAPPIER_HOME_DIR: homeDir, ...ACTIVE_HOME_ENV });
+          const credentialFile = await seedSignedInHome({
+            name: 'company', serverUrl: active.url, use: true, token: signInToken('company', 30), refreshCredential: 'hpr1.signin.company',
+          });
+          await seedServerProfile({ name: 'staging', serverUrl: 'https://staging.example.test', use: false });
+          const files = [join(homeDir, 'settings.json'), credentialFile];
+          const before = await Promise.all(files.map((file) => readFile(file, 'utf8')));
+
+          const plan = await planJson(['--server', 'staging']);
+
+          expect(plan.relayUrl).toBe('https://staging.example.test');
+          expect(plan.steps.map((step) => step.id)).toContain('auth_login');
+          expect(active.requests).toEqual([]);
+          expect(validateStoredAuthTokenAgainstActiveServerMock).not.toHaveBeenCalled();
+          expect(await Promise.all(files.map((file) => readFile(file, 'utf8')))).toEqual(before);
+        });
+      });
+    });
+
+    it.each([
+      ['its saved name', ['--server', 'staging']],
+      ['its address', ['--home-url', 'https://staging.example.test']],
+    ])('plans no sign-in for a Home named by %s when this computer is already signed in there', async (_label, target) => {
+      await withTempDir('happier-setup-plan-signed-in-home-', async (homeDir) => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, ...ACTIVE_HOME_ENV });
+        await seedServerProfile({ name: 'company', serverUrl: 'https://company.example.test', use: true });
+        const stagingToken = signInToken('staging', 86_400);
+        await seedSignedInHome({ name: 'staging', serverUrl: 'https://staging.example.test', use: false, token: stagingToken });
+        const validatedAgainst: string[] = [];
+        validateStoredAuthTokenAgainstActiveServerMock.mockImplementation(async (token) => {
+          validatedAgainst.push(`${configuration.serverUrl} ${token}`);
+          return { state: 'valid', httpStatus: 200, accountId: 'staging' };
+        });
+
+        const plan = await planJson(target);
+
+        expect(plan.steps.map((step) => step.id)).not.toContain('auth_login');
+        expect(validatedAgainst).toEqual([`https://staging.example.test ${stagingToken}`]);
+        expect(configuration.serverUrl).toBe('https://company.example.test');
+        expect(process.env.HAPPIER_SERVER_URL).toBeUndefined();
+      });
+    });
+
+    it.each([
+      ['ends soon', 30, { state: 'valid', httpStatus: 200, accountId: 'company' }],
+      ['has ended', -3_600, { state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' }],
+    ] as const)('plans no sign-in and renews nothing when the active sign-in %s but can be renewed', async (_label, expiresInSeconds, answer) => {
+      await withTempDir('happier-setup-plan-active-home-', async (homeDir) => {
+        await withCountingHome(async (active) => {
+          envScope.patch({ HAPPIER_HOME_DIR: homeDir, ...ACTIVE_HOME_ENV });
+          validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue(answer);
+          const credentialFile = await seedSignedInHome({
+            name: 'company', serverUrl: active.url, use: true, token: signInToken('company', expiresInSeconds), refreshCredential: 'hpr1.signin.company',
+          });
+          const before = await readFile(credentialFile, 'utf8');
+
+          const plan = await planJson([]);
+
+          expect(plan.steps.map((step) => step.id)).not.toContain('auth_login');
+          expect(active.requests).toEqual([]);
+          expect(await readFile(credentialFile, 'utf8')).toBe(before);
+        });
+      });
+    });
 
     it('does not persist a relay switch when planning with --relay-url', async () => {
       await withTempDir('happier-setup-plan-no-persist-', async (homeDir) => {
