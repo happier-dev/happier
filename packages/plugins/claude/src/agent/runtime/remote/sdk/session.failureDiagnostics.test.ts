@@ -3,6 +3,7 @@ import { openFiniteAgentConversation } from '../../../../../../../plugin-sdk/src
 import { assertAgentExecutionRunConversationContract } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 
+import { classifyPrimarySessionRuntimeIssue } from '../../../../../../../../apps/cli/src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue.js';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../../../../../../../../apps/cli/src/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate.js';
 import {
     ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
@@ -239,15 +240,21 @@ describe('Claude SDK turn failure diagnostics', () => {
         }
     });
 
-    it.each(['empty-credit', 'empty-credit after allowance', 'other billing'] as const)('handles Claude %s with a two-account pool', async billing => {
+    it.each(['empty-credit', 'empty-credit after allowance', 'manual switch after invalid request', 'other billing'] as const)('handles Claude %s with a two-account pool', async billing => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
         const sessionId = 'claude-billing-session';
         const cwd = '/tmp/claude-diagnostics';
-        const policy = { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true } as const;
+        const manualSwitch = billing === 'manual switch after invalid request';
+        const policy = { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: !manualSwitch } as const;
         const selection = { kind: 'group', serviceId: 'happier.agent.claude/anthropic', groupId: 'api-pool',
-            activeProfileId: 'primary', fallbackProfileId: 'backup', generation: 1, policy } as const;
-        const launchEnv = { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([selection]) };
+            activeProfileId: 'primary', fallbackProfileId: 'backup', generation: 1,
+            credentialRevision: 'csr_abcdefghijklmnopqrstuv', policy } as const;
+        const launchEnv = {
+            HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([selection]),
+            HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: JSON.stringify(['ANTHROPIC_API_KEY']),
+            ANTHROPIC_API_KEY: 'fixture-key',
+        };
         const operations = createClaudeAgentSdkTurnOperations({
             ctx, directory: cwd, launchEnv, happierSessionId: sessionId, permissionMode: 'default',
         });
@@ -285,8 +292,11 @@ describe('Claude SDK turn failure diagnostics', () => {
             // Recorded from Claude Code for an API account without credit.
             const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error' };
             const text = billing === 'other billing' ? null : billing === 'empty-credit after allowance'
-                ? 'Credit balance is too low \u00b7 Add funds: clau.de/add-funds' : 'Credit balance is too low';
-            await exec.emit({ ...refusal, type: 'assistant', error: 'billing_error', is_api_error_message: true, parent_tool_use_id: null,
+                ? 'Credit balance is too low \u00b7 Add funds: clau.de/add-funds'
+                : manualSwitch ? 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'
+                : 'Credit balance is too low';
+            await exec.emit({ ...refusal, type: 'assistant', error: manualSwitch ? 'invalid_request' : 'billing_error',
+                is_api_error_message: true, parent_tool_use_id: null,
                 message: { role: 'assistant', content: text ? [{ type: 'text', text }] : [] } });
             await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, ...(text ? { result: text } : {}) });
             const diagnostic = await vi.waitFor(() => {
@@ -295,10 +305,28 @@ describe('Claude SDK turn failure diagnostics', () => {
                 return failure?.diagnostic;
             });
             const classification = classifySelectedConnectedServiceRuntimeFailure(diagnostic, [selection], [selection.serviceId]);
-            const result = await handleConnectedServiceRuntimeAuthFailure({ selection, classification, switchCoordinator });
+            if (manualSwitch) {
+                const sessionIssue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: diagnostic,
+                    provider: 'claude', occurredAt: 1 });
+                expect(sessionIssue).toMatchObject({
+                    source: 'usage_limit',
+                    failureCause: { httpStatus: 400, providerErrorCode: 'billing_error' },
+                    usageLimit: {
+                        resetAtMs: null, recoveryDecision: 'manual_intervention', recoverability: 'switch_account',
+                        connectedService: { serviceId: selection.serviceId, groupId: selection.groupId, profileId: 'primary' },
+                    },
+                });
+                expect(await handleConnectedServiceRuntimeAuthFailure({ selection, classification, switchCoordinator })).toMatchObject({
+                    status: 'switch_attempted', result: { status: 'no_eligible_member' },
+                });
+                expect(state.activeProfileId).toBe('primary');
+            }
+            const result = await handleConnectedServiceRuntimeAuthFailure({ selection, classification, switchCoordinator,
+                ...(manualSwitch ? { requestedSwitch: true } : {}) });
             if (billing !== 'other billing') {
-                expect(classification).toMatchObject({ kind: 'usage_limit', quotaScope: 'account', resetsAtMs: null });
-                expect(classification).not.toHaveProperty('providerLimitId');
+                expect(classification).toMatchObject({
+                    kind: 'usage_limit', quotaScope: 'account', resetsAtMs: null, providerLimitId: null,
+                });
                 expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup' } });
                 expect(state.activeProfileId).toBe('backup');
             } else {

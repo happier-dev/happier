@@ -197,6 +197,24 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('does
   });
 });
 
+it('explains an exhausted Anthropic balance in an ordinary Session', () => withClaudeEngine(async engine => {
+  const conversation = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const text = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+    const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error', session_id: '$conversation', uuid: '$id' };
+    await engine.vendor.replay!([
+      { ...refusal, type: 'assistant', error: 'invalid_request', is_api_error_message: true, parent_tool_use_id: null,
+        message: { id: '$id', role: 'assistant', type: 'message', model: '<synthetic>', content: [{ type: 'text', text }] } },
+      { ...refusal, type: 'result', subtype: 'success', is_error: true, result: text },
+    ]);
+    await expect(conversation.outcome()).resolves.toMatchObject({
+      status: 'failed',
+      reason: expect.stringContaining('This account has used up its credit.'),
+    });
+  } finally { await conversation.dispose(); }
+}));
+
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('says why in a %s', (_surface, start) => {
   const SECRET = 'fake-vendor-secret-token';
 

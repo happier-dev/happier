@@ -57,6 +57,7 @@ import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Sc
   type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1,
 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { buildCodexAgentRuntimeDescriptorV1 } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { TeamCredentialResourceCatalogEntryV1Schema, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
@@ -3905,29 +3906,42 @@ describe('SessionView (direct sessions)', () => {
     expect(sessionUsageLimitSwitchAccountNowSpy).not.toHaveBeenCalled();
   });
 
-  it('keeps the limit notice and its ways on after its owner cancels the wait', async () => {
+  it.each(['dated limit', 'exhausted credit'])('keeps %s and its ways on after its owner cancels the wait', async failure => {
     installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true } } });
     featureEnabledState['sessions.usageLimitRecovery'] = true;
     settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
-    const resetAtMs = Date.now() + 3_600_000;
+    const exhaustedCredit = failure === 'exhausted credit';
+    const resetAtMs = exhaustedCredit ? null : Date.now() + 3_600_000;
+    const provider = exhaustedCredit ? 'claude' : 'codex';
+    const serviceId = exhaustedCredit ? 'happier.agent.claude/anthropic' : 'openai-codex';
+    const selectedAuth = { kind: 'group', serviceId, groupId: 'main', profileId: 'primary' } as const;
+    const lastRuntimeIssue = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, agentId: provider,
+      ...(exhaustedCredit ? { failureCause: { phase: 'turn', failureReason: 'usage_limit', httpStatus: 400, providerErrorCode: 'billing_error' } } : {}),
+      usageLimit: {
+        v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
+        ...(exhaustedCredit ? { recoveryDecision: 'manual_intervention' } : {}),
+        connectedService: { serviceId, profileId: 'primary', groupId: 'main', groupExhausted: false },
+      },
+    } satisfies SessionRuntimeIssueV1;
     const recovery = {
-      v: 1, status: 'waiting', issueFingerprint: `usage-limit:codex:unknown-turn:1:${resetAtMs}`,
+      v: 1, status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(lastRuntimeIssue),
       armedAtMs: 1, runtimeAuthRecoveryAttemptId: 'attempt-1', resetAtMs, nextCheckAtMs: resetAtMs, attemptCount: 0, maxAttempts: 1,
-      lastProbeError: 'no_eligible_member', selectedAuth: { kind: 'group', serviceId: 'openai-codex', groupId: 'codex-main', profileId: 'primary' },
+      lastProbeError: 'no_eligible_member', selectedAuth,
     };
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       active: true,
       metadata: { ...storageState.sessions.s1.metadata, sessionUsageLimitRecoveryV1: recovery },
-      lastRuntimeIssue: {
-        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, agentId: 'codex',
-        usageLimit: {
-          v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
-          connectedService: { serviceId: 'openai-codex', profileId: 'primary', groupId: 'codex-main', groupExhausted: false },
-        },
-      },
+      lastRuntimeIssue,
     };
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(screen.findByTestId('session-usageLimit-recovery-switch-account')).toBeTruthy();
+    if (exhaustedCredit) {
+      expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditExhausted');
+      expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditRecovery');
+      expect(screen.getTextContent()).not.toContain('session.usageLimitRecovery.banner.waitingTitle');
+    }
     sessionUsageLimitWaitResumeCancelSpy.mockResolvedValueOnce({ ok: true, status: 'cancelled', sessionId: 's1' });
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-cancel'));
     storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: { ...storageState.sessions.s1.metadata,
@@ -3937,6 +3951,13 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery-cancel')).toBeNull();
     expect(screen.findByTestId('session-usageLimit-recovery-switchAccountNow')).toBeTruthy();
     expect(sessionUsageLimitWaitResumeEnableSpy).not.toHaveBeenCalled();
+    if (exhaustedCredit) {
+      expect(screen.findByTestId('session-usageLimit-recovery-enable')).toBeNull();
+      await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-switchAccountNow'));
+      await settleDirectSessionView();
+      expect(sessionUsageLimitSwitchAccountNowSpy).toHaveBeenCalledWith('s1', expect.objectContaining({ provider, serverId: 'server-route-1' }));
+      return;
+    }
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-enable'));
     await settleDirectSessionView();
     expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith('s1', expect.objectContaining({ issueFingerprint: recovery.issueFingerprint }), expect.anything());

@@ -4,7 +4,7 @@ import { readClaudeNativeUsageIdentity } from '../native/accountIdentity.js';
 import { CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME, parseClaudeCodeNativeAuthProvenance } from '../native/provenance.js';
 import { isClaudePrimaryNativeActivity } from '../../../runtime/nativeActivity.js';
 import { mapClaudeRuntimeRateLimitsToUsageObservation, type NormalizedClaudeRuntimeRateLimitsObservation } from './usage.js';
-import { hasMaterializedClaudeSubscriptionToken, readClaudeConnectedServiceRuntimeServiceFromEnv, readClaudeSubscriptionRuntimeAuthSelectionFromEnv } from './env.js';
+import { readClaudeLaunchAuth } from './env.js';
 
 export type ClaudeIssuedRequestIdentity = Readonly<{
   serviceId: string;
@@ -25,9 +25,12 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
   nativeHome?: AgentSessionNativeHomeService;
   logger: Readonly<{ warn(message: string, details?: unknown): void }>;
 }>) {
-  const serviceId = readClaudeConnectedServiceRuntimeServiceFromEnv(input.launchEnv);
-  const selection = readClaudeSubscriptionRuntimeAuthSelectionFromEnv(input.launchEnv);
-  const launchTokenSelection = selection && hasMaterializedClaudeSubscriptionToken(input.launchEnv) ? selection : null;
+  const { serviceId, selection, materialized } = readClaudeLaunchAuth(input.launchEnv);
+  const launchCredential = selection && materialized ? {
+    profileId: selection.kind === 'group' ? selection.activeProfileId : selection.profileId,
+    groupGeneration: selection.kind === 'group' ? selection.generation : null,
+    credentialRevision: selection.credentialRevision,
+  } : null;
   let issued: ClaudeIssuedRequestIdentity | null = null;
   let issuedUsageIdentity: ReturnType<typeof readClaudeNativeUsageIdentity> | undefined;
   let currentNativeSessionId: string | null = null;
@@ -55,11 +58,8 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
         };
         const provenance = parseClaudeCodeNativeAuthProvenance(parse(CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME));
         // A host-materialized launch token carries its admitted selection in the environment.
-        if (launchTokenSelection && !provenance && !files['.credentials.json']) {
-          issued = { ...issued,
-            profileId: launchTokenSelection.kind === 'group' ? launchTokenSelection.activeProfileId : launchTokenSelection.profileId,
-            groupGeneration: launchTokenSelection.kind === 'group' ? launchTokenSelection.generation : null,
-            credentialRevision: launchTokenSelection.credentialRevision };
+        if (serviceId === 'happier.agent.claude/claude-subscription' && launchCredential && !provenance && !files['.credentials.json']) {
+          issued = { ...issued, ...launchCredential };
           return;
         }
         issuedUsageIdentity = readClaudeNativeUsageIdentity(parse('.claude.json'), parse('.credentials.json'));
@@ -110,6 +110,10 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
       return input.phase === 'initial_replay' || selection?.kind !== 'group' ? null : observation;
     },
     readFailure(occurredAtMs: number, nativeSessionId?: string | null): ClaudeIssuedRequestIdentity | null {
+      // The materialized API key stays bound to this process.
+      if (serviceId === 'happier.agent.claude/anthropic') {
+        return issued && launchCredential ? { ...unknownIdentity(), ...launchCredential } : null;
+      }
       if (serviceId !== 'happier.agent.claude/claude-subscription') return null;
       let evidence: ClaudeCredentialOrganizationObservation | null = null;
       for (const observation of organizations.get(nativeSessionId ?? currentNativeSessionId ?? '') ?? []) {

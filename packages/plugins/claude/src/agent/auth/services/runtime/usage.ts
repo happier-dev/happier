@@ -15,6 +15,7 @@ export type NormalizedClaudeUsageLimitDetails = Readonly<{
   recoverability: 'wait' | 'switch_account';
   providerLimitId?: string;
   providerErrorCode?: 'billing_error';
+  recoveryDecision?: 'manual_intervention';
   planType: string | null;
   utilization: number | null;
   overage: Readonly<{
@@ -340,15 +341,18 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
     ? [record.last_assistant_message, record.error_details]
     : null;
   // Claude Code reports exhausted API credit in both StopFailure hooks and SDK assistant errors, including on HTTP 400.
-  const creditErrorText = record.error !== 'billing_error' ? [] : stopFailureText ?? (canBeAssistantApiError && isRecord(record.message)
-    && Array.isArray(record.message.content)
-    ? record.message.content.flatMap((block: unknown) => isRecord(block) && block.type === 'text' ? [block.text] : [])
-    : []);
-  if (creditErrorText.some((text) =>
-    typeof text === 'string' && /^Credit balance is too low(?: \u00b7 |$)/u.test(text))) {
+  const isInvalidRequest = (record.api_error_status ?? record.apiErrorStatus) === 400
+    && (record.api_error_type ?? record.apiErrorType) === 'invalid_request_error';
+  const creditErrorText = record.error === 'billing_error' || isInvalidRequest
+    ? stopFailureText ?? (canBeAssistantApiError && isRecord(record.message) && Array.isArray(record.message.content)
+      ? record.message.content.flatMap((block: unknown) => isRecord(block) && block.type === 'text' ? [block.text] : [])
+      : record.type === 'result' && record.is_error === true ? [record.result] : [])
+    : [];
+  if (creditErrorText.some((text) => typeof text === 'string'
+    && /^(?:Credit balance is too low(?: \u00b7 |$)|Your credit balance is too low to access the Anthropic API(?:\.|$))/u.test(text))) {
     return {
       v: 1, limitCategory: 'usage_limit', quotaScope: 'account', recoverability: 'switch_account',
-      providerErrorCode: 'billing_error',
+      providerErrorCode: 'billing_error', recoveryDecision: 'manual_intervention',
       resetAtMs: null, retryAfterMs: null, planType: null, utilization: null, overage: null, action: null, connectedService: null,
     };
   }

@@ -117,7 +117,7 @@ export function presentSessionRuntimeIssueSourcePreview(
     }
   }
   if (source === 'usage_limit' && failureCause?.providerErrorCode === 'billing_error') {
-    return PROVIDER_BILLING_REFUSED_PREVIEW;
+    return 'This account has used up its credit. Add credit, then Resume, or use another account.';
   }
   if (source === 'usage_limit' && failureCause?.providerErrorCode === 'FreeUsageLimitError') {
     return 'The free models have reached their limit. Sign in or add a key for this Agent in Settings → Agents, or choose another model.';

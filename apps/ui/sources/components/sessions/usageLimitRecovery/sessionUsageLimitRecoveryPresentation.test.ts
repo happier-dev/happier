@@ -376,6 +376,32 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         }));
     });
 
+    it.each(['waiting', 'cancelled'] as const)('presents exhausted credit to the pool owner during a %s recovery', status => {
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            ...switchAccountUsageLimitIssue,
+            failureCause: { phase: 'turn', failureReason: 'usage_limit', httpStatus: 400, providerErrorCode: 'billing_error' },
+            usageLimit: { ...switchAccountUsageLimit, resetAtMs: null, recoveryDecision: 'manual_intervention' },
+        });
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: {
+            v: 1, status, issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+            armedAtMs: issue.occurredAt, resetAtMs: null, nextCheckAtMs: null,
+            attemptCount: 0, maxAttempts: 3, lastProbeError: 'no_eligible_member',
+            selectedAuth: { kind: 'group', serviceId: switchAccountConnectedService.serviceId, groupId: 'team', profileId: 'primary' },
+        } });
+        expect(recoveryState?.status).toBe(status);
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState,
+            settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryKeyForTest,
+        });
+        expect(presentation?.banner).toMatchObject({
+            title: 'session.runtimeFailure.providerCreditExhausted',
+            body: 'session.runtimeFailure.providerCreditRecovery',
+            mode: status === 'waiting' ? 'cancel' : 'switch_account_now',
+            secondaryActions: [],
+        });
+        expect(presentation?.banner).not.toHaveProperty('resetAtMs');
+    });
+
     it('shows how to resolve a spent key cap without offering to wait', () => {
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true,

@@ -75,16 +75,16 @@ export const CLAUDE_AUTH_ISOLATION_ENV_KEYS = [
   ...CLAUDE_AUTH_ROUTING_ENV_KEYS,
 ] as const;
 
-export type ClaudeSubscriptionRuntimeAuthSelection =
+type ClaudeRuntimeAuthSelection<ServiceId extends 'anthropic' | 'claude-subscription'> =
   | Readonly<{
       kind: 'profile';
-      serviceId: 'claude-subscription';
+      serviceId: ServiceId;
       profileId: string;
       credentialRevision: string;
     }>
   | Readonly<{
       kind: 'group';
-      serviceId: 'claude-subscription';
+      serviceId: ServiceId;
       groupId: string;
       activeProfileId: string;
       fallbackProfileId: string;
@@ -92,6 +92,8 @@ export type ClaudeSubscriptionRuntimeAuthSelection =
       credentialRevision: string;
       policy?: unknown;
     }>;
+
+export type ClaudeSubscriptionRuntimeAuthSelection = ClaudeRuntimeAuthSelection<'claude-subscription'>;
 
 export const CLAUDE_RUNTIME_REFRESH_SECRET_ENV_KEYS = [
   'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
@@ -149,15 +151,18 @@ function readNonnegativeInteger(value: unknown): number | null {
     : null;
 }
 
-function readClaudeSubscriptionSelection(value: unknown): ClaudeSubscriptionRuntimeAuthSelection | null {
-  if (!isRecord(value) || readClaudeConnectedServiceRuntimeServiceId(value.serviceId) !== 'happier.agent.claude/claude-subscription') return null;
+function readClaudeRuntimeAuthSelection<ServiceId extends 'anthropic' | 'claude-subscription'>(
+  value: unknown,
+  serviceId: ServiceId,
+): ClaudeRuntimeAuthSelection<ServiceId> | null {
+  if (!isRecord(value) || readClaudeConnectedServiceRuntimeServiceId(value.serviceId) !== `happier.agent.claude/${serviceId}`) return null;
   const credentialRevision = readString(value.credentialRevision);
   if (!credentialRevision || !/^csr_[A-Za-z0-9_-]{22,64}$/u.test(credentialRevision)) return null;
   if (value.kind === 'profile') {
     const profileId = readString(value.profileId);
     return profileId ? {
       kind: 'profile',
-      serviceId: 'claude-subscription',
+      serviceId,
       profileId,
       credentialRevision,
     } : null;
@@ -170,7 +175,7 @@ function readClaudeSubscriptionSelection(value: unknown): ClaudeSubscriptionRunt
   if (!groupId || !activeProfileId || !fallbackProfileId || generation === null) return null;
   return {
     kind: 'group',
-    serviceId: 'claude-subscription',
+    serviceId,
     groupId,
     activeProfileId,
     fallbackProfileId,
@@ -180,14 +185,21 @@ function readClaudeSubscriptionSelection(value: unknown): ClaudeSubscriptionRunt
   };
 }
 
-export function readClaudeSubscriptionRuntimeAuthSelectionFromEnv(
-  env: Readonly<Record<string, string | undefined>> | null | undefined,
-): ClaudeSubscriptionRuntimeAuthSelection | null {
-  for (const item of parseJsonArray(env?.[CONNECTED_SERVICE_SELECTIONS_ENV_KEY])) {
-    const selection = readClaudeSubscriptionSelection(item);
+function readClaudeRuntimeAuthSelectionFromItems<ServiceId extends 'anthropic' | 'claude-subscription'>(
+  items: readonly unknown[],
+  serviceId: ServiceId,
+): ClaudeRuntimeAuthSelection<ServiceId> | null {
+  for (const item of items) {
+    const selection = readClaudeRuntimeAuthSelection(item, serviceId);
     if (selection) return selection;
   }
   return null;
+}
+
+export function readClaudeSubscriptionRuntimeAuthSelectionFromEnv(
+  env: Readonly<Record<string, string | undefined>> | null | undefined,
+): ClaudeSubscriptionRuntimeAuthSelection | null {
+  return readClaudeRuntimeAuthSelectionFromItems(parseJsonArray(env?.[CONNECTED_SERVICE_SELECTIONS_ENV_KEY]), 'claude-subscription');
 }
 
 /** Launch-only preference from the existing admitted selection transport, before subprocess isolation. */
@@ -216,8 +228,14 @@ function readClaudeConnectedServiceRuntimeServiceId(
 export function readClaudeConnectedServiceRuntimeServiceFromEnv(
   env: Readonly<Record<string, string | undefined>> | null | undefined,
 ): 'happier.agent.claude/claude-subscription' | 'happier.agent.claude/anthropic' | null {
+  return readClaudeConnectedServiceRuntimeService(parseJsonArray(env?.[CONNECTED_SERVICE_SELECTIONS_ENV_KEY]));
+}
+
+function readClaudeConnectedServiceRuntimeService(
+  items: readonly unknown[],
+): ReturnType<typeof readClaudeConnectedServiceRuntimeServiceFromEnv> {
   let hasAnthropic = false;
-  for (const item of parseJsonArray(env?.[CONNECTED_SERVICE_SELECTIONS_ENV_KEY])) {
+  for (const item of items) {
     const serviceId = readClaudeConnectedServiceRuntimeServiceId(isRecord(item) ? readString(item.serviceId) : null);
     if (serviceId === 'happier.agent.claude/claude-subscription') return serviceId;
     if (serviceId === 'happier.agent.claude/anthropic') hasAnthropic = true;
@@ -236,11 +254,19 @@ function readMaterializedEnvKeys(
   return keys;
 }
 
-export function hasMaterializedClaudeSubscriptionToken(env: Readonly<Record<string, string>>): boolean {
+export function readClaudeLaunchAuth(env: Readonly<Record<string, string | undefined>>) {
+  const items = parseJsonArray(env[CONNECTED_SERVICE_SELECTIONS_ENV_KEY]);
+  const serviceId = readClaudeConnectedServiceRuntimeService(items);
+  if (!serviceId) return { serviceId, selection: null, materialized: false };
+  const apiKey = serviceId === 'happier.agent.claude/anthropic';
+  const selection = readClaudeRuntimeAuthSelectionFromItems(items, apiKey ? 'anthropic' : 'claude-subscription');
+  if (!selection) return { serviceId, selection, materialized: false };
+
   const { setupToken, oauth } = CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1;
+  const keys = apiKey ? ['ANTHROPIC_API_KEY'] : [setupToken.environmentKey, oauth.accessTokenEnvironmentKey];
   const materializedKeys = readMaterializedEnvKeys(env);
-  return [setupToken.environmentKey, oauth.accessTokenEnvironmentKey]
-    .some(key => materializedKeys.has(key) && hasNonBlankEnvValue(env, key));
+  const materialized = keys.some(key => materializedKeys.has(key) && hasNonBlankEnvValue(env, key));
+  return { serviceId, selection, materialized };
 }
 
 function stripConnectedServiceRuntimeMetadata(env: Record<string, string | undefined>): void {

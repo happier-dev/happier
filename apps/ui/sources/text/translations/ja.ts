@@ -10455,6 +10455,8 @@ localTailscale: {
       cursorPaymentMethodRequired: "Cursor にはお支払い方法が必要です。",
       cursorProviderConnectionReset: "回答が完了する前に Cursor の接続が切れました。もう一度お試しください。",
       providerCreditRequired: "プロバイダーが請求上の理由で拒否しました。プロバイダーで残高を追加するか、別のモデルを選んでください。",
+      providerCreditExhausted: "このアカウントのクレジットは使い切られました。",
+      providerCreditRecovery: "クレジットを追加してセッションを再開するか、別のアカウントを使用してください。",
       providerPlanEnded: "プロバイダーのプランが終了していないか、支払いが遅れていないかを確認してください。",
       freeModelsLimit: ({ agent }: { agent: string }) => `無料モデルの利用上限に達しました。続けるには、「設定 → エージェント」で${agent}にサインインするかキーを追加するか、別のモデルを選んでください。`,
       providerRefused: "プロバイダーがこのリクエストを拒否しました。プランと地域で許可されている内容を確認するか、別のモデルを選んでください。",

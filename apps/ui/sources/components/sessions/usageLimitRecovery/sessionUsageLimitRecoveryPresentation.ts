@@ -21,7 +21,7 @@ export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol
 import type { AgentInputStatusBadge, AgentInputStatusBadgeTone } from '@/components/sessions/agentInput/agentInputContracts';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { hasSessionUsageLimitResetElapsed, isSessionProviderCapacityFailure, isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, isSessionProviderCapacityFailure, isSessionProviderCreditExhausted, isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { t } from '@/text';
 
@@ -91,6 +91,8 @@ export type SessionUsageLimitRecoverySecondaryActionPresentation = Readonly<{
 
 export type SessionUsageLimitRecoveryTranslationKey =
     | 'settingsProvidersCollection.usage.keyCapRecovery'
+    | 'session.runtimeFailure.providerCreditExhausted'
+    | 'session.runtimeFailure.providerCreditRecovery'
     | 'multiProviderPools.exhausted'
     | 'multiProviderPools.missingMapping'
     | 'session.usageLimitRecovery.overloadTitle'
@@ -439,6 +441,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         latestTurnStatus: params.latestTurnStatus,
         hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
 
+    const creditExhausted = isSessionProviderCreditExhausted(lastRuntimeIssue);
     const resetsNever = lastRuntimeIssue.usageLimit?.recoveryDecision === 'manual_intervention';
     const resetAtMs = resetsNever ? null : readUsageLimitResetAtMs(lastRuntimeIssue, params.recoveryState);
     const resetElapsed = hasSessionUsageLimitResetElapsed(resetAtMs, params.nowMs);
@@ -449,8 +452,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         );
     const checking = !ready && params.operationStatus === 'checking';
     const waiting = checking || (!ready && (params.operationStatus === 'waiting' || isActiveRecoveryStatus(params.recoveryState?.status)));
-    const checkNowSupported = params.checkNowSupported === true;
-    const recoveryCreditSummary = summarizeConnectedServiceQuotaRecoveryCredits(
+    const checkNowSupported = !creditExhausted && params.checkNowSupported === true;
+    const recoveryCreditSummary = creditExhausted ? null : summarizeConnectedServiceQuotaRecoveryCredits(
         params.recoveryCredits ?? params.recoveryState?.recoveryCredits ?? null,
         typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now(),
     );
@@ -473,12 +476,14 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const mayAct = mayViewerAct(params.guest, mode) && !((params.keepsNoWait || resetsNever) && mode === 'enable');
     const title = poolRecovery ? params.translate(poolRecovery.titleKey) : lifted
         ? params.translate('session.usageLimitRecovery.banner.readyTitle')
+        : creditExhausted ? params.translate('session.runtimeFailure.providerCreditExhausted')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingTitle')
         : params.translate('session.usageLimitRecovery.banner.title');
     const body = poolRecovery?.body || (lifted
         ? params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.readyBody'
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
+        : creditExhausted ? params.translate('session.runtimeFailure.providerCreditRecovery')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
         : resetsNever ? params.translate('settingsProvidersCollection.usage.keyCapRecovery')
@@ -505,6 +510,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         ? params.translate('session.usageLimitRecovery.status.resumeReady')
         : checking
         ? params.translate('session.usageLimitRecovery.status.checking')
+        : creditExhausted ? params.translate('session.runtimeFailure.providerCreditExhausted')
         : waiting
         ? params.translate(resolveWaitingStatusLabelKey(params.recoveryState, resetAtMs))
         : temporaryThrottle

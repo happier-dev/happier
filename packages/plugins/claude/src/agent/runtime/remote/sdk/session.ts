@@ -114,6 +114,7 @@ import {
     type ClaudeSessionRuntimeIssueSource,
     type ClaudeSessionRuntimeUsageLimitDetails,
 } from '../../issues/runtimeIssues.js';
+import { mapClaudeProviderFailureToUsageDetails as classifyClaudeProviderFailure } from '../../../auth/services/runtime/usage.js';
 import {
     createClaudeUnifiedWorkflowRuntime,
 } from '../../../workflowRecords/index.js';
@@ -454,8 +455,8 @@ function readMessageId(message: unknown, fallback: string): string {
 function readSdkFailureUsageLimit(
     message: SDKMessage,
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
-): ClaudeSessionRuntimeUsageLimitDetails | null {
-    const terminal = mapClaudeProviderFailureToUsageDetails(message);
+): (ClaudeSessionRuntimeUsageLimitDetails & { providerErrorCode?: string }) | null {
+    const terminal = classifyClaudeProviderFailure(message);
     if (!rejectedAllowance || !terminal || terminal.providerLimitId || terminal.recoverability === 'switch_account'
         || (terminal.limitCategory !== 'rate_limit' && terminal.limitCategory !== 'usage_limit')
         || (terminal.quotaScope !== 'unknown' && terminal.quotaScope !== 'account')
@@ -512,9 +513,19 @@ function readStructuredProviderRefusal(
 
 function readSdkProviderRefusal(
     message: SDKAssistantMessage | SDKResultMessage,
-    usageLimit: ClaudeSessionRuntimeUsageLimitDetails | null,
+    usageLimit: (ClaudeSessionRuntimeUsageLimitDetails & { providerErrorCode?: string }) | null,
     usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence | null {
+    if (usageLimit?.providerErrorCode) {
+        const { providerErrorCode, ...details } = usageLimit;
+        const refusal = readStructuredProviderRefusal(message, details, usesConfiguredProvider);
+        return {
+            code: 'claude.provider.usage_limit', source: 'usage_limit',
+            occurredAtMs: refusal?.occurredAtMs ?? readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
+            preview: null, usageLimit: details,
+            failureCause: { ...refusal?.failureCause, phase: 'turn', failureReason: 'usage_limit', providerErrorCode },
+        };
+    }
     const failure = readClaudeSignInFailure(message, usesConfiguredProvider);
     if (failure?.failureCause.failureReason !== 'plan') {
         const structured = readStructuredProviderRefusal(message, usageLimit, usesConfiguredProvider);

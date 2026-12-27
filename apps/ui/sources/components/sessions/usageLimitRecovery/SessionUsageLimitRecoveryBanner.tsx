@@ -9,7 +9,7 @@ import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { DisclosedCodeText, useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
-import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, type SessionActivationFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, isSessionProviderCreditExhausted, presentSessionRuntimeIssue, presentSessionStartupFailureCause, type SessionActivationFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { nowServerMs } from '@/sync/runtime/time';
 import { t } from '@/text';
@@ -89,7 +89,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         : props.body;
     const accountCopy = !accountLabel ? null
         : temporaryThrottle?.kind === 'rate_limit' ? t('session.usageLimitRecovery.banner.accountRateLimited', { account: accountLabel })
-        : temporaryThrottle ? accountLabel
+        : temporaryThrottle || isSessionProviderCreditExhausted(runtimeIssue) ? accountLabel
         : t('session.usageLimitRecovery.banner.accountReached', { account: accountLabel });
     const accountLine = [accountCopy,
         resetAtMs === undefined || resetElapsed ? null : resetAtMs === null ? t('usage.board.plans.resetNotGiven')

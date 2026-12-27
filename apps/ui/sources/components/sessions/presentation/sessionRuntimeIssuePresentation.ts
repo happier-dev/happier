@@ -719,11 +719,13 @@ export function isSessionProviderCapacityFailure(issue: SessionRuntimeIssueV1): 
     return issue.usageLimit?.limitCategory === 'capacity' || issue.failureCause?.failureReason === 'capacity';
 }
 
+export function isSessionProviderCreditExhausted(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
+    return issue?.source === 'usage_limit' && issue.failureCause?.providerErrorCode === 'billing_error';
+}
+
 /** What the provider refused, from the same facts as the CLI's closed line (`presentSessionRuntimeIssueSourcePreview`). */
 function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
-    if (issue?.source === 'usage_limit' && issue.failureCause?.providerErrorCode === 'billing_error') {
-        return t('session.runtimeFailure.providerCreditRequired');
-    }
+    if (isSessionProviderCreditExhausted(issue)) return t('session.runtimeFailure.providerCreditExhausted');
     const cause = issue?.failureCause;
     if (cause?.httpStatus === 429 && cause.failureReason === 'rate_limit'
         && (issue?.source === 'usage_limit' || issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error')) {

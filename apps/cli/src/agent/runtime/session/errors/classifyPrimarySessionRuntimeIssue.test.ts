@@ -101,7 +101,7 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       code: 'claude.usage_limit', severity: 'error', message: 'Credit balance is too low', details: { v: 1, source: 'usage_limit', agentId: 'claude',
         usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account', limitCategory: 'usage_limit' },
         failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error' } } } });
-    const reason = 'The provider refused this for billing. Add credit there, or choose another model.';
+    const reason = 'This account has used up its credit. Add credit, then Resume, or use another account.';
     expect(issue).toMatchObject({ source: 'usage_limit', sanitizedPreview: reason });
     expect(projectRuntimeIssueForServer(issue).sanitizedPreview).toBe(reason);
   });

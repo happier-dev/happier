@@ -81,7 +81,7 @@ it('names exhausted Claude credit on a Session usage limit', async () => {
         code: 'usage_limit', source: 'usage_limit',
         failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error' },
     }));
-    expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditRequired'));
+    expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditExhausted'));
 });
 
 it.each([
