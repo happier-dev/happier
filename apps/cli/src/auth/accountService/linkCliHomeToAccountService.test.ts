@@ -42,6 +42,7 @@ const readSelectionMock = vi.hoisted(() => vi.fn(async () => ({
 const readCredentialMock = vi.hoisted(() => vi.fn(async (): Promise<CliAccountServiceRestrictedCredential | null> =>
   ({ token: 'account-service-token' })));
 const replaceCredentialMock = vi.hoisted(() => vi.fn(async () => {}));
+const rejectCredentialMock = vi.hoisted(() => vi.fn(async () => {}));
 
 const descriptor = {
   v: 1 as const,
@@ -91,6 +92,7 @@ vi.mock('./cliAccountServiceSession', () => ({
     readSelection: readSelectionMock,
     readCredential: readCredentialMock,
     replaceCredential: replaceCredentialMock,
+    rejectCredential: rejectCredentialMock,
   }),
 }));
 
@@ -372,6 +374,29 @@ describe('linkCliHomeToAccountService production adapter', () => {
       service: expect.objectContaining({ serverIdentityId: 'srv_account_service' }),
       credential: { token: newToken, refreshCredential: 'new-refresh-credential' },
     });
+  });
+
+  it('keeps the saved sign-in to itself when another service answers at the saved address', async () => {
+    const expired = Math.floor(Date.now() / 1000) - 60;
+    readCredentialMock.mockResolvedValueOnce({
+      token: ['header', Buffer.from(JSON.stringify({ sub: 'account-1', exp: expired })).toString('base64url'), 'signature'].join('.'),
+      refreshCredential: 'saved-refresh-credential',
+    });
+    const other = await fetchServerFeaturesSnapshotMock();
+    fetchServerFeaturesSnapshotMock.mockResolvedValueOnce({
+      ...other,
+      features: {
+        ...other.features,
+        capabilities: { ...other.features.capabilities, serverIdentity: { serverIdentityId: 'srv_other_service' } },
+      },
+    });
+    const requests = vi.fn(async () => new Response(null, { status: 401 }));
+    vi.stubGlobal('fetch', requests);
+
+    await expect(linkCliHomeToAccountService({ homeServerIdentityId: descriptor.homeServerIdentityId, relink: false }))
+      .resolves.toEqual({ kind: 'failed' });
+    expect(requests).not.toHaveBeenCalled();
+    expect(rejectCredentialMock).not.toHaveBeenCalled();
   });
 
   it('seals the Home name for the Account census before publishing its Directory row', async () => {

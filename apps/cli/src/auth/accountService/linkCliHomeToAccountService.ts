@@ -143,6 +143,22 @@ export async function linkCliHomeToAccountService(input: Readonly<{
     return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
   }
 
+  // The issuer's identity and Directory capability come from its public feature projection.
+  const snapshot = await fetchServerFeaturesSnapshot({
+    serverUrl: selection.endpoint,
+    fetchImpl: accountServiceFetch,
+    signal: input.signal,
+  });
+  const capability = snapshot.status === 'ready'
+    ? AccountDirectoryCapabilitiesSchema.safeParse(snapshot.features.capabilities.accountDirectory)
+    : null;
+  const observedIdentity = snapshot.status === 'ready'
+    ? normalizeServerIdentityIdCapability(snapshot.features.capabilities.serverIdentity.serverIdentityId)
+    : null;
+  if (!capability?.success || !capability.data.homeDirectory || observedIdentity !== selection.serverIdentityId) {
+    return { kind: 'failed' };
+  }
+
   const renewal = await renewAccountServiceCredential({
     requestOrigin: selection.endpoint,
     fetchImpl: createAccountServiceTransportFetch({ recheck: true }),
@@ -160,22 +176,6 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   if (renewal.credential !== accountServiceCredential) {
     await session.replaceCredential({ service: selection, credential: renewal.credential });
     accountServiceCredential = renewal.credential;
-  }
-
-  // The issuer's identity and Directory capability come from its public feature projection.
-  const snapshot = await fetchServerFeaturesSnapshot({
-    serverUrl: selection.endpoint,
-    fetchImpl: accountServiceFetch,
-    signal: input.signal,
-  });
-  const capability = snapshot.status === 'ready'
-    ? AccountDirectoryCapabilitiesSchema.safeParse(snapshot.features.capabilities.accountDirectory)
-    : null;
-  const observedIdentity = snapshot.status === 'ready'
-    ? normalizeServerIdentityIdCapability(snapshot.features.capabilities.serverIdentity.serverIdentityId)
-    : null;
-  if (!capability?.success || !capability.data.homeDirectory || observedIdentity !== selection.serverIdentityId) {
-    return { kind: 'failed' };
   }
 
   const result = await publishAccountServiceHomeLink({
