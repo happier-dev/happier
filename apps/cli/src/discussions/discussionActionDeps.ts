@@ -184,6 +184,8 @@ export function createDiscussionActionDeps(options: Readonly<{
   const serverId = options.serverId ?? configuration.activeServerId;
   const serverUrl = (options.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
   const discussionHomeId = options.serverIdentityId ?? serverId;
+  const isSameHome = (candidateServerId: string) => areServerProfileIdentifiersEquivalent(candidateServerId, serverId,
+    id => id === serverId || id === options.serverIdentityId ? options.serverIdentityId : null);
 
   async function openDiscussionKey(row: DiscussionKeyRow,
     history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
@@ -286,8 +288,7 @@ export function createDiscussionActionDeps(options: Readonly<{
     transport: ReturnType<typeof createTransport>, openedAttachment?: OpenedDiscussionAttachment,
     history?: ResourceDataKeyHistory): Promise<unknown> => {
     const openKey = (row: DiscussionKeyRow) => openDiscussionKey(row, history);
-    if (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, serverId,
-      id => id === serverId || id === options.serverIdentityId ? options.serverIdentityId : null)) return failure('server_target_mismatch');
+    if (context.serverId && !isSameHome(context.serverId)) return failure('server_target_mismatch');
     const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
     if (!parsed.success) return failure('discussion_invalid_content');
     const signedBinding = context.externalActionExecutionAuthorization?.binding;
@@ -512,7 +513,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       if (actionId === 'discussion.candidates.list') {
         const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? readAccountIdFromToken(options.credentials.token);
         if (!accountId) return failure('not_authenticated');
-        return await readDiscussionCandidatesV1({ scope: { serverId, accountId },
+        return await readDiscussionCandidatesV1({ scope: { serverId, accountId }, isSameHome,
           args: DiscussionCandidatesListInputV1Schema.parse(parsed.data), signal,
           request: requestInput => request({ ...requestInput, body: requestInput.body }) });
       }

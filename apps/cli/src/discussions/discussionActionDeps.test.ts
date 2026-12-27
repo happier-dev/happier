@@ -1098,6 +1098,29 @@ describe('Home Discussion resource transport', () => {
     expect(axiosRequest).toHaveBeenCalledTimes(1);
   });
 
+  it('offers candidate model selections from either spelling of the captured Home', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+    const executor = discussionExecutor({
+      discussionAction: action({ credentials: { token, encryption: null }, serverIdentityId: 'srv_home' }),
+    });
+    const model = (serverId: string, label: string) => ({
+      label,
+      selection: { kind: 'model', launch: {
+        executionTarget: { serverId, machineId: 'machine-1' }, directory: { kind: 'path', path: '/work' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      } },
+    });
+    const local = model('server-1', 'Local profile');
+    const sameHome = model('srv_home', 'Advertised Home');
+    const foreign = model('other-home', 'Different Home');
+    const result = await executor.execute('discussion.candidates.list',
+      { source: 'models', options: [local, sameHome, foreign] }, { ...context, serverId: 'srv_home' });
+    expect(result).toMatchObject({ ok: true, result: { source: 'models', serverId: 'server-1', candidates: [
+      { kind: 'model', ...local }, { kind: 'model', ...sameHome },
+    ], nextCursor: null } });
+    expect(axiosRequest).not.toHaveBeenCalled();
+  });
+
   it.each(['session.status.get', 'session.targets.resolve'] as const)('signs selector participant and uncached feature reads with the original SessionTarget root (%s)', async rootActionId => {
     const keyPair = tweetnacl.sign.keyPair();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
