@@ -5,6 +5,7 @@
  * Work listing — and every change goes to that owner's Action. Opening a Work, the Soul preview or a system flow
  * hands off to the hosted Studio through `openSurface`, carrying this Project's facts.
  */
+import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
@@ -612,6 +613,7 @@ export function ProjectDesignPage({
   const [breakpointUndo, setBreakpointUndo] = useState<readonly number[] | null>();
   const [system, setSystem] = useState<SystemState>({ state: 'loading' });
   const systemRead = useRef<AbortController | null>(null);
+  const worksRead = useRef<AbortController | null>(null);
   const [works, setWorks] = useState<WorksState>({
     rows: [],
     state: 'loading',
@@ -623,7 +625,11 @@ export function ProjectDesignPage({
   const covers = useDesignCovers(hostApi, works.rows);
 
   const loadWorks = useCallback(
-    async (after?: string) => {
+    async (after?: string, lifetime?: AbortSignal) => {
+      worksRead.current?.abort();
+      const request = new AbortController();
+      worksRead.current = request;
+      const { signal, dispose } = mergeAbortSignals([request.signal, lifetime]);
       setWorks((current) => ({
         ...current,
         state: 'loading',
@@ -638,8 +644,9 @@ export function ProjectDesignPage({
             includeBinaryBodyPresence: true,
             ...(after ? { cursor: after } : {}),
           },
-          { signal: new AbortController().signal },
+          { signal },
         );
+        if (signal.aborted) return;
         const page = readDesignCatalogPage(
           'work',
           result,
@@ -651,11 +658,14 @@ export function ProjectDesignPage({
           ...(page.cursor ? { cursor: page.cursor } : {}),
         }));
       } catch (error) {
-        const message = await errorText(hostApi, error, say('plugins.design.ui.designWorkCouldNotBeListed', 'Design work could not be listed.'));
-        setWorks((current) => ({ ...current, state: 'failed', message }));
+        if (signal.aborted) return;
+        const message = await errorText(hostApi, error, say('plugins.design.ui.designWorkCouldNotBeListed', 'Design work could not be listed.'), signal);
+        if (!signal.aborted) setWorks((current) => ({ ...current, state: 'failed', message }));
+      } finally {
+        dispose();
       }
     },
-    [execute, project.projectKey],
+    [execute, hostApi, project.projectKey],
   );
 
   const loadSystem = useCallback(
@@ -753,9 +763,10 @@ export function ProjectDesignPage({
     return () => {
       lifetime.abort();
       systemRead.current?.abort();
+      worksRead.current?.abort();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one read per fact when the tab opens
-  useReadOnReturn(() => void loadWorks());
+  useReadOnReturn((signal) => void loadWorks(undefined, signal));
 
   const updateProjectBreakpoints = async (next: readonly number[] | null, undo = false) => {
     if (!source || savingBreakpoints) return;

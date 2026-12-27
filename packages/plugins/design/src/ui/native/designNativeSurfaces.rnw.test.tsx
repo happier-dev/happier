@@ -2162,6 +2162,35 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).toContain('Launch');
   });
 
+  it('keeps the refreshed Project list when an older page answers later, without native signal composition', async () => {
+    const nativeAny = vi.spyOn(AbortSignal, 'any').mockImplementation(() => {
+      throw new Error('AbortSignal.any is unavailable on this device');
+    });
+    onTestFinished(() => { nativeAny.mockRestore(); });
+    const tab = keptTab(renderProject);
+    const older = Promise.withResolvers<unknown>();
+    let refreshed = false;
+    const view = await mount(tab.surface, respond({
+      'artifact.list': (input) => {
+        if (input.cursor === 'next-works') return older.promise;
+        return refreshed
+          ? list([header('launch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Launch')])
+          : { ...list([header('hero', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hero')]), nextCursor: 'next-works' };
+      },
+    }), { target });
+    await view.press('Show more');
+    expect(view.calls.filter(call => call.id === 'artifact.list')).toHaveLength(2);
+    act(() => tab.present(false));
+    refreshed = true;
+    act(() => tab.present(true));
+    await view.settle();
+    expect(view.text()).toContain('Launch');
+    await act(async () => older.resolve(list([header('obsolete', DESIGN_WORK_ARTIFACT_KIND_V1, 'Older Work')])));
+    await view.settle();
+    expect(view.text()).toContain('Launch');
+    expect(view.text()).not.toContain('Older Work');
+  });
+
   it('keeps Account Works usable when the selected checkout is offline', async () => {
     const view = await mount(renderProject, respond({
       [DESIGN_ACTION_IDS.listRepo]: () => {
