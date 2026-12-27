@@ -88,7 +88,7 @@ import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { rebindRequesterAccountActionContext, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { readAgentIsolationMemberRequesterForWorkspacePath, writeAgentIsolationMemberBinding } from '@/daemon/agentIsolation/memberBindings';
@@ -580,11 +580,23 @@ it('uses the admitted Member’s own comparison through detached Review and Work
     const sessionReads: unknown[] = [];
     let memberCanUse = true;
     let custodianCanManage = true;
+    const reboundCaptureRequest = 'member-rebound-capture';
+    let reboundCaptureEntries = 0;
     const f = await fixture({
       sourceRuntimeIsolation: 'disabled',
       admissionCurrent: actorAccountId => actorAccountId === accountId ? memberCanUse : custodianCanManage,
-      actionExecutor: { execute: (actionId, input, context) =>
-        (context.actionCaller?.kind === 'session' ? sessionReceiver : receiver).execute(actionId, input, context) },
+      actionExecutor: { execute: (actionId, input, context) => {
+        const authorization = context.externalActionExecutionAuthorization;
+        if (actionId === 'scm.diffSummary.capture' && authorization?.binding.requestId === reboundCaptureRequest) {
+          expect(++reboundCaptureEntries).toBe(1);
+          // The daemon rebinds the admitted authorization when adding its private model reader.
+          const rebound = rebindRequesterAccountActionContext(
+            { ...authorization, binding: structuredClone(authorization.binding) }, authorization);
+          expect(rebound).not.toBe(authorization);
+          return receiver.execute(actionId, input, { ...context, externalActionExecutionAuthorization: rebound });
+        }
+        return (context.actionCaller?.kind === 'session' ? sessionReceiver : receiver).execute(actionId, input, context);
+      } },
     });
     const cwd = f.ownerRepository;
     const serverId = configuration.activeServerId;
@@ -815,6 +827,13 @@ it('uses the admitted Member’s own comparison through detached Review and Work
       const { reviewRound } = signedFresh.result as { reviewRound: { reviewId: string } };
       expect(await records.read(reviewRound.reviewId)).toMatchObject({ rounds: [{ comparisonId: capture.comparison.id }] });
     }
+
+    const admittedReview = await admitted(reboundCaptureRequest);
+    const received = await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+      { cwd, source, projection: { kind: 'index' } }, accountId, 'use', undefined,
+      admittedReview, undefined, admittedReview.externalActionExecutionAuthorization);
+    expect(reboundCaptureEntries).toBe(1);
+    expect(received).toMatchObject({ success: true, comparison: { id: capture.comparison.id } });
 
     const runId = globalThis.crypto.randomUUID();
     const attribution = { accountId, serverId, machineId: f.machineId, installationId: f.installationId };

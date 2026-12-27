@@ -1,4 +1,5 @@
 import { ActionRefusalDiagnosticV1Schema, createActionExecuteFailureError, createActionRefusalDetailsV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isSameRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
@@ -257,10 +258,12 @@ export function createSessionBoundScmAction(
       ? { kind: 'machine' as const, machineId: replay.machineId } : undefined;
     const target: ActionExecutorContext['externalActionTarget'] = retainedReplayTarget ?? context.externalActionTarget;
     const targetMachineId = target?.kind === 'machine' ? target.machineId : null;
+    const receivedAuthorization = receivingContext?.localActionContext?.externalActionExecutionAuthorization;
     // Continue a fresh comparison inside the SCM receiver that selected its requester and folder.
     const signedCaptureContinuation = !retainedReviewAction && !context.rpcSessionAuthorization && context.externalActionContinuation
       && signedAuthorization && signedAuthorization.binding.machineId === targetMachineId
-      && receivingContext?.localActionContext?.externalActionExecutionAuthorization === signedAuthorization;
+      && (receivedAuthorization === signedAuthorization
+        || isSameRetainedVerifiedExternalActionRequester(receivedAuthorization, signedAuthorization));
     const captureScope = actionId === 'scm.diffSummary.capture' && (signedCaptureContinuation
       || (context.rpcSessionAuthorization && receivingContext?.authorization === context.rpcSessionAuthorization)) ? operation : undefined;
     const machineRequesterReviewAccess = isStoredScmReviewEvidenceAction(actionId, inputRecord)

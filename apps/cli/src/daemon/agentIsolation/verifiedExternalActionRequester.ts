@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -45,6 +46,20 @@ export function readRetainedVerifiedExternalActionRequester(
 ): VerifiedExternalActionRequester | undefined {
     const proof = (authorization as VerifiedRequesterAuthorization | undefined)?.[verifiedOriginalRequester];
     return proof?.authorization === authorization ? proof : undefined;
+}
+
+/** Rebinding private Account ports wraps the same verified ingress in a new authorization, with a copied binding.
+ * The check made for that one request tells it apart from every other request. */
+export function isSameRetainedVerifiedExternalActionRequester(
+    received: ExternalActionExecutionAuthorizationV1 | undefined,
+    current: ExternalActionExecutionAuthorizationV1,
+): boolean {
+    const receivedProof = readRetainedVerifiedExternalActionRequester(received);
+    const currentProof = readRetainedVerifiedExternalActionRequester(current);
+    return receivedProof !== undefined && currentProof !== undefined
+        && receivedProof.isCurrent === currentProof.isCurrent
+        && receivedProof.authorization.token === currentProof.authorization.token
+        && sameStrictJsonValue(receivedProof.authorization.binding, currentProof.authorization.binding);
 }
 
 /** Read the original ingress proof of a reviewed child through its issuer. */

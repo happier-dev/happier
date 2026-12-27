@@ -1706,6 +1706,60 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   expect(started).toHaveLength(4);
 }, 180_000);
 
+it("captures one comparison for a guest's Review of a folder on the owner's computer, then starts its reviewer", async () => {
+  const { fixture, guest, createExecutor, bootstrap, installed } = await openGuestJourney('plain', undefined, 'admin', undefined, true);
+  const { home } = fixture;
+  if (!installed) throw new Error('Missing installed Machine');
+  // The Home has confirmed this computer's registration.
+  await ensureLocalMachineId({ accountId: home.accountId, initialMachineId: home.machineId });
+  await updateMachineRegistration(current => ({ ...current, confirmedByServer: true }));
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.scm.backend.git', 'happier.agent.claude'] } });
+  fixture.cleanups.push(() => runtime.dispose());
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  installed.installHandlers(device.ingress);
+  await device.saveActions({});
+  const cwd = join(home.baseDir, 'reviewed');
+  await mkdir(cwd);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  git('init', '-q');
+  git('config', 'user.name', 'Guest test');
+  git('config', 'user.email', 'guest@example.test');
+  await writeFile(join(cwd, 'changed.txt'), 'one\n');
+  git('add', 'changed.txt');
+  git('commit', '-qm', 'first');
+  await writeFile(join(cwd, 'changed.txt'), 'two\n');
+
+  // Only watches the computer's real receiver. A comparison that enters it again would never end, so the second entry stops it.
+  const receive = installed.machine.invokeLocalMachineAction.bind(installed.machine);
+  const received: string[] = [];
+  const answers: Record<string, unknown> = {};
+  vi.spyOn(installed.machine, 'invokeLocalMachineAction').mockImplementation(async (method, request, options) => {
+    received.push(method);
+    if (method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && received.filter(entry => entry === method).length > 1) {
+      throw new Error('The comparison entered its receiver again');
+    }
+    return answers[method] = await receive(method, request, options);
+  });
+  const engineId = 'agent:happier.agent.claude/claude';
+  // As the App sends it: the person's own press, signed by the Home for this computer.
+  const [actionId, requestId, target] = ['review.start' as const, randomUUID(), { kind: 'machine' as const, machineId: home.machineId }];
+  const input = { target: { kind: 'detached' }, cwd, instructions: 'Check it', permissionMode: 'read_only',
+    source: { kind: 'workingTree', area: 'pending' }, base: { kind: 'none' }, reviewers: [{ kind: 'engine', engineId }] };
+  const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId: guest.accountId, serverId: home.serverId }, target,
+    context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
+    requesterPolicy: { requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1 } });
+  if (!invocation || 'ok' in invocation) throw new Error('The device sent no request');
+  const review = await runWithServerHttpBaseUrl(home.baseUrl, () => dispatchOriginalAccountAction({ actionId, input, requestId, target,
+    credentials: device.credentials, serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, authority: 'present_user', invocation }));
+  const facts = JSON.stringify({ review, received, answers, signatures: fixture.signatures });
+  const entries = (method: string) => received.filter(entry => entry === method).length;
+  expect(entries(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE), facts).toBe(1);
+  expect(answers[RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE], facts).toMatchObject({ success: true, comparison: { repository: { rootPath: cwd } } });
+  expect(JSON.stringify(answers[RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE]), facts).toContain('changed.txt');
+  expect(entries(SESSION_RPC_METHODS.EXECUTION_RUN_START), facts).toBe(1);
+}, 180_000);
+
 it("runs no command for an encrypted guest who can only use the computer", async () => {
   const { fixture, guest, run, createExecutor } = await openGuestJourney('e2ee');
   const device = await openGuestDevice(fixture, guest, createExecutor);
