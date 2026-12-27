@@ -59,7 +59,6 @@ function SelectedRowOwner(props: Readonly<{ packId: string; kind: 'stt_sherpa' |
     return <DaemonVoiceModelCatalogProvider value={controller}>
         <SelectedDaemonModelPackRow packId={props.packId} kind={props.kind}
             setting={props.anchored ? VOICE_CONVERSATIONS_SETTINGS.settings.ttsAssetId : undefined} />
-        {React.createElement('CatalogObservation', { errorCode: controller.state.errorCode })}
     </DaemonVoiceModelCatalogProvider>;
 }
 
@@ -308,7 +307,7 @@ describe('DaemonModelPackRow', () => {
         expect(onRemove).toHaveBeenCalledWith('pack-default');
     });
 
-    it.each([false, true])('keeps the Parakeet download size visible with service enabled=%s', async enabled => {
+    it.each([false, true])('shows the Parakeet size and installs with Voice enabled=%s', async enabled => {
         await restoreModelAccount(['settings.invoke'], enabled);
         const entry = listModelPackCatalogEntries('stt_sherpa').find(candidate => candidate.packId === 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8')!;
         let model = DaemonVoiceInferenceModelStatusSchema.parse({
@@ -331,25 +330,20 @@ describe('DaemonModelPackRow', () => {
         const row = () => screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0];
         const download = () => screen.tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` })
             .find(node => String(node.type) === 'Pressable');
-        if (enabled) await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
+        await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
         expect(row()?.props.subtitle).toContain(t('settingsVoice.local.models.downloadSize', {
             size: formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }),
         }));
         expect(installs).toBe(0);
-        if (!enabled) {
-            expect(download()).toBeUndefined();
-            expect(row()?.props.detail).toBe(t('settingsVoice.local.models.state.unknown'));
-        } else {
-            expect(download()!.props.accessibilityLabel).toContain(t('settingsVoice.local.models.download'));
-            await pressTestInstanceAsync(download()!);
-            await waitForTestEvent(screen.subscribe, () => row()?.props.detail,
-                detail => detail === t('settingsVoice.local.models.state.installed'));
-            expect(installs).toBe(1);
-        }
+        expect(download()!.props.accessibilityLabel).toContain(t('settingsVoice.local.models.download'));
+        await pressTestInstanceAsync(download()!);
+        await waitForTestEvent(screen.subscribe, () => row()?.props.detail,
+            detail => detail === t('settingsVoice.local.models.state.installed'));
+        expect(installs).toBe(1);
     });
 
-    it('offers the Parakeet download after Account policy is enabled without remounting settings', async () => {
-        await restoreModelAccount(['settings.invoke'], false);
+    it('keeps the Parakeet download available when Voice is turned off in mounted settings', async () => {
+        await restoreModelAccount(['settings.invoke']);
         const entry = listModelPackCatalogEntries('stt_sherpa').find(candidate => candidate.packId === 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8')!;
         const model = DaemonVoiceInferenceModelStatusSchema.parse({
             packId: entry.packId, kind: entry.kind, model: entry.model, pluginIdentity: null,
@@ -360,15 +354,13 @@ describe('DaemonModelPackRow', () => {
         const screen = await renderScreen(<SelectedRowOwner packId={entry.packId} kind="stt_sherpa" />);
         const download = () => screen.tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` })
             .find(node => String(node.type) === 'Pressable');
-        await waitForTestEvent(screen.subscribe,
-            () => screen.tree.root.findByType('CatalogObservation').props.errorCode,
-            code => code === 'feature_disabled');
-        expect(download()).toBeUndefined();
+        await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
+        const button = download();
         await act(async () => {
             const settings = storage.getState().settings;
-            storage.getState().applySettingsLocal({ featureToggles: { ...settings.featureToggles, 'voice.daemonInference': true } });
+            storage.getState().applySettingsLocal({ featureToggles: { ...settings.featureToggles, 'voice.daemonInference': false } });
         });
-        await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
+        expect(download()).toBe(button);
         expect(screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0]?.props.subtitle)
             .toContain(formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }));
     });

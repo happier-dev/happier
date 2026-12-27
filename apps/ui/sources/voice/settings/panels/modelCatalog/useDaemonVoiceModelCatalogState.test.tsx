@@ -1227,23 +1227,17 @@ describe('useDaemonVoiceModelCatalogState', () => {
         }
     });
 
-    it('defers recovery from a disabled feature until a retained layout reopens', async () => {
-        const setFeature = (enabled: boolean) => {
-            const { settings } = storage.getState();
-            storage.getState().applySettingsLocal({ featureToggles: { ...settings.featureToggles, 'voice.daemonInference': enabled } });
-        };
-        setFeature(false);
+    it('loads the catalog when a retained layout opens with Voice disabled', async () => {
         const catalog = <TestHarness refreshKey="machine-a" />;
         const layout = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
             {catalog}
         </PluginSurfaceFocusEligibilityProvider>;
-        const screen = await renderScreen(layout(true));
+        const screen = await renderScreen(layout(false));
         try {
-            await settle();
-            expect(state(screen.tree).errorCode).toBe('feature_disabled');
-            expect(catalogReads()).toHaveLength(0);
-            await screen.update(layout(false));
-            await act(async () => setFeature(true));
+            await act(async () => {
+                const { settings } = storage.getState();
+                storage.getState().applySettingsLocal({ featureToggles: { ...settings.featureToggles, 'voice.daemonInference': false } });
+            });
             await settle();
             expect(catalogReads()).toHaveLength(0);
             await screen.update(layout(true));

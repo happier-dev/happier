@@ -195,24 +195,20 @@ describe('DaemonVoiceModelCatalogSection', () => {
 
     it.each([
         ['machine_unreachable', 'Can’t reach your Voice machine right now.', true],
-        ['feature_disabled', 'Speech models are turned off on this server.', false],
+        ['unsupported_runtime_family', 'Your Voice machine can’t run speech models.', false],
         ['runtime_unavailable', 'Speech models couldn’t be loaded.', true],
         ['request_timeout', 'Your Voice machine didn’t answer in time.', true],
         ['internal_error', 'Speech models couldn’t be loaded.', true],
     ] as const)('says once why the catalog is unavailable (%s) instead of an unknown state on every model', async (code, message, retryable) => {
-        if (code === 'feature_disabled') {
-            await account.publishFeatures(account.serverId, createRootLayoutFeaturesResponse({ features: { voice: { enabled: false } } }));
-        } else {
-            respond = request => isVoiceModelCatalogDiscoveryRequest(request)
-                ? DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: code })
-                : DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
-        }
+        respond = request => isVoiceModelCatalogDiscoveryRequest(request)
+            ? DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: code })
+            : DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
         const tree = await renderSection();
         await waitForTestEvent(tree.subscribe, () => tree.root.findAllByProps({ testID: 'voice-model-catalog-status' })[0]?.props.kind, kind => kind !== undefined && kind !== 'loading');
         expect(tree.root.findByProps({ testID: 'voice-model-catalog-status' }).props.kind).not.toBe('loading');
         const line = tree.root.findByProps({ testID: 'voice-model-catalog-status' });
         expect(line.props.title).toBe(message);
-        if (code !== 'feature_disabled') expect(line.props.detail).toBe('daemon model request failed');
+        expect(line.props.detail).toBe('daemon model request failed');
         expect(modelRows(tree)).toHaveLength(0);
         expect(requests.some(request => request.method.endsWith('.install'))).toBe(false);
         if (!retryable) { expect(line.props.action).toBeUndefined(); return; }
