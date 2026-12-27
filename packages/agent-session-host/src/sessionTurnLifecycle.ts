@@ -124,7 +124,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     /** The last test run of the turn decides. */
     let testsFailed = false;
-    const testRunToolCallIds = new Set<string>();
+    const testRunInputs = new Map<string, unknown>();
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
         const facts = {
@@ -411,7 +411,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     pullRequestAction = null;
                     pendingPullRequestCalls.clear();
                     testsFailed = false;
-                    testRunToolCallIds.clear();
+                    testRunInputs.clear();
                 }
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
@@ -473,15 +473,15 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
                 const evidence = readToolCallPullRequestEvidence(event.toolName, event.input);
                 if (evidence) pendingPullRequestCalls.set(event.toolCallId, evidence);
-                if (isTestRunToolCall(event.input)) testRunToolCallIds.add(event.toolCallId);
+                if (isTestRunToolCall(event.input)) testRunInputs.set(event.toolCallId, event.input);
             }
             if (event.kind === 'tool-result' && event.isError !== true) {
                 const evidence = pendingPullRequestCalls.get(event.toolCallId);
                 if (evidence) pullRequestAction = strongerPullRequestAction(pullRequestAction, resolvePullRequestCallResult(evidence, event.output));
             }
 
-            if (event.kind === 'tool-result' && testRunToolCallIds.has(event.toolCallId)) {
-                if (reportsFailedTests(event.output)) testsFailed = true;
+            if (event.kind === 'tool-result' && testRunInputs.has(event.toolCallId)) {
+                if (reportsFailedTests(testRunInputs.get(event.toolCallId), event.output)) testsFailed = true;
                 else if (event.isError !== true) testsFailed = false;
             }
 

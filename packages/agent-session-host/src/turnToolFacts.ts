@@ -38,7 +38,8 @@ export function strongerPullRequestAction(left: PullRequestAction | null, right:
 
 type PullRequestCallEvidence = Readonly<{
     action: PullRequestAction | null;
-    openedWithHiddenResult?: boolean;
+    /** The command, when only a printed address can show that it opened a pull request. */
+    openedWithHiddenResult?: string;
 }>;
 
 /** Read the success evidence that this hosting tool or shell call can provide. */
@@ -71,18 +72,20 @@ export function readToolCallPullRequestEvidence(toolName: string, input: unknown
             }
         }
     }
-    return action || openedWithHiddenResult ? { action, openedWithHiddenResult } : null;
+    return action || openedWithHiddenResult ? { action, ...(openedWithHiddenResult ? { openedWithHiddenResult: command } : {}) } : null;
 }
 
 export function resolvePullRequestCallResult(
     evidence: PullRequestCallEvidence,
     output: unknown,
 ): PullRequestAction | null {
-    if (!evidence.openedWithHiddenResult) return evidence.action;
+    const command = evidence.openedWithHiddenResult;
+    if (command === undefined) return evidence.action;
     const text = typeof output === 'string' ? output : JSON.stringify(output) ?? '';
     // `gh pr create` prints the address of the pull request that already exists when it refuses.
     if (/\balready exists\b/i.test(text)) return evidence.action;
-    return /https?:\/\/[^\s"'<>\\]+\/(?:pull|(?:-\/)?merge_requests)\/[1-9]\d*(?=$|[\s"'<>\\/#?)\]])/.test(text)
+    // An address the command itself spells out was only printed.
+    return text.match(/https?:\/\/[^\s"'<>\\]+\/(?:pull|(?:-\/)?merge_requests)\/[1-9]\d*(?=$|[\s"'<>\\/#?)\]])/g)?.some(address => !command.includes(address))
         ? strongerPullRequestAction(evidence.action, 'opened')
         : evidence.action;
 }
@@ -99,11 +102,17 @@ export function isTestRunToolCall(input: unknown): boolean {
 
 /**
  * Whether a test run's output reports failed tests. The exit code can't tell: it is lost when the
- * output is piped on, and a command that was refused fails too.
+ * output is piped on, and a command that was refused fails too. A line the command itself spells
+ * out, such as `echo "1 failed"`, was only printed.
  */
-export function reportsFailedTests(output: unknown): boolean {
+export function reportsFailedTests(input: unknown, output: unknown): boolean {
+    const command = extractShellCommand(input) ?? '';
     const text = (typeof output === 'string' ? output : (JSON.stringify(output) ?? '').replace(/\\[nrt]|":"/g, '\n').replace(/\\u001b/gi, '\u001b'))
-        .replace(/\u001b\[[\d;]*m/g, '');
+        .replace(/\u001b\[[\d;]*m/g, '')
+        .replace(/[^\r\n]+/g, line => {
+            const printed = line.replace(/^[\s"{}]+|[\s"{},]+$/g, '');
+            return printed && command.includes(printed) ? '' : line;
+        });
     return /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
         || /\bfail(?:ed|ures):\s*[1-9]/i.test(text)
         || /^[^\w\n]*(?:--- FAIL: |FAIL\t)/m.test(text)

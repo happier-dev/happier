@@ -244,6 +244,8 @@ describe('createSessionTurnLifecycle', () => {
         ['gh pr create --fill; echo ok', 'done', undefined],
         ['false && gh pr create; gh pr view 42 --json url', '{"url":"https://github.com/team/repo/pull/42"}', undefined],
         ['gh pr create --fill 2>/dev/null; gh pr view 42 --json url --jq .url', 'https://github.com/team/repo/pull/42', undefined],
+        ['false && gh pr create; echo https://github.com/team/repo/pull/42', 'https://github.com/team/repo/pull/42', undefined],
+        ['gh pr create --body "After https://github.com/team/repo/pull/41" | tail -5', 'https://github.com/team/repo/pull/42', 'opened'],
         ['gh pr create --fill |& tail -5', 'https://github.com/team/repo/pull/42', 'opened'],
         ['gh pr create --fill | tail -5', 'https://github.com/team/repo/issues/42', undefined],
         ['gh pr merge 42; echo ok', 'https://github.com/team/repo/pull/42', undefined],
@@ -307,6 +309,9 @@ describe('createSessionTurnLifecycle', () => {
         turn('repaired', ['npm test', 'Tests:       1 failed, 5 passed, 6 total', true], ['npm test', 'Tests:       6 passed, 6 total']);
         turn('passed', ['python -m pytest -q', '12 passed, 0 failed in 0.10s']);
         turn('passing-diagnostic', ['pytest -s', 'FAIL: expected diagnostic\n1 passed in 0.01s']);
+        turn('printed text', ['false && pytest; echo "1 failed"', '1 failed']);
+        turn('printed text, structured', ['false && pytest; echo "1 failed"', { stdout: '1 failed\n', exitCode: 0 }]);
+        turn('built first', ['pnpm build && pnpm test; echo "tests failed"', 'Tests  2 failed | 5 passed (7)\ntests failed']);
         turn('runner help', ['pytest --help | tail -5', 'For example:\n1 failed']);
         turn('script help', ['npm test --help', 'For example:\n1 failed']);
         turn('failure before help', ['pytest', '1 failed'], ['pytest --help', 'Usage: pytest [options]']);
@@ -318,7 +323,7 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.dispose();
 
         expect(mutations.flatMap(mutation => mutation.action === 'complete' && mutation.automationLifecycleFacts?.testsFailed
-            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off', 'failure before help', 'refused rerun']);
+            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off', 'built first', 'failure before help', 'refused rerun']);
     });
 
     it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {
