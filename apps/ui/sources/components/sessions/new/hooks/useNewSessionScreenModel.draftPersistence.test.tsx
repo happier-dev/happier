@@ -1912,6 +1912,44 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }));
     });
 
+    it.each([undefined, 'persisted'] as const)('reopens a typed draft with %s transcript storage before choosing a Direct Preset', async (storageChoice) => {
+        loadNewSessionDraftMock.mockImplementation(() => ({ ...persistedDraft, transcriptStorage: storageChoice }));
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const claudeTarget = 'agent:happier.agent.claude/claude';
+        settingsState.profiles = [{ v: SESSION_PRESET_BODY_VERSION, id: 'direct-review', name: 'Direct review',
+            preferredAgentTargetKey: claudeTarget, defaultPersistenceModeByTargetKey: { [claudeTarget]: 'direct' }, createdAt: 1, updatedAt: 1 }];
+        const first = await renderNewSessionScreenModel(() => {});
+        const model = first.getCurrent();
+        if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+        await act(async () => {
+            model.simpleProps.promptStore?.setPrompt('Check backups');
+            persistDraftNowRef.current?.();
+        });
+        expect(saveNewSessionDraftMock).toHaveBeenLastCalledWith(expect.objectContaining({ input: 'Check backups' }));
+        const saved = saveNewSessionDraftMock.mock.lastCall?.[0];
+        expect(saved?.transcriptStorage).toBe(storageChoice);
+        await first.unmount();
+
+        settingsState.useEnhancedSessionWizard = true;
+        featureFlags.externalSessionsEnabled = true;
+        loadNewSessionDraftMock.mockReturnValue(saved);
+        const reopened = await renderNewSessionScreenModel(() => {});
+        try {
+            const readProfiles = () => {
+                const current = reopened.getCurrent();
+                if (current.variant !== 'wizard') throw new Error('Expected the New Session wizard');
+                return current.wizardProps.profiles;
+            };
+            await waitForModelAssertion(() => expect(readProfiles().profiles.some(row => row.id === 'direct-review')).toBe(true));
+            const preset = readProfiles().profiles.find(row => row.id === 'direct-review')!;
+            await act(async () => { readProfiles().onPressProfile(preset); });
+            expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({
+                transcriptStorage: storageChoice ?? 'direct',
+            });
+        } finally { await reopened.unmount(); }
+    });
+
     it('keeps a saved Direct choice in the draft although the Session starts as an ordinary one', async () => {
         (persistedDraft as any).transcriptStorage = 'direct';
         try {

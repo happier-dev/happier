@@ -3681,6 +3681,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget: operationalBackendTarget,
         agentTarget: draftAgentTarget,
         transcriptStorage: requestedTranscriptStorage,
+        hasUserSelectedTranscriptStorageRef,
         // An inherited Project default stays omitted from the draft.
         selectedProfileId: authoredSelectedProfileId,
         authoredAgentChoice,
