@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
     admitAccountWritePolicy,
-    ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS,
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     AutomationOccurrenceEvidenceEqualityTagV1Schema,
     AutomationPluginEventOccurrenceEvidenceV1Schema,
@@ -2266,7 +2265,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         })).resolves.toEqual(seeded.eventRun);
     });
 
-    it("rejects a retained Run inventory larger than the signed request transport bound without mutation", async () => {
+    it("refuses an incomplete directive for 501 retained Runs without mutation", async () => {
         const account = await db.account.create({
             data: { encryptionMode: "plain" },
             select: { id: true, encryptionMode: true },
@@ -2302,7 +2301,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         if (!scheduleTrigger) throw new Error("Missing exact oversized schedule trigger");
         await db.automationRun.createMany({
             data: Array.from({
-                length: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+                length: 501,
             }, (_, index) => ({
                 id: `run-account-encryption-too-large-${index}`,
                 automationId: automation.id,
@@ -2342,7 +2341,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive,
             }),
-        )).resolves.toEqual({ status: "migration_too_large" });
+        )).resolves.toEqual({ status: "migration_incomplete" });
 
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },
@@ -2358,7 +2357,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         await expect(db.automationRun.count({
             where: { accountId: account.id },
         })).resolves.toBe(
-            ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+            501,
         );
     });
 

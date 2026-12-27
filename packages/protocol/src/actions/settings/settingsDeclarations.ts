@@ -163,13 +163,13 @@ export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
     return {
       titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
       summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',
-      summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again.',
+      summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.',
     } as const;
   }
   return {
     titleKey: 'settingsAccount.turnOffEncryption',
     summaryKey: 'settingsAccount.turnOffEncryptionSummary',
-    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again.',
+    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Connected-service usage history is deleted.',
   } as const;
 }
 

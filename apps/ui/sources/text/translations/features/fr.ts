@@ -3519,7 +3519,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const fr: Copy = {
     encryptionModeDescription: "Chiffre le contenu de ton compte avant son envoi à ton Home.",
     enableEncryptionConfirmTitle: "Activer le chiffrement de bout en bout",
-    enableEncryptionConfirmSummary: "Le contenu de ton compte sera chiffré. Garde ta clé de récupération pour ouvrir le contenu chiffré sur un autre appareil. Associe de nouveau les ordinateurs que tu as associés quand le chiffrement était désactivé.",
+    enableEncryptionConfirmSummary: "Le contenu de ton compte sera chiffré. Garde ta clé de récupération pour ouvrir le contenu chiffré sur un autre appareil. Associe de nouveau les ordinateurs que tu as associés quand le chiffrement était désactivé. L’historique d’utilisation des services connectés est supprimé.",
     encryptionRecoveryKeyRequired: "Saisis ta clé de récupération pour continuer. La clé reste sur cet appareil.",
     encryptionStaysOnHere: "Ce Home ne permet pas de désactiver ensuite le chiffrement.",
     encryptionUpdateRequired: "Mets à jour Happier sur cet appareil, puis réactive le chiffrement de bout en bout.",
@@ -3531,7 +3531,7 @@ const fr: Copy = {
     recoverAutomationTemplatesComplete: 'Déclencheurs récupérés. L’ancienne clé reste sur cet appareil jusqu’à ce que tu décides de l’oublier.',
     recoverAutomationTemplatesRetained: 'Récupération vérifiée. Certains déclencheurs restent chiffrés, verrouillés ou modifiés. L’ancienne clé reste sur cet appareil.',
     turnOffEncryption: 'Désactiver le chiffrement',
-    turnOffEncryptionSummary: "Sans chiffrement de bout en bout, ce Home peut lire le contenu de ton compte et les éléments qui t’appartiennent. Cela comprend les commentaires et les revues d’autres personnes qui sont enregistrés avec tes éléments, même si ces personnes n’y ont plus accès. Les personnes qui pouvaient lire d’anciens commentaires d’autres personnes sur tes documents ou tes designs uniquement grâce à leur accès à l’élément ne pourront plus lire ces commentaires. Tes sessions chiffrées restent chiffrées et passent en lecture seule. Tu peux les continuer dans une nouvelle session. Les déclencheurs de workflow de ces sessions s’arrêtent jusqu’à ce que tu les enregistres de nouveau.",
+    turnOffEncryptionSummary: "Sans chiffrement de bout en bout, ce Home peut lire le contenu de ton compte et les éléments qui t’appartiennent. Cela comprend les commentaires et les revues d’autres personnes qui sont enregistrés avec tes éléments, même si ces personnes n’y ont plus accès. Les personnes qui pouvaient lire d’anciens commentaires d’autres personnes sur tes documents ou tes designs uniquement grâce à leur accès à l’élément ne pourront plus lire ces commentaires. Tes sessions chiffrées restent chiffrées et passent en lecture seule. Tu peux les continuer dans une nouvelle session. Les déclencheurs de workflow de ces sessions s’arrêtent jusqu’à ce que tu les enregistres de nouveau. L’historique d’utilisation des services connectés est supprimé.",
     forgetEncryptionKey: 'Oublier l’ancienne clé de chiffrement',
     forgetEncryptionKeyDescription: 'Les anciennes sessions chiffrées deviennent verrouillées sur cet appareil.',
     forgetEncryptionKeyAction: 'Oublier',

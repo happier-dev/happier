@@ -239,6 +239,23 @@ export function projectArtifactAccountEncryptionMigrationAudience(
 
 const artifactAccountEncryptionMigrationScope = (accountId: string) => ({ accountId, deletedAt: null });
 
+const artifactAccountEncryptionMigrationAudienceSelect = {
+    publicShare: { select: { expiresAt: true, cloudDesignSourceHasContentKey: true } },
+    signedInLink: { select: { artifactId: true } },
+} as const;
+
+export async function listLinkedArtifactAccountEncryptionBlockersInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const rows = await tx.artifact.findMany({
+        where: {
+            ...artifactAccountEncryptionMigrationScope(accountId),
+            OR: [{ publicShare: { isNot: null } }, { signedInLink: { isNot: null } }],
+        },
+        orderBy: { id: 'asc' },
+        select: { id: true, ...artifactAccountEncryptionMigrationAudienceSelect },
+    });
+    return rows.filter(row => projectArtifactAccountEncryptionMigrationAudience(row) === 'retained').map(row => row.id);
+}
+
 export async function readArtifactAccountEncryptionMigrationRowsInTx(
     tx: Tx,
     accountId: string,
@@ -260,8 +277,7 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
             currentBlobId: true,
             provenance: true,
             provenanceDataEncryptionKey: true,
-            publicShare: { select: { expiresAt: true, cloudDesignSourceHasContentKey: true } },
-            signedInLink: { select: { artifactId: true } },
+            ...artifactAccountEncryptionMigrationAudienceSelect,
             revisions: { select: { bodyVersion: true, body: true, blobId: true, provenance: true } },
             reviewComments: { select: { id: true } },
             reviewVerdicts: { orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],

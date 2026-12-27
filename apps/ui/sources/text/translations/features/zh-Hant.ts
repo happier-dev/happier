@@ -3407,7 +3407,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const zhHant: Copy = {
     encryptionModeDescription: "將帳戶內容傳送到 Home 前先加密。",
     enableEncryptionConfirmTitle: "開啟端對端加密",
-    enableEncryptionConfirmSummary: "你的帳戶內容將會加密。請妥善保管復原金鑰，以便在其他裝置上開啟加密內容。請重新配對在加密關閉期間配對的電腦。",
+    enableEncryptionConfirmSummary: "你的帳戶內容將會加密。請妥善保管復原金鑰，以便在其他裝置上開啟加密內容。請重新配對在加密關閉期間配對的電腦。 已連線服務的使用記錄將會刪除。",
     encryptionRecoveryKeyRequired: "輸入復原金鑰以繼續。金鑰會留在此裝置上。",
     encryptionStaysOnHere: "此 Home 不允許之後再關閉加密。",
     encryptionUpdateRequired: "請先在此裝置上更新 Happier，然後重新開啟端對端加密。",
@@ -3419,7 +3419,7 @@ const zhHant: Copy = {
     recoverAutomationTemplatesComplete: '已復原觸發器。舊金鑰會保留在此裝置上，直到你選擇忘記它。',
     recoverAutomationTemplatesRetained: '已檢查復原。部分觸發器仍處於加密、鎖定或已變更狀態。舊金鑰保留在此裝置上。',
     turnOffEncryption: '關閉加密',
-    turnOffEncryptionSummary: "沒有端對端加密時，此 Home 可以讀取你的帳戶內容和歸你所有的項目。這包括作為你的項目一部分儲存的其他人所寫的留言和審查，即使這些人已不再有存取權限。原先僅憑項目存取權限就能閱讀你的文件或設計上其他人先前所寫留言的人，將無法再閱讀這些留言。已加密的工作階段會保持加密並變為唯讀。你可以在新的工作階段中繼續。這些工作階段的工作流程觸發條件會停止，直到你再次儲存它們。",
+    turnOffEncryptionSummary: "沒有端對端加密時，此 Home 可以讀取你的帳戶內容和歸你所有的項目。這包括作為你的項目一部分儲存的其他人所寫的留言和審查，即使這些人已不再有存取權限。原先僅憑項目存取權限就能閱讀你的文件或設計上其他人先前所寫留言的人，將無法再閱讀這些留言。已加密的工作階段會保持加密並變為唯讀。你可以在新的工作階段中繼續。這些工作階段的工作流程觸發條件會停止，直到你再次儲存它們。 已連線服務的使用記錄將會刪除。",
     forgetEncryptionKey: '忘記舊加密金鑰',
     forgetEncryptionKeyDescription: '此裝置上的舊加密工作階段將被鎖定。',
     forgetEncryptionKeyAction: '忘記',

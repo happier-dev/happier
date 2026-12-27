@@ -3490,7 +3490,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const it: Copy = {
     encryptionModeDescription: "Cifra il contenuto del tuo account prima di inviarlo al tuo Home.",
     enableEncryptionConfirmTitle: "Attiva la crittografia end-to-end",
-    enableEncryptionConfirmSummary: "I contenuti del tuo account verranno crittografati. Conserva la chiave di recupero per aprire i contenuti crittografati su un altro dispositivo. Associa di nuovo i computer che hai associato quando la crittografia era disattivata.",
+    enableEncryptionConfirmSummary: "I contenuti del tuo account verranno crittografati. Conserva la chiave di recupero per aprire i contenuti crittografati su un altro dispositivo. Associa di nuovo i computer che hai associato quando la crittografia era disattivata. La cronologia di utilizzo dei servizi connessi viene eliminata.",
     encryptionRecoveryKeyRequired: "Inserisci la chiave di recupero per continuare. La chiave resta su questo dispositivo.",
     encryptionStaysOnHere: "Questo Home non consente di disattivare di nuovo la crittografia.",
     encryptionUpdateRequired: "Aggiorna Happier su questo dispositivo, poi riattiva la crittografia end-to-end.",
@@ -3502,7 +3502,7 @@ const it: Copy = {
     recoverAutomationTemplatesComplete: 'Trigger recuperati. La vecchia chiave rimane su questo dispositivo finché non scegli di dimenticarla.',
     recoverAutomationTemplatesRetained: 'Recupero verificato. Alcuni trigger restano crittografati, bloccati o modificati. La vecchia chiave rimane su questo dispositivo.',
     turnOffEncryption: 'Disattiva la crittografia',
-    turnOffEncryptionSummary: "Senza crittografia end-to-end, questo Home può leggere i contenuti del tuo account e gli elementi che ti appartengono. Sono inclusi i commenti e le revisioni di altre persone salvati come parte dei tuoi elementi, anche se queste persone non hanno più accesso. Chi poteva leggere i vecchi commenti di altre persone nei tuoi documenti o design solo perché aveva accesso all’elemento non potrà più leggerli. Le tue sessioni crittografate restano crittografate e diventano di sola lettura. Puoi continuarle in una nuova sessione. I trigger dei workflow per queste sessioni si fermano finché non li salvi di nuovo.",
+    turnOffEncryptionSummary: "Senza crittografia end-to-end, questo Home può leggere i contenuti del tuo account e gli elementi che ti appartengono. Sono inclusi i commenti e le revisioni di altre persone salvati come parte dei tuoi elementi, anche se queste persone non hanno più accesso. Chi poteva leggere i vecchi commenti di altre persone nei tuoi documenti o design solo perché aveva accesso all’elemento non potrà più leggerli. Le tue sessioni crittografate restano crittografate e diventano di sola lettura. Puoi continuarle in una nuova sessione. I trigger dei workflow per queste sessioni si fermano finché non li salvi di nuovo. La cronologia di utilizzo dei servizi connessi viene eliminata.",
     forgetEncryptionKey: 'Dimentica la vecchia chiave di crittografia',
     forgetEncryptionKeyDescription: 'Le vecchie sessioni crittografate diventano bloccate su questo dispositivo.',
     forgetEncryptionKeyAction: 'Dimentica',

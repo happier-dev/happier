@@ -1,3 +1,4 @@
+import { PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX } from '../../../../../server/sources/app/kv/accountScopedKv';
 import 'fake-indexeddb/auto';
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import React from 'react';
@@ -43,6 +44,7 @@ import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvel
     serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { randomUUID } from 'node:crypto';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
 import * as cryptoRandom from '@/platform/cryptoRandom';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
@@ -55,7 +57,8 @@ import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModule
 import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '../../../../../server/sources/testkit/databaseIntegrationHarness';
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { automationRoutes } from '../../../../../server/sources/app/api/routes/automations/automationRoutes';
@@ -81,6 +84,9 @@ import { runAutomationNow } from '../../../../../server/sources/app/automations/
 import { encodeStoredText } from '../../../../../server/sources/storage/storedContent';
 import { encryptLegacy } from '../../../../../cli/src/api/encryption';
 import { db } from '../../../../../server/sources/storage/db';
+import { readDatabaseTransactionTimeoutsFromEnv } from '../../../../../server/sources/config/databaseTransactions';
+import { logger as serverLogger } from '../../../../../server/sources/utils/logging/log';
+import { SERVER_IDENTITY_CACHE_KEY } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
 
@@ -156,7 +162,11 @@ const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import
 
 const homeUrl = 'https://encryption-settings.test';
 const homeId = 'srv_encryption_settings_conversion';
-let database: LightSqliteHarness;
+let database: Pick<LightSqliteHarness, 'close' | 'resetEnv'>;
+const measure = process.env.HAPPIER_MEASURE_WORKFLOW_SWITCH === '1';
+const measureOnPostgres = measure && process.env.HAPPIER_DB_PROVIDER === 'postgres' && !!process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID;
+let observeHome: ((event: { method: string; path: string; requestBytes: number; responseBytes: number; ms: number; status: number }) => void) | undefined;
+
 let app: ReturnType<typeof createAuthenticatedTestApp>;
 let restoreExecutor: (() => void) | undefined;
 const migrations: number[] = [];
@@ -169,12 +179,15 @@ let refusedPath: string | undefined;
 beforeAll(async () => {
     restoreExecutor = await installRealActionExecutorModuleLoader();
     finishLaunchCurtain();
-    database = await createLightSqliteHarness({ tempDirPrefix: 'happier-encryption-settings-', initAuth: true, initEncrypt: true, initFiles: true,
-        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+    const env = { AUTH_REQUIRED_LOGIN_PROVIDERS: '',
             HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
-            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee', HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeId } });
-    app = createAuthenticatedTestApp({ authentication: 'real' });
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee', HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeId };
+    database = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-encryption-settings-', initAuth: true, initEncrypt: true, initFiles: true, env });
+    if (measureOnPostgres) {
+        await db.simpleCache.create({ data: { key: SERVER_IDENTITY_CACHE_KEY, value: homeId } });
+    }
+    app = createAuthenticatedTestApp({ authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     authRoutes(app);
     featuresRoutes(app);
     accountRoutes(app);
@@ -193,8 +206,11 @@ async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     if (url.pathname === refusedPath) return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    const start = observeHome ? performance.now() : 0;
     const result = await app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
         ...(init?.body ? { payload: String(init.body) } : {}) });
+    observeHome?.({ method, path: url.pathname, requestBytes: Buffer.byteLength(String(init?.body ?? '')),
+        responseBytes: result.rawPayload.byteLength, ms: performance.now() - start, status: result.statusCode });
     homeRequests.push(`${method} ${url.pathname} ${result.statusCode}`);
     if (method === 'POST' && url.pathname === '/v1/account/encryption/migrate') {
         migrations.push(result.statusCode);
@@ -2151,6 +2167,47 @@ async function enrollPassword({ scope, credentials, request }: CurrentAccount): 
     return email.normalizedEmail;
 }
 
+it('names the pet, linked Doc and saved plugin data before requesting the password', async () => {
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async fixture => {
+            const { accountId } = fixture.scope;
+            const email = normalizeVerifiedEmail(`${accountId}@example.test`);
+            if (!email) throw new Error('Expected the fixture email');
+            await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+            installPasswordKdfWorkerBoundary();
+            await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
+            await db.accountPasswordCredential.create({ data: { accountId, credential: await preparePlainAccountPasswordEnroll(fixture.request,
+                { normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword }) } });
+
+            const id = randomUUID();
+            const created = await fixture.request('/v1/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id, header: encodePlainArtifactStoredContent({ title: 'Release checklist' }),
+                    body: encodePlainArtifactStoredContent({ body: 'Check the release' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+            expect(created.status, await created.clone().text()).toBe(200);
+            await db.artifactSignedInLink.create({ data: { artifactId: id, createdByUserId: accountId, tokenHash: Buffer.from(id) } });
+            await db.accountPetPackage.create({ data: {
+                id: `pet-${accountId}`, accountId, packageFormat: 'codexAtlasV1', contentMode: 'plain', manifest: { id: 'pet' },
+                digest: 'sha256:pet', sizeBytes: 1, origin: { kind: 'manualImport' },
+            } });
+            await db.userKVStore.create({ data: {
+                accountId, key: `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}example.preflight`, value: new TextEncoder().encode('plugin-data'),
+            } });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(true);
+                expect(prompt).not.toHaveBeenCalled();
+                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionPluginDataBlocksTitle',
+                    expect.stringContaining('encryptionPetBlocks'));
+                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionPluginDataBlocksTitle',
+                    expect.stringContaining('encryptionNamedLinksBlock(names=Release checklist)'));
+                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionPluginDataBlocksTitle',
+                    expect.stringContaining('encryptionPluginDataBlocks'));
+                expect(migrations).toEqual([]);
+            });
+        }, 'plain-created');
+    } finally { prompt.mockRestore(); }
+});
+
 // 0.2 created such Accounts until February 2026: the Home knows the signing key, and no content key was ever stored.
 it.each([false, true])('turns encryption on for a Plain Account whose content key was never stored, password %s', async password => {
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
@@ -2223,7 +2280,7 @@ async function createPlainSession({ credentials, request }: CurrentAccount, name
 }
 
 /** A 0.2 schedule that writes to a Session, stored in the Account's own mode, with the Runs it already had on this version. */
-async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'plain' | 'e2ee', ranAs: readonly ('trigger' | 'manual')[]) {
+async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'plain' | 'e2ee', ranAs: readonly ('trigger' | 'manual')[], measuredRunCount?: number) {
     const { credentials, request, scope: { accountId } } = fixture;
     if (!isLegacyAuthCredentials(credentials)) throw new Error('The released schedule requires the fixture Recovery Key');
     const session = await (mode === 'e2ee' ? createLayoutOneSession : createPlainSession)(fixture, 'scheduled');
@@ -2258,7 +2315,10 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
             occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: at } }) },
         { kind: 'manual' as const, invokedAt: at },
     ];
-    for (const cause of causes.filter(cause => ranAs.includes(cause.kind))) {
+    const retainedCauses = measuredRunCount === undefined
+        ? causes.filter(cause => ranAs.includes(cause.kind))
+        : Array.from({ length: measuredRunCount }, () => causes[1]!);
+    for (const cause of retainedCauses) {
         const runId = randomUUID();
         const [rootId, stepId] = [randomUUID(), randomUUID()];
         const key = mode === 'plain' ? null : await createResourceDataKey({ credentials: {
@@ -2292,9 +2352,10 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
     }
     const readContent = async () => ({
         template: (await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).templateCiphertext,
-        snapshots: (await db.automationRun.findMany({ where: { id: { in: runs } } }))
+        snapshots: (await db.automationRun.findMany({ where: measuredRunCount === undefined ? { id: { in: runs } } : { automationId: automation.id },
+            select: { workflowAcceptedSnapshotEnvelope: true } }))
             .map(run => JSON.parse(run.workflowAcceptedSnapshotEnvelope ?? 'null')?.t),
-        runKeys: await db.workflowRunDataKeyEnvelope.count({ where: { runId: { in: runs } } }),
+        runKeys: await db.workflowRunDataKeyEnvelope.count({ where: measuredRunCount === undefined ? { runId: { in: runs } } : { run: { automationId: automation.id } } }),
     });
     /** The next Run as the assigned computer gets it from the Home. */
     const startNextRun = async () => {
@@ -2366,3 +2427,51 @@ it('presents the restore step and leaves storage encrypted when a data-key devic
         });
     }, 'data-key');
 });
+
+
+it.runIf(measure).each([501, 2_000, 5_000])('measures a populated Home switching %i Workflow Runs', async runCount => {
+    database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: '' });
+    const automate = await import('@/sync/ops/account/buildAccountEncryptionMigrationAutomations');
+    const build = automate.buildAccountEncryptionMigrationAutomations;
+    let clientMs = 0;
+    const sealing = vi.spyOn(automate, 'buildAccountEncryptionMigrationAutomations').mockImplementation(async input => {
+        const startedAt = performance.now();
+        try { return await build(input); }
+        finally { clientMs += performance.now() - startedAt; }
+    });
+    const warnings = vi.spyOn(serverLogger, 'warn');
+    const events: Array<Parameters<NonNullable<typeof observeHome>>[0]> = [];
+    observeHome = event => {
+        if (event.path === '/v1/account/encryption/migrate/automations/inventory'
+            || event.path === '/v1/account/encryption/migrate') events.push(event);
+    };
+    try {
+        await withCurrentAccount(async fixture => {
+            const schedule = await createReleasedSessionSchedule(fixture, 'plain', [], runCount);
+            const where = { id: fixture.scope.accountId };
+            const before = await db.account.findUniqueOrThrow({ where });
+            await withEncryptionSettings(fixture, async (toggle) => { await toggle(true); });
+            const after = await db.account.findUniqueOrThrow({ where });
+            const provider = measureOnPostgres ? 'postgres' : 'sqlite';
+            const { timeoutMs, maxWaitMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, provider);
+            const rolledBackAtDeadline = warnings.mock.calls.some(([record]) => typeof record === 'object'
+                && record !== null && record.module === 'storage-tx' && record.event === 'transaction-rollback'
+                && record.outcome === 'deadline-exceeded'
+                && record.callSite?.includes('registerAccountEncryptionMigrateRoutes.ts'));
+            console.info(JSON.stringify({ db: provider, runCount, clientMs, events, timeoutMs, maxWaitMs, rolledBackAtDeadline,
+                mode: after.encryptionMode, committed: after.encryptionMode === 'e2ee' }));
+            expect(events.find(event => event.method === 'GET')?.status).toBe(200);
+            const post = events.find(event => event.method === 'POST');
+            expect(post).toBeDefined();
+            if (post?.status === 200) {
+                expect(after.encryptionMode).toBe('e2ee');
+                expect((await schedule.readContent()).snapshots).toEqual(Array(runCount).fill('encrypted'));
+            } else {
+                expect(after.encryptionMode).toBe(before.encryptionMode);
+                expect((await schedule.readContent()).snapshots).toEqual(Array(runCount).fill('plain'));
+                expect(post?.status).toBe(500);
+                expect(rolledBackAtDeadline).toBe(true);
+            }
+        }, 'plain-created');
+    } finally { observeHome = undefined; warnings.mockRestore(); sealing.mockRestore(); database.resetEnv(); }
+}, 300_000);

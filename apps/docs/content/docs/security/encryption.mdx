@@ -152,6 +152,16 @@ yet. If conversion is refused for this reason, the current mode and data remain
 unchanged. Keep using the current encryption mode until plugin data conversion is
 supported.
 
+The app lists saved pets and Docs with sharing links before requesting your
+password. Revoke the links in each Doc’s sharing settings to proceed. Accounts
+with pets must keep their current mode until pet library conversion is supported.
+Switching encryption deletes connected-service usage history. The app tells you
+this when it asks you to confirm.
+
+The Home processes a switch in a single request. If the request exceeds the
+Home’s HTTP body limit, the app reports that the account is too large to switch
+in one operation.
+
 In unreleased 0.3 development, a Home can't look after [cloud computers it provides](/apps/control-panel#cloud-computers-your-home-provides) for an
 encrypted Account. If you still have some when you turn encryption on, the question
 names them and its button is **Delete them and switch**. One yes deletes the computers

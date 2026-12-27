@@ -50,7 +50,7 @@ import {
     replaceWorkflowRunKeyEnvelopesInTx,
     WorkflowRunAccessError,
 } from "@/app/workflows/workflowRunAccess";
-import { ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS, ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -1543,7 +1543,6 @@ export type AutomationAccountEncryptionMigrationResult =
     | Readonly<{ status: "applied" }>
     | Readonly<{ status: "not_empty" }>
     | Readonly<{ status: "migration_incomplete" }>
-    | Readonly<{ status: "migration_too_large" }>
     | Readonly<{ status: "invalid_content"; /** The refusing check, for the log. */ check: string }>
     | Readonly<{ status: "workflow_admission_approval_pending" }>;
 
@@ -4053,12 +4052,6 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         return clearResult === "cleared"
             ? { status: "applied" }
             : { status: "not_empty" };
-    }
-    if (
-        rows.length > ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS
-        || runRows.length > ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS
-    ) {
-        return { status: "migration_too_large" };
     }
     const directiveRuns = directive.runs;
     const inventoryMatch = automationMigrationItemsMatchInventory(

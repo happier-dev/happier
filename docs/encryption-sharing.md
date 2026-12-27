@@ -949,7 +949,7 @@ Account-owned `UploadedFile` custody in the `artifact-blob-conversion-v1:`
 namespace, not a readable Artifact or a mode change. The signed directive binds
 the source bytes' SHA-256, target stage identity, target bytes' SHA-256 and target
 envelope kind; it carries no inline binary bytes and retains the owning signed
-request's 8 MiB budget. The Account transaction rechecks source custody and the
+request's HTTP body limit. The Account transaction rechecks source custody and the
 complete retained set, then atomically replaces head/history, resource keys,
 recipient wraps and private blob locators. Displaced files become rejected
 cleanup custody in that transaction. Exact replay verifies target bytes as well

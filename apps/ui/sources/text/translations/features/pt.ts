@@ -3477,7 +3477,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const pt: Copy = {
     encryptionModeDescription: "Criptografa o conteúdo da sua conta antes de enviá-lo ao seu Home.",
     enableEncryptionConfirmTitle: "Ativar a criptografia de ponta a ponta",
-    enableEncryptionConfirmSummary: "O conteúdo da sua conta será criptografado. Guarde a chave de recuperação para abrir o conteúdo criptografado em outro dispositivo. Emparelhe novamente os computadores que você emparelhou enquanto a criptografia estava desativada.",
+    enableEncryptionConfirmSummary: "O conteúdo da sua conta será criptografado. Guarde a chave de recuperação para abrir o conteúdo criptografado em outro dispositivo. Emparelhe novamente os computadores que você emparelhou enquanto a criptografia estava desativada. O histórico de utilização dos serviços ligados é eliminado.",
     encryptionRecoveryKeyRequired: "Digite sua chave de recuperação para continuar. A chave fica neste dispositivo.",
     encryptionStaysOnHere: "Este Home não permite desativar a criptografia depois.",
     encryptionUpdateRequired: "Atualize o Happier neste dispositivo e ative a criptografia de ponta a ponta novamente.",
@@ -3489,7 +3489,7 @@ const pt: Copy = {
     recoverAutomationTemplatesComplete: 'Gatilhos recuperados. A chave antiga permanece neste dispositivo até você escolher esquecê-la.',
     recoverAutomationTemplatesRetained: 'Recuperação verificada. Alguns gatilhos continuam criptografados, bloqueados ou alterados. A chave antiga permanece neste dispositivo.',
     turnOffEncryption: 'Desativar a criptografia',
-    turnOffEncryptionSummary: "Sem a criptografia de ponta a ponta, este Home pode ler o conteúdo da sua conta e os itens que pertencem a você. Isso inclui comentários e revisões de outras pessoas armazenados como parte dos seus itens, mesmo que essas pessoas já não tenham acesso. Quem só conseguia ler comentários antigos de outras pessoas nos seus documentos ou designs porque tinha acesso ao item não poderá mais ler esses comentários. As suas sessões criptografadas continuam criptografadas e passam a ser somente leitura. Você pode continuá-las numa nova sessão. Os acionadores de fluxos de trabalho dessas sessões param até que você os salve novamente.",
+    turnOffEncryptionSummary: "Sem a criptografia de ponta a ponta, este Home pode ler o conteúdo da sua conta e os itens que pertencem a você. Isso inclui comentários e revisões de outras pessoas armazenados como parte dos seus itens, mesmo que essas pessoas já não tenham acesso. Quem só conseguia ler comentários antigos de outras pessoas nos seus documentos ou designs porque tinha acesso ao item não poderá mais ler esses comentários. As suas sessões criptografadas continuam criptografadas e passam a ser somente leitura. Você pode continuá-las numa nova sessão. Os acionadores de fluxos de trabalho dessas sessões param até que você os salve novamente. O histórico de utilização dos serviços ligados é eliminado.",
     forgetEncryptionKey: 'Esquecer a chave de criptografia antiga',
     forgetEncryptionKeyDescription: 'As sessões criptografadas antigas ficam bloqueadas neste dispositivo.',
     forgetEncryptionKeyAction: 'Esquecer',

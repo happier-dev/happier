@@ -1,3 +1,4 @@
+import { decryptArtifactListItems } from '@/sync/engine/artifacts/syncArtifacts';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { deriveLegacyAccountContentKey } from '@/sync/encryption/encryption';
@@ -27,7 +28,7 @@ import { derivePasswordAuthenticationKey } from '@/auth/password/preparePassword
 import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { migrateAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMigrate';
+import { migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { buildAccountEncryptionMigrateToPlainRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToPlainRequest';
 import { getConnectedServiceCredentialSealed } from '@/sync/api/account/apiConnectedServicesV2';
 import { buildAccountEncryptionMigrateToE2eeRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
@@ -39,7 +40,7 @@ import { accountEncryptionSettingsHistoryUnavailable, type AccountEncryptionSett
 import { createEncryptionFromAuthCredentials, holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { fetchLiveOwnedMachineRows } from '@/sync/engine/machines/syncMachines';
 import { fetchAccountEncryptionMigrationKvInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationKvInventory';
-import { createArtifactAccessApi, fetchArtifactBlob, stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/sync/api/artifacts/apiArtifacts';
+import { createArtifactAccessApi, fetchArtifactBlob, fetchArtifactReadBatch, stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/sync/api/artifacts/apiArtifacts';
 import { readStepSessionOwnerFactsForPlain } from '@/sync/api/session/claimWorkflowStepSession';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { MACHINE_POOL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
@@ -288,6 +289,35 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         if (sourceStorage.mode === 'e2ee' && !sourceStorage.material.contentRoot) throw new AccountScopedContentRootRequiredError();
         await params.admitSettings();
         requireCurrentScope();
+
+        const blockers = await readAccountEncryptionMigrationBlockers(homeRequest, params.signal).catch(() => null);
+        requireCurrentScope();
+        params.signal?.throwIfAborted();
+        if (blockers) {
+            const messages: string[] = [];
+            if (blockers.pets) messages.push(t('settingsAccount.encryptionPetBlocks'));
+            if (blockers.pluginData) messages.push(t('settingsAccount.encryptionPluginDataBlocks'));
+            if (blockers.linkedArtifactIds.length > 0) {
+                const rows = await fetchArtifactReadBatch(credentials, blockers.linkedArtifactIds,
+                    { request: homeRequest, projection: 'headers', signal: params.signal }).catch(() => []);
+                const opened = await decryptArtifactListItems({
+                    artifacts: rows.flatMap(row => row.ok ? [row.artifact] : []),
+                    encryption: sourceEncryption, accountMode: currentness.mode, artifactDataKeys: new Map(),
+                    includeProvenance: false,
+                });
+                requireCurrentScope();
+                params.signal?.throwIfAborted();
+                const names = opened.flatMap(row => row.isDecrypted && row.title?.trim() ? [row.title.trim()] : []);
+                if (names.length) messages.push(t('settingsAccount.encryptionNamedLinksBlock', { names: names.join(', ') }));
+                messages.push(t('settingsAccount.encryptionConversionLinksRetained'));
+            }
+            if (messages.length) {
+                throw new HappyError(messages.join('\n\n'), false, {
+                    code: blockers.pluginData ? 'plugin_collections_not_empty' : blockers.pets ? 'pets_not_empty' : 'artifacts_not_empty',
+                });
+            }
+        }
+
         const connectedServiceProfiles = profile.connectedServicesV2.flatMap((svc) =>
             svc.profiles.map((p) => ({
                 serviceId: ConnectedServiceIdSchema.parse(svc.serviceId),

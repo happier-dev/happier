@@ -7,7 +7,7 @@ export type Copy = typeof en;
 export const en = {
     encryptionModeDescription: "Encrypt your Account content before it’s sent to your Home.",
     enableEncryptionConfirmTitle: "Turn on end-to-end encryption",
-    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again.",
+    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.",
     encryptionRecoveryKeyRequired: "Enter your recovery key to continue. The key stays on this device.",
     encryptionStaysOnHere: "This Home doesn’t let you turn encryption off again.",
     encryptionUpdateRequired: "Update Happier on this device, then turn on end-to-end encryption again.",
@@ -19,7 +19,7 @@ export const en = {
     recoverAutomationTemplatesComplete: 'Older triggers recovered. The old encryption key stays on this device until you choose to forget it.',
     recoverAutomationTemplatesRetained: 'Recovery checked. Some triggers remain encrypted, locked, or changed. The old encryption key stays on this device.',
     turnOffEncryption: 'Turn off encryption',
-    turnOffEncryptionSummary: "Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews by other people that are stored as part of your items, even if those people no longer have access. People who could read older comments by others on your Documents or Designs only because they had access to the item will lose access to those comments. Your encrypted sessions stay encrypted and become read-only. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again.",
+    turnOffEncryptionSummary: "Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews by other people that are stored as part of your items, even if those people no longer have access. People who could read older comments by others on your Documents or Designs only because they had access to the item will lose access to those comments. Your encrypted sessions stay encrypted and become read-only. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Connected-service usage history is deleted.",
     forgetEncryptionKey: 'Forget the old encryption key',
     forgetEncryptionKeyDescription: 'Older encrypted sessions on this device become locked.',
     forgetEncryptionKeyAction: 'Forget',

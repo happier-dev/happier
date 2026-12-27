@@ -645,10 +645,7 @@ async function seedOneAccount(params: Readonly<{
                 }]
                 : [],
         })),
-        // The released direct migration request intentionally caps one
-        // participant segment at 500 rows. This is the exact segment a
-        // future Account-owned PEP1 coordinator must stage and replay; it is
-        // not a claim that the legacy one-shot route can migrate 10,000 rows.
+        // A partial directive must leave all retained Runs intact.
         runs: runs.slice(0, BATCH_SIZE).map((run) => {
             const index = Number(run.id.slice("pep1-measurement-run-".length));
             const item = buildRunItem({
@@ -696,7 +693,7 @@ describe.skipIf(!ENABLED)("PEP1 Automation Run measurement (integration)", () =>
         await harness.close();
     });
 
-    it("measures one Account with 10,000 retained Runs and exposes the legacy direct-surface limit", async () => {
+    it("measures one Account with 10,000 retained Runs and verifies refusal of a partial directive", async () => {
         const sourceEnvelope = JSON.stringify(
             AutomationStoredContentEnvelopeV1Schema.parse({
                 t: "plain",
@@ -891,7 +888,7 @@ describe.skipIf(!ENABLED)("PEP1 Automation Run measurement (integration)", () =>
                 }),
             ),
         );
-        expect(legacyDirectSegment.result).toEqual({ status: "migration_too_large" });
+        expect(legacyDirectSegment.result).toEqual({ status: "migration_incomplete" });
         const retainedRunRowsAfterLegacyAttempt = await db.automationRun.count({
             where: { accountId: seeded.result.accountId },
         });

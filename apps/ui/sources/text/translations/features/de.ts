@@ -3496,7 +3496,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const de: Copy = {
     encryptionModeDescription: "Verschlüsselt deine Kontoinhalte, bevor sie an dein Home gesendet werden.",
     enableEncryptionConfirmTitle: "Ende-zu-Ende-Verschlüsselung aktivieren",
-    enableEncryptionConfirmSummary: "Die Inhalte deines Kontos werden verschlüsselt. Bewahre deinen Wiederherstellungsschlüssel auf, um verschlüsselte Inhalte auf einem anderen Gerät zu öffnen. Kopple alle Computer erneut, die du bei ausgeschalteter Verschlüsselung gekoppelt hast.",
+    enableEncryptionConfirmSummary: "Die Inhalte deines Kontos werden verschlüsselt. Bewahre deinen Wiederherstellungsschlüssel auf, um verschlüsselte Inhalte auf einem anderen Gerät zu öffnen. Kopple alle Computer erneut, die du bei ausgeschalteter Verschlüsselung gekoppelt hast. Der Nutzungsverlauf verbundener Dienste wird gelöscht.",
     encryptionRecoveryKeyRequired: "Gib deinen Wiederherstellungsschlüssel ein, um fortzufahren. Der Schlüssel bleibt auf diesem Gerät.",
     encryptionStaysOnHere: "Auf diesem Home kannst du die Verschlüsselung danach nicht wieder deaktivieren.",
     encryptionUpdateRequired: "Aktualisiere Happier auf diesem Gerät und aktiviere die Ende-zu-Ende-Verschlüsselung dann erneut.",
@@ -3508,7 +3508,7 @@ const de: Copy = {
     recoverAutomationTemplatesComplete: 'Ältere Auslöser wiederhergestellt. Der alte Schlüssel bleibt auf diesem Gerät, bis du ihn vergisst.',
     recoverAutomationTemplatesRetained: 'Wiederherstellung geprüft. Einige Auslöser bleiben verschlüsselt, gesperrt oder geändert. Der alte Schlüssel bleibt auf diesem Gerät.',
     turnOffEncryption: 'Verschlüsselung deaktivieren',
-    turnOffEncryptionSummary: "Ohne Ende-zu-Ende-Verschlüsselung kann dieses Home deine Kontoinhalte und die Elemente lesen, die dir gehören. Dazu gehören auch Kommentare und Reviews anderer, die als Teil deiner Elemente gespeichert sind, selbst wenn diese Personen keinen Zugriff mehr haben. Wer ältere Kommentare anderer in deinen Dokumenten oder Designs nur dank des Zugriffs auf das jeweilige Element lesen konnte, verliert den Zugriff auf diese Kommentare. Deine verschlüsselten Sessions bleiben verschlüsselt und können nur noch gelesen werden. Du kannst in einer neuen Session damit weitermachen. Workflow-Auslöser für diese Sessions stoppen, bis du sie erneut speicherst.",
+    turnOffEncryptionSummary: "Ohne Ende-zu-Ende-Verschlüsselung kann dieses Home deine Kontoinhalte und die Elemente lesen, die dir gehören. Dazu gehören auch Kommentare und Reviews anderer, die als Teil deiner Elemente gespeichert sind, selbst wenn diese Personen keinen Zugriff mehr haben. Wer ältere Kommentare anderer in deinen Dokumenten oder Designs nur dank des Zugriffs auf das jeweilige Element lesen konnte, verliert den Zugriff auf diese Kommentare. Deine verschlüsselten Sessions bleiben verschlüsselt und können nur noch gelesen werden. Du kannst in einer neuen Session damit weitermachen. Workflow-Auslöser für diese Sessions stoppen, bis du sie erneut speicherst. Der Nutzungsverlauf verbundener Dienste wird gelöscht.",
     forgetEncryptionKey: 'Den alten Verschlüsselungsschlüssel vergessen',
     forgetEncryptionKeyDescription: 'Ältere verschlüsselte Sessions werden auf diesem Gerät gesperrt.',
     forgetEncryptionKeyAction: 'Vergessen',

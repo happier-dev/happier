@@ -3378,7 +3378,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const es: Copy = {
     encryptionModeDescription: "Cifra el contenido de tu cuenta antes de enviarlo a tu Home.",
     enableEncryptionConfirmTitle: "Activar el cifrado de extremo a extremo",
-    enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo. Vuelve a vincular los ordenadores que vinculaste mientras el cifrado estaba desactivado.",
+    enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo. Vuelve a vincular los ordenadores que vinculaste mientras el cifrado estaba desactivado. Se elimina el historial de uso de los servicios conectados.",
     encryptionRecoveryKeyRequired: "Introduce tu clave de recuperación para continuar. La clave permanece en este dispositivo.",
     encryptionStaysOnHere: "Este Home no permite volver a desactivar el cifrado.",
     encryptionUpdateRequired: "Actualiza Happier en este dispositivo y vuelve a activar el cifrado de extremo a extremo.",
@@ -3390,7 +3390,7 @@ const es: Copy = {
     recoverAutomationTemplatesComplete: 'Disparadores recuperados. La clave anterior permanece en este dispositivo hasta que decidas olvidarla.',
     recoverAutomationTemplatesRetained: 'Recuperación comprobada. Algunos disparadores siguen cifrados, bloqueados o modificados. La clave anterior permanece en este dispositivo.',
     turnOffEncryption: 'Desactivar el cifrado',
-    turnOffEncryptionSummary: "Sin cifrado de extremo a extremo, este Home puede leer el contenido de tu cuenta y los elementos que te pertenecen. Esto incluye los comentarios y las revisiones de otras personas que se guardan como parte de tus elementos, aunque esas personas ya no tengan acceso. Quienes solo podían leer comentarios anteriores de otras personas en tus documentos o diseños porque tenían acceso al elemento dejarán de poder leerlos. Tus sesiones cifradas siguen cifradas y pasan a ser de solo lectura. Puedes continuarlas en una nueva sesión. Los disparadores de flujos de trabajo de estas sesiones se detienen hasta que los vuelvas a guardar.",
+    turnOffEncryptionSummary: "Sin cifrado de extremo a extremo, este Home puede leer el contenido de tu cuenta y los elementos que te pertenecen. Esto incluye los comentarios y las revisiones de otras personas que se guardan como parte de tus elementos, aunque esas personas ya no tengan acceso. Quienes solo podían leer comentarios anteriores de otras personas en tus documentos o diseños porque tenían acceso al elemento dejarán de poder leerlos. Tus sesiones cifradas siguen cifradas y pasan a ser de solo lectura. Puedes continuarlas en una nueva sesión. Los disparadores de flujos de trabajo de estas sesiones se detienen hasta que los vuelvas a guardar. Se elimina el historial de uso de los servicios conectados.",
     forgetEncryptionKey: 'Olvidar la clave de cifrado anterior',
     forgetEncryptionKeyDescription: 'Las sesiones cifradas anteriores se bloquean en este dispositivo.',
     forgetEncryptionKeyAction: 'Olvidar',

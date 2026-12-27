@@ -428,18 +428,14 @@ const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
     workflow: z.optional(AccountEncryptionMigrateWorkflowRunDirectiveSchema),
   }));
 
-export const ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS = 500;
-
 export const AccountEncryptionMigrateAutomationsDirectiveSchema =
   lazyZodSchema(() => z.discriminatedUnion('action', [
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({ action: z.literal('clear') }),
     z.strictObject({
         action: z.literal('migrate'),
-        templates: z
-          .array(AutomationsMigrationItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
-        runs: z
-          .array(AutomationRunMigrationItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
+        templates: z.array(AutomationsMigrationItemSchema),
+        runs: z.array(AutomationRunMigrationItemSchema),
       }),
   ]));
 export type AccountEncryptionMigrateAutomationsDirective = z.infer<
@@ -452,7 +448,7 @@ export type AccountEncryptionMigrateAutomationsDirectiveInput = z.input<
 
 /** Complete current owner inventory for the active V4 transition, not V5 staging. */
 export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZodSchema(() => z.strictObject({
-  templates: z.array(AutomationsMigrationItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
+  templates: z.array(AutomationsMigrationItemSchema),
   runs: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(AutomationRunMigrationItemSchema, { workflow: true }), {
     automationId: z.nullable(z.string().check(z.minLength(1))),
     occurrenceKey: z.nullable(z.string().check(z.minLength(1))),
@@ -468,7 +464,7 @@ export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZo
         destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),
-  }))).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
+  }))),
 }));
 export type AccountEncryptionMigrateAutomationsInventoryResponse = z.infer<typeof AccountEncryptionMigrateAutomationsInventoryResponseSchema>;
 
@@ -640,7 +636,7 @@ export const AccountEncryptionMigrateSessionsDirectiveSchema =
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({
         // The Account transition is one atomic census. Its real transport
-        // ceiling is the aggregate 8 MiB request bound enforced at ingress;
+        // ceiling is the Home’s HTTP request body limit enforced at ingress;
         // an item-count ceiling rejects otherwise valid complete inventories.
         action: z.literal('migrate'),
         items: z.array(AccountEncryptionMigrateSessionItemSchema),
@@ -731,8 +727,6 @@ export const AccountEncryptionMigratePetsDirectiveSchema =
 export type AccountEncryptionMigratePetsDirective = z.infer<
   typeof AccountEncryptionMigratePetsDirectiveSchema
 >;
-
-export const ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES = 8_000_000;
 
 /** One Account-owned new-session draft replacement in the atomic V4 migration. */
 export const AccountEncryptionMigrateSessionDraftItemSchema = lazyZodSchema(() => z.strictObject({
@@ -2360,6 +2354,16 @@ export type AccountEncryptionMigrateInvalidParamsReason = z.infer<
   typeof AccountEncryptionMigrateInvalidParamsReasonSchema
 >;
 
+export const AccountEncryptionMigrateBlockersResponseSchema =
+  lazyZodSchema(() => z.strictObject({
+    pets: z.boolean(),
+    pluginData: z.boolean(),
+    linkedArtifactIds: z.array(z.string()),
+  }));
+
+export const AccountEncryptionMigrateTooLargeResponseSchema =
+  lazyZodSchema(() => z.strictObject({ error: z.literal('migration_too_large') }));
+
 export const AccountEncryptionMigrateBadRequestResponseSchema =
   lazyZodSchema(() => z.discriminatedUnion('error', [
     z.strictObject({
@@ -2375,7 +2379,7 @@ export const AccountEncryptionMigrateBadRequestResponseSchema =
     z.strictObject({ error: z.literal('session_organization_not_empty') }),
     z.strictObject({ error: z.literal('pets_not_empty') }),
     z.strictObject({ error: z.literal('plugin_collections_not_empty') }),
-    z.strictObject({ error: z.literal('migration_too_large') }),
+    AccountEncryptionMigrateTooLargeResponseSchema,
     z.strictObject({
       error: z.literal('metadata_privacy_upgrade_required'),
     }),

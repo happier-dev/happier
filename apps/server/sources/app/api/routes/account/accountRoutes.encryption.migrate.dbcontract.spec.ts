@@ -1,3 +1,4 @@
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -21,7 +22,6 @@ import * as privacyKit from "privacy-kit";
 
 import {
     signAccountContentKeyBindingV1,
-    ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     attachAccountEncryptionMigrateProofSignatureV1,
     buildAccountStoredContentCompatibilityHttpHeadersV1,
@@ -165,12 +165,10 @@ function createPlainCredentialRecord(params: Readonly<{
     };
 }
 
-function createTestApp() {
+function createTestApp(bodyLimit = SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1) {
     const app = Fastify({
         logger: false,
-        bodyLimit:
-            ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES
-            + 2_000_000,
+        bodyLimit,
     });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
@@ -1943,8 +1941,9 @@ describe(
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
                 const templateCiphertext =
                     "x".repeat(220_000);
+                const sizeLimitedHome = createTestApp(templateCiphertext.length);
                 const response = await injectMigration(
-                    app,
+                    sizeLimitedHome,
                     account.id,
                     {
                         toMode: "plain",
@@ -1995,12 +1994,12 @@ describe(
                             action: "assert_empty",
                         },
                     },
-                );
+                ).finally(() => sizeLimitedHome.close());
 
                 expect(
                     response.statusCode,
                     response.body,
-                ).toBe(400);
+                ).toBe(413);
                 expect(response.json()).toEqual({
                     error: "migration_too_large",
                 });

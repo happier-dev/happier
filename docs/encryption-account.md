@@ -222,7 +222,10 @@ material omits that entry, so faces keep their seeded fallback. A plaintext crea
 Account, a sealed create for a Plain Account and an inconsistent E2EE binding are
 refused with `account_encryption_mode_mismatch` before any bytes are written, and
 the persistence transaction re-decides mode against the persisted Account. The
-Account-mode transition still requires an empty pet library.
+Account-mode transition still requires an empty pet library. Before the
+password prompt, the app reads the Home’s blocker summary and opens the linked
+Doc headers locally to display their names. The commit owners still decide
+whether the transaction may proceed.
 
 ## Shared internal Tasks (0.3 development integration)
 
@@ -2298,8 +2301,7 @@ containing transport contracts still apply.
 Account-mode conversion reads the complete Review Comment and event inventory
 and checks exact source envelopes and currentness before rewriting it in the
 Account transition transaction. Comment and event counts have no separate
-ceiling; the containing Account transition retains its existing
-8,000,000-byte UTF-8 request boundary.
+ceiling. The containing Account transition uses the Home’s HTTP request body limit.
 
 ## Account-scoped ciphertext in 0.3 development
 
@@ -2802,7 +2804,7 @@ decrypts client E2EE. A corrupt or mixed-mode row fails closed with a typed refu
 before conversion commits. Client-side history restore continues through its
 existing classification and canonical Settings writer. Exact lost-response replay
 verifies the complete converted history without writes. History uses the existing
-migration paging and 8,000,000-byte whole-request budget, with no extra snapshot
+migration paging and the Home’s HTTP request body limit, with no extra snapshot
 count limit. Declarative plugin Settings remain a separate unmigrated participant.
 
 Account mode changes go through `POST /v1/account/encryption/migrate`.
@@ -2924,10 +2926,9 @@ the exact target owner leaf on replay; malformed target envelopes or incompatibl
 target Account modes are refused. This is development source, not live release
 certification.
 
-The Session directive has no separate item-count ceiling. The existing canonical
-8 MiB Account-migration request boundary limits the real transport payload, while
-the server compares the complete owner inventory and commits all Session rewrites
-inside the same Account-mode transaction.
+The Session directive has no separate item-count ceiling. The Home’s HTTP request
+body limit bounds the transport payload. The server compares the complete owner
+inventory and commits all Session rewrites inside the same Account-mode transaction.
 
 For a truly keyless Account, `.7` requires fresh GitHub/OIDC/OAuth/mTLS
 reauthentication through the existing external-auth challenge and identity-proof

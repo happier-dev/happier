@@ -3483,7 +3483,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const ca: Copy = {
     encryptionModeDescription: "Xifra el contingut del compte abans d’enviar-lo al teu Home.",
     enableEncryptionConfirmTitle: "Activa el xifratge d’extrem a extrem",
-    enableEncryptionConfirmSummary: "El contingut del teu compte es xifrarà. Desa la clau de recuperació per obrir el contingut xifrat en un altre dispositiu. Torna a aparellar els ordinadors que vas aparellar mentre el xifratge estava desactivat.",
+    enableEncryptionConfirmSummary: "El contingut del teu compte es xifrarà. Desa la clau de recuperació per obrir el contingut xifrat en un altre dispositiu. Torna a aparellar els ordinadors que vas aparellar mentre el xifratge estava desactivat. Se suprimeix l’historial d’ús dels serveis connectats.",
     encryptionRecoveryKeyRequired: "Introdueix la clau de recuperació per continuar. La clau es queda en aquest dispositiu.",
     encryptionStaysOnHere: "Aquesta Home no et permet tornar a desactivar el xifratge.",
     encryptionUpdateRequired: "Actualitza Happier en aquest dispositiu i torna a activar el xifratge d’extrem a extrem.",
@@ -3495,7 +3495,7 @@ const ca: Copy = {
     recoverAutomationTemplatesComplete: 'Activadors recuperats. La clau antiga es queda en aquest dispositiu fins que decideixis oblidar-la.',
     recoverAutomationTemplatesRetained: 'Recuperació comprovada. Alguns activadors continuen xifrats, bloquejats o modificats. La clau antiga es queda en aquest dispositiu.',
     turnOffEncryption: 'Desactiva el xifratge',
-    turnOffEncryptionSummary: "Sense xifratge d’extrem a extrem, aquest Home pot llegir el contingut del teu compte i els elements que són teus. Això inclou els comentaris i les revisions d’altres persones que es desen com a part dels teus elements, encara que aquestes persones ja no hi tinguin accés. Qui només podia llegir comentaris antics d’altres persones als teus documents o dissenys perquè tenia accés a l’element deixarà de poder llegir-los. Les teves sessions xifrades continuen xifrades i passen a ser només de lectura. Les pots continuar en una sessió nova. Els activadors de fluxos de treball per a aquestes sessions s’aturen fins que els tornis a desar.",
+    turnOffEncryptionSummary: "Sense xifratge d’extrem a extrem, aquest Home pot llegir el contingut del teu compte i els elements que són teus. Això inclou els comentaris i les revisions d’altres persones que es desen com a part dels teus elements, encara que aquestes persones ja no hi tinguin accés. Qui només podia llegir comentaris antics d’altres persones als teus documents o dissenys perquè tenia accés a l’element deixarà de poder llegir-los. Les teves sessions xifrades continuen xifrades i passen a ser només de lectura. Les pots continuar en una sessió nova. Els activadors de fluxos de treball per a aquestes sessions s’aturen fins que els tornis a desar. Se suprimeix l’historial d’ús dels serveis connectats.",
     forgetEncryptionKey: 'Oblida la clau de xifratge antiga',
     forgetEncryptionKeyDescription: 'Les sessions xifrades antigues queden bloquejades en aquest dispositiu.',
     forgetEncryptionKeyAction: 'Oblida',

@@ -12,6 +12,7 @@ import {
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
   AccountEncryptionMigrateSuccessResponseSchema,
+  AccountEncryptionMigrateBlockersResponseSchema,
   AccountEncryptionMigrateAnyErrorResponseSchema,
   type AccountEncryptionMigrateRequest,
 } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -23,6 +24,13 @@ export type AccountEncryptionMigrationTarget = Omit<HomeTransportFields, 'runtim
   serverId: string;
   runtimeOrigin?: string | null;
 }>;
+
+export async function readAccountEncryptionMigrationBlockers(request: ServerFetch, signal?: AbortSignal) {
+  const response = await request('/v1/account/encryption/migrate/blockers', { signal }, { retry: 'none' });
+  if (!response.ok) return null;
+  const parsed = AccountEncryptionMigrateBlockersResponseSchema.safeParse(await response.json().catch(() => null));
+  return parsed.success ? parsed.data : null;
+}
 
 export async function migrateAccountEncryptionMode(
   credentials: AuthCredentials,
@@ -106,6 +114,8 @@ export async function migrateAccountEncryptionMode(
       const message = err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
         : err.error === 'plaintext-only' ? t('settingsAccount.encryptionPlainOnlyHome')
         : err.error === 'plugin_collections_not_empty' ? t('settingsAccount.encryptionPluginDataBlocks')
+        : err.error === 'migration_too_large' && response.status === 413 ? t('settingsAccount.encryptionRequestTooLarge')
+        : err.error === 'pets_not_empty' ? t('settingsAccount.encryptionPetBlocks')
         : err.error === 'artifacts_not_empty' ? t('settingsAccount.encryptionInventoryChanged')
         : t('settingsAccount.encryptionUpdateFailed');
       throw new HappyError(message, false, {

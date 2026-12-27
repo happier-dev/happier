@@ -1,3 +1,4 @@
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '../server/http/requestBodyBoundsV1.js';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "../auth/accountPasswordCredential.js";
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
@@ -38,7 +39,6 @@ import {
   ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_STAGE_BATCH_MAX_UTF8_BYTES,
   AccountEncryptionMigrateKeyProofSchema,
   AccountEncryptionMigrateRequestSchema,
-  ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES,
   AccountEncryptionMigrateSessionDraftsDirectiveSchema,
   AccountEncryptionMigrateRequestBindingDigestV1Schema,
   AccountEncryptionMigrateExternalAuthBindingDigestV1Schema,
@@ -918,7 +918,7 @@ describe('account/encryptionMigrate', () => {
       },
     };
     expect(new TextEncoder().encode(JSON.stringify(request)).byteLength)
-      .toBeLessThan(ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES);
+      .toBeLessThan(SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1);
     const parsed = AccountEncryptionMigrateRequestSchema.parse(request);
     expect(parsed.reviewComments.action).toBe('migrate');
     if (parsed.reviewComments.action !== 'migrate') throw new Error('unexpected directive');

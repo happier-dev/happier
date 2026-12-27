@@ -1,3 +1,4 @@
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 import { passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
@@ -49,7 +50,6 @@ import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import {
     signAccountContentKeyBindingV1,
-    ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS,
     attachAccountEncryptionMigrateProofSignatureV1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -731,10 +731,11 @@ vi.mock("@/app/events/eventRouter", async () => {
 
 function createTestApp(options: Readonly<{
     accountStoredContentCaller?: "current" | "legacy";
+    bodyLimit?: number;
 }> = {}) {
     const app = Fastify({
         logger: false,
-        bodyLimit: 1024 * 1024 * 100,
+        bodyLimit: options.bodyLimit ?? SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
     });
     enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
@@ -4648,7 +4649,63 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         await app.close();
     });
 
-    it("returns migration_too_large for an oversized retained Automation Run inventory without mutation", async () => {
+    it("returns a typed refusal when the Home rejects the migration body size", async () => {
+        const app = createTestApp({ bodyLimit: 64 });
+        registerAccountEncryptionMigrateRoutes(app as any);
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/account/encryption/migrate",
+                headers: { "content-type": "application/json" },
+                payload: { padding: "x".repeat(64) },
+            });
+            expect(response.statusCode).toBe(413);
+            expect(response.json()).toEqual({ error: "migration_too_large" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lists the Account's pet, linked Doc and plugin blockers before migration", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+        });
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.accountPetPackage.create({ data: {
+            id: `pet-${account.id}`, accountId: account.id, packageFormat: "codexAtlasV1", contentMode: "plain",
+            manifest: { id: "pet" }, digest: "sha256:pet", sizeBytes: 1, origin: { kind: "manualImport" },
+        } });
+        await db.userKVStore.create({ data: {
+            accountId: account.id, key: `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}acme.preflight`,
+            value: new TextEncoder().encode("plugin-data"),
+        } });
+        for (const ownerId of [account.id, other.id]) {
+            const id = `doc-${ownerId}`;
+            await db.artifact.create({ data: {
+                id, accountId: ownerId, header: Buffer.from("header"), body: Buffer.from("body"),
+                dataEncryptionKey: Buffer.from("key"),
+            } });
+            await db.artifactSignedInLink.create({ data: {
+                artifactId: id, createdByUserId: ownerId, tokenHash: Buffer.from(id),
+            } });
+        }
+        const app = createTestApp();
+        registerAccountEncryptionMigrateRoutes(app as any);
+        try {
+            const response = await app.inject({
+                method: "GET", url: "/v1/account/encryption/migrate/blockers",
+                headers: { "x-test-user-id": account.id },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ pets: true, pluginData: true, linkedArtifactIds: [`doc-${account.id}`] });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lists 501 retained Automation Runs and refuses an incomplete migration without mutation", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -4690,7 +4747,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         });
         await db.automationRun.createMany({
             data: Array.from({
-                length: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+                length: 501,
             }, (_, index) => ({
                 id: `route-account-encryption-too-large-${index}`,
                 automationId: automation.id,
@@ -4728,6 +4785,14 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         registerAccountEncryptionMigrateRoutes(app as any);
         await app.ready();
 
+        const inventory = await app.inject({
+            method: "GET",
+            url: "/v1/account/encryption/migrate/automations/inventory",
+            headers: { "x-test-user-id": account.id },
+        });
+        expect(inventory.statusCode, inventory.body).toBe(200);
+        expect(inventory.json().runs).toHaveLength(501);
+
         const res = await app.inject({
             method: "POST",
             url: "/v1/account/encryption/migrate",
@@ -4760,7 +4825,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         });
 
         expect(res.statusCode).toBe(400);
-        expect(res.json()).toEqual({ error: "migration_too_large" });
+        expect(res.json()).toEqual({ error: "automations_not_empty" });
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: {
@@ -4783,7 +4848,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         await expect(db.automationRun.count({
             where: { accountId: account.id },
         })).resolves.toBe(
-            ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+            501,
         );
 
         await app.close();
