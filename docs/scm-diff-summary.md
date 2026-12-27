@@ -572,8 +572,10 @@ static model membership alone does not establish executable credentials.
 The same catalog also considers the Agent's canonical connected-account default
 route, independently of native sign-in, and uses the canonical model probe when
 an executable Agent supplies no static model list.
-An unset UI preference leaves the generation model selector absent so this
-host owner can choose from that evidence without a client-side Agent/model pin.
+An invocation that omits both selectors inherits the Account choice. Choosing Auto
+for a single run sends `runnerChoice: { v: 1, mode: 'auto' }` so the executing
+machine chooses from its ready models and later runs can still inherit the saved
+Account choice. An invocation may supply either `runnerChoice` or `modelSelector`.
 In 0.3 development, the Summary picker and its Settings admission read this same
 executing-machine catalog through `agents.models.list` with
 `purpose: 'scm_diff_summary'` and the exact `machineId`. The observation separates

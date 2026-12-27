@@ -42,6 +42,14 @@ describe('portable SCM Summary setting admission', () => {
                 expect(generator).toMatchObject(auth);
             }
         });
+    it('carries explicit Auto on the invocation and refuses a simultaneous model selector', () => {
+        const request = { cwd: '/repo', source: { kind: 'workingTree' } };
+        const runnerChoice = { v: 1, mode: 'auto' };
+        expect(ScmDiffSummaryGenerateInputSchema.parse(request)).not.toHaveProperty('runnerChoice');
+        expect(ScmDiffSummaryGenerateInputSchema.parse({ ...request, runnerChoice })).toMatchObject({ runnerChoice });
+        expect(ScmDiffSummaryGenerateInputSchema.safeParse({ ...request, runnerChoice, modelSelector: { modelId: 'model-a' } }).success)
+            .toBe(false);
+    });
     it('stores the canonical native model reference rather than a task-specific selector', () => {
         const value = encodeScmDiffSummaryModelOverride({ backendTargetKey: 'agent:happier.agent.codex/codex', modelId: 'custom/model' });
         expect(JSON.parse(value.slice('model:'.length))).toEqual({ agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'custom/model' });

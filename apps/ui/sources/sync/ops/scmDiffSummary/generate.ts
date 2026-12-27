@@ -210,16 +210,14 @@ function buildGenerateRequest(params: GenerateScmDiffSummaryParams): ScmDiffSumm
     const override = settings.modelOverride?.catalogId;
     const outputLanguage = params.input.outputLanguage ?? settings.outputLanguage;
     const { modelSelector: requestedSelector, ...input } = params.input;
-    // Auto (no stored runner, no per-run choice) is decided on the executing machine by the task-runner owner.
-    const followsAccountDefault = !requestedSelector && !override && !readScmDiffSummaryRunnerChoice(params.settings ?? {});
+    const inheritsModel = !input.runnerChoice && (override || readScmDiffSummaryRunnerChoice(params.settings ?? {}));
     return {
         ...input,
         ...(outputLanguage ? { outputLanguage } : {}),
         investigateSurroundingFiles: params.input.investigateSurroundingFiles ?? settings.investigateSurroundingFiles,
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-        // An unset preference belongs to the host's executable default owner.
-        // A static picker target must not narrow its native sign-in evidence.
-        ...(!followsAccountDefault ? { modelSelector: {
+        // Explicit Auto and an unset preference leave model selection to the host.
+        ...(requestedSelector || inheritsModel ? { modelSelector: {
             ...(params.backendTarget ? { backendTargetKey: buildBackendTargetKeyV2(params.backendTarget) } : {}),
             ...(requestedSelector ?? settings.modelOverride?.modelSelector ?? (override?.startsWith('profile:') ? { profileId: override.slice('profile:'.length) } : override ? { backendTargetKey: override } : {})),
         } } : {}),

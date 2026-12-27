@@ -13,7 +13,7 @@ import axios from 'axios';
 import { ExecutionRunStartRequestSchema, ExecutionRunScmDiffSummaryInputV1Schema, ScmComparisonSchema, accountSettingsParse, buildBackendTargetKeyV2, type ScmComparisonSource } from '@happier-dev/protocol';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
-import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -603,6 +603,45 @@ describe('executeScmDiffSummaryAction', () => {
             expect(scope).toEqual({ cwd: fixture.rootPath });
             expect(result).toMatchObject({ resultId: generated.resultId,
                 output: { inputId: generated.success ? generated.inputId : undefined } });
+        } finally {
+            if (previous) setActiveAccountSettingsSnapshot(previous); else clearActiveAccountSettingsSnapshot();
+        }
+    });
+
+    it('uses the Account model again after an invocation that explicitly chooses Auto', async () => {
+        const fixture = await changedRepository();
+        const previous = getActiveAccountSettingsSnapshot();
+        const savedModelId = 'claude-sonnet-4-6';
+        const agentTargetKey = buildBackendTargetKeyV2(READY_SESSION_TARGET);
+        const settings = accountSettingsParse({
+            backendEnabledByTargetKey: Object.fromEntries([...readCurrentContributionRegistry().agentDefinitionsById.values()]
+                .flatMap(entry => entry.identity ? listAgentExecutionTargetsV1(entry.identity)
+                    .map(target => [buildBackendTargetKeyV2(target), buildBackendTargetKeyV2(target) === agentTargetKey]) : [])),
+            [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection: { agentTargetKey, modelId: savedModelId, providerConnectionId: null } },
+        });
+        setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+            settingsSecretsReadKeys: [], scopeKey: 'invocation-auto-fixture' });
+        try {
+            const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' } });
+            const admittedModelIds: Array<string | undefined> = [];
+            for (const invocation of [{}, { runnerChoice: { v: 1, mode: 'auto' } as const }, {}]) {
+                const request = ScmDiffSummaryGenerateInputSchema.parse({ cwd: fixture.rootPath, source: { kind: 'workingTree' },
+                    comparisonId: captured.comparison.id, cachePolicy: { mode: 'bypass' }, ...invocation });
+                const generated = await executeScmDiffSummaryAction({ request, machineId: 'machine', backendTarget: null,
+                    executeCanonicalAction: async (_actionId, input) => {
+                        const start = ExecutionRunStartRequestSchema.parse(input);
+                        const intent = ExecutionRunScmDiffSummaryInputV1Schema.parse(start.intentInput);
+                        expect(intent.runnerChoice).toBeUndefined();
+                        expect(intent.modelSelector?.modelId).toBe(start.modelId);
+                        admittedModelIds.push(start.modelId ?? undefined);
+                        return { ok: true, result: { runId: `run-${admittedModelIds.length}`, callId: 'call', sidechainId: 'sidechain' } };
+                    },
+                });
+                expect(generated).toMatchObject({ success: true });
+            }
+            expect(admittedModelIds).toEqual([savedModelId, expect.any(String), savedModelId]);
+            expect(getAgentStaticModels(READY_SESSION_TARGET.backendId, { catalogOnly: true })
+                .find(model => model.id === admittedModelIds[1])?.costTier).toBe('low');
         } finally {
             if (previous) setActiveAccountSettingsSnapshot(previous); else clearActiveAccountSettingsSnapshot();
         }

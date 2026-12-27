@@ -320,6 +320,11 @@ describe('SCM diff summary operations', () => {
         await ops.generateFromUserAction({ ...params, settings });
         expect(generate.mock.calls[0]?.[1]?.modelSelector).toMatchObject({ backendTargetKey: modelSelection.agentTargetKey,
             modelId: 'catalog-model', modelSelection, connectedServices: null });
+
+        const runnerChoice = { v: 1, mode: 'auto' } as const;
+        await ops.generateFromUserAction({ ...params, settings, intent: 'regenerate', input: { ...params.input, runnerChoice } });
+        expect(generate.mock.calls[1]?.[1]).toMatchObject({ runnerChoice });
+        expect(generate.mock.calls[1]?.[1]).not.toHaveProperty('modelSelector');
     });
     it('leaves an unset Account preference to executable host defaults without pinning the displayed catalog candidate', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);

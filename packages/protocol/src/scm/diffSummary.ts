@@ -12,6 +12,7 @@ import { ExecutionRunTransportErrorCodeSchema } from '../execution/runs/runPrimi
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { SessionModelRefSchema } from '../providers/selection/v2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
+import { LlmTaskRunnerAutoV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../sessions/metadata/metadataOverridesV1.js';
 export * from './comparison.js';
 export * from './reviewedMarks.js';
@@ -78,6 +79,7 @@ export const ScmDiffSummaryGenerateInputSchema = lazyZodSchema(() => z.strictObj
     checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
     turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
     modelSelector: z.optional(ScmDiffSummaryModelSelectorSchema),
+    runnerChoice: z.optional(LlmTaskRunnerAutoV1Schema),
     cachePolicy: z.optional(ScmDiffSummaryCachePolicySchema),
     investigateSurroundingFiles: z.optional(z.boolean()),
     outputLanguage: z.optional(ScmDiffSummaryOutputLanguageSchema),
@@ -85,6 +87,9 @@ export const ScmDiffSummaryGenerateInputSchema = lazyZodSchema(() => z.strictObj
     pullRequestDraft: z.optional(z.strictObject({ providerId: z.optional(z.string().check(z.minLength(1))) })),
     outputs: z.optional(z.array(z.enum(['summary', 'walkthrough', 'commitPlan'])).check(z.minLength(1))),
   }).check(z.superRefine((value, ctx) => {
+    if (value.runnerChoice && value.modelSelector) {
+      ctx.addIssue({ code: 'custom', path: ['runnerChoice'], message: 'Choose Auto or a model for this run' });
+    }
     if (value.source.kind === 'turnCheckpoint') {
       for (const [key, sourceValue, requestValue] of [
         ['turnId', value.source.turnId, value.turnId],

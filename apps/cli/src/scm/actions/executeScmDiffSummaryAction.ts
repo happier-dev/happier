@@ -13,9 +13,9 @@ import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSu
 import { createCliSettingsCatalogServices } from '@/session/actions/settingsCatalogServices';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { projectLlmTaskRunnerCandidatesFromCatalog, readScmDiffSummaryRunnerCatalogId, readScmDiffSummaryRunnerChoice, resolveScmDiffSummaryModelSelection, resolveScmDiffSummarySettings, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
-import { LlmTaskRunnerChoiceV1Schema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
-import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import { projectLlmTaskRunnerCandidatesFromCatalog, readScmDiffSummaryRunnerCatalogId, resolveScmDiffSummaryModelSelection, resolveScmDiffSummarySettings, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { isLlmTaskRunnerAutoV1, LlmTaskRunnerChoiceV1Schema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerChoiceV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import type { StoredCredentials } from '@/persistence';
 import { loadScmPullRequestDraftEvidence } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/loadScmDiffSummaryContext';
 import { logger } from '@/ui/logger';
@@ -108,7 +108,13 @@ async function executeScmDiffSummaryActionInAccountScope(
     let ownerResolved = false;
     let modelSelectionFailure: 'stored' | 'auto' | null = null;
     if (!selector?.modelId && !selector?.profileId) {
-        const stored = selector?.backendTargetKey ? null : readScmDiffSummaryRunnerChoice(settings);
+        const saved = LlmTaskRunnerChoiceV1Schema.safeParse(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.runner] ?? null);
+        const choice = resolveLlmTaskRunnerChoiceV1({
+            task: 'scm_diff_summary',
+            invocationChoice: params.request.runnerChoice,
+            taskChoice: !selector?.backendTargetKey && saved.success ? saved.data : null,
+        });
+        const stored = isLlmTaskRunnerAutoV1(choice) ? null : choice;
         const catalog = await createCliSettingsCatalogServices({ signal: params.signal, credentials: params.credentials })
             .readScmDiffSummaryCatalog?.(settings, readScmDiffSummaryRunnerCatalogId(stored));
         const current = () => catalog?.isCurrent(getActiveAccountSettingsSnapshot()?.settings ?? settings) === true;
@@ -124,9 +130,8 @@ async function executeScmDiffSummaryActionInAccountScope(
             // Otherwise only a hosting Session names an Agent, for the tie-break.
             const chosenAgent = selector?.backendTargetKey ?? null;
             const machine = projectLlmTaskRunnerCandidatesFromCatalog({ profiles: catalog?.profiles ?? [], unavailableTargets: catalog?.unavailableTargets });
-            const storedChoice = LlmTaskRunnerChoiceV1Schema.safeParse(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.runner] ?? null);
             const resolved = resolveLlmTaskRunnerV1({ task: 'scm_diff_summary',
-                choice: !chosenAgent && storedChoice.success ? storedChoice.data : null,
+                choice,
                 unavailableAgents: machine.unavailableAgents,
                 candidates: chosenAgent ? machine.candidates.filter(candidate => candidate.modelSelection.agentTargetKey === chosenAgent) : machine.candidates,
                 sessionAgentTargetKey: chosenAgent ?? (sessionId && params.backendTarget ? buildBackendTargetKeyV2(params.backendTarget) : null) });
@@ -206,7 +211,7 @@ async function executeScmDiffSummaryActionInAccountScope(
         const inputId = randomUUID();
         // The owner's pick is as binding as a person's: it names the Agent and model this run uses.
         const explicitModelChoice = ownerResolved || Boolean(params.request.modelSelector?.modelId || params.request.modelSelector?.profileId || selector?.modelSelection);
-        const { cachePolicy: _cachePolicy, ...intentInput } = params.request;
+        const { cachePolicy: _cachePolicy, runnerChoice: _runnerChoice, ...intentInput } = params.request;
         const startInput = {
             sessionId: sessionId ?? null,
             ...(!sessionId ? { machineId: params.machineId, cwd: params.request.cwd } : {}),

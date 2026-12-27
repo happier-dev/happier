@@ -119,6 +119,7 @@ export function useScmDiffSummaryBinding(params: Readonly<{
             ...(savedConfigOptions !== undefined ? { sessionConfigOptionOverrides: savedConfigOptions } : {}) } : null,
     [hasRecordedSelection, observedSelection.success ? JSON.stringify(observedSelection.data) : null, JSON.stringify(producer.selection?.connectedServices), JSON.stringify(savedConfigOptions)]);
     const model: LlmTaskRunnerChoiceV1 = chosenModel ?? (storedChoice && !isLlmTaskRunnerAutoV1(storedChoice) ? storedChoice : recordedChoice ?? storedChoice ?? AUTO_CHOICE);
+    const invocationAuto = isLlmTaskRunnerAutoV1(chosenModel) ? chosenModel : null;
     const generationFailure = viewModel?.error && !(viewModel.error.reason === 'disabled' && explainEnabled) ? viewModel.error : null;
     const capturedComparison = viewModel?.comparison ?? null;
     const cwd = capturedComparison?.repository.rootPath ?? machine?.basePath ?? null;
@@ -139,21 +140,21 @@ export function useScmDiffSummaryBinding(params: Readonly<{
                 if (!areServerAccountScopesEqual(draftAccount.accountOnlyLifetime.scope, scope)) throw new Error(t('walkthroughStart.unavailable'));
             }
             const source = scmComparisonSourceOf(comparison, sessionId ?? '');
-            // Auto sends no model: the executing machine's task-runner owner picks on the Session's own Agent.
             const explicit = isLlmTaskRunnerAutoV1(model) ? null : model;
             return await generateScmDiffSummaryFromUserAction({ ...host, serverId: scope.serverId, scope,
                 shouldContinue: draftAccount?.accountOnlyLifetime.isCurrent ?? isCurrent,
                 ...(explicit ? { backendTarget: readBackendTargetRefV2(parseBackendTargetKeyV2(explicit.modelSelection.agentTargetKey)) } : {}),
                 input: { cwd, source, ...(comparison.comparisonId ? { comparisonId: comparison.comparisonId } : {}),
                     outputs: [...outputs], ...(options.pullRequestDraft ? { pullRequestDraft: options.pullRequestDraft } : {}),
-                    ...(explicit ? { modelSelector: projectScmDiffSummaryModelSelector(explicit) } : {}) },
-                settings: { ...getStorage().getState().settings, [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: explicit ?? model },
+                    ...(explicit ? { modelSelector: projectScmDiffSummaryModelSelector(explicit) } : {}),
+                    ...(invocationAuto ? { runnerChoice: invocationAuto } : {}) },
+                settings: getStorage().getState().settings,
                 intent: viewModel ? 'regenerate' : 'generate' });
         } catch (failure) {
             if (isCurrent()) setError(failure instanceof Error ? failure.message : t('walkthroughStart.unavailable'));
             return null;
         } finally { draftAccount?.dispose(); if (isCurrent()) setStarting(false); }
-    }, [binding, isCurrent, scope?.serverId, scope?.accountId, cwd, comparison, sessionId, host.machineId, output, canSend, launch.canLaunchExecutionRuns, starting, model, Boolean(viewModel), restoreState]);
+    }, [binding, isCurrent, scope?.serverId, scope?.accountId, cwd, comparison, sessionId, host.machineId, output, canSend, launch.canLaunchExecutionRuns, starting, model, invocationAuto, Boolean(viewModel), restoreState]);
 
     const key = viewModel?.requestKey;
     const resultId = viewModel?.resultId;

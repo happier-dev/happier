@@ -660,11 +660,12 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             cachePolicy: { mode: 'bypass' },
         });
         if (output === 'summary') {
-            // Tapping Auto replaces the saved producer and sends no model: the executing machine resolves Auto.
             await act(async () => hook.getCurrent().setModel({ v: 1, mode: 'auto' }));
             await act(async () => { await hook.getCurrent().onStart(); });
             expect(generationCalls()).toHaveLength(2);
-            expect(ScmDiffSummaryGenerateInputSchema.parse(generationCalls()[1]!.payload)).not.toHaveProperty('modelSelector');
+            const request = ScmDiffSummaryGenerateInputSchema.parse(generationCalls()[1]!.payload);
+            expect(request).toMatchObject({ runnerChoice: { v: 1, mode: 'auto' } });
+            expect(request).not.toHaveProperty('modelSelector');
         }
     }, 120_000);
 
