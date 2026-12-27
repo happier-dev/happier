@@ -2,17 +2,19 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { SESSION_ORGANIZATION_MAX_ID_LENGTH, SESSION_ORGANIZATION_MAX_SORT_KEY_LENGTH } from '@happier-dev/protocol/sessions/organization/constants';
 import type { ImportLegacySessionOrganizationRequest } from '@happier-dev/protocol/sessions/organization/mutations';
-import type { SessionOrganizationSnapshot } from '@happier-dev/protocol/sessions/organization/snapshot';
 import {
     SessionFoldersV1StoredSchema,
     type SessionFolderWorkspaceRefV1,
 } from '@happier-dev/protocol/sessions';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
+import { createSessionOrganizationOpaqueId } from '@/sync/ops/sessionOrganization/sessionOrganizationIdAllocation';
 
 import {
     buildSessionOrganizationReorderRequestFromGroupOrder,
     buildSessionOrganizationReorderRequestFromWorkspaceOrder,
 } from './viewState';
+import { readSessionOrganizationTagLabel } from './tagLabels';
+import type { UiSessionOrganizationSnapshot } from './types';
 
 export type LegacySessionTagAssignmentImport = Readonly<{
     sessionId: string;
@@ -34,8 +36,6 @@ const LEGACY_SESSION_ORGANIZATION_KEYS = [
     'sessionWorkspaceOrderV1',
     'workspaceLabelsV1',
 ] as const;
-
-type LegacyOrganizationEntityKind = 'folder' | 'tag';
 
 const textEncoder = new TextEncoder();
 
@@ -71,12 +71,12 @@ function sanitizeLegacyEntityIdPrefix(value: string): string {
         .slice(0, 48) || 'legacy';
 }
 
-function buildProviderSafeLegacyEntityId(kind: LegacyOrganizationEntityKind, legacyId: string): string {
+function buildProviderSafeLegacyFolderId(legacyId: string): string {
     const trimmed = legacyId.trim();
     if (trimmed.length <= SESSION_ORGANIZATION_MAX_ID_LENGTH) return trimmed;
 
-    const digest = bytesToHex(sha256(textEncoder.encode(`${kind}:${trimmed}`))).slice(0, 48);
-    const prefix = `${kind}_legacy_`;
+    const digest = bytesToHex(sha256(textEncoder.encode(`folder:${trimmed}`))).slice(0, 48);
+    const prefix = 'folder_legacy_';
     const readable = sanitizeLegacyEntityIdPrefix(trimmed);
     const readableLength = Math.max(0, SESSION_ORGANIZATION_MAX_ID_LENGTH - prefix.length - digest.length - 1);
     return `${prefix}${readable.slice(0, readableLength)}_${digest}`;
@@ -99,7 +99,7 @@ function allocateUniqueLegacyEntityId(baseId: string, usedIds: Set<string>): str
     throw new Error('legacy session organization id allocation exhausted');
 }
 
-function createLegacyEntityIdResolver(kind: LegacyOrganizationEntityKind): (legacyId: string) => string {
+function createLegacyFolderIdResolver(): (legacyId: string) => string {
     const idsByLegacyId = new Map<string, string>();
     const usedIds = new Set<string>();
 
@@ -108,7 +108,7 @@ function createLegacyEntityIdResolver(kind: LegacyOrganizationEntityKind): (lega
         const existing = idsByLegacyId.get(trimmed);
         if (existing) return existing;
         const providerSafeId = allocateUniqueLegacyEntityId(
-            buildProviderSafeLegacyEntityId(kind, trimmed),
+            buildProviderSafeLegacyFolderId(trimmed),
             usedIds,
         );
         idsByLegacyId.set(trimmed, providerSafeId);
@@ -166,7 +166,7 @@ function readLegacyFolders(params: {
         })
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
-    const resolveFolderId = createLegacyEntityIdResolver('folder');
+    const resolveFolderId = createLegacyFolderIdResolver();
     const folderIdsByLegacyId = new Map<string, string>();
     for (const { folderId } of eligible) {
         folderIdsByLegacyId.set(folderId, resolveFolderId(folderId));
@@ -211,47 +211,51 @@ function readLegacyPins(params: {
     return pins;
 }
 
+/**
+ * 0.2 knew a tag only by its name. It gets an id of its own here, as every new tag does, and is found again by the name
+ * its display holds; so the name never identifies it on the Home, where other people may use the same one.
+ */
 function readLegacyTags(params: {
     serverId: string;
     value: unknown;
+    existingTags: UiSessionOrganizationSnapshot['tags'];
 }): {
     tags: ImportLegacySessionOrganizationRequest['tags'];
     tagAssignments: LegacySessionTagAssignmentImport[];
-    tagIdsByLegacyId: ReadonlyMap<string, string>;
 } {
     const tags: ImportLegacySessionOrganizationRequest['tags'] = [];
     const tagAssignments: LegacySessionTagAssignmentImport[] = [];
-    const seenTagKeys = new Set<string>();
-    const resolveTagId = createLegacyEntityIdResolver('tag');
-    const tagIdsByLegacyId = new Map<string, string>();
+    const usedIds = new Set(params.existingTags.map((tag) => tag.tagId));
+    const tagIdsByName = new Map<string, string>();
+    for (const tag of params.existingTags) {
+        const name = tag.archivedAt == null ? readSessionOrganizationTagLabel(tag) : null;
+        if (name && !tagIdsByName.has(name)) tagIdsByName.set(name, tag.tagId);
+    }
 
     for (const [rawSessionKey, rawTags] of Object.entries(readLegacyRecord(params.value))) {
         const sessionId = stripServerSessionKey(params.serverId, rawSessionKey);
         if (!sessionId) continue;
         const tagIds: string[] = [];
         const seenForSession = new Set<string>();
-        for (const rawTagId of readStringArray(rawTags)) {
-            const tagKey = rawTagId.trim();
-            if (!tagKey || seenForSession.has(tagKey)) continue;
-            seenForSession.add(tagKey);
-            const tagId = resolveTagId(tagKey);
-            tagIdsByLegacyId.set(tagKey, tagId);
+        for (const rawName of readStringArray(rawTags)) {
+            const name = rawName.trim();
+            if (!name || seenForSession.has(name)) continue;
+            seenForSession.add(name);
+            let tagId = tagIdsByName.get(name);
+            if (tagId === undefined) {
+                tagId = createSessionOrganizationOpaqueId({ prefix: 'tag', usedIds });
+                usedIds.add(tagId);
+                tagIdsByName.set(name, tagId);
+                tags.push({ tagId, tagKey: tagId, sortKey: buildSortKey(tags.length), display: { t: 'plain', v: { label: name } } });
+            }
             tagIds.push(tagId);
-            if (seenTagKeys.has(tagKey)) continue;
-            seenTagKeys.add(tagKey);
-            tags.push({
-                tagId,
-                tagKey,
-                sortKey: buildSortKey(tags.length),
-                display: { t: 'plain', v: { label: tagKey } },
-            });
         }
         if (tagIds.length > 0) {
             tagAssignments.push({ sessionId, tagIds });
         }
     }
 
-    return { tags, tagAssignments, tagIdsByLegacyId };
+    return { tags, tagAssignments };
 }
 
 function readLegacyGroupOrder(params: {
@@ -517,7 +521,7 @@ function labelIdentity(label: ImportLegacySessionOrganizationRequest['labels'][n
 function pruneImportedCategories(params: {
     request: ImportLegacySessionOrganizationRequest;
     tagAssignments: readonly LegacySessionTagAssignmentImport[];
-    existingSnapshot: SessionOrganizationSnapshot | null | undefined;
+    existingSnapshot: UiSessionOrganizationSnapshot | null | undefined;
 }): {
     request: ImportLegacySessionOrganizationRequest;
     tagAssignments: readonly LegacySessionTagAssignmentImport[];
@@ -532,11 +536,6 @@ function pruneImportedCategories(params: {
         existingFolderIdsAndKeys.add(folder.folderId);
         existingFolderIdsAndKeys.add(folder.folderKey);
     }
-    const existingTagIds = new Set(
-        snapshot.tags
-            .filter((tag) => tag.archivedAt == null)
-            .map((tag) => tag.tagId),
-    );
     const existingTagAssignmentsBySessionId = new Map(
         snapshot.tagAssignments.map((assignment) => [assignment.sessionId, assignment.tagIds] as const),
     );
@@ -568,7 +567,7 @@ function pruneImportedCategories(params: {
                 const folderId = folder.folderId ?? folder.folderKey;
                 return !existingFolderIdsAndKeys.has(folderId) && !existingFolderIdsAndKeys.has(folder.folderKey);
             }),
-            tags: params.request.tags.filter((tag) => !existingTagIds.has(tag.tagId ?? tag.tagKey)),
+            tags: params.request.tags,
             tagAssignments: tagAssignments.map((assignment) => ({
                 sessionId: assignment.sessionId,
                 tagIds: [...assignment.tagIds],
@@ -583,13 +582,14 @@ function pruneImportedCategories(params: {
 export function buildLegacySessionOrganizationImportPlan(params: Readonly<{
     serverId: string;
     rawSettings: Record<string, unknown> | null | undefined;
-    existingSnapshot?: SessionOrganizationSnapshot | null;
+    /** With its displays opened: tags are found by name. */
+    existingSnapshot?: UiSessionOrganizationSnapshot | null;
 }>): LegacySessionOrganizationImportPlan {
     const serverId = params.serverId.trim();
     const rawSettings = params.rawSettings && isPlainRecord(params.rawSettings) ? params.rawSettings : {};
     const hasLegacy = serverId ? hasLegacyOrganizationSettings(rawSettings) : false;
     const folderPlan = readLegacyFolders({ serverId, value: rawSettings.sessionFoldersV1 });
-    const tagPlan = readLegacyTags({ serverId, value: rawSettings.sessionTagsV1 });
+    const tagPlan = readLegacyTags({ serverId, value: rawSettings.sessionTagsV1, existingTags: params.existingSnapshot?.tags ?? [] });
     const request: ImportLegacySessionOrganizationRequest = {
         pins: readLegacyPins({ serverId, value: rawSettings.pinnedSessionKeysV1 }),
         folders: folderPlan.folders,

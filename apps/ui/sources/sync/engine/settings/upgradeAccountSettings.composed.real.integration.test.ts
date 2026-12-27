@@ -57,6 +57,7 @@ import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packag
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
+import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
@@ -93,6 +94,7 @@ beforeAll(async () => {
     accountRoutes(app);
     artifactsRoutes(app);
     featuresRoutes(app);
+    sessionRoutes(app);
     await app.ready();
     // The released 0.2 signer: `createToken(accountId)` without a recorded sign-in.
     releasedSignIns = await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
@@ -430,6 +432,49 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
             items: retained.filter(item => item !== profile && item !== mcp && item !== hook), version: afterMcp.settingsVersion + 1,
         });
         expect((await read(account)).settingsVersion).toBe(afterMcp.settingsVersion + 1);
+    }, timeout);
+
+    it('brings the Session tags of two people who use the same names', async () => {
+        const people = [await createAccount(mode), await createAccount(mode)];
+        const brought = async (account: TestAccount) => {
+            const sessions = await db.session.findMany({ where: { accountId: account.id }, orderBy: { tag: 'asc' }, select: { id: true } });
+            const tags = await db.sessionOrganizationTag.findMany({ where: { accountId: account.id }, select: { id: true, tagKey: true, displayDbValue: true } });
+            const assigned = await db.sessionTagAssignment.findMany({ where: { accountId: account.id }, select: { sessionId: true, tagId: true } });
+            return { tags, perSession: sessions.map(({ id }) => assigned.filter(row => row.sessionId === id).map(row => row.tagId).sort()) };
+        };
+        // 0.2 used the name as the id. Whoever came second on the Home got nothing then, and still has the old Settings.
+        const earlier = await createAccount('plain');
+        await db.sessionOrganizationTag.upsert({ where: { id: 'urgent' }, update: {}, create: { id: 'urgent', accountId: earlier.id, tagKey: 'urgent', tagHash: 'released' } });
+        for (const account of people) {
+            const [first, second] = await Promise.all(['a', 'b'].map(tag => db.session.create({ data: { accountId: account.id, tag: `${account.id}-${tag}`,
+                metadata: mode === 'plain' ? '{}' : 'sealed', encryptionMode: mode } })));
+            await writeVersions(account, [{ sessionTagsV1: { [first!.id]: ['urgent', 'Launch plan'], [second!.id]: ['urgent'] } }]);
+            // The Home saves the tags, and its first answer is lost on the way.
+            let saves = 0;
+            intercept = async (path, _init, forward) => {
+                const response = await forward();
+                if (path !== '/v2/session-organization/import') return response;
+                saves += 1;
+                return saves === 1 ? Response.json({ error: 'lost' }, { status: 502 }) : response;
+            };
+            await openApp(account);
+            await vi.waitFor(async () => expect((await brought(account)).tags).toHaveLength(2), { timeout: 30_000 });
+            const { tags, perSession } = await brought(account);
+            expect(perSession.map(ids => ids.length)).toEqual([2, 1]);
+            expect(perSession[0]).toContain(perSession[1]![0]);
+            // The name stands in what the Account shows, never in what identifies the tag.
+            expect(tags.map(tag => `${tag.id} ${tag.tagKey}`).join(' ')).not.toMatch(/urgent|launch/iu);
+            expect(tags.filter(tag => /urgent|Launch plan/u.test(tag.displayDbValue ?? ''))).toHaveLength(mode === 'plain' ? 2 : 0);
+            // The next sync finds them by name and brings nothing twice.
+            await nextSync();
+            expect(await brought(account)).toEqual({ tags, perSession });
+            expect(await db.sessionOrganizationTag.count({ where: { accountId: account.id } })).toBe(2);
+            const settled = saves;
+            await nextSync();
+            expect(saves).toBe(settled);
+            intercept = null;
+            await closeApp();
+        }
     }, timeout);
 
     it('applies the settings of the Home while the conversion still runs', async () => {

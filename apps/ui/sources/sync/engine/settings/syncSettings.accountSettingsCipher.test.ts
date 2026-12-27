@@ -1325,23 +1325,25 @@ describe('syncSettings account settings ciphertext', () => {
             { sessionId: 'session-a', sortKey: '00000001' },
             { sessionId: 'session-b', sortKey: '00000002' },
         ]);
+        const [legacyTagId, identityTagId] = importBody.tags.map((tag: { tagId: string }) => tag.tagId);
+        expect(importBody.tags.map((tag: { tagId: string }) => tag.tagId).join()).not.toMatch(/legacy|identity/u);
         expect(importBody.tags).toEqual([
             {
-                tagId: 'legacy-tag',
-                tagKey: 'legacy-tag',
+                tagId: legacyTagId,
+                tagKey: legacyTagId,
                 sortKey: '00000001',
                 display: expect.objectContaining({ t: 'encrypted' }),
             },
             {
-                tagId: 'identity-tag',
-                tagKey: 'identity-tag',
+                tagId: identityTagId,
+                tagKey: identityTagId,
                 sortKey: '00000002',
                 display: expect.objectContaining({ t: 'encrypted' }),
             },
         ]);
         expect(importBody.tagAssignments).toEqual([
-            { sessionId: 'session-a', tagIds: ['legacy-tag'] },
-            { sessionId: 'session-b', tagIds: ['identity-tag'] },
+            { sessionId: 'session-a', tagIds: [legacyTagId] },
+            { sessionId: 'session-b', tagIds: [identityTagId] },
         ]);
         expect(importBody.orderEntries).toEqual(expect.arrayContaining([
             {

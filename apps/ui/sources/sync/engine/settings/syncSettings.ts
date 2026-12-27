@@ -795,11 +795,15 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 requestAtEndpoint: request,
                 request: snapshotRequest,
             });
-            const plan = buildLegacySessionOrganizationImportPlan({
-                serverId: settingsScope.serverId,
-                rawSettings,
-                existingSnapshot: existing.snapshot,
+            const { openSessionOrganizationSnapshotDisplayEnvelopes } = await import('@/sync/ops/sessionOrganization/sessionOrganizationDisplayEnvelope');
+            const existingSnapshot = await openSessionOrganizationSnapshotDisplayEnvelopes({
+                credentials, serverId: settingsScope.serverId, request, snapshot: existing.snapshot,
             });
+            // Tags are found again by name. While their names can't be opened, a later sync brings them, not twice.
+            if (existingSnapshot.tags.some(tag => tag.displayState.status === 'locked' && tag.displayState.reason === 'account_key_unavailable')) {
+                throw new Error('Session tag names are not open yet');
+            }
+            const plan = buildLegacySessionOrganizationImportPlan({ serverId: settingsScope.serverId, rawSettings, existingSnapshot });
             if (plan.hasImportableLegacyOrganization) {
                 if (openingScope) await refreshWriteMaterial();
                 await importLegacySessionOrganizationOp({

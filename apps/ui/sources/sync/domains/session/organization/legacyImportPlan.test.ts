@@ -128,28 +128,18 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
                 },
             },
         ]);
+        const [urgent, review] = plan.request.tags.map(tag => tag.tagId);
         expect(plan.request.tags).toEqual([
-            {
-                tagId: 'urgent',
-                tagKey: 'urgent',
-                sortKey: '00000001',
-                display: { t: 'plain', v: { label: 'urgent' } },
-            },
-            {
-                tagId: 'review',
-                tagKey: 'review',
-                sortKey: '00000002',
-                display: { t: 'plain', v: { label: 'review' } },
-            },
+            { tagId: urgent, tagKey: urgent, sortKey: '00000001', display: { t: 'plain', v: { label: 'urgent' } } },
+            { tagId: review, tagKey: review, sortKey: '00000002', display: { t: 'plain', v: { label: 'review' } } },
         ]);
+        expect([urgent, review]).toEqual([expect.stringMatching(/^tag_[0-9a-f]+$/u), expect.stringMatching(/^tag_[0-9a-f]+$/u)]);
+        expect(urgent).not.toBe(review);
         expect(plan.tagAssignments).toEqual([
-            { sessionId: 'session-a', tagIds: ['urgent', 'review'] },
-            { sessionId: 'session-b', tagIds: ['review'] },
+            { sessionId: 'session-a', tagIds: [urgent, review] },
+            { sessionId: 'session-b', tagIds: [review] },
         ]);
-        expect(plan.request.tagAssignments).toEqual([
-            { sessionId: 'session-a', tagIds: ['urgent', 'review'] },
-            { sessionId: 'session-b', tagIds: ['review'] },
-        ]);
+        expect(plan.request.tagAssignments).toEqual(plan.tagAssignments);
         expect(plan.request.orderEntries).toEqual(expect.arrayContaining([
             {
                 scopeKind: 'pinned',
@@ -189,7 +179,7 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
         ]);
     });
 
-    it('maps oversized legacy folder and tag ids to provider-safe ids while preserving legacy keys', () => {
+    it('maps oversized legacy folder ids to provider-safe ids while preserving legacy keys, and keeps a long tag name out of its id', () => {
         const longFolderId = `folder-${'f'.repeat(240)}`;
         const longChildFolderId = `child-${'c'.repeat(240)}`;
         const longTagId = `tag-${'t'.repeat(240)}`;
@@ -275,7 +265,7 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
         expect(tagId).not.toBe(longTagId);
         expect(tagId.length).toBeLessThanOrEqual(SESSION_ORGANIZATION_MAX_ID_LENGTH);
         expect(tag).toEqual(expect.objectContaining({
-            tagKey: longTagId,
+            tagKey: tagId,
             display: { t: 'plain', v: { label: longTagId } },
         }));
         expect(plan.request.tagAssignments).toEqual([{ sessionId: 'session-a', tagIds: [tagId] }]);
@@ -311,17 +301,18 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
                 folders: [],
                 folderAssignments: [],
                 tags: [{
-                    tagId: 'urgent',
-                    tagKey: 'urgent',
+                    tagId: 'tag_1',
+                    tagKey: 'tag_1',
                     sortKey: null,
-                    display: null,
+                    display: { t: 'plain', v: { label: 'urgent' } },
+                    displayState: { status: 'available', value: { label: 'urgent' } },
                     archivedAt: null,
                     createdAt: 1,
                     updatedAt: 1,
                 }],
                 tagAssignments: [{
                     sessionId: 'session-a',
-                    tagIds: ['urgent'],
+                    tagIds: ['tag_1'],
                 }],
                 orderEntries: [{
                     scopeKind: 'pinned',
@@ -334,6 +325,7 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
                     labelKind: 'workspace',
                     scopeKey: 'server:srv_identity:workspaces',
                     display: null,
+                    displayState: { status: 'available', value: null },
                     archivedAt: null,
                     createdAt: 1,
                     updatedAt: 1,
@@ -371,19 +363,21 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
                 folderAssignments: [],
                 tags: [
                     {
-                        tagId: 'urgent',
-                        tagKey: 'urgent',
+                        tagId: 'tag_1',
+                        tagKey: 'tag_1',
                         sortKey: '00000001',
-                        display: null,
+                        display: { t: 'plain', v: { label: 'urgent' } },
+                        displayState: { status: 'available', value: { label: 'urgent' } },
                         archivedAt: null,
                         createdAt: 1,
                         updatedAt: 1,
                     },
                     {
-                        tagId: 'review',
-                        tagKey: 'review',
+                        tagId: 'tag_2',
+                        tagKey: 'tag_2',
                         sortKey: '00000002',
-                        display: null,
+                        display: { t: 'plain', v: { label: 'review' } },
+                        displayState: { status: 'available', value: { label: 'review' } },
                         archivedAt: null,
                         createdAt: 1,
                         updatedAt: 1,
@@ -392,7 +386,7 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
                 tagAssignments: [
                     {
                         sessionId: 'session-a',
-                        tagIds: ['urgent'],
+                        tagIds: ['tag_1'],
                     },
                 ],
                 orderEntries: [],
@@ -404,12 +398,12 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
         expect(plan.hasImportableLegacyOrganization).toBe(true);
         expect(plan.request.tags).toEqual([]);
         expect(plan.request.tagAssignments).toEqual([
-            { sessionId: 'session-a', tagIds: ['urgent', 'review'] },
-            { sessionId: 'session-b', tagIds: ['urgent'] },
+            { sessionId: 'session-a', tagIds: ['tag_1', 'tag_2'] },
+            { sessionId: 'session-b', tagIds: ['tag_1'] },
         ]);
         expect(plan.tagAssignments).toEqual([
-            { sessionId: 'session-a', tagIds: ['urgent', 'review'] },
-            { sessionId: 'session-b', tagIds: ['urgent'] },
+            { sessionId: 'session-a', tagIds: ['tag_1', 'tag_2'] },
+            { sessionId: 'session-b', tagIds: ['tag_1'] },
         ]);
     });
 
@@ -451,6 +445,7 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
                     labelKind: 'workspace',
                     scopeKey: 'server:srv_identity:workspaces',
                     display: null,
+                    displayState: { status: 'available', value: null },
                     archivedAt: null,
                     createdAt: 1,
                     updatedAt: 1,
