@@ -29,18 +29,7 @@
     --gl-well: rgba(17, 17, 26, .035); --gl-well-edge: inset 0 0 0 1px rgba(17, 17, 26, .06); --gl-hair: rgba(17, 17, 26, .07);
   }
 }
-.ed--workflows .ed-eco--wall .ed-eco__label { order: 2; }
 .ed--workflows .ed-lede code, .ed--workflows .ed-spot__fact code, .ed--workflows .ed-spot__pts code { padding: 1px 6px; border-radius: 6px; font: 400 .86em/1 var(--mono); color: var(--fg); background: var(--fill-2); white-space: nowrap; }
-
-/* The wall: two balanced rows of nine (starts from; runs with + reports to), six a row on tablets, three on phones. */
-.ed--workflows .ed-eco__wall { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: clamp(24px, 2.6vw, 34px) clamp(8px, 1.2vw, 16px); width: 100%; max-width: 1160px; }
-.ed--workflows .ed-eco__fig { min-width: 0; }
-.ed--workflows .ed-eco__fig span { white-space: normal; text-wrap: balance; }
-@media (max-width: 1040px) { .ed--workflows .ed-eco__wall { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
-@media (max-width: 760px) {
-  .ed--workflows .ed-eco__wall { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 8px; }
-  .ed--workflows .ed-eco__fig span { font-size: 12.5px; }
-}
 
 /* Arrow link-outs inside extras. */
 .ed .wf-more { display: inline-block; margin-right: 10px; font-weight: 500; color: var(--fg); text-decoration: none; white-space: nowrap; }
@@ -49,7 +38,6 @@
 
 /* ── Say when. Say what. (#sentence): the Sentence builder beside a Live events rail. ─────────────────────────────── */
 .wfs__top { display: flex; align-items: center; justify-content: flex-end; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
-.ed .wfs__hint { margin: 0; font-size: 13.5px; color: var(--fg-3); }
 .wfs__stage { display: grid; grid-template-columns: minmax(0, 1fr) clamp(244px, 22vw, 300px); align-items: center; gap: clamp(24px, 3.4vw, 56px); padding: clamp(24px, 3.6vw, 56px); }
 .wfs__win { position: relative; z-index: 1; min-width: 0; max-width: 760px; width: 100%; justify-self: center; margin: 0; border-radius: 14px; background: var(--bg-1); box-shadow: var(--shadow-window), 0 0 0 1px var(--line-2) inset; }
 .wfs__bar { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -103,7 +91,6 @@
 .wfs__ev small { overflow: hidden; font-size: 12px; line-height: 1.3; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
 .wfs__add { grid-column: 2; justify-self: start; margin-top: 6px; height: 28px; font-size: 12.5px; color: var(--fg); background: var(--fill-2); }
 .wfs__add[aria-pressed="true"] { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); box-shadow: none; }
-.ed .wfs__evnote { margin: 12px 2px 0; font-size: 12px; line-height: 1.4; color: var(--fg-3); text-wrap: pretty; }
 .wfs__opts button.is-press, .wfs__add.is-press, .wfs__save.is-press { transform: scale(.94); box-shadow: 0 0 0 2px var(--sun) inset; }
 .wfs__opts button:focus-visible, .wfs__add:focus-visible, .wfs__save:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
 .wfs__foot2 { display: flex; align-items: baseline; justify-content: space-between; gap: 10px 32px; flex-wrap: wrap; margin-top: 18px; }
@@ -114,7 +101,6 @@
   .wfs__events ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
-  .wfs__hint { display: none; }
   .wfs__stage { padding: 14px 10px 20px; gap: 20px; }
   .ed .wfs__sentence { padding: 14px 12px 10px; font-size: 15px; line-height: 2.1; }
   .wfs__chip { height: 28px; padding: 0 9px; font-size: 13px; white-space: normal; text-align: left; line-height: 1.2; }
@@ -130,64 +116,6 @@
 @media (prefers-reduced-motion: reduce) {
   .wfs__sentence.is-flash, .wfs__h i { animation: none; }
 }
-
-/* ── Ten patterns (#patterns): a grid of dotted pattern shapes and the panel for the one you pick. ────────────────── */
-.wfp__grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
-.wfp__tile { display: grid; grid-template-rows: 56px auto 1fr; justify-items: center; align-content: start; gap: 5px; min-width: 0; padding: 16px 14px 16px; border-radius: 14px; text-align: center; background: var(--gl-card-bg); box-shadow: var(--gl-card-sh); transition: box-shadow .2s, transform .16s var(--ease-out); }
-.wfp__tile:hover { box-shadow: var(--gl-card-hover); }
-.wfp__tile:active { transform: scale(.98); }
-.wfp__tile[aria-checked="true"] { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 62%, transparent) inset, var(--gl-card-hover); }
-.wfp__tile:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
-/* Every mini diagram sits dead-centre in one fixed frame, so ten different shapes line up across the grid. */
-.wfp__frame { display: grid; place-items: center; width: 100%; height: 56px; margin-bottom: 6px; border-bottom: 1px solid var(--gl-hair, var(--line)); padding-bottom: 6px; }
-.wfp__frame .wfp__shape { width: 100%; max-width: 148px; }
-.wfp__tile b { max-width: 22ch; font-size: 14.5px; font-weight: 500; line-height: 1.3; color: var(--fg); text-wrap: balance; }
-.wfp__tile small { max-width: 26ch; font-size: 12.5px; line-height: 1.4; color: var(--fg-3); text-wrap: pretty; }
-.wfp__shape { display: block; width: 100%; max-width: 132px; height: auto; overflow: visible; }
-.wfp__shape path { fill: none; stroke: var(--fg-3); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 0 5; }
-.wfp__shape circle { fill: var(--fg-2); }
-.wfp__shape circle.y { fill: var(--sun); }
-.wfp__tile[aria-checked="true"] .wfp__shape path { stroke: var(--fg-2); }
-.wfp__tile[aria-checked="true"] .wfp__shape circle:not(.y) { fill: var(--fg); }
-.wfp__panel { display: grid; margin-top: 16px; padding: clamp(22px, 3.4vw, 52px); border-radius: var(--r-4, 20px); }
-.wfp__say { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: clamp(24px, 4vw, 64px); padding: clamp(22px, 3vw, 40px); border-radius: 16px; background: var(--gl-win-bg); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: var(--gl-win-sh); visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
-.wfp__say[data-on] { visibility: visible; opacity: 1; transition: opacity .3s var(--ease-out); }
-.wfp__big { display: grid; place-items: center; min-height: 150px; padding: 18px 24px; border-radius: 14px; background: var(--gl-well); box-shadow: var(--gl-well-edge); }
-.wfp__big .wfp__shape { max-width: 340px; }
-.wfp__big .wfp__shape path { stroke-width: 1.6; stroke: var(--fg-2); stroke-dasharray: 0 4; }
-.wfp__big .wfp__shape circle { r: 3; fill: var(--fg); }
-.wfp__big .wfp__shape circle.y { fill: var(--sun); }
-.ed .wfp__txt h3 { font-size: clamp(22px, 2vw, 28px); line-height: 1.15; letter-spacing: -0.024em; }
-.ed .wfp__txt > p { margin: 10px 0 0; max-width: 54ch; font-size: 16px; line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
-.wfp__txt ul { display: grid; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
-.wfp__txt li { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; line-height: 1.45; color: var(--fg); }
-.wfp__txt li svg { flex: none; margin-top: 4px; color: var(--live); }
-.ed .wfp__start { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.5; color: var(--fg-2); }
-.wfp__start b { font-weight: 600; color: var(--fg); }
-.ed .wfp__foot { margin: 18px 0 0; max-width: 72ch; font-size: 14.5px; line-height: 1.5; color: var(--fg-3); }
-.wfp__foot b { font-weight: 500; color: var(--fg-2); }
-@media (max-width: 900px) {
-  .wfp__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .wfp__say { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .wfp__big { min-height: 0; }
-  .wfp__big .wfp__shape { max-width: 220px; }
-}
-@media (max-width: 760px) {
-  .wfp__tile { grid-template-rows: 48px auto 1fr; padding: 12px 10px 14px; }
-  .wfp__frame { height: 48px; }
-  .wfp__tile b { font-size: 14px; }
-  .wfp__tile small { font-size: 12px; }
-  .wfp__panel { padding: 12px 10px; }
-  .wfp__say { padding: 20px 16px 22px; }
-}
-@media (prefers-reduced-motion: reduce) { .wfp__say, .wfp__tile { transition: none; } }
-
-/* ── What you can do (#gets): five jobs in two balanced hairline columns (Build + Start | Run + Control + Ship). ──────── */
-.wfg { columns: 2; column-gap: clamp(32px, 4vw, 64px); }
-.wfg__job { break-inside: avoid; padding-bottom: clamp(22px, 2.4vw, 30px); }
-.ed .wfg__h { margin: 0 0 10px; font-size: 13px; font-weight: 500; line-height: 1.3; letter-spacing: 0; color: var(--fg-3); }
-.ed--workflows .wfg__list { grid-template-columns: minmax(0, 1fr); }
-@media (max-width: 760px) { .wfg { columns: 1; } }
 
 /* ── Ship & operate (#more): code panels and the phone sheet fill their plate whole, never clipped. ───────────────── */
 .ed--workflows #more .ed-tabs__pic .ed-code { width: 100%; max-width: 720px; margin-inline: auto; }
@@ -404,7 +332,6 @@
 .ed--workflows .wfr__grid { display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 36px) / 4.25); align-items: stretch; gap: 12px; margin: 0 -6px; padding: 2px 6px 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: 6px; scrollbar-width: thin; }
 .ed--workflows .wfr__grid > .wfr__card { grid-template-rows: auto auto minmax(0, 1fr) auto; scroll-snap-align: start; }
 .ed--workflows .wfr__grid > .wfr__card > .wfr__cf { align-self: end; }
-.ed--workflows .wfr__detail:not([open]) .wfr__poster { max-height: 96px; object-fit: cover; object-position: top; }
 .ed--workflows .wfr__card { display: grid; gap: 14px; min-width: 0; padding: 16px 16px 12px; border-radius: 16px; background: radial-gradient(120% 60% at 50% 0, var(--sheen), transparent 62%), var(--card-fill);
   border: 1px solid var(--line); border-top-color: var(--card-edge-top); border-bottom-color: var(--card-edge-bottom); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow-card); }
 :root[data-theme="dark"] .ed--workflows .wfr__card { background: radial-gradient(120% 60% at 50% 0, rgba(255, 255, 255, .05), transparent 62%), color-mix(in srgb, #141416 82%, transparent); }
@@ -417,12 +344,6 @@
 .ed--workflows .wfr__trig svg { flex: none; color: var(--fg); }
 .ed--workflows .wfr__detail { min-width: 0; color: var(--fg); }
 .ed--workflows .wfr__detail summary { width: fit-content; cursor: pointer; font-size: 13px; }
-.ed--workflows .wfr__detail summary:has(.wfr__poster) { width: 100%; }
-.ed--workflows .wfr__poster { display: block; width: 100%; height: auto; margin-top: 8px; border-radius: 8px; }
-.ed--workflows .wfr__poster[data-poster-theme="dark"],
-:where(:root[data-theme="dark"]) .ed--workflows .wfr__poster[data-poster-theme="light"] { display: none; }
-:where(:root[data-theme="dark"]) .ed--workflows .wfr__poster[data-poster-theme="dark"] { display: block; }
-.ed--workflows .wfr__detail:has(.wfr__map > *) .wfr__poster { display: none; }
 .ed--workflows .wfr__map { min-width: 0; margin-top: 12px; }
 .ed--workflows .wfr__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ed--workflows .wfr__cf { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--fg-3); }
@@ -525,19 +446,6 @@
   .ed--workflows .wfi__fanh { display: none; }
 }
 
-/* R19 X5 · #patterns on phones: pick a pattern by name, then read its shape and what it does. The ten choices are a
-   two-column list of names; each tile's small shape and line return on wider screens (the panel draws the chosen
-   pattern's shape large), and the panel's two frames sit closer. */
-@media (max-width: 720px) {
-  .wfp__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .wfp__tile { grid-template-rows: auto; align-content: center; min-height: 40px; padding: 7px 8px; border-radius: 11px; }
-  .wfp__tile .wfp__frame, .wfp__tile small { display: none; }
-  .wfp__tile b { font-size: 13px; }
-  .wfp__panel { margin-top: 10px; padding: 8px; }
-  .wfp__say { padding: 16px 14px; }
-  .ed .wfp__foot { margin-top: 12px; }
-}
-
 /* R19 X5 · #sentence on phones: build the sentence from When, Where and Then. Each picker's label sits beside its
    choices again, the window's subline and the note under the status return on wider screens, and the frame is tighter. */
 @media (max-width: 720px) {
@@ -593,3 +501,250 @@
 /* ── PR checks and check-first Runs (#pr-checks-and-check-first): a Run card, its facts on one sheet, actions last. ───── */
 .wfc .aui-run { padding-bottom: 10px; }
 .wfc .aui-body { padding-top: 4px; }
+
+/* ── The live scenes (src/r11/scenes/workflows) ── */
+.ed--workflows { --opencode: #c9c3b8; }
+:root[data-theme="light"] .ed--workflows { --opencode: #57534c; }
+.ed--workflows .mk--opencode { color: var(--opencode); }
+/* One sentence, and the workflow its words turn into */
+.ed--workflows .sp { position: relative; width: 100vw; margin-left: calc(50% - 50vw); padding: 0 var(--gutter); text-align: center; }
+.ed--workflows .sp__c { position: absolute; left: 0; top: 0; width: 100%; height: 440px; }
+.ed--workflows .sp__q { position: absolute; z-index: 1; inset: 0 var(--gutter) auto; height: 400px; margin: 0; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 0 .24em; font-size: clamp(30px, min(4.9vw, 9svh), 92px); font-weight: 400; line-height: 1.13; letter-spacing: -.045em; color: var(--fg); pointer-events: none; }
+.ed--workflows .sp__q span { display: block; white-space: nowrap; transform-origin: 0 0; opacity: 0; will-change: transform; }
+.ed--workflows .sp__q .rest { opacity: 0; font-style: normal; }
+.ed--workflows .sp ol { position: relative; list-style: none; margin: 0; padding: 0; height: 440px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ed--workflows .sp li { display: grid; grid-template-rows: 64px 260px 1fr; justify-items: center; min-width: 0; }
+.ed--workflows .sp li > b { align-self: end; font-size: clamp(16px, 1.5vw, 22px); font-weight: 400; line-height: 1.13; letter-spacing: -.045em; white-space: nowrap; color: var(--fg); }
+.ed--workflows .sp__n { align-self: center; display: grid; justify-items: center; gap: 52px; }
+.ed--workflows .sp__n > :is(.mk, canvas) { box-sizing: content-box; width: 34px; height: 34px; padding: 12px; border-radius: 50%; background: var(--bg); transition: opacity .3s; }
+.ed--workflows .sp__n--3 > .mk { width: 28px; height: 28px; padding: 9px; }
+.ed--workflows .sp li:not([data-s="run"], [data-s="done"]) .sp__n > :is(.mk, canvas) { opacity: .4; }
+.ed--workflows .sp .go { height: 54px; padding: 0 24px; border-radius: 27px; font-size: 17px; font-weight: 500; white-space: nowrap; transition: background .3s, color .3s, box-shadow .3s; }
+.ed--workflows .sp li[data-s="you"] .go { background: var(--sun); color: var(--on-sun, #1c1204); box-shadow: 0 0 0 8px color-mix(in srgb, var(--sun) 18%, transparent); }
+:root[data-theme="dark"] .ed--workflows .sp li[data-s="you"] .go { color: #1c1204; }
+.ed--workflows .sp li:not([data-s="you"]) .go { background: var(--card); color: var(--fg-3); box-shadow: 0 0 0 1px var(--cardline); }
+.ed--workflows .sp li[data-s="done"] .go { color: var(--live); }
+.ed--workflows .sp li > p { margin: 0; font-size: 15px; line-height: 1.4; color: var(--fg-3); }
+.ed--workflows .sp li em { display: block; font-style: normal; font-size: 16px; font-weight: 500; color: var(--fg); opacity: 0; transition: opacity .35s; }
+.ed--workflows .sp li:is([data-s="done"], [data-s="you"]) em { opacity: 1; }
+.ed--workflows .sp li[data-s="you"] em { color: var(--attention); }
+.ed--workflows .sp__k { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 30px; }
+.ed--workflows :is(.sp__k, .wd__k) button { min-height: 42px; padding: 0 16px; border-radius: 13px; font-size: 15px; font-weight: 500; color: var(--fg-3); transition: background .25s, color .25s; }
+.ed--workflows :is(.sp__k, .wd__k) button:hover { color: var(--fg); }
+.ed--workflows :is(.sp__k, .wd__k) button[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
+/* Five lanes and one check */
+.ed--workflows .ln { position: relative; }
+.ed--workflows .ln__c { position: absolute; left: 0; top: 0; width: 100%; height: 580px; }
+.ed--workflows .ln ol { position: relative; list-style: none; margin: 0; padding: 0; }
+.ed--workflows .ln li { position: relative; height: 116px; }
+.ed--workflows .ln li > p { display: flex; align-items: center; gap: 11px; margin: 0; padding: 16px 0 0 var(--gutter); font-size: 15px; color: var(--fg-3); }
+.ed--workflows .ln li b { font-size: 20px; font-weight: 500; letter-spacing: -.024em; color: var(--fg); }
+.ed--workflows .ln li > div { position: absolute; left: calc(var(--check, 76%) + 52px); right: var(--gutter); top: 32px; min-height: 40px; display: flex; align-items: center; }
+.ed--workflows .ln em { font-style: normal; font-size: 17px; font-weight: 500; line-height: 1.25; letter-spacing: -.014em; color: var(--fg-3); }
+.ed--workflows .ln li[data-s="pass"] em { color: var(--live); }
+.ed--workflows .ln li:is([data-s="back"], [data-again]) em { color: var(--attention); }
+.ed--workflows .ln li button { position: absolute; right: 0; top: 0; height: 40px; padding: 0 14px; border-radius: 12px; font-size: 14.5px; font-weight: 500; color: var(--fg-2); background: var(--bg); box-shadow: 0 0 0 1px var(--line-2); transition: opacity .3s, color .2s; }
+.ed--workflows .ln li button:hover { color: var(--fg); }
+.ed--workflows .ln li button[inert] { opacity: 0; }
+.ed--workflows .ln__r { position: relative; min-height: 2.6em; text-wrap: balance; margin: 40px 0 0; padding: 0 var(--gutter); text-align: center; font-size: clamp(20px, 2vw, 28px); letter-spacing: -.03em; color: var(--fg-2); transition: color .3s; }
+.ed--workflows .ln[data-over] .ln__r { color: var(--fg); }
+/* A week, filling up */
+.ed--workflows .wd { padding: 0 var(--gutter); }
+.ed--workflows .wd__s p { margin: 0 0 30px; text-align: center; text-wrap: balance; font-size: clamp(20px, 2vw, 28px); letter-spacing: -.03em; color: var(--fg-3); }
+.ed--workflows .wd__s b { font-weight: 400; color: var(--fg); }
+.ed--workflows .wd__s .wd__e { display: none; }
+.ed--workflows .wd__g { position: relative; height: 620px; margin: 0 calc(-1 * var(--gutter)); padding-top: 52px; overflow: clip; }
+.ed--workflows .wd__g > :is(ul, .wd__h, .wd__t) { position: absolute; }
+.ed--workflows .wd__g > ul, .ed--workflows .wd__h { inset: 52px 0 0; }
+.ed--workflows .wd ol, .ed--workflows .wd ul { list-style: none; margin: 0; padding: 0; }
+.ed--workflows .wd__d { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.ed--workflows .wd__d li { padding: 4px 0 0 16px; font-size: clamp(16px, 1.5vw, 21px); letter-spacing: -.024em; color: var(--fg-3); border-left: 1px solid var(--line); transition: color .4s, background .4s; }
+.ed--workflows .wd__d li:first-child { border-left: 0; }
+.ed--workflows .wd__d li[data-on] { color: var(--fg); background: var(--fill); }
+.ed--workflows .wd__h i { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
+.ed--workflows .wd__h span { position: absolute; right: 12px; bottom: 4px; font-style: normal; font-size: 12.5px; color: var(--fg-3); }
+.ed--workflows .wd__t { left: calc(var(--d, 0) * 100% / 7); width: calc(100% / 7); height: 2px; margin-top: 52px; background: var(--sun); z-index: 2; }
+.ed--workflows .wd__g ul li { --hue: var(--fg-3); position: absolute; left: calc(var(--d) * 100% / 7 + 8px); top: calc(var(--h) * 100%); width: calc(100% / 7 - 16px); height: 34px; overflow: hidden; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 11px; font-size: 14px; white-space: nowrap; color: var(--fg-2); background: color-mix(in srgb, var(--live) 13%, var(--bg)); opacity: var(--o, 1); transform: translateY(var(--y, 0)); transition: background .4s, color .4s; }
+.ed--workflows .wd__g ul li > :is(svg, canvas) { width: 16px; height: 16px; flex: none; fill: currentColor; position: relative; }
+.ed--workflows .wd__g ul li span { position: relative; overflow: hidden; text-overflow: ellipsis; }
+.ed--workflows .wd__g ul li[data-s="next"] { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line-2); color: var(--fg-3); }
+.ed--workflows .wd__g ul li[data-s="fall"] { z-index: 3; color: var(--bg); background: var(--fg); }
+.ed--workflows .wd__g ul li[data-s="fall"] canvas { filter: invert(1); }
+.ed--workflows .wd__g ul li[data-s="run"] { z-index: 3; color: var(--fg); background: color-mix(in srgb, var(--sun) 26%, var(--bg)); }
+.ed--workflows .wd__g ul li[data-s="run"]::before { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--sun) 46%, var(--bg)); transform: scaleX(var(--k)); transform-origin: left; }
+.ed--workflows .wd__g ul li[data-off] { visibility: hidden; }
+.ed--workflows .wd__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 1200px; margin: 0 auto 34px; }
+.ed--workflows .wd__k button { display: inline-flex; align-items: center; gap: 9px; }
+.ed--workflows .wd__k :is(svg, canvas) { width: 18px; height: 18px; fill: currentColor; }
+.ed--workflows .wd__k button[aria-pressed="false"] { opacity: .7; text-decoration: line-through; text-decoration-color: var(--fg-3); }
+/* Everything stops: the section is the waiting colour, and turns when you answer */
+.ed--workflows #gate { overflow: clip; margin-top: clamp(104px, 12.5vw, 184px); padding: clamp(84px, 9vw, 132px) 0 clamp(56px, 5vw, 80px); background: #f6b04a; color: #1c1204; transition: background .7s, color .7s; }
+.ed--workflows #gate[data-s="open"] { background: #7fcf9a; }
+.ed--workflows #gate[data-s="stop"] { background: #cfc7ba; }
+.ed--workflows #gate :is(h2, .ed-lede) { color: inherit; }
+.ed--workflows #gate + .ed-sec { padding-top: clamp(104px, 11vw, 168px); }
+.ed--workflows .gt { text-align: center; }
+.ed--workflows .gt__w { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; margin: 0; padding: 0 var(--gutter); font-size: 16.5px; }
+.ed--workflows .gt__w button { height: 42px; margin-left: 4px; padding: 0 16px; border-radius: 13px; font-size: 16.5px; font-weight: 500; color: inherit; transition: background .25s; }
+.ed--workflows .gt__w button:hover { background: rgba(28, 18, 4, .08); }
+.ed--workflows .gt__w button[aria-pressed="true"] { background: #1c1204; color: #ffe7bd; }
+.ed--workflows .gt__a { margin: 34px 0 0; padding: 0 var(--gutter); font-size: clamp(22px, 2.2vw, 32px); line-height: 1.2; letter-spacing: -.034em; }
+.ed--workflows .gt__s { position: relative; height: 540px; margin: 26px 0 18px; }
+.ed--workflows .gt__s canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ed--workflows .gt__b { position: absolute; left: 50%; top: 50%; width: 232px; height: 232px; border-radius: 50%; transform: translate(-50%, -50%); background: #1c1204; color: #ffe7bd; font-size: 40px; letter-spacing: -.045em; transition: transform .5s cubic-bezier(.2, .9, .25, 1.15), background .4s, color .4s, box-shadow .4s; box-shadow: 0 0 0 0 rgba(28, 18, 4, .14); }
+.ed--workflows .gt__b b { font-weight: 400; }
+.ed--workflows .gt__b:hover { box-shadow: 0 0 0 14px rgba(28, 18, 4, .14); }
+.ed--workflows .gt__b:active { transform: translate(-50%, -50%) scale(.95); }
+.ed--workflows #gate[data-s="open"] .gt__b { background: transparent; color: transparent; box-shadow: 0 0 0 2px rgba(28, 18, 4, .5); transform: translate(-50%, -50%) scale(1.08); }
+.ed--workflows #gate[data-s="stop"] .gt__b { opacity: .35; }
+.ed--workflows .gt :is(button, a):focus-visible { outline: 3px solid #1c1204; outline-offset: 4px; }
+.ed--workflows .gt__r { text-wrap: balance; display: grid; justify-items: center; gap: 4px; margin: 0; padding: 0 var(--gutter); font-size: 16.5px; }
+.ed--workflows .gt__r button { height: 42px; padding: 0 8px; font-size: 16.5px; font-weight: 500; color: inherit; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; transition: opacity .3s; }
+.ed--workflows .gt__r button[inert] { opacity: 0; }
+/* Ten patterns: one large, ten small */
+.ed--workflows .tn__s { display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr); align-items: center; gap: clamp(28px, 4vw, 72px); padding-right: var(--gutter); }
+.ed--workflows .tn__c { display: block; width: 100%; height: clamp(360px, 35vw, 600px); }
+.ed--workflows .tn__w { display: grid; }
+.ed--workflows .tn__w > div { grid-area: 1 / 1; align-self: center; visibility: hidden; opacity: 0; transition: opacity .35s, visibility 0s .35s; }
+.ed--workflows .tn__w > div[data-on] { visibility: visible; opacity: 1; transition: opacity .35s; }
+.ed--workflows .tn__w h3 { font-size: clamp(28px, 2.8vw, 42px); font-weight: 400; line-height: 1.1; letter-spacing: -.04em; }
+.ed--workflows .tn__w p { max-width: 46ch; margin: 16px 0 0; font-size: 17px; line-height: 1.5; color: var(--fg-2); }
+.ed--workflows .tn__w ul { display: grid; gap: 9px; margin: 20px 0 0; padding: 0; list-style: none; }
+.ed--workflows .tn__w li { display: flex; gap: 11px; font-size: 15.5px; line-height: 1.4; }
+.ed--workflows .tn__w li svg { flex: none; margin-top: 5px; color: var(--live); }
+.ed--workflows .tn__w .tn__f { margin-top: 20px; font-size: 14.5px; color: var(--fg-3); }
+.ed--workflows .tn__f b { font-weight: 500; color: var(--fg); }
+.ed--workflows .tn__t { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; margin-top: 40px; padding: 0 clamp(8px, 1.4vw, 28px); }
+.ed--workflows .tn__t button { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 12px 8px 16px; border-radius: 16px; text-align: center; overflow: hidden; transition: background .25s; }
+.ed--workflows .tn__t button:hover { background: var(--fill); }
+.ed--workflows .tn__t button[aria-checked="true"] { background: var(--fill-2); }
+.ed--workflows .tn__t canvas { display: block; width: 100%; aspect-ratio: 16 / 9; opacity: .7; transition: opacity .25s; }
+.ed--workflows .tn__t button:is(:hover, [aria-checked="true"]) canvas { opacity: 1; }
+.ed--workflows .tn__t b { display: block; margin-top: 10px; font-size: 14px; font-weight: 500; line-height: 1.25; letter-spacing: -.01em; text-wrap: balance; }
+.ed--workflows .tn__t small { display: block; margin-top: 4px; font-size: 12.5px; line-height: 1.35; color: var(--fg-3); text-wrap: balance; }
+.ed--workflows .tn__t i { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--fg); transform: scaleX(var(--k, 0)); transform-origin: left; opacity: 0; }
+.ed--workflows .tn__t button[aria-checked="true"] i { opacity: .7; }
+.ed--workflows .tn__n { margin: 26px 0 0; text-align: center; font-size: 15.5px; color: var(--fg-3); }
+/* Every run, sized by how much it needs you */
+.ed--workflows .rw { height: 980px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 82%, transparent); mask-image: linear-gradient(#000 82%, transparent); }
+.ed--workflows .rw__b { display: grid; grid-template-columns: clamp(150px, 17vw, 300px) minmax(0, 1fr); padding: 26px var(--gutter) 30px; }
+.ed--workflows .rw__b > p:first-child { margin: 0; font-size: 16px; color: var(--fg-3); }
+.ed--workflows .rw__b > p > b { display: block; font-weight: 400; font-size: clamp(56px, 7vw, 116px); line-height: .92; letter-spacing: -.06em; color: var(--fg); }
+.ed--workflows .rw__b ul { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.ed--workflows .rw__b--needs { background: #f6b04a; color: #1c1204; transition: background .6s, color .6s; }
+.ed--workflows .rw__b--needs > p:first-child, .ed--workflows .rw__b--needs > p > b { color: inherit; }
+.ed--workflows .rw[data-calm] .rw__b--needs { background: var(--fill); color: var(--fg-2); }
+.ed--workflows .rw__b--needs li { height: 96px; display: flex; align-items: center; gap: 18px; overflow: hidden; border-bottom: 1px solid rgba(28, 18, 4, .16); transition: height .55s cubic-bezier(.3, .8, .3, 1), opacity .3s, border-color .3s; }
+.ed--workflows .rw__b--needs li:last-child { border-color: transparent; }
+.ed--workflows .rw li[data-off] { height: 0; opacity: 0; border-color: transparent; }
+.ed--workflows .rw__b--needs .mk { width: 34px; height: 34px; color: inherit; }
+.ed--workflows .rw__b--needs li div { flex: 1; min-width: 0; }
+.ed--workflows .rw__b--needs li div b { display: block; font-size: clamp(22px, 2.5vw, 38px); font-weight: 400; line-height: 1.12; letter-spacing: -.038em; }
+.ed--workflows .rw__b--needs li div span { font-size: 15px; opacity: .74; }
+.ed--workflows .rw__b--needs li p { flex: none; display: flex; gap: 8px; margin: 0; }
+.ed--workflows .rw__b--needs button { height: 46px; padding: 0 18px; border-radius: 13px; font-size: 15.5px; font-weight: 500; white-space: nowrap; color: #1c1204; background: rgba(28, 18, 4, .1); }
+.ed--workflows .rw__b--needs .go { background: #1c1204; color: #ffe7bd; }
+.ed--workflows .rw__b--needs button:focus-visible { outline: 3px solid #1c1204; outline-offset: 2px; }
+.ed--workflows .rw__z { grid-column: 2; height: 0; margin: 0; overflow: hidden; font-size: clamp(22px, 2.5vw, 38px); letter-spacing: -.038em; opacity: 0; transition: height .55s, opacity .4s; }
+.ed--workflows .rw[data-calm] .rw__z { height: 96px; line-height: 96px; opacity: 1; margin-top: -8px; }
+.ed--workflows .rw__b--work li { position: relative; display: flex; align-items: center; gap: 13px; height: 56px; overflow: hidden; transition: height .55s cubic-bezier(.3, .8, .3, 1), opacity .4s; }
+.ed--workflows .rw__b--work li b { font-size: 19px; font-weight: 500; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed--workflows .rw__b--work li span { margin-left: auto; font-size: 15px; color: var(--fg-3); white-space: nowrap; }
+.ed--workflows .rw__b--work li i:last-child { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--fill-2); }
+.ed--workflows .rw__b--work li i:last-child::after { content: ""; position: absolute; inset: 0; background: var(--fg); transform: scaleX(var(--k)); transform-origin: left; }
+.ed--workflows .rw__b--done > p > b { font-size: clamp(34px, 3.6vw, 56px); color: var(--fg-2); }
+.ed--workflows .rw__b--done ul { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 2px 26px; padding-top: 6px; }
+.ed--workflows .rw__b--done li { height: 27px; font-size: 14.5px; line-height: 27px; white-space: nowrap; color: var(--fg-3); transition: opacity .5s, color 2s; }
+.ed--workflows .rw__b--done li::before { content: ""; display: inline-block; width: 9px; height: 4px; margin-right: 9px; border: solid var(--live); border-width: 0 0 1.6px 1.6px; transform: translateY(-4px) rotate(-45deg); }
+.ed--workflows .rw__b--done li[data-off] { display: none; }
+.ed--workflows .rw__b--done li[data-f] { color: var(--live); }
+.ed--workflows .rw__b--done li span { margin-left: 7px; color: var(--fg-4); }
+.ed--workflows .rw__b--done li[data-bad]::before { width: 6px; height: 6px; border: 0; border-radius: 50%; background: var(--rose); transform: translateY(-2px); }
+.ed--workflows .rw__b--done li[data-bad] span { color: var(--rose); }
+.ed--workflows .rw__b--done li[data-quiet]::before { height: 0; border-width: 0 0 1.6px; border-color: var(--fg-4); transform: translateY(-5px); }
+@media (min-width: 820px) and (max-width: 1320px) { .ed--workflows .ln { --check: 70%; } }
+@media (min-width: 820px) and (max-width: 1040px) {
+  .ed--workflows .ln { --check: 62%; }
+  .ed--workflows .sp li > b { font-size: 14px; }
+  .ed--workflows .sp li > p { display: flex; flex-direction: column-reverse; justify-content: flex-end; padding: 0 8px; font-size: 13.5px; }
+  .ed--workflows .sp li em { font-size: 14.5px; }
+  .ed--workflows .tn__t { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+/* A narrow day has no room for words: marks only, and one line that says what happened */
+@media (max-width: 1040px) {
+  .ed--workflows .wd__s p:first-child { margin-bottom: 6px; }
+  .ed--workflows .wd__s .wd__e { display: block; font-size: 16.5px; letter-spacing: -.012em; }
+  .ed--workflows .wd__e b::before { content: "→"; margin: 0 6px; color: var(--sun); }
+  .ed--workflows .wd__g ul li { padding: 0; justify-content: center; }
+  .ed--workflows .wd__g ul li span { display: none; }
+}
+@media (min-width: 1100px) {
+  .ed--workflows #runs-p-run .ed-fit { width: min(100%, 640px) !important; }
+  .ed--workflows #workflows-wall .ed-eco__wall { flex-wrap: nowrap; column-gap: 8px; }
+  .ed--workflows #workflows-wall .ed-eco__fig { width: clamp(96px, 8.4vw, 122px); }
+}
+/* The demos of a chapter, with room to breathe */
+.ed--workflows #recipes .wfr__top, .ed--workflows #recipes .wfr__cli { padding: 0 var(--out); }
+.ed--workflows #recipes .wfr__grid { margin: 0; padding: 4px var(--out) 40px; grid-auto-columns: clamp(min(300px, 78vw), 21vw, 330px); gap: 14px; scroll-padding-inline: var(--out); scrollbar-width: none; }
+@media (min-width: 820px) {
+  .ed--workflows #one-run .ed-loop__fig { margin-right: calc(-1 * var(--out)); }
+  .ed--workflows #one-run .ed-layer { --pad: 0px; padding: 0; }
+  .ed--workflows #one-run .ed-layer > .ed-fit { margin-inline: auto 0; }
+}
+.ed--workflows #in-session .ed-edge { padding: 0 var(--gutter); }
+.ed--workflows #in-session .wfi { max-width: 1520px; margin: 0 auto; }
+@media (max-width: 819px) {
+  .ed--workflows .sp { text-align: left; }
+  .ed--workflows .sp__c, .ed--workflows .sp ol { height: 600px; }
+  .ed--workflows .sp__q { height: 480px; align-content: flex-start; justify-content: flex-start; padding-top: 24px; font-size: clamp(26px, 8.1vw, 44px); line-height: 1.22; }
+  .ed--workflows .sp ol { grid-template-columns: minmax(0, 1fr); grid-template-rows: 88px 104px 128px 104px 1fr; }
+  .ed--workflows .sp li { grid-template: auto 1fr / 132px minmax(0, 1fr); justify-items: start; align-content: center; column-gap: 16px; }
+  .ed--workflows .sp li > b { grid-column: 2; align-self: end; font-size: 19px; }
+  .ed--workflows .sp li > p { grid-column: 2; font-size: 14.5px; }
+  .ed--workflows .sp li em { font-size: 15px; }
+  .ed--workflows .sp__n { grid-row: 1 / 3; justify-self: center; display: flex; gap: 6px; }
+  .ed--workflows .sp__n > :is(.mk, canvas) { width: 26px; height: 26px; padding: 8px; }
+  .ed--workflows .sp__n--3 > .mk { width: 22px; height: 22px; padding: 8px; }
+  .ed--workflows .sp .go { height: 48px; padding: 0 14px; font-size: 15px; }
+  .ed--workflows .ln__c { height: 620px; }
+  .ed--workflows .ln li { height: 124px; }
+  .ed--workflows .ln li > p { gap: 9px; padding-top: 12px; }
+  .ed--workflows .ln li > p span { display: none; }
+  .ed--workflows .ln li b { font-size: 18px; }
+  .ed--workflows .ln li > div { left: var(--gutter); right: calc(var(--gutter) + 26px); top: 34px; }
+  .ed--workflows .ln em { font-size: 15px; }
+  .ed--workflows .ln li button { top: -34px; }
+  .ed--workflows .wd__g { height: 620px; }
+  .ed--workflows .wd__d li { padding: 4px 0 0; text-align: center; font-size: 0; }
+  .ed--workflows .wd__d li::first-letter { font-size: 16px; }
+  .ed--workflows .wd__h span { display: none; }
+  .ed--workflows .wd__g ul li { left: calc(var(--d) * 100% / 7 + 4px); width: calc(100% / 7 - 8px); height: 32px; padding: 0; justify-content: center; }
+  .ed--workflows .wd__s p { font-size: 19px; }
+  .ed--workflows .wd__k { gap: 4px; }
+  .ed--workflows .sp__k { flex-wrap: nowrap; gap: 0; margin-inline: -8px; }
+  .ed--workflows .sp__k button { flex: none; padding: 0 11px; font-size: 14px; }
+  .ed--workflows .wd__k button { gap: 6px; padding: 0 9px; font-size: 13px; }
+  .ed--workflows .wd__k :is(svg, canvas) { width: 16px; height: 16px; }
+  .ed--workflows .gt__s { height: 460px; }
+  .ed--workflows .gt__b { width: 168px; height: 168px; font-size: 30px; }
+  .ed--workflows .gt__w button { padding: 0 12px; font-size: 15px; }
+  .ed--workflows .gt__a { min-height: 2.4em; }
+  .ed--workflows .tn__s { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 0 var(--gutter); }
+  .ed--workflows .tn__c { width: calc(100% + 2 * var(--gutter)); height: 58vw; margin: 0 calc(-1 * var(--gutter)); }
+  .ed--workflows .tn__w > div { align-self: start; }
+  .ed--workflows .tn__t { display: flex; gap: 6px; margin-top: 26px; padding: 0 var(--gutter); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: var(--gutter); }
+  .ed--workflows .tn__t button { flex: none; width: 148px; scroll-snap-align: start; }
+  .ed--workflows .rw { height: 1180px; }
+  .ed--workflows .rw__b { grid-template-columns: minmax(0, 1fr); row-gap: 14px; padding-block: 22px 24px; }
+  .ed--workflows .rw__b > p:first-child { display: flex; align-items: baseline; gap: 10px; }
+  .ed--workflows .rw__b--needs li { height: 126px; flex-wrap: wrap; align-content: center; gap: 10px 14px; }
+  .ed--workflows .rw__b--needs li div { flex: 1 1 calc(100% - 60px); }
+  .ed--workflows .rw__b--needs li p { width: 100%; }
+  .ed--workflows .rw__b--needs li div b { font-size: 20px; }
+  .ed--workflows .rw__b--needs li div span { display: none; }
+  .ed--workflows .rw__b--needs button { flex: 1; }
+  .ed--workflows .rw__z { grid-column: 1; }
+  .ed--workflows .rw__b--work li { height: 64px; flex-wrap: wrap; align-content: center; gap: 0 11px; }
+  .ed--workflows .rw__b--work li b { flex: 1; font-size: 17px; }
+  .ed--workflows .rw__b--work li span { width: 100%; margin: 0 0 0 33px; font-size: 13.5px; }
+}
