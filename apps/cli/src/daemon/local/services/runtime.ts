@@ -179,7 +179,7 @@ function nonAuthoritativeInventorySnapshot(input: Readonly<{
     machineId: string;
     now: number;
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
-}>): NormalizedLocalServiceInventorySnapshot {
+}>): Omit<NormalizedLocalServiceInventorySnapshot, 'entries'> {
     return {
         ...input.previous,
         machineId: input.previous.machineId === 'unknown' ? input.machineId : input.previous.machineId,
