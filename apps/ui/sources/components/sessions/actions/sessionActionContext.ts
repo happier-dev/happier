@@ -79,7 +79,8 @@ export function createSessionActionTarget(params: Readonly<{
         terminalControlServiceability?.v === 1
         && terminalControlServiceability.state === 'recoverable_unservable'
     );
-    const deleteOwnerMetadata = ownerSession ? ownerMetadata : readSessionListRenderableOwnerMetadataView(session);
+    const compactOwnerMetadata = 'agentState' in session ? undefined : readSessionListRenderableOwnerMetadataView(session);
+    const deleteOwnerMetadata = ownerSession ? ownerMetadata : compactOwnerMetadata ?? null;
     const authoredStatus = readSessionAuthoredDisplayV1(deleteOwnerMetadata?.work, ownerSession?.agentState);
     const hasReadableOwnerMetadataWithoutTerminalLifecycle = deleteOwnerMetadata !== null
         && terminalControlServiceability == null;
@@ -136,7 +137,7 @@ export function createSessionActionTarget(params: Readonly<{
                 || isSessionTerminalPermanentlyAbsent(terminalControlServiceability)),
         readStateAction: isArchived
             ? { kind: 'none', visible: false }
-            : resolveSessionReadStateAction(session),
+            : resolveSessionReadStateAction(session, compactOwnerMetadata),
         attentionStandingAction: isArchived
             ? { kind: 'none', visible: false }
             : resolveSessionAttentionStandingAction({

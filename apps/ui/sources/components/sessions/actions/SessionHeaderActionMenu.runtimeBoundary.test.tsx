@@ -1062,6 +1062,33 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         });
     });
 
+    it('offers both read actions in the header as compact linked progress changes', async () => {
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!, seq: 0,
+            lastViewedSessionSeq: 0, access: createSessionAccessFixture('owner'), metadataLayoutVersion: 1,
+            metadata: null, ownerMetadataView: null,
+        });
+        const serverId = homes.homes.projection!.id;
+        const row = buildSessionListRenderableFromSession(session);
+        const publishProgress = (viewedProgressToken: string) => {
+            storage.setState({
+                sessionListRowsByServerId: { [serverId]: { [session.id]: { ...row, metadata: { ...row.metadata,
+                    externalSessionV1: { v: 1, agentId: 'test-agent', machineId: MACHINE_ID,
+                        remoteSessionId: 'linked-session', source: { kind: 'test-source' } },
+                    externalSessionAttentionV1: { v: 1, observedProgressToken: '2:message', viewedProgressToken },
+                } } } },
+            });
+        };
+        storage.setState({ sessions: { [session.id]: session } });
+        publishProgress('1:message');
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const readActions = () => (screen.findByType(DropdownMenu).props.items as readonly { id: string }[])
+            .map(({ id }) => id).filter(id => id === SESSION_ACTION_MARK_READ_ID || id === SESSION_ACTION_MARK_UNREAD_ID);
+        expect(readActions()).toEqual([SESSION_ACTION_MARK_READ_ID]);
+        await act(async () => { publishProgress('2:message'); });
+        expect(readActions()).toEqual([SESSION_ACTION_MARK_UNREAD_ID]);
+        await screen.unmount();
+    });
+
     it('keeps the header uncommitted for text-only revisions and refreshes real read and action facts', async () => {
         const session = createSessionFixture({
             ...storage.getState().sessions.sess_1!, active: true,
