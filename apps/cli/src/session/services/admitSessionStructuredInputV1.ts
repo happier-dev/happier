@@ -1,4 +1,4 @@
-import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentDraftV1Schema, ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { HappierStructuredInputV1Schema, RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -81,51 +81,28 @@ function readSelectedRawAttachments(meta: MetadataRecord): readonly ComposerAtta
     || (browserContext !== undefined && !BrowserContextMessagePayloadV1Schema.safeParse(browserContext).success)) {
     throwAdmissionFailure('session_structured_input_browser_context_invalid');
   }
-  if (
-    Object.prototype.hasOwnProperty.call(meta, HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1)
-    && !RawIngressStructuredInputV1Schema.safeParse(meta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]).success
-  ) {
-    // The generic normalizer deliberately drops malformed elements for legacy callers. At the
-    // Message admission boundary, a supplied structured envelope is authored input and must not
-    // become an empty/text-only prompt merely because one of its fields is invalid or exceeds the
-    // shared aggregate attachment budget.
-    //
-    // Ingress is the pre-finalizer shape, so it is parsed with the raw envelope schema: an
-    // attachment may still carry a staged-media claim here. The finalizer replaces that claim
-    // with a durable SessionMedia reference before the persisted finalized-only envelope is
-    // built below, and the instance/aggregate budgets are the same refinement in both.
-    throwAdmissionFailure('session_structured_input_attachment_invalid');
-  }
-  const rawEnvelope = asRecord(meta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
-  if (rawEnvelope?.resolvedComposerAttachments !== undefined) {
+  if (!Object.hasOwn(meta, HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1)) return [];
+
+  // Raw ingress still permits staged-media claims. The finalizer replaces them
+  // with durable SessionMedia references before the finalized envelope is built.
+  const parsed = RawIngressStructuredInputV1Schema.safeParse(meta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
+  if (!parsed.success) throwAdmissionFailure('session_structured_input_attachment_invalid');
+  if (parsed.data.resolvedComposerAttachments !== undefined) {
     throwAdmissionFailure('session_structured_input_dispatch_resolution_forbidden');
   }
-  if (!rawEnvelope || !Object.prototype.hasOwnProperty.call(rawEnvelope, 'composerAttachments')) {
-    return [];
-  }
-  if (rawEnvelope.v !== 1 || !Array.isArray(rawEnvelope.composerAttachments)) {
-    throwAdmissionFailure('session_structured_input_attachment_invalid');
-  }
-  const rawAttachments = rawEnvelope.composerAttachments;
-  if (rawAttachments.length === 0) return [];
 
-  const selected: ComposerAttachmentDraftV1[] = [];
+  const attachments = parsed.data.composerAttachments ?? [];
   const instanceIds = new Set<string>();
   const semanticAttachmentKeys = new Set<string>();
-  for (const rawAttachment of rawAttachments) {
-    const parsed = ComposerAttachmentDraftV1Schema.safeParse(rawAttachment);
-    if (!parsed.success) {
+  for (const draft of attachments) {
+    const semanticKey = buildComposerAttachmentDedupeKeyV1(draft.attachment, draft.key);
+    if (instanceIds.has(draft.instanceId) || semanticAttachmentKeys.has(semanticKey)) {
       throwAdmissionFailure('session_structured_input_attachment_invalid');
     }
-    const semanticKey = buildComposerAttachmentDedupeKeyV1(parsed.data.attachment, parsed.data.key);
-    if (instanceIds.has(parsed.data.instanceId) || semanticAttachmentKeys.has(semanticKey)) {
-      throwAdmissionFailure('session_structured_input_attachment_invalid');
-    }
-    instanceIds.add(parsed.data.instanceId);
+    instanceIds.add(draft.instanceId);
     semanticAttachmentKeys.add(semanticKey);
-    selected.push(parsed.data);
   }
-  return selected;
+  return attachments;
 }
 
 function validatePreparedAttachments(params: Readonly<{

@@ -14,7 +14,7 @@ import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarati
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
-import { SessionUpdatePostInputV1Schema, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { projectSessionManagerSourceKeyPreparationV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
@@ -117,16 +117,14 @@ export function createCliMetadataActionDeps(
       const current = params.serverHttpBaseUrl ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : await read();
       if (!current) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       if (current.origin?.kind === 'run_step') return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
-      const report = SessionUpdatePostInputV1Schema.safeParse(input);
-      if (!report.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-      if (!workerDeliverablesBelongToSessionV1(report.data.deliverables, params.sessionId)) {
+      if (!workerDeliverablesBelongToSessionV1(input.deliverables, params.sessionId)) {
         return { ok: false, errorCode: 'session_update_deliverable_scope_mismatch', error: 'session_update_deliverable_scope_mismatch' };
       }
       context.signal?.throwIfAborted();
       // Transcript local IDs normalize punctuation. Hash the opaque Action
       // identity so distinct request IDs cannot collapse during normalization.
       const eventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
-      const committed = await params.postSessionUpdate(report.data, eventId);
+      const committed = await params.postSessionUpdate(input, eventId);
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true };
     },
