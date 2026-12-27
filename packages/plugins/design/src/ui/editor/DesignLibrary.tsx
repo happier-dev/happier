@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactAccessActionOutputSchemasV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { Button, Field, FlowSheet, ModalCardFooterActions, Row, Stack, TextField } from '@happier-dev/plugin-ui';
+import { Button, Field, FlowSheet, HappierFieldRow, ModalCardFooterActions, Row, Stack, TextField } from '@happier-dev/plugin-ui';
 
 import { collectDesignBlockLayer, designBlockParameters, readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
@@ -547,12 +547,16 @@ export function DesignSaveToLibrary({
             : say('plugins.design.ui.onlyYou', 'Only you')}</span>
         </Field> : null}
         <Field label={say('plugins.design.ui.folder', 'Folder')}>
-          <Button title={draft.folder?.name ?? (draft.folder ? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None'))}
-            variant="secondary" disabled={saving} onPress={() => void chooseFolder()} />
+          <button type="button" className="dce-fbox" aria-haspopup="dialog" disabled={saving} onClick={() => void chooseFolder()}>
+            <span className="v">{draft.folder?.name ?? (draft.folder ? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None'))}</span>
+            <DesignIcon name="chevD" size={12} />
+          </button>
           <span className="dce-hint">{say('plugins.design.ui.onlyYouSeeHowYou', 'Only you see how you file. Sharing a design never shares your folders.')}</span>
         </Field>
-        <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
-        <TextField label={say('plugins.design.ui.category', 'Category')} value={category} placeholder={say('plugins.design.ui.cards', 'Cards')} onChange={setCategory} onSubmitEditing={submit} />
+        <HappierFieldRow stack="narrow">
+          <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
+          <TextField label={say('plugins.design.ui.category', 'Category')} value={category} placeholder={say('plugins.design.ui.cards', 'Cards')} onChange={setCategory} onSubmitEditing={submit} />
+        </HappierFieldRow>
         {parameters.length ? (
           <div className="dce-fld">
             <span className="dce-lbl dce-libcount">
