@@ -792,6 +792,7 @@ async function materializePendingTargetInTx(
                     where: { ...(earliestExact ? exactActionWhere : candidateScope), position: earliest.position },
                     select: pendingClaimCandidateSelect,
                 })) : [];
+                let needsFifoSuccessors = earliest !== null && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates);
                 const blockedPredecessors = earliestExact && !explicitActionsOnly && (sessionBefore.pendingBlockedCount ?? 0) > 0
                     ? visibleCandidates(await tx.sessionPendingMessage.findMany({
                         where: { ...candidateScope, deliveryState: 'blocked', position: { lte: earliestExact.position } },
@@ -807,10 +808,11 @@ async function materializePendingTargetInTx(
                             where: { ...candidateScope, position: fifo.position },
                             select: pendingClaimCandidateSelect,
                         }));
+                        needsFifoSuccessors = pendingFifoNeedsSuccessors(head);
                         pendingCandidates.push(...head.filter(row => !seen.has(row.localId)));
                     }
                 }
-                if (earliestExact && (blockedPredecessors.length > 0 || (foregroundState === 'active_steerable'
+                if (!needsFifoSuccessors && earliestExact && (blockedPredecessors.length > 0 || (foregroundState === 'active_steerable'
                     && pendingCandidates.some(row => row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON)))) {
                     // A blocked predecessor or returned steer holds automatic delivery. Still offer the next explicit action.
                     const explicitWhere = makeExactActionWhere(readExactPendingProviderActions(foregroundState, true));
@@ -825,7 +827,7 @@ async function materializePendingTargetInTx(
                         })));
                     }
                 }
-                if (earliest && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates)) {
+                if (needsFifoSuccessors) {
                     pendingCandidates = visibleCandidates(await tx.sessionPendingMessage.findMany({
                         where: candidateScope,
                         select: pendingClaimCandidateSelect,
