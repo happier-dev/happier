@@ -471,7 +471,7 @@ describe('finite host operation custody', () => {
 
     const applyInput = {
       ...base,
-      volumes: [{ name: 'app_data', disposition: 'delete', confirmation: 'app_data' }],
+      volumes: [{ machineId: 'target-machine', name: 'app_data', disposition: 'delete', confirmation: 'app_data' }],
     };
     expect(await invoke(applyInput)).toMatchObject({ ok: true });
     expect(executions).toBe(2);
@@ -481,7 +481,7 @@ describe('finite host operation custody', () => {
 
     expect(await invoke({
       ...base,
-      volumes: [{ name: 'app_data', disposition: 'keep' }],
+      volumes: [{ machineId: 'target-machine', name: 'app_data', disposition: 'keep' }],
     })).toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
     expect(executions).toBe(2);
   });
@@ -520,8 +520,8 @@ describe('finite host operation custody', () => {
     const input: DeploymentTeardownInputV1 = { serverId: 'home', environmentId: 'environment', targetLinkId: 'target',
       expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'retry-cleanup', reason: 'manual',
       removeEnvironment: true as const,
-      volumes: [{ name: 'app_data', disposition: 'delete' as const, confirmation: 'app_data' },
-        { name: 'app_logs', disposition: 'keep' as const }],
+      volumes: [{ machineId: 'target-machine', name: 'app_data', disposition: 'delete', confirmation: 'app_data' },
+        { machineId: 'target-machine', name: 'app_logs', disposition: 'keep' }],
       contentArtifactId: 'original-receipt', contentHeaderVersion: 1, contentBodyVersion: 1 };
     const operationIds: string[] = [];
     const invoke = (value: DeploymentTeardownInputV1 = input) => runtime.runActionOperation({ actionId: 'deployments.teardown', input: value,
@@ -538,7 +538,7 @@ describe('finite host operation custody', () => {
     const { removeEnvironment: _removeEnvironment, ...withoutEnvironmentRemoval } = input;
     expect(await invoke(withoutEnvironmentRemoval))
       .toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
-    expect(await invoke({ ...input, volumes: [{ name: 'app_logs', disposition: 'keep' }] }))
+    expect(await invoke({ ...input, volumes: [{ machineId: 'target-machine', name: 'app_logs', disposition: 'keep' }] }))
       .toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
     expect(await invoke({ ...input, reason: 'previewClosed' }))
       .toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
