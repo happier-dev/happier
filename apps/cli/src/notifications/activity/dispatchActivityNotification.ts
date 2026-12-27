@@ -411,7 +411,7 @@ async function dispatchActivityNotification(params: Readonly<{
   channelDestinations?: readonly HealthCheckAlertChannelV1[];
   /** The selected-channel policy owner reports suppression to explicit diagnostic callers. */
   onChannelSuppressed?: (channelId: string, reason: AttentionDeliveryDecision['reason'] | 'destination_required') => void;
-  /** One attempted channel took nothing; `reason` is the sender's own code. */
+  /** A selected channel could not confirm delivery. */
   onChannelNotReached?: (channelId: string, reason: string) => void;
   pluginNotifications?: Pick<StablePluginNotificationsOwner, 'availableHostChannels' | 'sendHostNotification'> | null;
   usageNoticeArtifactStore?: Readonly<{ accountId: string; store: Pick<ReturnType<typeof createAccountArtifactStore>, 'create'> }>;
@@ -760,10 +760,18 @@ async function dispatchActivityNotification(params: Readonly<{
   };
 
   const runPluginChannels = async (): Promise<void> => {
+    const pluginChannels = pluginNotifications ? await pluginNotifications.availableHostChannels() : [];
+    if (pluginNotifications) {
+      preparationSignal?.throwIfAborted();
+      await assertCurrent();
+    }
+    if (selectedChannelIds?.size && params.onChannelNotReached) {
+      const availableIds = new Set([...channels.map(channel => channel.id), ...pluginChannels.map(channel => channel.value)]);
+      for (const id of selectedChannelIds) {
+        if (!availableIds.has(id)) params.onChannelNotReached(id, 'notification_channel_unavailable');
+      }
+    }
     if (!pluginNotifications) return;
-    const pluginChannels = await pluginNotifications.availableHostChannels();
-    preparationSignal?.throwIfAborted();
-    await assertCurrent();
     let destinationsByChannelId: Map<string, unknown[]> | undefined;
     if (channelDestinations !== undefined) {
       destinationsByChannelId = new Map<string, unknown[]>();

@@ -176,12 +176,15 @@ describe('createCliReportBoardDigestAction', () => {
       notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
     const send = vi.fn(async (request: Readonly<{ deliveryId: string; channelId: string; destination?: unknown }>) =>
       ({ deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted' as const, evidence: 'provider' as const }));
+    let emailBindingCurrent = true;
     const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
       channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.email',
         definition: { id: 'digest', kind: 'plugin', title: 'Email', defaultEnabled: true,
-          metadata: { destinationSetup: { pluginId: 'acme.email', localId: 'setup' } } } }],
+          metadata: { destinationSetup: { pluginId: 'acme.email', localId: 'setup' } } } },
+        { provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.chat',
+          definition: { id: 'digest', kind: 'plugin', title: 'Chat', defaultEnabled: true } }],
       activateChannel: async () => {},
-      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send }),
+      readChannel: ref => ({ occurrenceId: 'current', isCurrent: () => ref.pluginId !== 'acme.email' || emailBindingCurrent, send }),
     });
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
     const reportsBoardDigest = createCliReportBoardDigestAction({ accountId: 'owner', serverHttpBaseUrl,
@@ -213,6 +216,21 @@ describe('createCliReportBoardDigestAction', () => {
         ...context, presentUserConfirmation: { actionId: 'notifications.notify_me' },
       })).resolves.toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
       expect(send.mock.calls.map(([request]) => request.destination)).toEqual([destination, destination]);
+
+      emailBindingCurrent = false;
+      const notReached = [{ channelId: 'acme.email/digest', reason: 'notification_channel_unavailable' }];
+      for (const [actionId, input] of [
+        [REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: 'revenue', channelDestinations }],
+        [NOTIFICATION_NOTIFY_ME_ACTION_ID, { message: 'Finished', channels: ['acme.email/digest'] }],
+      ] as const) {
+        await expect.soft(executor.execute(actionId, input, { ...context, presentUserConfirmation: { actionId } }))
+          .resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
+            details: { attemptedChannels: 0, deliveredChannels: 0, notReached } });
+      }
+      await expect.soft(executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: 'revenue',
+        channelDestinations: [...channelDestinations, { channelId: 'acme.chat/digest', destination }] }, context))
+        .resolves.toMatchObject({ ok: true, result: { artifactId: 'digest-artifact', attemptedChannels: 1, deliveredChannels: 1, notReached } });
+      expect(send.mock.calls.map(([request]) => request.channelId)).toEqual(['acme.email/digest', 'acme.email/digest', 'acme.chat/digest']);
     } finally {
       vi.mocked(axios.post).mockReset();
       resetActiveAccountSettingsSnapshotForTests();

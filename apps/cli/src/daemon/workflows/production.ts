@@ -3382,8 +3382,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const startsOnInitialize = initial.checkpointEnvelope === null && !recoveryFailure;
     if (startsOnInitialize) await prepareRecipients(claim.signal, initial.keyCensus);
     if (initial.checkpointEnvelope === null) {
-      // Completed Runs carry their private alert observation into the next root,
-      // including a Run whose alert was delivered before a later leaf failed.
+      // A Run carries its private alert observation into the next root even
+      // when a later leaf failed or interrupted it.
       // Retention or explicit deletion resets this history.
       let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
       if (claim.automationId && claim.automationCause?.kind === 'trigger'
@@ -3400,7 +3400,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         priorRunPages: while (true) {
           const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
             origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
-            states: ['succeeded', 'failed', 'cancelled'], projection: 'membership', limit: ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT,
+            states: ['succeeded', 'failed', 'cancelled', 'interrupted'], projection: 'membership', limit: ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT,
             ...(cursor ? { cursor } : {}),
           }, executeContext);
           if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });

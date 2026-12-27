@@ -1231,6 +1231,126 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
   }),
 });
 
+it.each([false, true])('carries alert observations through a later interruption (recovery: %s)', async recovery => {
+  const { randomUUID } = await import('node:crypto');
+  const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+  const { createCliNotificationActionDeps } = await import('@/session/actions/cliActionDeps/notifications');
+  const { createStablePluginNotificationsOwner } = await import('@/plugins/runtime/invocation/services/notifications');
+  const { notificationCatalogFixture, notificationSettingsFixture } = await import('@/notifications/activity/activityNotification.testkit');
+  const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+  const day = 86_400_000;
+  const automationId = 'alert-automation';
+  const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+  const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const credentials = { token: 'alert-account-token', encryption: null };
+  const serverHttpBaseUrl = 'https://alert-home.example';
+  const settings = notificationSettingsFixture({});
+  setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
+    notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+  const send = vi.fn(async ({ deliveryId, channelId }: { deliveryId: string; channelId: string }) =>
+    ({ deliveryId, channelId, status: 'accepted' as const, evidence: 'provider' as const }));
+  const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+    channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'fixture.alerts',
+      definition: { id: 'mail', kind: 'plugin', title: 'Mail', defaultEnabled: true } }],
+    activateChannel: async () => {},
+    readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send }),
+  });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    ...createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
+      resolvePluginNotifications: () => pluginNotifications }, async ({ actionId }) => {
+      if (actionId !== 'workflow.run.get') throw new Error(`Unexpected Home Action: ${actionId}`);
+      return {};
+    }),
+  });
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+    conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
+  }, blocks: [
+    { ...onlyStep, id: 'metric', result: { kind: 'json', schema: { type: 'object' } } },
+    { kind: 'action', id: 'alert', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+      input: { message: { kind: 'literal', value: 'Metric changed' }, channels: { kind: 'literal', value: ['fixture.alerts/mail'] } },
+      onlyWhen: { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metric', scope: { kind: 'current' } }, path: [] },
+        robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 7 * day } },
+    { ...onlyStep, id: 'follow-up' },
+  ] };
+  const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
+  const runAt = async (period: number, metric: number, interrupt: boolean) => {
+    const runId = randomUUID();
+    const scheduledFor = (period + 1) * day;
+    const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
+      triggerRevision: 1, occurredAt: scheduledFor, evidence: { scheduledFor },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+      origin: { kind: 'automation', automationId, cause: automationCause } });
+    // The Home filters summaries and opens the stored root at its Action boundary.
+    const readHistory: WorkflowProductionExecutionDeps['detachedRun']['actionExecutor']['execute'] = async (actionId, input) => {
+      if (actionId === 'workflow.run.list') {
+        const { states } = getActionSpec(actionId).inputSchema.parse(input);
+        return { ok: true, result: { projection: 'membership', metadataByRunId: {},
+          runs: history.map(prior => prior.run()).filter(run => states?.includes(run.state)) } };
+      }
+      if (actionId !== 'workflow.run.invocations.list') throw new Error(`Unexpected Home Action: ${actionId}`);
+      const { runId: priorRunId } = getActionSpec(actionId).inputSchema.parse(input);
+      const prior = history.find(candidate => candidate.run().id === priorRunId)!;
+      const { index, contentEnvelope } = prior.rows().find(row => row.index.parentRecordId === null)!;
+      const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId: prior.run().id, recordId: index.id,
+          sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+      if (opened.kind !== 'available') throw new Error('Stored root unavailable');
+      return { ok: true as const, result: { invocations: [index], parentRevision: prior.run().revision,
+        invocationDetails: [{ index, progress: opened.content, parentRevision: prior.run().revision }] } };
+    };
+    let observations = 0;
+    const execution = productionExecution({
+      enqueue: async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+      observe: async ({ sessionId, localId }) => ({
+        ok: true, sessionId, localId,
+        result: observations++ === 0 ? { kind: 'final_text', text: JSON.stringify({
+          periods: Array.from({ length: 7 }, (_, index) => {
+            const start = index === 6 ? period : index;
+            return { period: { from: start * day, to: (start + 1) * day }, value: index === 6 ? metric : 10 };
+          }),
+          provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
+        }) } : interrupt ? { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' } : { kind: 'final_text', text: 'done' },
+      }),
+    });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId, machineId, storage,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+        project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationHost: async input => {
+        const host = await productionMaterializationHost(input);
+        return { ...host, effects: { ...host.effects, readActionContract: async id =>
+          freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
+      },
+      execution: { ...execution, credentials,
+        action: { executor, buildContext: async source => ({ ...buildWorkflowActionContext(source), serverId: 'server-1' }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } },
+        detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readHistory } } },
+    });
+    const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, automationCause,
+      accountCurrentness, causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      } }) });
+    expect(result).toMatchObject({ state: interrupt ? 'interrupted' : 'succeeded' });
+    expect(storage.run().state).toBe(interrupt ? 'interrupted' : 'succeeded');
+    history.unshift(storage);
+  };
+
+  await runAt(6, 40, !recovery);
+  expect(send).toHaveBeenCalledTimes(1);
+  if (recovery) {
+    await runAt(7, 10, true);
+    expect(send).toHaveBeenCalledTimes(1);
+  }
+  await runAt(recovery ? 8 : 7, 40, false);
+  expect(send).toHaveBeenCalledTimes(recovery ? 2 : 1);
+});
+
 async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 'result_ack_lost' | 'admission_ack_lost', memberOrdinal = '0',
   actionId: 'machines.command.run' | 'machines.services.exec' = 'machines.command.run') {
   const rootId = 'root-command-output';

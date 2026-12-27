@@ -280,7 +280,7 @@ function createCliNotificationActionDepsForHost(
           ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
       });
       const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}) };
-      if (delivery.deliveredChannels === 0 && (delivery.attemptedChannels > 0 || (channels?.length && missingDestination))) {
+      if (delivery.deliveredChannels === 0 && (delivery.attemptedChannels > 0 || notReached.length > 0 || (channels?.length && missingDestination))) {
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',
           details: delivery };
