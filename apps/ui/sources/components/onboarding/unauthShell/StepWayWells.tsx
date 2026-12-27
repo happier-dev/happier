@@ -18,7 +18,6 @@ export type StepWay = Readonly<{
     /** What choosing it does, read after its name. */
     subtitle?: string;
     iconName: IconName;
-    nativeID?: string;
     disabled?: boolean;
     busy?: boolean;
     /** A way that opens something in place under the row (a pairing link's details) says whether it is open. */
@@ -30,7 +29,6 @@ export type StepWay = Readonly<{
 export function stepRowBackWay(onPress: () => void, disabled?: boolean): StepWay {
     return {
         testID: UNAUTH_BACK_TEST_ID,
-        nativeID: Platform.OS === 'web' ? undefined : UNAUTH_BACK_TEST_ID,
         title: t('common.back'),
         iconName: 'caret-left',
         disabled,
@@ -42,7 +40,7 @@ export function stepRowBackWay(onPress: () => void, disabled?: boolean): StepWay
 export function StepWayWell(props: Readonly<{ way: StepWay }>) {
     const { way } = props;
     return (
-        <StepRowWayButton testID={way.testID} nativeID={way.nativeID} accessibilityLabel={way.title} accessibilityHint={way.subtitle}
+        <StepRowWayButton testID={way.testID} nativeID={Platform.OS === 'web' ? undefined : way.testID} accessibilityLabel={way.title} accessibilityHint={way.subtitle}
             tooltip={way.title} iconName={way.iconName} disabled={way.disabled} busy={way.busy} expanded={way.expanded}
             onPress={() => way.onPress()} />
     );

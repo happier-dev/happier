@@ -257,7 +257,6 @@ function admittedWelcomeWay(way: AdmittedWelcomeWay, admission: React.ContextTyp
     const actionId = way.actionId ?? way.testID;
     return {
         testID: way.testID,
-        nativeID: Platform.OS === 'web' ? undefined : way.testID,
         title: way.title,
         subtitle: way.subtitle,
         iconName: way.iconName ?? 'arrow-right',

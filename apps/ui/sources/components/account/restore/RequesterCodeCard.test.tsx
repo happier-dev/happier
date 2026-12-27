@@ -36,7 +36,14 @@ describe('RequesterCodeCard', () => {
     await act(async () => screen.update(
       <RequesterCodeCard link={LINK} qrAvailable expiresAtMs={Date.now() + 290_000} approved={false} />,
     ));
-    expect(screen.findHostByTestId('restore-requester-qr')).toBe(frame);
+    const ready = screen.findHostByTestId('restore-requester-qr');
+    expect(ready).toBe(frame);
+    expect(ready?.props).toMatchObject({
+      accessible: true,
+      accessibilityRole: 'image',
+      accessibilityLabel: expect.stringMatching(/\S/),
+    });
+    expect(ready?.props.accessibilityLabel).not.toContain(LINK);
     expect(screen.findHostByTestId('restore-requester-status')).toBe(pill);
   });
 

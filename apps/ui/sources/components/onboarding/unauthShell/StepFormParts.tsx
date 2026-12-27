@@ -1,6 +1,6 @@
 import { HappierDivider, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -118,7 +118,8 @@ export function StepWaysRow(props: Readonly<{ ways: readonly StepWay[]; label?: 
 export function StepQuietAction(props: Readonly<{ label: string; onPress: () => void; testID?: string; disabled?: boolean }>) {
     return (
         <View style={styles.quiet}>
-            <TextLinkButton testID={props.testID} label={props.label} size="label" onPress={props.onPress} disabled={props.disabled} />
+            <TextLinkButton testID={props.testID} nativeID={Platform.OS === 'web' ? undefined : props.testID}
+                label={props.label} size="label" onPress={props.onPress} disabled={props.disabled} />
         </View>
     );
 }
@@ -140,7 +141,8 @@ export function StepQuietActions(props: Readonly<{
                 {props.actions.map((action, index) => (
                     <React.Fragment key={action.testID ?? action.label}>
                         {index > 0 ? <Text style={styles.quietDot} accessibilityElementsHidden importantForAccessibility="no">·</Text> : null}
-                        <TextLinkButton testID={action.testID} label={action.label} onPress={action.onPress} disabled={action.disabled} />
+                        <TextLinkButton testID={action.testID} nativeID={Platform.OS === 'web' ? undefined : action.testID}
+                            label={action.label} onPress={action.onPress} disabled={action.disabled} />
                     </React.Fragment>
                 ))}
             </View>

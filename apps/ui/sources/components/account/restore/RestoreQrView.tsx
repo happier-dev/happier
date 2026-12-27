@@ -539,7 +539,6 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                 ...(rowBack ? [stepRowBackWay(() => { void reversePairing.cancel(); rowBack(); }, approvalVisible)] : []),
                                 ...(!props.repairAccountId ? [{
                                     testID: RESTORE_MANUAL_TEST_ID,
-                                    nativeID: Platform.OS === 'web' ? undefined : RESTORE_MANUAL_TEST_ID,
                                     title: t('connect.secretKeyInputLabel'),
                                     iconName: 'key',
                                     disabled: approvalVisible,

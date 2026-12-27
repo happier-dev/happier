@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
 import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -739,6 +740,107 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         } finally {
             standardCleanup();
             timing?.mockRestore();
+            setReducedMotionPreferenceOverride(null);
+            reactNativeState.platform = 'web';
+        }
+    });
+
+    it('focuses the inline password heading when Android opens it from the sign-in methods', async () => {
+        reactNativeState.platform = 'android';
+        const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
+        const { Animated } = await import('react-native');
+        const { StepMotionStage } = await import('@/components/ui/motion/stepMotion/StepMotionStage');
+        const { HomeAuthenticationFlow } = await import('@/components/account/auth/HomeAuthenticationFlow');
+        const { projectAuthEntryMethodCapabilities } = await import('@/auth/capabilities/authMethodCapabilities');
+        const { emailPasswordHomeLoginEntryFixture } = await import('@/dev/testkit/fixtures/authEntryFixtures');
+        const { createDirectoryHttpFixture } = await import('@/sync/ops/accountDirectory/accountDirectoryTestFixtures');
+        const { t } = await import('@/text');
+        setReducedMotionPreferenceOverride(true);
+        const timing = vi.spyOn(Animated, 'timing').mockImplementation(() => ({
+            start: (done) => done?.({ finished: true }),
+            stop() {},
+            reset() {},
+        }));
+        try {
+            const fixture = createDirectoryHttpFixture();
+            const actions = projectAuthEntryMethodCapabilities(emailPasswordHomeLoginEntryFixture()).authenticationActions;
+            const fabric = createFabricHostFixture();
+            const screen = await renderScreen(<StepMotionStage>
+                <HomeAuthenticationFlow
+                    target={{ kind: 'descriptor', descriptor: fixture.home.connectionDescriptor, authority: 'current_connection' }}
+                    actions={actions} returnTo="/" onAuthenticated={vi.fn()} onBack={vi.fn()}
+                />
+            </StepMotionStage>, { createNodeMock: fabric.createNodeMock });
+            fabric.connect(screen);
+            reactNativeState.setAccessibilityFocus.mockClear();
+
+            await screen.pressByTestIdAsync('home-auth-email_password-login-either');
+            const title = screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityRole === 'header'
+                && node.children.includes(t('settingsAccount.nativePassword.title')))[0];
+            expect(title).toBeTruthy();
+            expect(reactNativeState.setAccessibilityFocus).toHaveBeenLastCalledWith((title!.instance as { reactTag: number }).reactTag);
+        } finally {
+            standardCleanup();
+            timing.mockRestore();
+            setReducedMotionPreferenceOverride(null);
+            reactNativeState.platform = 'web';
+        }
+    });
+
+    it.each(['camera well', 'primary', 'quiet'] as const)('returns Android Back focus to the %s opener', async (kind) => {
+        reactNativeState.platform = 'android';
+        const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
+        const { Animated } = await import('react-native');
+        const { StepMotionLayer } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
+        const { StepMotionStage, runStepMove } = await import('@/components/ui/motion/stepMotion/StepMotionStage');
+        const { StepPrimaryButton, StepRowBackButton } = await import('@/components/onboarding/unauthShell/stepBack');
+        const { StepQuietAction } = await import('@/components/onboarding/unauthShell/StepFormParts');
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        setReducedMotionPreferenceOverride(true);
+        const arrivals: Array<() => void> = [];
+        const timing = vi.spyOn(Animated, 'timing').mockImplementation(() => ({
+            start: (done) => { arrivals.push(() => done?.({ finished: true })); },
+            stop() {},
+            reset() {},
+        }));
+        const openerID = kind === 'camera well' ? 'restore-open-manual' : 'step-opener';
+        function Journey() {
+            const [open, setOpen] = React.useState(false);
+            if (kind === 'camera well') return <PreAuthOnboardingWizardEntry />;
+            const next = () => runStepMove({ layer: 'workflow', kind: 'step', commit: () => setOpen(true) });
+            return <StepMotionLayer layerKey="workflow" stepKey={Number(open)}>
+                {open ? <StepRowBackButton onPress={() => runStepMove({
+                    layer: 'workflow', kind: 'back', commit: () => setOpen(false),
+                })} /> : kind === 'primary' ? <StepPrimaryButton testID={openerID} title="Continue" onPress={next} />
+                    : <StepQuietAction testID={openerID} label="Continue" onPress={next} />}
+            </StepMotionLayer>;
+        }
+        try {
+            const fabric = createFabricHostFixture();
+            const screen = await renderScreen(<StepMotionStage><Journey /></StepMotionStage>, {
+                createNodeMock: fabric.createNodeMock,
+            });
+            fabric.connect(screen);
+            if (kind === 'camera well') {
+                await activateNativeControl(screen.findHostByTestId('welcome-scan-existing-home')!);
+            }
+            await vi.waitFor(() => expect(screen.findHostByTestId(openerID)).toBeTruthy());
+            const originalTag = await activateNativeControl(screen.findHostByTestId(openerID)!);
+            expect(screen.findHostByTestId(openerID)).toBeNull();
+
+            reactNativeState.setAccessibilityFocus.mockClear();
+            if (kind === 'camera well') await emitAndroidBack();
+            else await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+            await act(async () => { for (const arrive of arrivals.splice(0)) arrive(); });
+            const returned = screen.findHostByTestId(openerID);
+            expect(returned).toBeTruthy();
+            const destination = returned!.instance as { reactTag: number };
+            expect(destination.reactTag).not.toBe(originalTag);
+            expect(reactNativeState.setAccessibilityFocus).toHaveBeenLastCalledWith(destination.reactTag);
+        } finally {
+            standardCleanup();
+            timing.mockRestore();
             setReducedMotionPreferenceOverride(null);
             reactNativeState.platform = 'web';
         }

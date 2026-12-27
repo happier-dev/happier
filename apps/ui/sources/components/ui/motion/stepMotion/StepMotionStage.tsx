@@ -171,7 +171,6 @@ function createStepMotionStage(
         abandoned.cancelled = true;
         if (abandoned.destinationPaintFrame !== undefined) cancelAnimationFrame(abandoned.destinationPaintFrame);
         abandoned.freeze?.release();
-        requestRenderer(false);
         abandoned.complete?.('skipped');
     }
 
@@ -209,7 +208,6 @@ function createStepMotionStage(
             cancel?.();
             for (const leave of leaves) leave.cancel();
             leaving?.release();
-            requestRenderer(false);
             complete?.(outcome);
             syncPresentation();
         };
@@ -246,8 +244,10 @@ function createStepMotionStage(
         const { createStepMotionScene, leavingEdge, radialDistance, readStepLeaves, readStepProgress, readWebFocalInk,
             revealRadius, stepLeavesIn, visualAt } = presentation;
         const reversing = animation.to === 0;
-        const focalTarget = layer.focal();
-        const returnTarget = returnTo?.testID ? layer.focal(returnTo.testID) : undefined;
+        const web = layer.webElement();
+        const focalTarget = !reversing ? layer.focal() : undefined;
+        const returnTarget = reversing && returnTo?.testID && (!input.endpoints || web?.animate)
+            ? layer.focal(returnTo.testID) : undefined;
         const endpoints = input.endpoints ?? {
             source: reversing ? targetRect(returnTarget) ?? returnTo?.rect : source?.rect,
             target: reversing ? source?.rect : targetRect(focalTarget),
@@ -259,10 +259,9 @@ function createStepMotionStage(
                 endpoints.focalInk = readWebFocalInk(node, target);
             }
         };
-        const web = layer.webElement();
         if (web && focalTarget instanceof HTMLElement) sampleFocalInk(focalTarget);
         const leaves = web ? readStepLeaves(web, grid, animation.grammar !== 'home' && animation.grammar !== 'opening') : null;
-        const outgoingInk = freeze?.ink ?? (animation.grammar === 'home' && freeze?.clone
+        const outgoingInk = reversing ? leaves?.ink : freeze?.ink ?? (animation.grammar === 'home' && freeze?.clone
             ? readStepLeaves(freeze.clone, grid).ink : undefined);
         const { tertiary, page } = colors();
         const cover = web ? undefined : reversing ? undefined : inkFor(page);
@@ -274,7 +273,7 @@ function createStepMotionStage(
             source: sourceRect,
             target,
             readFocalInk: () => endpoints.focalInk,
-            outgoingInk: reversing ? leaves?.ink : outgoingInk,
+            outgoingInk,
             incomingInk: reversing ? freeze?.ink : leaves?.ink,
             ink: inkFor(tertiary),
             cover,
@@ -436,7 +435,6 @@ function createStepMotionStage(
                 else publishHomeArrival(current => current?.finish === releaseHomeArrival ? { ...homeArrival, building: false } : current);
             }
             releaseFreeze();
-            if (!pending) requestRenderer(false);
             syncPresentation();
             complete?.(outcome);
         };
@@ -624,7 +622,18 @@ function createStepMotionStage(
         return latest;
     }
 
+    function giveFocus(layer: StepMotionLayerHandle, due: typeof focusDue) {
+        if (!due || focusDue !== due || !layers.has(layer)) return;
+        const found = layer.focus(due.testID, due.kind === 'step');
+        if (focusDue === due && (found || Platform.OS === 'web' || due.kind === 'back')) focusDue = undefined;
+    }
+
     return {
+        focalRegistered(key: string) {
+            if (pending || focusDue?.kind !== 'step' || focusDue.layer !== key) return;
+            const layer = findLayer(key);
+            if (layer) giveFocus(layer, focusDue);
+        },
         attach(layer: StepMotionLayerHandle) {
             if (layer.warmOnMount && !glyphReady && !readReducedMotionPreference()) warm();
             layers.add(layer);
@@ -653,22 +662,18 @@ function createStepMotionStage(
                 return;
             }
             const due = focusDue?.layer === layer.key ? focusDue : undefined;
-            const giveFocus = () => {
-                if (!due || focusDue !== due || !layers.has(layer)) return;
-                focusDue = undefined;
-                layer.focus(due.testID, due.kind === 'step');
-            };
+            const giveCommittedFocus = () => giveFocus(layer, due);
             // A phone's screen reader passes over a view that is still transparent: return focus once the step stands.
-            if (Platform.OS === 'web' || due?.kind === 'step') giveFocus();
+            if (Platform.OS === 'web' || due?.kind === 'step') giveCommittedFocus();
             if (pending?.destination !== layer.key) {
                 if (alreadyCommitted && !reactivated && layer.warmOnMount && !pending) {
                     settle();
-                    showIncoming(layer, true, giveFocus);
-                } else giveFocus();
+                    showIncoming(layer, true, giveCommittedFocus);
+                } else giveCommittedFocus();
                 return;
             }
             const { complete } = pending;
-            pending.complete = outcome => { complete?.(outcome); giveFocus(); };
+            pending.complete = outcome => { complete?.(outcome); giveCommittedFocus(); };
             if (pending.freeze?.webBackdrop) {
                 const move = pending;
                 afterDestinationPaint(move, () => {
@@ -777,7 +782,7 @@ function createStepMotionStage(
                 }
                 : undefined;
             const outgoing = findLayer(move.layer);
-            const outgoingFocal = move.kind === 'back' && outgoing ? targetRect(outgoing.focal()) : undefined;
+            const outgoingFocal = move.kind === 'back' && !reverse && outgoing ? targetRect(outgoing.focal()) : undefined;
             const anchor = outgoingFocal ? { rect: outgoingFocal } : pressed ?? undefined;
             const chrome = pressedChrome?.layer === move.layer ? pressedChrome.regions : undefined;
             pressed = null;

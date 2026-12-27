@@ -251,6 +251,9 @@ it.each([false, true])('commits the new step with reduced motion %s, ignores the
     const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
     try {
         await act(async () => root.render(<Journey />));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        const renderer = find('step-motion-glyphs');
+        if (!reduced) expect(renderer).not.toBeNull();
         await act(async () => {
             pointerDown(find('approve-label'), 1);
             // A second pointer was already down when this one activated Approve.
@@ -303,8 +306,13 @@ it.each([false, true])('commits the new step with reduced motion %s, ignores the
         expect(paintCopies()).toEqual([]);
         expect(destinationClick).toHaveBeenCalledOnce();
         expect(motionEnd).toHaveBeenCalledExactlyOnceWith('skipped');
+        expect(find('step-motion-glyphs')).toBe(renderer);
+        await act(async () => reportStageRendererReady?.());
         await act(async () => container.querySelector('button')!.click());
         expect(document.activeElement).toBe(find('approve'));
+        expect(find('step-motion-glyphs')).toBe(renderer);
+        await act(async () => root.render(<StepMotionStage />));
+        expect(find('step-motion-glyphs')).toBeNull();
     } finally {
         await act(async () => root.unmount());
         container.remove();
@@ -366,11 +374,14 @@ it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late
     vi.stubGlobal('CSS', { escape: (id: string) => id });
     setReducedMotionPreferenceOverride(false);
     const previousAnimate = HTMLElement.prototype.animate;
-    const animated = new Map<HTMLElement, { frames: Keyframe[]; timing: KeyframeAnimationOptions }>();
+    const animated = new Map<HTMLElement, {
+        frames: Keyframe[]; timing: KeyframeAnimationOptions; effect: { onfinish: (() => void) | null };
+    }>();
     Object.defineProperty(HTMLElement.prototype, 'animate', {
         configurable: true, value(this: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptions) {
-            animated.set(this, { frames, timing });
-            return { onfinish: null, cancel() {} };
+            const effect = { onfinish: null, cancel() {} };
+            animated.set(this, { frames, timing, effect });
+            return effect;
         },
     });
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -383,6 +394,7 @@ it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late
     const paints = vi.fn();
     const frames = new Map<number, FrameRequestCallback>();
     if (interruption === 'settle') {
+        stageRendererWaiting = true;
         countStageFrame = paints;
         let frameId = 0;
         vi.stubGlobal('requestAnimationFrame', (draw: FrameRequestCallback) => {
@@ -420,14 +432,19 @@ it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late
     ));
     function Journey() {
         const [approve, setApprove] = React.useState(false);
+        const [notice, setNotice] = React.useState(false);
         const [showCorner, setShowCorner] = React.useState(true);
         hideWelcomeCorner = () => setShowCorner(false);
         return <StepMotionStage>
             <button data-testid="back" onClick={() => runStepMove({ layer: 'workflow', kind: 'back', commit: () => setApprove(false) })}>Back</button>
+            {interruption === 'settle' && <button data-testid="notice" onClick={() => runStepMove({
+                layer: 'workflow', kind: 'notice', commit: () => setNotice(true),
+            })}>Notice</button>}
             {!approve && <footer data-testid="welcome-links"><a href="/help">Help</a></footer>}
             {!approve && showCorner && <header data-testid="welcome-corner">Run your own Home</header>}
-            <StepMotionLayer layerKey="workflow" stepKey={approve ? 'approve' : 'welcome'} backTestID="back"
-                webChrome={readWebChrome}>
+            <StepMotionLayer layerKey="workflow" stepKey={approve ? 'approve' : notice ? 'notice' : 'welcome'} backTestID="back"
+                webChrome={readWebChrome} testID="welcome-workflow">
+                {notice && !approve && <p>Notice ready</p>}
                 {approve ? <Approve /> : <button data-testid="open-approval" onClick={() => runStepMove({
                     layer: 'workflow', kind: 'step', commit: () => setApprove(true), onSettled: settled,
                 })}>Log in</button>}
@@ -439,6 +456,15 @@ it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late
     try {
         await act(async () => root.render(<Journey />));
         await act(async () => { await vi.dynamicImportSettled(); });
+        const renderer = find('step-motion-glyphs');
+        if (interruption === 'settle') {
+            await act(async () => { find('notice').click(); });
+            const fade = animated.get(find('welcome-workflow'))?.effect.onfinish;
+            expect(fade).toBeTypeOf('function');
+            await act(async () => { fade?.(); });
+            expect(find('step-motion-glyphs')).toBe(renderer);
+            await act(async () => reportStageRendererReady?.());
+        }
         await act(async () => pointerDown(find('open-approval'), 1));
         // The active-Home lookup may remove the corner door before Login commits the new step.
         await act(async () => hideWelcomeCorner());
@@ -487,7 +513,7 @@ it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late
             } finally { hidden.mockRestore(); }
             expect(document.activeElement).toBe(find('late-qr'));
         } else {
-            expect(container.querySelectorAll('[data-testid="step-motion-glyphs"]')).toHaveLength(1);
+            expect(renderer).not.toBeNull();
             expect(paints).toHaveBeenCalled();
             clock.mockReturnValue(1001 + stepMotionTiming.forwardS * 1000);
             await act(async () => drawFrame());
@@ -495,17 +521,21 @@ it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late
             paints.mockClear();
             await act(async () => drawFrame());
             expect(paints).not.toHaveBeenCalled();
-            expect(container.querySelectorAll('[data-testid="step-motion-glyphs"]')).toHaveLength(0);
+            expect(find('step-motion-glyphs')).toBe(renderer);
             expect(document.querySelector('body > [aria-hidden="true"][style*="position: fixed"]')).toBeNull();
             await act(async () => { find('back').click(); });
             expect(stageMotion?.kind).toBe('transition');
-            expect(container.querySelectorAll('[data-testid="step-motion-glyphs"]')).toHaveLength(1);
+            expect(find('step-motion-glyphs')).toBe(renderer);
+            await act(async () => root.render(<StepMotionStage />));
+            expect(find('step-motion-glyphs')).toBeNull();
             return;
         }
         expect(settled).toHaveBeenCalledExactlyOnceWith('skipped');
     } finally {
         await act(async () => { desktopEvents.get('tauri://focus')?.(); root.unmount(); });
         countStageFrame = null;
+        stageRendererWaiting = false;
+        reportStageRendererReady = undefined;
         container.remove();
         rect.mockRestore();
         clock.mockRestore();

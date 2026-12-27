@@ -74,6 +74,7 @@ export const RequesterCodeCard = React.memo(function RequesterCodeCard(
   const styles = stylesheet;
   const reducedMotion = useReducedMotionPreference();
   const focal = useStepFocal();
+  const hasQrCode = props.link !== null && props.qrAvailable;
   const progress = useSharedValue(props.approved ? 1 : 0);
   const pill = useSharedValue(props.approved ? 1 : 0);
   // The waiting pill's measured width: the approved line keeps that box (owner: "the status pill keeps its exact box").
@@ -176,10 +177,12 @@ export const RequesterCodeCard = React.memo(function RequesterCodeCard(
         ref={focal}
         collapsable={false}
         testID={props.link === null ? 'restore-requester-qr-pending' : 'restore-requester-qr'}
-        accessibilityLabel={props.link === null ? props.pendingLabel ?? t('common.loading') : undefined}
+        accessible={hasQrCode ? true : undefined}
+        accessibilityRole={hasQrCode ? 'image' : undefined}
+        accessibilityLabel={props.link === null ? props.pendingLabel ?? t('common.loading') : hasQrCode ? t('connect.qrTitle') : undefined}
         style={styles.codeFrame}
       >
-        {props.link === null ? <ActivitySpinner size="small" /> : props.qrAvailable ? (
+        {props.link === null ? <ActivitySpinner size="small" /> : hasQrCode ? (
           <PairingQrCode
             link={props.link}
             size={REQUESTER_CODE_SIZE_PX}

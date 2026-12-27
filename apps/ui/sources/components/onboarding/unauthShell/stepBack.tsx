@@ -153,6 +153,7 @@ export function StepPrimaryButton(props: Readonly<{
     <View style={compact ? stepPrimaryStyles.compact : stepPrimaryStyles.desktop}>
       <RoundButton
         testID={props.testID}
+        nativeID={Platform.OS === 'web' ? undefined : props.testID}
         size="large"
         title={props.title}
         // A press that settles later (a sign-in, a reset request) holds the button busy until it does.

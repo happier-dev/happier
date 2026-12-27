@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react';
-import { Animated, Dimensions, type GestureResponderEvent, type View } from 'react-native';
+import { Animated, Dimensions, View, type GestureResponderEvent } from 'react-native';
 import type { SkImage } from '@shopify/react-native-skia';
 import { expect, it, vi } from 'vitest';
 
@@ -15,17 +15,39 @@ import { StepMotionLayer } from './StepMotionLayer';
 import { runStepMove, StepMotionStage, useStepMotionStage } from './StepMotionStage';
 import { stepMotionTiming } from './stepMotionTiming';
 import type { StepMotionLayerHandle } from './stepMotionTypes';
+import { useStepFocal } from './useStepFocal';
 
-const capture = vi.hoisted(() => ({ makeImageFromView: vi.fn() }));
-vi.mock('@shopify/react-native-skia', async () => ({
-    ...(await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock(),
-    makeImageFromView: capture.makeImageFromView,
+const capture = vi.hoisted(() => ({
+    makeImageFromView: vi.fn(),
+    readPixels: vi.fn((width: number, height: number) => new Uint8Array(width * height * 4)),
 }));
+vi.mock('@shopify/react-native-skia', async () => {
+    const skia = (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock();
+    return {
+        ...skia,
+        makeImageFromView: capture.makeImageFromView,
+        Skia: {
+            ...skia.Skia,
+            Surface: { Make: (width: number, height: number) => {
+                const surface = skia.Skia.Surface.Make(width, height);
+                return {
+                    ...surface,
+                    getCanvas: () => ({ ...surface.getCanvas(), drawImageRectOptions() {} }),
+                    makeImageSnapshot: () => ({
+                        ...surface.makeImageSnapshot(),
+                        readPixels: () => capture.readPixels(width, height),
+                    }),
+                };
+            } },
+        },
+    };
+});
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' });
 });
-// Resolve the real native capture implementation as Metro does on iOS.
+// Resolve the real native host implementations as Metro does on iOS.
+vi.mock('./capturePressedElementHost', () => vi.importActual('./capturePressedElement.native'));
 vi.mock('./freezeLayer', () => vi.importActual<typeof import('./freezeLayer.native')>('./freezeLayer.native'));
 
 it('uses the touch position and keeps the control ID when Fabric cannot measure it', () => {
@@ -93,7 +115,7 @@ it.each([false, true])('selects the native presentation in layout order (capture
     const layer = (): StepMotionLayerHandle => ({
         key: 'workflow', compact: false, warmOnMount: true,
         webElement: () => null, nativeElement: () => nativeView, focal: () => null,
-        focus() {}, paintOpacity: () => () => {}, fadeIn,
+        focus: () => true, paintOpacity: () => () => {}, fadeIn,
     });
     const outgoing = layer();
     const incoming = layer();
@@ -154,6 +176,49 @@ it.each([false, true])('selects the native presentation in layout order (capture
     }
 });
 
+it.each([false, true])('focuses a late native heading only if the user has not touched elsewhere (%s)', async (interrupted) => {
+    setReducedMotionPreferenceOverride(true);
+    const focus = vi.fn();
+    let finishLoading = () => {};
+    const chunk = new Promise<void>(resolve => { finishLoading = resolve; });
+    const LateStep = React.lazy(async () => {
+        await chunk;
+        return { default: Heading };
+    });
+    function Heading() {
+        const heading = useStepFocal('heading');
+        return <View ref={heading} testID="cold-heading" accessibilityRole="header" />;
+    }
+    function Journey() {
+        const [opened, open] = React.useState(false);
+        return <StepMotionStage>
+            <StepMotionLayer layerKey="workflow" stepKey={opened ? 'restore' : 'welcome'} testID="workflow">
+                {opened ? <React.Suspense fallback={null}><StepMotionLayer layerKey="restore-way" shareFocalWithParent>
+                    <LateStep />
+                </StepMotionLayer></React.Suspense> : <StepRowBackButton onPress={() => runStepMove({
+                    layer: 'workflow', kind: 'step', commit: () => open(true),
+                })} />}
+            </StepMotionLayer>
+        </StepMotionStage>;
+    }
+    try {
+        const screen = await renderScreen(<Journey />, {
+            createNodeMock: ({ props }) => props.testID === 'cold-heading' ? { focus } : {},
+        });
+        await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+        expect(screen.findHostByTestId('cold-heading')).toBeNull();
+        if (interrupted) await act(async () => screen.findHostByTestId('workflow')?.props.onTouchStart({
+            nativeEvent: { pageX: 24, pageY: 400 },
+        }));
+        await act(async () => finishLoading());
+        expect(screen.findHostByTestId('cold-heading')).toBeTruthy();
+        expect(focus).toHaveBeenCalledTimes(interrupted ? 0 : 1);
+    } finally {
+        standardCleanup();
+        setReducedMotionPreferenceOverride(null);
+    }
+});
+
 it('paints a returning step through the one opacity its view already holds', async () => {
     const handles: StepMotionLayerHandle[] = [];
     function LayerProbe() {
@@ -206,7 +271,7 @@ async function renderNativeStage() {
     const { stage } = current;
     if (!stage) throw new Error('The root must mount its motion stage');
     const view = { getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 800 }) } as unknown as View;
-    const layer = (key: string, focus: StepMotionLayerHandle['focus'] = () => {}): StepMotionLayerHandle => ({
+    const layer = (key: string, focus: StepMotionLayerHandle['focus'] = () => true): StepMotionLayerHandle => ({
         key, compact: true, warmOnMount: true, webElement: () => null, nativeElement: () => view,
         focal: () => null, focus, paintOpacity: () => () => {}, fadeIn: () => () => {},
     });
@@ -215,6 +280,48 @@ async function renderNativeStage() {
     }) as unknown as GestureResponderEvent;
     return { screen, stage, layer, touch };
 }
+
+it('reverses native Back using saved focal geometry and one bitmap read', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    setReducedMotionPreferenceOverride(false);
+    const image = { width: () => 390, height: () => 800, dispose: vi.fn() };
+    capture.makeImageFromView.mockReset().mockResolvedValue(image);
+    capture.readPixels.mockClear();
+    try {
+        const { stage, layer } = await renderNativeStage();
+        const measureFocal = vi.fn(() => ({ x: 40, y: 170, width: 130, height: 45 }));
+        const focal = { getBoundingClientRect: measureFocal, focus() {} };
+        const before = layer('workflow');
+        const after = { ...layer('workflow'), focal: () => focal };
+        const returned = layer('workflow');
+        let detach = stage.attach(before);
+        const commit = (next: StepMotionLayerHandle) => () => {
+            detach();
+            detach = stage.attach(next);
+            stage.commit(next);
+        };
+        await act(async () => { await vi.dynamicImportSettled(); });
+        stage.glyphReadiness('ready');
+        await act(async () => { runStepMove({ layer: 'workflow', kind: 'step', commit: commit(after) }); });
+        await act(async () => { stage.laidOut(after); });
+        expect(measureFocal).toHaveBeenCalledOnce();
+        expect(capture.readPixels).toHaveBeenCalledOnce();
+
+        measureFocal.mockClear();
+        capture.readPixels.mockClear();
+        clock.mockReturnValue(1000 + stepMotionTiming.forwardS * 500);
+        await act(async () => { runStepMove({ layer: 'workflow', kind: 'back', commit: commit(returned) }); });
+        await act(async () => { stage.laidOut(returned); });
+        expect.soft(measureFocal).not.toHaveBeenCalled();
+        expect.soft(capture.readPixels).toHaveBeenCalledOnce();
+        await act(async () => { stage.settle(); });
+    } finally {
+        standardCleanup();
+        capture.makeImageFromView.mockReset();
+        clock.mockRestore();
+        setReducedMotionPreferenceOverride(null);
+    }
+});
 
 it.each([
     { interruption: 'resize', moment: 'during', returns: true },
@@ -231,7 +338,7 @@ it.each([
     });
     try {
         const { stage, layer, touch } = await renderNativeStage();
-        const focus = vi.fn();
+        const focus = vi.fn<StepMotionLayerHandle['focus']>(() => true);
         const welcome = layer('workflow');
         const approve = layer('workflow');
         const returned = layer('workflow', focus);
@@ -280,7 +387,7 @@ it.each([
     try {
         const { screen, stage, layer, touch } = await renderNativeStage();
         const settled = vi.fn();
-        const focus = vi.fn();
+        const focus = vi.fn<StepMotionLayerHandle['focus']>(() => true);
         const signIn = layer('workflow');
         const home = layer('home', focus);
         await act(async () => {

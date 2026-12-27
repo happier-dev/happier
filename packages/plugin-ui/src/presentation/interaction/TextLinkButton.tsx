@@ -16,6 +16,7 @@ export type HappierTextLinkButtonProps = Readonly<{
   expanded?: boolean;
   disabled?: boolean;
   testID?: string;
+  nativeID?: string;
   Text: ComponentType<Readonly<{
     children: ReactNode;
     style: HappierPortableStyle;
@@ -44,6 +45,7 @@ export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactN
   const action = (
     <HappierPressable
       testID={props.testID}
+      nativeID={props.nativeID}
       controlRef={props.controlRef}
       accessibilityRole={props.presentation === 'inline' ? 'link' : 'button'}
       accessibilityLabel={props.accessibilityLabel ?? props.label}

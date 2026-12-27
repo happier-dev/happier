@@ -60,14 +60,20 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
     const ownHeading = React.useRef<FocusReturnTarget>(null);
     const ownFocal = React.useRef<FocusReturnTarget>(null);
     const awaitingFocalFrom = React.useRef<HTMLElement | null>(null);
+    const { layerKey, backTestID, compact = false, warmOnMount = true, webChrome, webAtmosphere } = props;
     const register = React.useCallback((kind: 'heading' | 'focal', target: FocusReturnTarget) => {
         (kind === 'heading' ? ownHeading : ownFocal).current = target;
+        if (!target) return;
+        if (Platform.OS !== 'web') {
+            stage?.focalRegistered(layerKey);
+            return;
+        }
         const previous = awaitingFocalFrom.current;
-        if (!target || !previous) return;
+        if (!previous) return;
         // A step that loads after the move gets focus on its heading first; its focal element may come later still.
         awaitingFocalFrom.current = kind === 'heading' && target instanceof HTMLElement ? target : null;
         if (previous.ownerDocument.activeElement === previous) focusStepTarget(target, previous);
-    }, []);
+    }, [layerKey, stage]);
     const ownFocals = React.useMemo(() => ({ heading: ownHeading, focal: ownFocal, awaitingFocalFrom, register }), [register]);
     const parentFocals = React.useContext(StepFocalContext);
     const focals = props.shareFocalWithParent && parentFocals ? parentFocals : ownFocals;
@@ -91,7 +97,6 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
         if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && root.current instanceof HTMLElement) return root.current;
         return null;
     }, []);
-    const { layerKey, backTestID, compact = false, warmOnMount = true, webChrome, webAtmosphere } = props;
     const layer = React.useMemo<StepMotionLayerHandle>(() => ({
         key: layerKey,
         backTestID,
@@ -115,7 +120,8 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
             focals.awaitingFocalFrom.current = allowLateFocal && web && !focals.focal.current
                 ? (target instanceof HTMLElement ? target : web.ownerDocument.body)
                 : null;
-            focusStepTarget(target, this.focal());
+            if (target) focusStepTarget(target, returnTo ? this.focal() : undefined);
+            return Boolean(target);
         },
         paintOpacity(values, durationMs, delayMs) {
             const web = webElement();

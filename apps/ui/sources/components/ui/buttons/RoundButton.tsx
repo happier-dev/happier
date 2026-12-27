@@ -295,6 +295,7 @@ export const RoundButton = React.memo((props: {
      */
     busyKeepsTitle?: boolean,
     testID?: string,
+    nativeID?: string,
     shortcutCommandId?: KeyboardCommandId,
     accessibilityLabel?: string,
     /**
@@ -439,6 +440,7 @@ export const RoundButton = React.memo((props: {
     return (
         <HappierPressable
             testID={props.testID}
+            nativeID={props.nativeID}
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={disabledReason ?? props.accessibilityHint}
             onDisabledPress={disabledReason ? revealReason : undefined}

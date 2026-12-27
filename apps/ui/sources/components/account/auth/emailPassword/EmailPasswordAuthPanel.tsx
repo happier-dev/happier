@@ -40,6 +40,7 @@ import {
     type HostedStepPrimary,
 } from '@/components/onboarding/unauthShell/StepFormParts';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { useStepFocal } from '@/components/ui/motion/stepMotion/useStepFocal';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { StepPrimaryButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -165,6 +166,7 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
 });
 
 const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBody(props: EmailPasswordAuthPanelProps) {
+    const inlineHeading = useStepFocal('heading');
     const router = useRouter();
     const signInEntry = React.useContext(WizardAuthReturnRouteContext);
     const { theme } = useUnistyles();
@@ -471,7 +473,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         : (
             <View style={styles.inlineHeading}>
                 {homeChip}
-                <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+                <Text ref={inlineHeading} accessibilityRole="header" style={styles.title}>{title}</Text>
             </View>
         );
 
