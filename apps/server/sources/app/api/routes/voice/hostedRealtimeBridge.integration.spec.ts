@@ -107,7 +107,7 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
             return response.json();
         };
         expect(await plan()).toMatchObject({ plan: { id: "plus" }, limits: { voiceMinutesPerMonth: 20, voiceConcurrentSessions: 1 },
-            quota: { meters: expect.arrayContaining([{ metric: "voice_seconds", used: 0, baseLimit: 1200, granted: 0, limit: 1200, remaining: 1200 }]) } });
+            quota: { meters: expect.arrayContaining([{ metric: "voice_seconds", ownerKind: "account", used: 0, baseLimit: 1200, granted: 0, limit: 1200, remaining: 1200 }]) } });
         const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
         const settle = async (lease: { leaseId: string }, durationSeconds: number, whileActive?: () => Promise<void>) => {
             const { leaseId } = lease;
@@ -136,7 +136,7 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
         await settle(tied.json(), 1200);
         expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
         expect(await plan()).toMatchObject({ quota: { meters: expect.arrayContaining([
-            { metric: "voice_seconds", used: 1200, baseLimit: 1200, granted: 0, limit: 1200, remaining: 0 },
+            { metric: "voice_seconds", ownerKind: "account", used: 1200, baseLimit: 1200, granted: 0, limit: 1200, remaining: 0 },
         ]) } });
 
         vi.setSystemTime(new Date("2027-01-12T12:00:00Z"));
@@ -166,7 +166,7 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
         expect(depleted.statusCode).toBe(403);
         expect(depleted.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
         expect(await plan()).toMatchObject({ quota: { meters: expect.arrayContaining([
-            { metric: "voice_seconds", used: 1200, baseLimit: 1200, granted: 0, limit: 1200, remaining: 0 },
+            { metric: "voice_seconds", ownerKind: "account", used: 1200, baseLimit: 1200, granted: 0, limit: 1200, remaining: 0 },
         ]) } });
     } finally {
         vi.useRealTimers();

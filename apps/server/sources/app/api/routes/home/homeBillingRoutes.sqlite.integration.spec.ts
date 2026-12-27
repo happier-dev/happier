@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
-import { HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeBillingPersonGetResultV1Schema, HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
 import { HomeEconomicsOverviewV1Schema } from "@happier-dev/protocol/home/economics";
 
 import { auth } from "@/app/auth/auth";
@@ -109,7 +109,12 @@ describe("Home Billing People route", () => {
             }));
             const detail = await post("/v1/home/billing/people/get", { accountId: member.id });
             expect(detail.statusCode).toBe(200);
-            expect(detail.json().effective).toMatchObject({ planId: "pro", source: "team" });
+            const person = HomeBillingPersonGetResultV1Schema.parse(detail.json());
+            expect(person.effective).toMatchObject({ planId: "pro", source: "team" });
+            expect(person.quota?.meters).toEqual(expect.arrayContaining([
+                expect.objectContaining({ metric: "hosted_ingress_events", ownerKind: "team" }),
+                expect.objectContaining({ metric: "voice_seconds", ownerKind: "account" }),
+            ]));
             const queue = await post("/v1/home/billing/queue/list", { issuesOnly: false, limit: 100 });
             expect(queue.statusCode).toBe(200);
             expect(queue.json().items).toContainEqual(expect.objectContaining({

@@ -55,12 +55,14 @@ async function readBucketMetersInTx(tx: Tx, input: Readonly<{
     const usedByMetric = new Map(buckets.map(row => [row.metric, row.reserved + row.settled]));
     const grantedByMetric = new Map(grants.map(row => [row.meter, row._sum.amount ?? 0]));
     const meters = RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
-        const limits = input.personalQuota && isPersonalAccountQuotaMeter(metric) ? input.personalQuota.limits : input.limits;
+        const personalQuota = isPersonalAccountQuotaMeter(metric) ? input.personalQuota : undefined;
+        const limits = personalQuota?.limits ?? input.limits;
+        const ownerKind = personalQuota ? 'account' : input.ownerKind;
         const baseLimit = bucketLimit(limits, metric, input.selfHosted);
         const granted = grantedByMetric.get(metric) ?? 0;
         const limit = baseLimit === null ? null : Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS, baseLimit + granted);
         const used = usedByMetric.get(metric) ?? 0;
-        return { metric, used, baseLimit, granted, limit, remaining: limit === null ? null : Math.max(0, limit - used) };
+        return { metric, ownerKind, used, baseLimit, granted, limit, remaining: limit === null ? null : Math.max(0, limit - used) };
     });
     return { meters, voiceGrantSeconds: grantedByMetric.get('voice_seconds') ?? 0 };
 }
@@ -117,7 +119,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
                 && (vault.measuredMask & measuredVaultBytes) !== 0
                 && vault.vaultBytes <= BigInt(Number.MAX_SAFE_INTEGER)
                 && { backupVaultBytesEstimate: Number(vault.vaultBytes), backupVaultMeasuredDay: vault.dayKey }) },
-        meters: [...meters, { metric: 'voice_seconds', used: voice.monthlyUsedSeconds,
+        meters: [...meters, { metric: 'voice_seconds', ownerKind: 'account', used: voice.monthlyUsedSeconds,
             baseLimit: limit === null ? null : Math.max(0, limit - granted), granted, limit,
             remaining: limit === null ? null : Math.max(0, limit - voice.monthlyUsedSeconds),
             ...(voice.balance.packNextExpiry && { packNextExpiry: voice.balance.packNextExpiry }) }] };

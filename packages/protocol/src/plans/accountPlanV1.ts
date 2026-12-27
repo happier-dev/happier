@@ -508,6 +508,8 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
     limit: z.nullable(z.int().check(z.minimum(0))),
     remaining: z.nullable(z.int().check(z.minimum(0))),
     packNextExpiry: z.optional(voicePackExpirySchema),
+    /** Whose allowance this meter draws from. Older Homes omit it. */
+    ownerKind: z.optional(AccountPlanViaV1Schema),
   })),
 }));
 export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;

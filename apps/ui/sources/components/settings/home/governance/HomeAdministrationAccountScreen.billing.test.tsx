@@ -791,6 +791,47 @@ describe('the billing sheets', () => {
   });
 });
 
+describe('resets for a paid Team member', () => {
+  it('applies the Team allowance after switching from a personal token', async () => {
+    const person = polarPerson();
+    person.effective.source = 'team';
+    const home = await addHome({
+      person: {
+        ...person,
+        quota: {
+          ...person.quota,
+          meters: person.quota.meters.map((meter) => ({
+            ...meter,
+            ownerKind: meter.metric === 'voice_seconds' ? 'account' : 'team',
+          })),
+        },
+      },
+    });
+    harness.answer(home, RESET_GRANT_PATH, {
+      body: { grantId: 'team-grant', expiresAt: Date.UTC(2027, 0, 1) },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(screen, 'home-billing-person-reset', 'home-billing-reset-body');
+    expect(hasTestId(screen, 'home-billing-reset-how:grant')).toBe(true);
+    expect.soft(hasTestId(screen, 'home-billing-reset-how:token')).toBe(false);
+    await press(screen, 'home-billing-reset-meter:voice_seconds');
+    await press(screen, 'home-billing-reset-how:token');
+    await press(screen, 'home-billing-reset-meter:hosted_ingress_events');
+    expect(hasTestId(screen, 'home-billing-reset-how:grant')).toBe(true);
+    expect.soft(hasTestId(screen, 'home-billing-reset-how:token')).toBe(false);
+    await pressPrimary(screen);
+
+    expect(harness.requestsFor(RESET_TOKEN_PATH)).toHaveLength(0);
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-reset-done')).toBe(true),
+    );
+    expect(harness.requestsFor(RESET_GRANT_PATH).map((request) => request.input)).toEqual([
+      { accountId: 'ada', meter: 'hosted_ingress_events', amount: 25_000 },
+    ]);
+  });
+});
+
 describe('the plans a Home sells', () => {
   it('offers only the plans this Home configured, with its own limits, never a catalog plan it does not sell', async () => {
     const home = await addHome({

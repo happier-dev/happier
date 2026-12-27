@@ -55,8 +55,8 @@ type Done =
 
 /**
  * Reset limits (lab `abSheets-RL`): one more full limit of one monthly allowance, on top of this period's. Applied now
- * it lasts until the period ends; as a token, the person claims it themselves when they reach that limit. Only meters
- * the period's quota limits are offered, each at one full limit.
+ * it lasts until the period ends. For a personal allowance, the person can also claim a token when they
+ * reach that limit. Only meters the period's quota limits are offered, each at one full limit.
  */
 export function HomeBillingResetSheet(
   props: HomeBillingSheetProps & CustomModalInjectedProps,
@@ -79,11 +79,13 @@ export function HomeBillingResetSheet(
   const [metric, setMetric] = React.useState<string | null>(
     meters[0]?.meter.metric ?? null,
   );
-  const [how, setHow] = React.useState<How>('grant');
+  const [preferredHow, setHow] = React.useState<How>('grant');
   const [note, setNote] = React.useState('');
   const [done, setDone] = React.useState<Done | null>(null);
   const write = useHomeBillingWrite(subject, onClose);
   const chosen = meters.find((entry) => entry.meter.metric === metric) ?? null;
+  const canGiveToken = chosen?.meter.ownerKind !== 'team';
+  const how = canGiveToken ? preferredHow : 'grant';
   const periodEnd = quota ? formatQuotaLastDay(quota.expiresAt, locale) : '';
   const limit = chosen ? homeBillingMeterLabel(chosen.meter.metric) : '';
 
@@ -269,11 +271,11 @@ export function HomeBillingResetSheet(
                   date: periodEnd,
                 }),
               },
-              {
-                id: 'token',
+              ...(canGiveToken ? [{
+                id: 'token' as const,
                 title: t('homeGovernance.billing.sheets.giveToken'),
                 description: t('homeGovernance.billing.sheets.giveTokenSub'),
-              },
+              }] : []),
             ]}
           />
         </HappierField>
