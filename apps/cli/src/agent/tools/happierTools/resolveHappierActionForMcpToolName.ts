@@ -27,7 +27,7 @@ function normalizeFirstPartyHappierToolName(toolName: string): string | null {
 
 type HappierToolCall = Readonly<{ toolName: string; input: unknown }>;
 
-function resolveHappierActionInvocation(params: HappierToolCall): Readonly<{ actionId: ActionId; input: unknown }> | null {
+export function resolveHappierActionInvocation(params: HappierToolCall): Readonly<{ actionId: ActionId; input: unknown }> | null {
   const firstPartyToolName = normalizeFirstPartyHappierToolName(params.toolName);
   if (!firstPartyToolName) {
     const providerToolName = normalizeToolName(params.toolName).toLowerCase();

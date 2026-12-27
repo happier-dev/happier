@@ -18,6 +18,7 @@ import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protoco
 import { requireExternalActionHeaders, createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { openDeploymentReceiptForHost } from '@/deployments/readReceiptForHost';
+import { isReadOnlyWorkspaceShellCommand } from '@/agent/permissions/workspaceWritePolicy';
 import { createCliWorkspaceSyncActionDeps } from './cliActionDeps/workspaceSync';
 import { createDeploymentArtifactHeaderReader } from '@/deployments/readArtifactHeadersForHost';
 import { prepareDeploymentTargetEnablementRetention } from '@/deployments/targetEnablementRetention';
@@ -2617,6 +2618,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     languageIntelligenceApply: filesystemDeps.languageIntelligenceApply,
     languageIntelligenceRestart: filesystemDeps.languageIntelligenceRestart,
     workspaceFilesSearch: filesystemDeps.workspaceFilesSearch,
+    isReadOnlyWorkspaceShellCommand,
     workspaceFilesExec: filesystemDeps.workspaceFilesExec,
     workflowEventsList: machineInventoryDeps.workflowEventsList,
     machinesAgentsList: machineInventoryDeps.machinesAgentsList,

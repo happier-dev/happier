@@ -34,6 +34,7 @@ import { fetchSessionById, type RawSessionRecord } from '@/session/transport/htt
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { type ApprovalProfileV1, resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
@@ -445,6 +446,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       runtimeAccountId: readAccountIdFromToken(params.token) ?? undefined,
       actionCaller: caller.data,
       sourceSessionEncryptionMode: admitted.sessionEncryptionMode,
+      workspaceWrites: readSessionWorkspaceWritesV1(admitted.sessionOwnerMetadata),
       ...(witness.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const } : {}),
       ...(operation.executionRun ? {
         runtimeRunId: operation.executionRun.runId,

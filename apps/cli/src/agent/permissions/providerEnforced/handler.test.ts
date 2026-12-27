@@ -714,6 +714,23 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     __resetToolTraceForTests();
   });
 
+  it('keeps read-only workspace shell calls available under Hands-off', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], {
+      logPrefix: '[Test]', getWorkspaceWrites: () => 'deny',
+    });
+    handler.setPermissionMode('yolo');
+    try {
+      const tool = 'happier_workspace_files_exec';
+      await expect(handler.handleToolCall('workspace-status', tool, { command: 'git status' }))
+        .resolves.toMatchObject({ decision: 'approved' });
+      for (const input of [{ command: 'touch' }, { command: 'git status', cwd: '/outside' }]) {
+        await expect(handler.handleToolCall(`workspace-change-${input.command}`, tool, input))
+          .resolves.toMatchObject({ decision: 'denied', reasonCode: 'workspace_write_denied' });
+      }
+    } finally { await handler.reset(); }
+  });
+
   it('returns the workspace refusal code without including tool input', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], {

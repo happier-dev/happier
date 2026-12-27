@@ -1935,7 +1935,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const admission = resolveWorkspaceWriteActionAdmissionV1({
       spec, actionInput: input, workspaceWrites: ctx.workspaceWrites, currentWorkspaceWrites,
-      agentCaller: isAgentCaller(ctx),
+      agentCaller: isAgentCaller(ctx), isReadOnlyWorkspaceShellCommand: deps.isReadOnlyWorkspaceShellCommand,
     });
     return admission.ok ? null : { ok: false, errorCode: admission.errorCode, error: admission.errorCode };
   }

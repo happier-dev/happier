@@ -3041,6 +3041,7 @@ export type ActionExecutorDeps = Readonly<{
   workflowEventsList?: (args: WorkflowEventsListInputV1, context: ActionExecutorContext) => Promise<WorkflowEventsListOutputV1 | ActionExecuteFailure>;
   organizationPolicy?: OrganizationPolicyLoadResult;
   workspaceFilesSearch?: (args: PublicActionInputById['workspace.files.search'], context: ActionExecutorContext) => Promise<DaemonWorkspaceFileSearchResponse | ActionExecuteFailure>;
+  isReadOnlyWorkspaceShellCommand?: Parameters<typeof import('../decisionAuthority.js').isActionWorkspaceWriteV1>[2];
   workspaceFilesExec?: (args: PublicActionInputById['workspace.files.exec'], context: ActionExecutorContext) =>
     Promise<import('../../machines/workspaceFiles.js').DaemonWorkspaceFileExecResult | ActionExecuteFailure>;
   languageIntelligenceQuery?: (args: Readonly<{ machineId: string; request: DaemonLspQueryRequest }>, context: ActionExecutorContext) => Promise<DaemonLspQueryResponse | ActionExecuteFailure>;

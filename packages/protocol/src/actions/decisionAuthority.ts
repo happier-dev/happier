@@ -4,7 +4,7 @@ import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
 export { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
-import { DECISION_ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, PERSON_PROMPT_ANSWER_ACTION_IDS, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { DECISION_ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, PERSON_PROMPT_ANSWER_ACTION_IDS, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
 import {
@@ -46,12 +46,22 @@ export function hasPresentUserActionConsentV1(actionId: ActionId, input: unknown
     || isHomeAdmittedPresentUserHostInvocation(context, actionId));
 }
 
-/** Safe Session relocation can contain an explicitly chosen workspace-writing effect. */
+type ReadOnlyWorkspaceShellCommand = (command: string, cwd?: string, toolInput?: unknown) => boolean;
+
+/** Classify the Action's workspace effect, including effects determined by its input. */
 export function isActionWorkspaceWriteV1(
   spec: Pick<ActionSpec, 'id' | 'workspaceWrite'>,
   actionInput?: unknown,
+  isReadOnlyWorkspaceShellCommand?: ReadOnlyWorkspaceShellCommand,
 ): boolean {
-  if (spec.workspaceWrite) return true;
+  if (spec.workspaceWrite) {
+    if (spec.id === WORKSPACE_FILES_EXEC_ACTION_ID_V1 && isReadOnlyWorkspaceShellCommand) {
+      const { command, rootPath } = readRecord(actionInput);
+      return typeof command !== 'string'
+        || !isReadOnlyWorkspaceShellCommand(command, typeof rootPath === 'string' ? rootPath : undefined, actionInput);
+    }
+    return true;
+  }
   if (spec.id !== 'session.handoff') return false;
   const action = HandoffWorkspaceActionV1Schema.safeParse(readRecord(actionInput).workspaceAction);
   return action.success && (action.data.kind === 'copy_once' || action.data.kind === 'create_relationship');
@@ -64,10 +74,11 @@ export function resolveWorkspaceWriteActionAdmissionV1(input: Readonly<{
   workspaceWrites?: 'allow' | 'deny';
   currentWorkspaceWrites?: 'allow' | 'deny';
   agentCaller: boolean;
+  isReadOnlyWorkspaceShellCommand?: ReadOnlyWorkspaceShellCommand;
 }>): { ok: true } | { ok: false; errorCode: 'workspace_write_denied' | 'workspace_write_escalation_denied' } {
   const workspaceWrites = input.workspaceWrites === 'deny' || input.currentWorkspaceWrites === 'deny'
     ? 'deny' : input.currentWorkspaceWrites ?? input.workspaceWrites;
-  if (workspaceWrites === 'deny' && isActionWorkspaceWriteV1(input.spec, input.actionInput)) {
+  if (workspaceWrites === 'deny' && isActionWorkspaceWriteV1(input.spec, input.actionInput, input.isReadOnlyWorkspaceShellCommand)) {
     return { ok: false, errorCode: 'workspace_write_denied' };
   }
   if (input.agentCaller && workspaceWrites !== 'allow' && isRoleActionIdV1(input.spec.id)
