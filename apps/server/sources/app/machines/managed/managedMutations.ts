@@ -358,7 +358,7 @@ export async function admitManagedControl(params: Readonly<{
         }
         const isRemovalOfGone = request.action === 'machines.managed.retire' && row.allocation === 'confirmed-absent';
         // The Home pays for this one, so it stays the one that turns it off and deletes it. Once it is gone, the person may take it off their list.
-        if (isHomeProvidedMachine(row) && !params.admittedCreationRecovery && !isRemovalOfGone && request.action !== 'machines.managed.retention.update'
+        if (isFundedHostedMachine(row) && !params.admittedCreationRecovery && !isRemovalOfGone && request.action !== 'machines.managed.retention.update'
             && !((request.action === MANAGED_POWER_SET_ACTION_ID_V1 || request.action === 'machines.managed.delete') && request.input.when === 'now')) {
             throw new ManagedMachineError('permission_denied');
         }

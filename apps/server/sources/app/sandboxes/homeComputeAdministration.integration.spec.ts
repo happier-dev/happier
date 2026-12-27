@@ -1,13 +1,21 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBrokerIdsV1, PrivateProvisionBrokerArmV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
@@ -16,6 +24,7 @@ import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { recordHomeProviderRefusalInTx } from './homeComputeProviders';
+import { resolveSandboxResourceTier } from './sandboxLedger';
 import { registerHomeComputeRoutes } from './registerHomeComputeRoutes';
 
 const homeId = `srv_${'h'.repeat(32)}`;
@@ -398,6 +407,98 @@ it('keeps a computer in the list whose provider has not deleted it yet', async (
     await isAt('settled');
     expect(await listed()).toEqual([]);
 }, 90_000);
+
+async function seedFundedBrokerComputer(accountId: string) {
+    const recoverySecret = randomBytes(32);
+    const publicKey = async (seed: Uint8Array) => encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+    const accountSigningPublicKey = await publicKey(deriveAccountSigningSeedV2(recoverySecret));
+    const armId = randomUUID();
+    const scheduledFor = Date.now();
+    const scope = { v: 1 as const, homeId, accountId, automationId: randomUUID(), templateVersion: 1, presetId: randomUUID() };
+    const armingDelegation = await signRestrictedArmingDelegationV1({
+        scope: { ...scope, armingGrantId: armId, resources: [], capability: 'restrictedEnrollmentAndFirstRun',
+            delegate: { kind: 'home', keyId: armId, mlDsa65Pk: await publicKey(randomBytes(32)) } },
+        accountMlDsa65Pk: accountSigningPublicKey, recoverySecret, randomBytes,
+    });
+    if (!armingDelegation) throw new Error('Expected the Broker computer to have a signed arm');
+    const unsigned = { ...scope, armId, brokerId: 'private-broker', accountSigningPublicKey, armingDelegation,
+        withdrawalPublicKey: await publicKey(randomBytes(32)), startsAt: scheduledFor, issuedAt: scheduledFor - 1_000,
+        home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+            endpoints: [{ kind: 'https' as const, url: 'https://home.example.test' }] },
+        triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule' as const, enabled: true,
+            schedule: { kind: 'once' as const, scheduledAt: scheduledFor } },
+        funding: { kind: 'home' as const, size: 'small' as const }, maxLeaseSeconds: 300, setupDigest: `sha256:${'a'.repeat(64)}`,
+        envelope: { keyId: 'broker-test', ciphertext: 'AA' } };
+    const arm = PrivateProvisionBrokerArmV1Schema.parse({ ...unsigned, accountSignature: encodeBase64(await signInitialAccountMlDsa65Proof(
+        createPrivateProvisionBrokerArmSigningInputV1(unsigned), recoverySecret, randomBytes), 'base64url') });
+    const { managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
+    const row = await db.managedMachine.create({ data: {
+        id: managedId, homeId, custodianAccountId: accountId, admittedActionRequestId: randomUUID(), presetId: arm.presetId,
+        presetRevision: arm.templateVersion,
+        admittedInput: { privateProvisionBroker: { arm, scheduledFor } },
+        launch: storeOpaquePresetLaunch({
+            contentEncryptionMode: 'e2ee',
+            content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40)) },
+            recipients: [],
+        }),
+        allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    } });
+    await db.hostedSandboxLease.create({ data: { accountId, managedMachineId: row.id, provider: 'broker-provider', resourceTier: resolveSandboxResourceTier('small'),
+        reservedCredits: 0, includedReservedCredits: 0, expiresAt: new Date(scheduledFor), fenceToken: randomUUID(), status: 'hibernated' } });
+    return row;
+}
+
+it('keeps a funded Broker computer under Home control until it is gone', async () => {
+    const { owner, signIn } = await openHome();
+    const member = await signIn('member');
+    const { id } = await seedFundedBrokerComputer(member.id);
+    const control = { actorAccountId: member.id, custodianAccountId: member.id };
+    const target = { homeId, managedId: id, expectedIntentRevision: 0 };
+    const retire = { action: 'machines.managed.retire', input: { ...target, manualResponsibility: true } } as const;
+    for (const request of [
+        retire,
+        { action: 'machines.managed.rebuild', input: { homeId, managedMachineId: id, kind: 'rebuild', expectedRevision: 0, reviewedEffectDigest: 'reviewed-rebuild' } },
+        { action: 'machines.managed.controller.update', input: { ...target, controller: null, reviewedPendingEffects: true } },
+    ] as const) {
+        await expect(admitManagedControl({ ...control, input: { ...request, requestId: randomUUID() } })).rejects.toMatchObject({ code: 'permission_denied' });
+    }
+    expect(await db.managedMachine.findUniqueOrThrow({ where: { id } })).toMatchObject({ archivedAt: null, intentRevision: 0 });
+    const stopped = await owner.post('/v1/home/compute/machines/stop', { managedId: id });
+    expect(stopped.status, stopped.text).toBe(200);
+    const stoppedRow = await db.managedMachine.findUniqueOrThrow({ where: { id } });
+    expect(stoppedRow.desired).toBe('stop');
+    await admitManagedControl({ ...control, input: { action: 'machines.managed.delete', requestId: randomUUID(),
+        input: { homeId, managedId: id, intent: 'delete', when: 'now', expectedRevision: stoppedRow.intentRevision, reviewedDependencies: true } } });
+    const deletingRow = await db.managedMachine.findUniqueOrThrow({ where: { id } });
+    expect(deletingRow).toMatchObject({ desired: 'delete', archivedAt: null });
+    await db.managedMachine.update({ where: { id }, data: { allocation: 'confirmed-absent' } });
+    await admitManagedControl({ ...control, input: { ...retire, input: { ...retire.input, expectedIntentRevision: deletingRow.intentRevision }, requestId: randomUUID() } });
+    expect(await db.managedMachine.findUniqueOrThrow({ where: { id } })).toMatchObject({ archivedAt: expect.any(Date) });
+}, 60_000);
+
+it('pages sleeping Broker computers with pending Delete into Running', async () => {
+    const { owner, signIn } = await openHome();
+    const member = await signIn('member');
+    const deleting = await seedFundedBrokerComputer(member.id);
+    const asleep = await seedFundedBrokerComputer(member.id);
+    const running = await seedFundedBrokerComputer(member.id);
+    await db.managedMachine.update({ where: { id: deleting.id }, data: { desired: 'delete', desiredWhen: 'now',
+        cleanup: { disposition: 'pending', reason: 'delete_requested' } } });
+    await db.hostedSandboxLease.update({ where: { managedMachineId: running.id }, data: { status: 'running' } });
+
+    const list = async (cursor?: string | null) => {
+        const answer = await owner.post('/v1/home/compute/machines/list', { limit: 1, ...(cursor ? { cursor } : {}) });
+        expect(answer.status, answer.text).toBe(200);
+        return HomeComputeMachinesListResultV1Schema.parse(answer.body);
+    };
+    const first = await list();
+    expect(first.items).toMatchObject([{ managedId: running.id, status: 'running' }]);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await list(first.nextCursor);
+    expect(second.items).toMatchObject([{ managedId: deleting.id, status: 'deleting' }]);
+    expect(second.items.map(item => item.managedId)).not.toContain(asleep.id);
+    expect(second.nextCursor).toBeNull();
+}, 60_000);
 
 it('wakes pending deletion when the operator replaces a refused key', async () => {
     const home = await openHome();

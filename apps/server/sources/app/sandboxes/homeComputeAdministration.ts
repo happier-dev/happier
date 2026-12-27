@@ -15,13 +15,13 @@ import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
-import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { admitManagedControl, hasActiveBoundManagedLifecycle } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineAccountContext, createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { storageSql } from '@/storage/storageSql';
 
 import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
 import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
@@ -247,11 +247,21 @@ export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: 
     if (input.cursor && !before) return refuse('invalid_home_cursor');
     return await inReadSnapshot(async (tx): Promise<Outcome<HomeComputeMachinesListResultV1>> => {
         if (!await mayManageInTx(tx, input.actorAccountId)) return refuse('home_governance_forbidden');
-        const deleting = await tx.managedMachine.findMany({ where: { desired: 'delete', desiredWhen: 'now', allocation: 'bound', archivedAt: null,
-            launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') }, select: { id: true } });
-        const rows = await tx.hostedSandboxLease.findMany({ where: { OR: [{ status: { in: ['reserved', 'running'] } },
-            { status: 'hibernated', managedMachineId: { in: deleting.map(row => row.id) } }], ...(before ? { id: { lt: before } } : {}) },
-            orderBy: { id: 'desc' }, take: limit + 1, select: { id: true, managedMachineId: true, accountId: true, teamId: true, provider: true, resourceTier: true,
+        const { sql, identifier } = storageSql();
+        const positions = await tx.$queryRaw<{ id: string }[]>(sql.sql`
+            SELECT lease.id FROM ${identifier('HostedSandboxLease')} lease
+            WHERE (lease.status IN ('reserved', 'running') OR (
+                lease.status = 'hibernated' AND EXISTS (
+                    SELECT 1 FROM ${identifier('ManagedMachine')} machine
+                    WHERE machine.id = lease.${identifier('managedMachineId')}
+                        AND machine.desired = 'delete' AND machine.${identifier('desiredWhen')} = 'now'
+                        AND machine.allocation = 'bound' AND machine.${identifier('archivedAt')} IS NULL
+                )
+            )) ${before ? sql.sql`AND lease.id < ${before}` : sql.empty}
+            ORDER BY lease.id DESC LIMIT ${limit + 1}
+        `);
+        const rows = await tx.hostedSandboxLease.findMany({ where: { id: { in: positions.map(row => row.id) } },
+            orderBy: { id: 'desc' }, select: { id: true, managedMachineId: true, accountId: true, teamId: true, provider: true, resourceTier: true,
                 status: true, startedAt: true, createdAt: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const page = rows.slice(0, limit);
         const teamIds = [...new Set(page.flatMap(row => row.teamId === null ? [] : [row.teamId]))];
