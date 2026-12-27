@@ -162,6 +162,14 @@ export function canEditDeploymentEnvironmentData(admission: DeploymentSourceAdmi
         && admitsDeploymentEnvironmentPeople(admission, environment.dataEditorMode, environment.principals, 'dataEdit');
 }
 
+/** One answer to a change of an Environment: only somebody who may manage it learns that it was removed. */
+export function refuseDeploymentEnvironmentChange(admission: Pick<DeploymentSourceAdmission, 'canManage'>,
+    environment: Readonly<{ deletedAt: Date | null }>,
+) {
+    if (!admission.canManage) return deploymentFailure('deployment_access_denied');
+    return environment.deletedAt ? deploymentFailure('deployment_content_unavailable') : null;
+}
+
 /** Removed Environments retain resources that only their current Source manager may tear down. */
 export function canTeardownDeploymentEnvironment(admission: DeploymentSourceAdmission,
     environment: Parameters<typeof canDeployDeploymentEnvironment>[1],

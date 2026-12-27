@@ -1565,6 +1565,7 @@ export function registerExternalActionRoutes(
             } catch (error) {
                 if (error instanceof ApiTokenOperationError && (error.code === "credential_scope_denied" || error.code === "invalid_token"
                     || error.code === "target_unavailable" || error.code === "source_changed" || error.code === "source_access_denied"
+                    || error.code === "deployment_content_unavailable"
                     || error.code === "invalid_envelope" || error.code === "workflow_requester_confirmation_required"
                     || error.code === "approval_stale")) {
                     const projected = projectExternalActionHttpError(error.code, body.data.envelope.requestId,

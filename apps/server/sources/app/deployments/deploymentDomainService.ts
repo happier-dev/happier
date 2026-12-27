@@ -21,7 +21,7 @@ import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/stor
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
-import { deploymentFailure, deploymentMachineUnavailable, admitDeploymentMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { deploymentFailure, refuseDeploymentEnvironmentChange, deploymentMachineUnavailable, admitDeploymentMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { projectDeploymentListRow } from './deploymentListProjection';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
@@ -504,7 +504,9 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     const loaded = membership ? await loadDeploymentEnvironmentCustodyInTx(tx, input)
         : await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if ('admission' in loaded && !loaded.admission.canManage || loaded.row.deletedAt) return deploymentFailure('deployment_access_denied');
+    const refusal = 'admission' in loaded ? refuseDeploymentEnvironmentChange(loaded.admission, loaded.row)
+        : loaded.row.deletedAt ? deploymentFailure('deployment_access_denied') : null;
+    if (refusal) return refusal;
     const owner = 'admission' in loaded ? loaded.admission.owner : loaded.owner;
     if (executionBinding && ((admittedEffectActionId ?? executionBinding.actionId) !== 'deployments.domains.add' || executionBinding.accountId !== actorAccountId
         || !membership && executionBinding.machineId !== loaded.row.controllerMachineId || executionBinding.requestId !== input.requestId
@@ -841,7 +843,8 @@ export async function removeDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (!loaded.admission.canManage || loaded.row.deletedAt) return deploymentFailure('deployment_access_denied');
+    const refusal = refuseDeploymentEnvironmentChange(loaded.admission, loaded.row);
+    if (refusal) return refusal;
     if (executionBinding && (executionBinding.actionId !== 'deployments.domains.remove' || executionBinding.accountId !== actorAccountId
         || executionBinding.machineId !== loaded.row.controllerMachineId || executionBinding.requestId !== input.requestId
         || executionBinding.serverIdentityId !== input.serverId || !executionBinding.requestEnvelopeDigest)) return deploymentFailure('deployment_access_denied');

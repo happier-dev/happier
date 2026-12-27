@@ -1,6 +1,6 @@
 import type { DeploymentEnvironmentControllerSetInputV1 } from '@happier-dev/protocol';
 import type { Tx } from '@/storage/inTx';
-import { admitDeploymentMachineInTx, admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachineInTx, admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, type DeploymentAuthentication } from './deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
 import { reassignDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentController';
@@ -33,7 +33,8 @@ export async function setDeploymentEnvironmentControllerInTx(tx: Tx, actorAccoun
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
+    const refusal = refuseDeploymentEnvironmentChange(loaded.admission, loaded.row);
+    if (refusal) return refusal;
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
     if (loaded.row.controllerMachineId === input.controllerMachineId) {
         const machineFailure = await admitDeploymentMachineInTx(tx, loaded.admission.owner, input.controllerMachineId, 'controller');

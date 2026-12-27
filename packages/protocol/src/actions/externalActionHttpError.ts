@@ -44,6 +44,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'credential_scope_denied',
   'source_access_denied',
   'source_changed',
+  'deployment_content_unavailable',
   'present_user_required',
   'target_required',
   ...EXTERNAL_ACTION_TARGET_REFUSAL_CODES,
@@ -310,6 +311,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
   if (
     code === 'encrypted_action_unsupported'
     || code === 'source_changed'
+    || code === 'deployment_content_unavailable'
     || ExternalActionTargetRefusalCodeSchema.safeParse(code).success
     || code === 'target_unavailable'
     || code === 'requester_account_material_unavailable'

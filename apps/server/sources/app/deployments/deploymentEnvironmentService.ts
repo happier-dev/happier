@@ -39,7 +39,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import type { Prisma } from '@prisma/client';
-import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
+import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
@@ -767,7 +767,8 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = admitted ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
+    const refusal = refuseDeploymentEnvironmentChange(loaded.admission, loaded.row);
+    if (refusal) return refusal;
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
     const hostedFunnel = input.hostedTelemetryFunnel;
     if (hostedFunnel) {
@@ -1007,7 +1008,8 @@ export async function setDeploymentEnvironmentBindingsInTx(tx: Tx, actorAccountI
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
+    const refusal = refuseDeploymentEnvironmentChange(loaded.admission, loaded.row);
+    if (refusal) return refusal;
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
     if (input.copyRestoreSeal) return setDeploymentEnvironmentCopyRestoreSealInTx(tx, actorAccountId,
         { ...input, copyRestoreSeal: input.copyRestoreSeal }, loaded.row);
@@ -1022,7 +1024,8 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     const { row, admission } = loaded;
-    if (row.deletedAt || !admission.canManage) return deploymentFailure('deployment_access_denied');
+    const refusal = refuseDeploymentEnvironmentChange(admission, row);
+    if (refusal) return refusal;
     if (row.revision !== input.expectedRevision || row.telemetryMachineId !== null) return deploymentFailure('deployment_conflict');
     const saved = { ok: true as const, state: 'saved' as const, environmentId: row.id };
     if (input.hostedEvents === row.telemetryEventsEnabled) return { ...saved, revision: row.revision };

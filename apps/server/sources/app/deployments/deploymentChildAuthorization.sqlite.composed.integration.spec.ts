@@ -4080,7 +4080,15 @@ describe('deployment children retain their controller Action authority', () => {
                     serverIdentityId: serverId, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
                     actionId: denied.actionId, machineId: denied.machineId, target: deniedTarget,
                     requestId: deniedEnvelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(deniedEnvelope),
-                }, { input: denied.input })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+                }, { input: denied.input })).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
+                if (f.workflowActionOrigin) continue;
+                await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
+                    const token = await auth.createToken(f.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                    const response = await app.inject({ method: 'POST', url: `/v1/actions/${denied.actionId}/execution-authorization`,
+                        headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: denied.machineId, envelope: deniedEnvelope } });
+                    expect(response.statusCode, response.body).toBe(409);
+                    expect(response.json()).toMatchObject({ error: 'invalid_request', code: 'deployment_content_unavailable' });
+                }, { authentication: 'real' });
             }
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             await db.projectSource.update({ where: { id: f.environment.projectSourceId }, data: {
@@ -4098,6 +4106,13 @@ describe('deployment children retain their controller Action authority', () => {
                 'the same chosen deployer is authorized while the Environment is active').toBe(true);
             // Creator identity and chosen deploy rights do not grant retained-resource removal.
             await expect(mint()).rejects.toMatchObject({ code: 'credential_scope_denied' });
+            // Only somebody who may manage it learns that it was removed.
+            const deployEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: f.input };
+            await expect(auth.mintExternalActionExecutionAuthorization({ accountId: f.account.id, serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch }, actionId: 'deployments.deploy',
+                machineId: f.controller.id, target, requestId: deployEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(deployEnvelope),
+            }, { input: f.input })).rejects.toMatchObject({ code: 'credential_scope_denied' });
         }
         if (f.workflowActionOrigin) {
             await db.automationRun.update({ where: { id: f.workflowActionOrigin.runId }, data: { state: 'paused' } });
@@ -6559,6 +6574,8 @@ describe('deployment children retain their controller Action authority', () => {
         expect(scope?.artifactContents.map(reference => reference.contentArtifactId)).toEqual(expected);
         expect(await readDeploymentTargetAuthorizationInTx(db, environment, admission)).toEqual({
             ok: true, artifactIds: expected, receiptTargetLinkId: selected.id,
+            receiptContent: { contentArtifactId: receipt.contentArtifactId,
+                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion },
         });
         const mismatch = { ...admission, targetLinkId: f.link.id };
         expect(await readAdmittedDeploymentReadScopeInTx(db, mismatch)).toBeNull();

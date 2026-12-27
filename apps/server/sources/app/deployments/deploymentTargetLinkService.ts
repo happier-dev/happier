@@ -16,7 +16,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, refuseDeploymentEnvironmentChange, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -353,7 +353,8 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
-    if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
+    const refusal = refuseDeploymentEnvironmentChange(loaded.admission, loaded.row);
+    if (refusal) return refusal;
     const needsUnlinkedRuntimePredecessor = input.role === 'runtime' && !input.replacesLinkId;
     const loadedLinks = await tx.deploymentTargetLink.findMany({
         where: needsUnlinkedRuntimePredecessor

@@ -1,3 +1,4 @@
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
@@ -1541,6 +1542,23 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(stored.headerVersion).toBe(initial.headerVersion);
         expect(stored.bodyVersion).toBe(initial.bodyVersion + 1);
         expect((await ingest(f)).statusCode).toBe(200);
+
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: { deletedAt: new Date() } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        const outsiderToken = await createAccountTokenForTests(outsider.id, { kind: 'account', authority: 'present_user' });
+        const change = async (path: 'telemetry' | 'bindings', token: string, environmentId = f.environmentId) => (await app.inject({
+            method: 'POST', url: `/v1/deployments/environments/${environmentId}/${path}`,
+            headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
+            payload: { serverId, environmentId, expectedRevision: current.revision + 1, ...(path === 'telemetry' ? { hostedEvents: false }
+                : { contentArtifactId: initial.id, contentHeaderVersion: 1, contentBodyVersion: 2, referencedSavedSecretRevisions: [], grants: [] }) },
+        })).json();
+        for (const path of ['telemetry', 'bindings'] as const) {
+            expect(await change(path, f.token), path).toEqual({ ok: false, error: 'deployment_content_unavailable' });
+            // Somebody else can't tell a removed Environment from one that never existed.
+            const unknown = await change(path, outsiderToken, randomUUID());
+            expect(unknown, path).toMatchObject({ ok: false, error: expect.not.stringMatching('deployment_content_unavailable') });
+            expect(await change(path, outsiderToken), path).toEqual(unknown);
+        }
     });
 
     it('saves and reads a named funnel on a hosted Environment with no controller or collector', async () => {

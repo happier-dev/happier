@@ -36,6 +36,7 @@ import {
   canPromoteToDeploymentEnvironment,
   canTeardownDeploymentEnvironment,
   admitDeploymentMachineInTx,
+  refuseDeploymentEnvironmentChange,
   admitDeploymentCopyRestoreRecipientInTx,
   isHostedDeploymentByOwner,
   projectDeploymentControllerPlacementFailure,
@@ -51,7 +52,7 @@ import { readDeploymentPreparationAuthorizationInTx, readDeploymentLinkAdmission
 
 export type DeploymentRootEnvironmentAdmission =
   | Readonly<{ ok: true; source?: Readonly<{ id: string; revision: number }>; environmentOwnerAccountId?: string }>
-  | Readonly<{ ok: false; code?: 'source_changed' | 'source_access_denied'; placement?: ActionExecuteFailure;
+  | Readonly<{ ok: false; code?: 'source_changed' | 'source_access_denied' | 'deployment_content_unavailable'; placement?: ActionExecuteFailure;
       /** Private refusing branch for the mint's server diagnostic; never a public code. */
       phase?: string }>;
 
@@ -97,12 +98,15 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     authentication,
   );
   if (!environment.ok) return { ok: false, phase: 'environment' };
+  const changeRefusal = refuseDeploymentEnvironmentChange(environment.admission, environment.row)?.error;
+  const capabilityRefusal = { ok: false, phase: 'environment_capability',
+    ...(changeRefusal === 'deployment_content_unavailable' ? { code: changeRefusal } : {}) } as const;
   // Domain roots keep their own native placement owner; the requester's Environment
   // permission is decided here, once, with the capability the Domain owner requires.
   if (domainRoot) return (isDeploymentDomainAddActionIdV1(root.actionId) || isDeploymentDomainRemoveActionIdV1(root.actionId)
-    ? environment.admission.canManage && !environment.row.deletedAt
+    ? !changeRefusal
     : canDeployDeploymentEnvironment(environment.admission, environment.row))
-    ? { ok: true } : { ok: false, phase: 'environment_capability' };
+    ? { ok: true } : capabilityRefusal;
   const promoting = 'kind' in nativeAdmission && nativeAdmission.kind === 'promote';
   if (promoting) {
     const source = await loadDeploymentEnvironmentInTx(tx, root.accountId, root.serverIdentityId,
@@ -177,7 +181,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
   ) {
     if (
       !promoting && !(ingressUpdateRoot || configureRoot || telemetryRoot
-        ? environment.admission.canManage && !environment.row.deletedAt
+        ? !changeRefusal
         : root.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
         ? canTeardownDeploymentEnvironment(environment.admission, environment.row)
         : canDeployDeploymentEnvironment(
@@ -185,7 +189,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
             environment.row,
           ))
     )
-      return { ok: false, phase: 'environment_capability' };
+      return capabilityRefusal;
     if (
       !nativeMemberRoot &&
       !isHostedDeploymentByOwner(environment.row, environment.admission.owner, root.accountId, root.actionId) &&
@@ -304,7 +308,7 @@ export type DeploymentRootBindingAdmission =
       deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'];
       deploymentReadArtifactIds?: readonly string[];
     }>
-  | Readonly<{ ok: false; code?: Extract<DeploymentPreparationAuthorization, { ok: false }>['code']; placement?: ActionExecuteFailure;
+  | Readonly<{ ok: false; code?: Extract<DeploymentPreparationAuthorization, { ok: false }>['code'] | 'deployment_content_unavailable'; placement?: ActionExecuteFailure;
       /** Private refusing branch for the mint's server diagnostic; never a public code. */
       phase?: string }>;
 
