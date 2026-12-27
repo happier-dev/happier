@@ -30,8 +30,10 @@ import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import { KeywordGapSheet } from './KeywordGapSheet.js';
 import { BrokenBacklinksSheet } from './BrokenBacklinksSheet.js';
+import { AiMentionsSheet } from './AiMentionsSheet.js';
 import { useSeoAccountDataChanges } from './historyReads.js';
 import {
+  distinctLines,
   libraryRows,
   siteKeywordRows,
   type SeoKeywordList,
@@ -215,7 +217,7 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
   const [name, setName] = React.useState('');
   const [keywords, setKeywords] = React.useState('');
   const { execute, execution } = useExecutePluginAction(action(SEO_ACTION_IDS.keywordsSave));
-  const terms = [...new Set(keywords.split(/\r?\n/u).map(keyword => keyword.trim()).filter(Boolean))];
+  const terms = distinctLines(keywords);
   const pending = execution.status === 'pending';
   const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
   const canSave = Boolean(name.trim() && terms.length > 0);
@@ -293,7 +295,7 @@ export function SeoSiteKeywordsSurface(
   const { text } = words;
   const { site } = props;
   const host = usePluginHostApi();
-  const [research, setResearch] = React.useState<'gap' | 'backlinks' | null>(null);
+  const [research, setResearch] = React.useState<'gap' | 'backlinks' | 'mentions' | null>(null);
   const [read, retry] = useSeoRead(
     (signal) =>
       host.executeAction(action(SEO_ACTION_IDS.keywordsList), { siteId: site.id, includeTracking: true } as never, {
@@ -332,11 +334,14 @@ export function SeoSiteKeywordsSurface(
         <Row gap="small" wrap>
           <Button title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} variant="secondary" onPress={() => setResearch('gap')} />
           <Button title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} variant="secondary" onPress={() => setResearch('backlinks')} />
+          <Button title={text('plugins.seo.ui.aiMentions', 'AI mentions')} variant="secondary" onPress={() => setResearch('mentions')} />
         </Row>
       </ContentInset>
       {research === 'gap' ? <KeywordGapSheet key={site.id} domain={site.baseUrl} lists={lists}
         onClose={() => setResearch(null)} onSaved={retry} /> : null}
       {research === 'backlinks' ? <BrokenBacklinksSheet key={site.id} site={site}
+        onClose={() => setResearch(null)} /> : null}
+      {research === 'mentions' ? <AiMentionsSheet key={site.id} domain={site.baseUrl}
         onClose={() => setResearch(null)} /> : null}
       {tracking ? <>
         <KeywordTrackingPeriods source="gsc" result={tracking.gsc} />

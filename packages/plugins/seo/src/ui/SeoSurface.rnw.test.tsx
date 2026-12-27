@@ -776,6 +776,74 @@ describe('the site surface', () => {
     })).toHaveLength(0);
   });
 
+  it('measures AI mentions with one paid request and says what was and was not measured', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const credentialRef = { service: dataForSeoAccountRef, accountId: 'research' };
+    const openResource = vi.fn(async () => {});
+    const paidSearch = vi.fn((_input: unknown): JsonValue => json({
+      domain: 'fathom.dev', platform: 'chat_gpt', locationCode: 2826, languageCode: 'en',
+      runs: [{ query: 'best analytics tool', status: 'measured', mentions: 7 },
+        { query: 'cookie-free analytics', status: 'measured', mentions: 0 },
+        { query: 'privacy analytics', status: 'failed', code: 'rate_limited' }],
+      successfulRuns: 2, mentionRate: 0.5, range: { min: 0, max: 7 },
+      saved: { artifactId: 'mentions-report', revision: { header: 1, body: 1 } },
+    }));
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+      ...boundary, openResource,
+      async openConnectedAccounts() { return { kind: 'selected', account: credentialRef }; },
+      async executeAction(call) {
+        const { action, input } = call;
+        if (typeof action === 'object' && action !== null && 'pluginId' in action && action.pluginId === credentialRef.service.pluginId) {
+          expect(action).toEqual({ pluginId: 'happier.seo.dataforseo', localId: 'ai/visibility' });
+          return paidSearch(input);
+        }
+        if (typeof action === 'object' && action !== null && 'localId' in action && action.localId === SEO_ACTION_IDS.keywordsList) {
+          return json({ items: [], nextCursor: null });
+        }
+        return boundary.executeAction(call);
+      },
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+    await settle(mounted, 'No list attached to this site yet.');
+    await pressPaidResearchControl(mounted, 'AI mentions');
+    await pressPaidResearchControl(mounted, 'Choose DataForSEO account');
+    await act(async () => {
+      changeResearchField('Questions', 'best analytics tool\n\n cookie-free analytics \nprivacy analytics\nbest analytics tool');
+      changeResearchField('Location code', '2826');
+      changeResearchField('Language code', 'en');
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'ChatGPT' })));
+    expect(mounted.text()).toContain('Each selected query incurs one billable request on the selected account.');
+    expect(paidSearch).not.toHaveBeenCalled();
+
+    await pressPaidResearchControl(mounted, 'Measure AI mentions');
+    await settle(mounted, 'Mentioned for 1 of 2 measured questions.');
+    expect(paidSearch).toHaveBeenCalledExactlyOnceWith({
+      credentialRef, domain: site.baseUrl, queries: ['best analytics tool', 'cookie-free analytics', 'privacy analytics'],
+      platform: 'chat_gpt', locationCode: 2826, languageCode: 'en',
+    });
+    expect(mounted.text()).toContain('Mentioned for 1 of 2 measured questions.');
+    expect(mounted.text()).toContain('Mentions: 7');
+    expect(mounted.text()).toContain('Mentions: 0');
+    await settle(mounted, 'Too many requests were sent.');
+    expect(mounted.text()).toContain('Not measured');
+    expect(mounted.text()).toContain('Too many requests were sent.');
+
+    paidSearch.mockImplementationOnce(() => { throw new PluginError({ code: 'insufficient_balance' }); });
+    await pressPaidResearchControl(mounted, 'Measure AI mentions');
+    await settle(mounted, 'The DataForSEO account has no credits left.');
+    expect(mounted.text()).toContain('The DataForSEO account has no credits left.');
+    expect(mounted.text()).not.toContain('Mentions: 7');
+    expect(paidSearch).toHaveBeenCalledTimes(2);
+
+    await pressPaidResearchControl(mounted, 'Measure AI mentions');
+    await pressPaidResearchControl(mounted, 'Open');
+    expect(openResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      resource: { kind: 'artifact', artifactId: 'mentions-report' },
+    }));
+  });
+
   it('shows the historical Crawl coverage in the selected Deploy Diff', async () => {
     const boundary = handlers(false, []);
     const executeAction = async (call: { action: unknown; input?: unknown }) => {

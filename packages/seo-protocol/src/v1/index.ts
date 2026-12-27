@@ -9,11 +9,15 @@ export const dataForSeoAccountRef = { pluginId: 'happier.seo.dataforseo', localI
 export const dataForSeoKeywordIdeasRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/ideas' } as const;
 export const dataForSeoKeywordGapRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/gap' } as const;
 export const dataForSeoBrokenBacklinksRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'backlinks/broken' } as const;
+export const dataForSeoAiVisibilityRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'ai/visibility' } as const;
 export const dataForSeoKeywordGapConfirmation = {
     title: { key: 'bundledPlugins.shared.runPaidKeywordGapResearch', fallback: 'Run paid keyword gap research' }, body: { key: 'bundledPlugins.shared.runOneBillableDomainComparisonOnThe', fallback: 'Run one billable domain comparison on the selected account.' },
 } as const;
 export const dataForSeoBrokenBacklinksConfirmation = {
     title: { key: 'bundledPlugins.shared.runPaidBacklinkResearch', fallback: 'Run paid backlink research' }, body: { key: 'bundledPlugins.shared.readOneBillableBacklinkResultPageOn', fallback: 'Read one billable backlink result page on the selected account.' },
+} as const;
+export const dataForSeoAiVisibilityConfirmation = {
+    title: { key: 'bundledPlugins.seoDataforseo.text.runPaidAiMentionResearch', fallback: 'Run paid AI mention research' }, body: { key: 'bundledPlugins.seoDataforseo.text.eachSelectedQueryIncursOneBillableRequest', fallback: 'Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.' },
 } as const;
 const closed = { policy: 'closed' } as const;
 const positive = defineProtocolNumber({ integer: true, minimum: 1 });
@@ -41,6 +45,19 @@ export const dataForSeoBrokenBacklinksResult = defineProtocolObject({
         referringUrls: defineProtocolArray(text),
     }, closed)),
 }, closed);
+
+/** What a screen reads from an AI mention measurement: a question that failed keeps its code and is never a zero. */
+export const dataForSeoAiVisibilityResult = defineProtocolObject({
+    runs: defineProtocolArray(defineProtocolUnion([
+        defineProtocolObject({ query: text, status: defineProtocolLiteral('measured'), mentions: defineProtocolNumber({ integer: true, minimum: 0 }) }, closed),
+        defineProtocolObject({ query: text, status: defineProtocolLiteral('failed'), code: text }, closed),
+    ])),
+    successfulRuns: defineProtocolNumber({ integer: true, minimum: 0 }),
+    saved: defineProtocolUnion([
+        defineProtocolObject({ artifactId: text }, { policy: 'additive-open/drop' }),
+        defineProtocolObject({ error: text }, closed),
+    ]),
+}, { policy: 'additive-open/drop' });
 
 export const redirectSuggestionResult = defineProtocolObject({ suggestions: defineProtocolArray(defineProtocolObject({
     source: text, destination: defineProtocolUnion([text, defineProtocolLiteral(null)]),

@@ -1,4 +1,4 @@
-import { dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef, dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
+import { dataForSeoAiVisibilityRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef, dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
 
 export const DATAFORSEO_PLUGIN_ID = dataForSeoKeywordIdeasRef.pluginId;
 
@@ -9,5 +9,5 @@ export const DATAFORSEO_ACTION_IDS = {
     backlinksSummary: 'backlinks/summary',
     keywordGap: dataForSeoKeywordGapRef.localId,
     brokenBacklinks: dataForSeoBrokenBacklinksRef.localId,
-    aiVisibility: 'ai/visibility',
+    aiVisibility: dataForSeoAiVisibilityRef.localId,
 } as const;

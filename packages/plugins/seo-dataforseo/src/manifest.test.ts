@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
+import { dataForSeoAiVisibilityResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { PluginActionContributionV2Schema } from '../../../protocol/src/plugins/actions/v2.js';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
@@ -150,11 +150,13 @@ it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact an
     const host = await createPluginTestkit({ manifest, module: { activate, activateAccount },
         services: { ...services, actions: { execute } as never } });
     try {
-        await expect(host.invokeAction('ai/visibility', { credentialRef, ...locale, domain: 'example.test',
-            queries: ['best tool', 'which tool', 'any tool'], platform: 'google' })).resolves.toMatchObject({
+        const answer = await host.invokeAction('ai/visibility', { credentialRef, ...locale, domain: 'example.test',
+            queries: ['best tool', 'which tool', 'any tool'], platform: 'google' });
+        expect(answer).toMatchObject({
             successfulRuns: 2, mentionRate: 0.5,
             saved: saving === 'saved' ? { artifactId: 'ai-mentions' } : { error: 'artifact_unavailable' },
         });
+        expect(dataForSeoAiVisibilityResult.safeParse(answer).success).toBe(true);
         expect(request).toHaveBeenCalledTimes(3);
         if (saving === 'refused') return;
         expect(documents).toEqual([{ header: { kind: 'markdown', title: 'AI mentions · example.test' }, body: expect.any(String) }]);

@@ -1,6 +1,6 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
-    dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
+    dataForSeoAiVisibilityConfirmation, dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
     dataForSeoCredentialRef as credentialRef, dataForSeoKeywordGapConfirmation, dataForSeoKeywordGapInput,
     dataForSeoKeywordResults as keywordResults, dataForSeoLocalSearch as localSearch,
 } from '@happier-dev/seo-protocol/v1';
@@ -96,7 +96,7 @@ export const dataForSeoActions = {
     },
     [ids.aiVisibility]: {
         ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.measureAiMentions', fallback: 'Measure AI mentions' },
-        confirmation: { title: { key: 'bundledPlugins.seoDataforseo.text.runPaidAiMentionResearch', fallback: 'Run paid AI mention research' }, body: { key: 'bundledPlugins.seoDataforseo.text.eachSelectedQueryIncursOneBillableRequest', fallback: 'Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.' } },
+        confirmation: dataForSeoAiVisibilityConfirmation,
         inputSchema: aiVisibilityInput,
         async run(input: ReturnType<typeof aiVisibilityInput.parse>, context: PluginAccountActionContext) {
             const result = await measureMentions(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context.signal);
