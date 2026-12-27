@@ -57,7 +57,12 @@ import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/e
 import { applySessionOwnerRuntimeFacts, createSessionModelIntentCandidate, SessionOwnerRuntimeFactsSchema, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { codexNativeStartupAuthFailureCases, withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import * as daemonControl from '@/daemon/controlClient';
+import {
+  HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+  serializeConnectedServiceChildSelectionValues,
+} from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { logger } from '@/ui/logger';
 import { createManifestAgentCatalogEntry } from '@/plugins/projection/registry/agentCliMetadata';
 import { createExternalContributionFixtures, createNativeAgentRuntimeSessionPlanFixture, createLease as createReplacementLease, createSessionHostServiceOwners as createReplacementHostOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
@@ -11292,8 +11297,32 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it.each(['the Stop button', 'Stop Session'] as const)('ends a Session its person stops while its Agent still opens (%s)', async by => {
+  it.each([
+    { by: 'the Stop button', connection: 'new' },
+    { by: 'Stop Session', connection: 'new' },
+    { by: 'the Stop button', connection: 'single account' },
+    { by: 'the Stop button', connection: 'account pool' },
+  ] as const)('ends a Session its person stops while its Agent still opens ($by, $connection)', async ({ by, connection }) => {
     const harness = createHarness();
+    const environment: NodeJS.ProcessEnv = {};
+    if (connection !== 'new') {
+      const serviceId = 'happier.agent.claude/anthropic';
+      const selection = connection === 'account pool'
+        ? { kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'a', fallbackProfileId: 'b', generation: 1, policy: null } as const
+        : { kind: 'profile', serviceId, profileId: 'a' } as const;
+      Object.assign(harness.opts, {
+        startedBy: 'daemon',
+        existingSessionId: harness.session.sessionId,
+        resume: 'native-1',
+      });
+      environment[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] = serializeConnectedServiceChildSelectionValues([selection])!;
+    }
+    const note = vi.spyOn(daemonControl, 'notifyDaemonConnectedServiceTurnLifecycle')
+      .mockResolvedValue({ status: 'foreground_stop_recorded' });
+    onTestFinished(() => note.mockRestore());
+    // Home has the message that requested the reopen. Its provider invocation
+    // must not be materialized before the Agent opens.
+    harness.session.materializeNextPendingMessageSafely = vi.fn(async () => ({ type: 'no_pending' as const }));
     const opening = createDeferred<void>();
     let endOpen = () => {};
     // The Agent's launch waits, as it does for an answer about the Project's setup steps, until its signal ends it.
@@ -11312,7 +11341,8 @@ describe('runHostSessionRuntime', () => {
     onTestFinished(() => daemonStop.mockRestore());
     const enterLoop = vi.fn(async () => {});
     harness.deps.runSessionLoopLifecycleFn = enterLoop;
-    const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps).then(() => 'ended' as const);
+    const running = runInHostedSessionScope({ environment },
+      () => runHostSessionRuntime(harness.opts, harness.config, harness.deps)).then(() => 'ended' as const);
     try {
       await opening.promise;
       if (by === 'the Stop button') {
@@ -11323,9 +11353,15 @@ describe('runHostSessionRuntime', () => {
       await expect(Promise.race([running, new Promise(resolve => setTimeout(() => resolve('still waiting'), 2_000))])).resolves.toBe('ended');
       expect(daemonStop.mock.calls).toEqual(by === 'the Stop button' ? [[harness.session.sessionId]] : []);
       expect(harness.session.endSessionAndClose).toHaveBeenCalledOnce();
-      // A stopped start is no failed turn, and nothing was sent to an Agent.
+      // The opening message stays with Home until it can be delivered.
+      expect(harness.session.materializeNextPendingMessageSafely).not.toHaveBeenCalled();
+      expect(harness.runtime.sendPrompt).not.toHaveBeenCalled();
+      // A stopped start is no failed turn.
       expect(harness.session.enqueueSessionTurnMutation).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'fail' }));
       expect(enterLoop).not.toHaveBeenCalled();
+      if (connection === 'account pool') {
+        expect(note).toHaveBeenCalledWith({ sessionId: harness.session.sessionId, event: 'foreground_stop_requested' });
+      }
     } finally {
       endOpen();
       void endFromDaemon?.().catch(() => {});
