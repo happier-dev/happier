@@ -254,9 +254,14 @@ async function readBackgroundTaskText(route: BackgroundTaskGenerationRoute, resp
             return message?.type === 'message' ? textBlocks(message.content, 'output_text') : '';
         }).join('');
     } else if (route.kind === 'openai_chat_completions' && Array.isArray(output?.choices)) {
-        const content = record(record(output.choices[0])?.message)?.content;
-        if (typeof content === 'string') text = content;
-    } else if (route.kind === 'anthropic_messages') {
+        const choice = record(output.choices[0]);
+        const message = record(choice?.message);
+        const refusal = typeof message?.refusal === 'string' && message.refusal.length > 0;
+        if (typeof message?.content === 'string' && !refusal
+            && choice?.finish_reason !== 'length' && choice?.finish_reason !== 'content_filter') {
+            text = message.content;
+        }
+    } else if (route.kind === 'anthropic_messages' && output?.stop_reason !== 'max_tokens' && output?.stop_reason !== 'refusal') {
         text = textBlocks(output?.content, 'text');
     }
     if (!text.trim()) throw providerFailure(createProviderErrorV1('provider_probe_response_invalid'));

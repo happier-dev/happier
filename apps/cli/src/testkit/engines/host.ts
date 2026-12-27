@@ -73,7 +73,6 @@ import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions
 import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
 import { SESSION_PROVIDER_BINDING_METADATA_KEY_V1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { configuration } from '@/configuration';
-import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
@@ -186,7 +185,7 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
   };
 }
 
-/** The Machine whose loaded model lists an engine's Provider is compared with. */
+/** The Machine that runs the simulated engine. */
 export const ENGINE_MACHINE_ID = 'engine-machine';
 
 export type PersonAnswer = 'approved' | 'approved_for_session' | 'denied' | 'abort';
@@ -615,17 +614,13 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
       ...(runtimeAuthority ? { runtimeAuthority } : {}) },
   });
   if (!engineAdapter) throw new Error(`The host cannot run Agent '${engine.agentId}'`);
-  const { providerBinding } = engine;
-  const observedAdapter = observeRunMessage || providerBinding ? {
+  const observedAdapter = observeRunMessage ? {
     ...engineAdapter,
     runtimeCore: {
       ...engineAdapter.runtimeCore,
       createExecutionRunBackend(options: Parameters<typeof engineAdapter.runtimeCore.createExecutionRunBackend>[0]) {
-        // Preparing the Provider's sign-in and address is the step a simulated engine skips.
-        const run = engineAdapter.runtimeCore.createExecutionRunBackend({ ...options, ...(providerBinding ? {
-          explainProviderFailure: cause => explainRejectedProviderModel(cause, { happyHomeDir: configuration.happyHomeDir,
-            machineId: ENGINE_MACHINE_ID, binding: providerBinding }) } : {}) });
-        if (observeRunMessage) run?.subscribeMessages(observeRunMessage);
+        const run = engineAdapter.runtimeCore.createExecutionRunBackend(options);
+        run?.subscribeMessages(observeRunMessage);
         return run;
       },
     },

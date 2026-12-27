@@ -37,7 +37,7 @@ async function withHandedOffTask(
         first?: Readonly<{ intent: 'agent'; instructions: string; intentInput: unknown }>;
         ioMode?: 'request_response' | 'streaming';
         /** The Provider connection and model the Run is started with, as the daemon prepares them. */
-        provider?: Readonly<{ connectionId: string; modelId: string }>;
+        provider?: Readonly<{ connectionId: string; modelId: string; endpointUrl: string }>;
         beforeNativeOpen?: () => Promise<void>;
         scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
         transcriptSaveFault?: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]>['transcriptSaveFault'];
@@ -70,7 +70,7 @@ async function withHandedOffTask(
     const live: unknown[] = [];
     const providerBinding = options.provider && AgentSessionProviderBindingV1Schema.parse({ connectionId: options.provider.connectionId,
         model: { id: options.provider.modelId, name: options.provider.modelId },
-        upstream: { protocol: 'openai-chat', normalizedUrl: null, credential: 'apiKey' }, materialization: { v: 1, kind: 'spawnEnv' } });
+        upstream: { protocol: 'openai-chat', normalizedUrl: options.provider.endpointUrl, credential: 'apiKey' }, materialization: { v: 1, kind: 'spawnEnv' } });
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true,
         ...(providerBinding ? { providerLaunch: { prepareLaunch: async () => ({ environment: {}, unsetEnvKeys: [], providerBinding, additionalRedactionValues: [],
             sanitizeDiagnosticText: (value: string) => value, revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: null }) } } : {}),
@@ -560,19 +560,21 @@ it('refuses an explicit steer when the working turn belongs to somebody else', {
     });
 });
 
-it.each([false, true])('says after the Provider\'s own reason that its loaded list lacks the model of a Session\'s Run (kept: %s)', { timeout: 90_000 }, async kept => {
-    const provider = { connectionId: 'pc_router', modelId: 'nope/nope-model' };
+it.each([false, true])('preserves the provider refusal when the catalog scope is unavailable (kept: %s)', { timeout: 90_000 }, async kept => {
+    const provider = { connectionId: 'pc_router', modelId: 'nope/nope-model', endpointUrl: 'https://router.example/v1' };
     await withHandedOffTask({ kept, provider }, async task => {
         const machineId = task.fixture.requesterWorkAttributionV1.machineId;
         await createProviderRuntimeStateStore({ happyHomeDir: configuration.happyHomeDir, machineId }).update(state => ({ ...state, catalogs: [{
             key: { machineId, connectionId: ProviderConnectionIdSchema.parse(provider.connectionId), catalogFingerprint: 'catalog:v1:a',
                 observationAuthorizationFingerprint: 'observation-authorization:v1:a' },
+            sourceEndpointUrl: provider.endpointUrl,
             state: { catalogObservationId: 'a', snapshot: { models: [{ id: 'real/model', name: 'Real' }], observedAt: 10, stale: false }, staleProbeModels: [] },
             lastAccessedAt: 11 }] }));
         task.native.fail({ code: 'fixture_provider_failed', severity: 'error', details: { failureCause: { phase: 'turn',
             failureReason: 'unclassified_provider_error', httpStatus: 400, providerErrorMessage: 'nope/nope-model is not a valid model ID' } } });
         await vi.waitFor(() => expect(kept ? task.readRun()?.inputTurns?.last?.error : task.readRun()?.error).toMatchObject({
-            message: expect.stringContaining('nope/nope-model is not a valid model ID. This Provider has no model "nope/nope-model" in its model list.') }),
+            runtimeIssueV1: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400,
+                providerErrorMessage: 'nope/nope-model is not a valid model ID' } } }),
         { timeout: 10_000 });
     });
 });

@@ -218,7 +218,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }
   }));
 
-  it('gives the model provider\'s own reason, and says that its loaded list lacks the model', () => withOpenCodeEngine(engine => withTempDir('happier-engine-home-', async home => {
+  it('shows the original model refusal when the catalog scope is unavailable', () => withOpenCodeEngine(engine => withTempDir('happier-engine-home-', async home => {
     const previousHome = process.env.HAPPIER_HOME_DIR;
     process.env.HAPPIER_HOME_DIR = home;
     reloadConfiguration();
@@ -236,7 +236,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       try {
         const { status, reason } = await conversation.outcome();
         expect(status).toBe('failed');
-        expect(reason).toMatch(/nope\/nope-model is not a valid model ID\. The Provider "My Router" has no model "nope\/nope-model" in its model list\./u);
+        expect(reason).toMatch(/nope\/nope-model is not a valid model ID$/u);
       } finally {
         await conversation.dispose();
       }

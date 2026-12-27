@@ -56,8 +56,6 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
   session: RuntimeTranscriptProjectionSession;
   provider: ACPProvider;
   providerName: string;
-  /** Adds to a turn's cause what this Machine knows about the Provider that turned the request down. */
-  explainCause?: (cause: SessionRuntimeIssueV1['failureCause']) => Promise<SessionRuntimeIssueV1['failureCause']>;
 }>): (event: RuntimeFailureProjectionEvent, projection?: Readonly<{
   terminalSourceMessage?: FailureMarkerReceipt;
   issue: SessionRuntimeIssueV1;
@@ -93,9 +91,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       details && typeof details === 'object' && !Array.isArray(details) && 'refusedTool' in details ? details.refusedTool : undefined).data;
     const ids = event.kind === 'turn-failed' ? [event.turnId] : event.inputIds;
     return (async () => {
-      const failureCause = params.explainCause ? await params.explainCause(failure.failureCause) : failure.failureCause;
-      const explainedFailure = { ...failure, failureCause };
-      const issue = projectRuntimeIssueForServer(inputRejected ? { ...explainedFailure, inputRejected: true } : explainedFailure);
+      const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
       const meta = {
         source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,
         runtimeIssueV1: issue,
@@ -104,7 +100,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
         ...(issue.agentId ? { runtimeIssueProvider: issue.agentId } : {}),
         ...(issue.agentTurnId ? { runtimeIssueProviderTurnId: issue.agentTurnId } : {}),
       };
-      const native = readNativeFailureReason(explainedFailure, issue);
+      const native = readNativeFailureReason(failure, issue);
       for (const id of ids) {
         // A failed turn still needs its cause after a partial assistant reply.
         const diagnosticId = runtimeFailureDiagnosticLocalId(id);

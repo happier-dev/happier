@@ -148,9 +148,6 @@ import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { createRuntimeFailureTranscriptProjector, readStopAndSendRefusal } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
-import { configuration } from '@/configuration';
-import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
-import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
 const KEEP_ALIVE_DUPLICATE_SUPPRESSION_MS = 100;
 
@@ -936,11 +933,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     session: params.session,
     provider: runtimeTranscriptProvider,
     providerName: params.config.providerName,
-    explainCause: cause => {
-      const metadata = params.session.getMetadataSnapshot();
-      return explainRejectedProviderModel(cause, { happyHomeDir: configuration.happyHomeDir,
-        machineId: metadata?.machineId, binding: readSessionProviderBindingMetadataV1(metadata) ?? undefined });
-    },
   });
   let activeTerminalRemoteMode: TerminalRemoteSessionMode =
     resolvedStartingMode.kind === 'switching' ? resolvedStartingMode.startingMode : 'remote';

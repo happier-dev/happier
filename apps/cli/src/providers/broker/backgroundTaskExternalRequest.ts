@@ -1,7 +1,9 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { formatProviderRequestRoutingV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
 import { resolveProviderDispatchEndpoint } from '@/providers/registry/dnsEvidence';
 import type { ProviderSpawnAuthorization } from '@/providers/spawn/resolve';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
 
 import type { BackgroundTaskBrokerRequest } from './backgroundTaskRequest';
 import { createProviderConnectionHttpTransport, type RequestCredentialLease } from './providerConnectionHttpTransport';
@@ -13,8 +15,10 @@ export function bindExternalBackgroundTaskBrokerRequest(input: Readonly<{
   isCurrent(): boolean;
   acquireRequestCredential(signal: AbortSignal): Promise<RequestCredentialLease>;
 }>): BackgroundTaskBrokerRequest {
+  const { authorization } = input;
+  const { requestRoutingFormat, modelSettings } = authorization.binding;
+  const routing = requestRoutingFormat ? formatProviderRequestRoutingV1(requestRoutingFormat, modelSettings?.requestRouting) : undefined;
   return async (path, init) => {
-    const { authorization } = input;
     const signal = AbortSignal.any([...(input.signal ? [input.signal] : []), ...(init.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
     const context = { connectionId: authorization.ticket.connectionId, machineId: authorization.ticket.machineId };
@@ -26,8 +30,14 @@ export function bindExternalBackgroundTaskBrokerRequest(input: Readonly<{
     });
     const admitted = authorization.authorizeDestination(destination);
     if (!admitted.ok) throw admitted.error;
+    let requestBody = String(init.body);
+    if (routing) {
+      const generation = tryParseJsonRecord(requestBody);
+      if (!generation) throw createProviderErrorV1('provider_incompatible_with_agent', context);
+      requestBody = JSON.stringify({ ...generation, ...routing });
+    }
     const request = sanitizeProviderBrokerRequestV1({ method: 'POST', pathAndQuery: path,
-      headers: Object.fromEntries(new Headers(init.headers)), body: Buffer.from(String(init.body)), signal });
+      headers: Object.fromEntries(new Headers(init.headers)), body: Buffer.from(requestBody), signal });
     if (!request) throw createProviderErrorV1('provider_incompatible_with_agent', context);
     const transport = await createProviderConnectionHttpTransport().open({
       applicationEndpointTemplateId: endpoint.endpointTemplateId,

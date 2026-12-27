@@ -6,7 +6,6 @@ import { withSelectedProvider } from '@/daemon/providers/lentProvider';
 import { traceRunPreparationPhase } from '@/providers/diagnostics';
 import { readProviderProjectionSnapshot } from '@/providers/settings/read';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
@@ -86,16 +85,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
             expectedAccountSettingsScopeKey,
         }, input.signal));
         if (prepared.cleanupOnExit) input.retainCleanup?.(prepared.cleanupOnExit);
-        const catalog = accountSettingsSnapshot?.providerConnectionsCatalog;
-        const connectionId = prepared.providerBinding?.connectionId;
-        if (!prepared.providerBinding || !connectionId) return prepared;
-        const connection = catalog?.status === 'ready' ? catalog.catalog.connections.find(({ id }) => id === connectionId) : undefined;
-        // The daemon's answer carries facts only, so this process explains a refused model itself.
-        // It names the connection only when something here has loaded the connections.
-        const binding = { connectionId, model: prepared.providerBinding.model, upstream: prepared.providerBinding.upstream,
-            ...(connection ? { displaySnapshot: { connectionName: connection.displayName } } : {}) };
-        return { ...prepared, explainFailure: cause => explainRejectedProviderModel(cause,
-            { happyHomeDir: input.happyHomeDir, machineId: input.machineId, binding }) };
+        return prepared;
     }
     const operation = requesterOperation ?? resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
     const brought = operation && broughtProvider && (requesterOperation

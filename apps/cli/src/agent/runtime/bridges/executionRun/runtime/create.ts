@@ -822,7 +822,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(providerLaunch?.providerBinding
                     ? { providerBinding: providerLaunch.providerBinding }
                     : {}),
-                ...(providerLaunch?.explainFailure ? { explainProviderFailure: providerLaunch.explainFailure } : {}),
                 ...(providerLaunch || secretReferenceRedaction
                     ? {
                         ...(providerLaunch

@@ -346,27 +346,46 @@ describe('admitted background Task transport', () => {
         } satisfies ActionExecutorContext;
     }
 
-    it.each(['rpc', 'cli', 'agent'] as const)('returns the scoped Git commit draft through the SCM Action and Broker (%s)', async surface => {
+    it.each([
+        { surface: 'rpc', protocol: 'openai-responses', outcome: 'complete' },
+        { surface: 'cli', protocol: 'openai-responses', outcome: 'complete' },
+        { surface: 'agent', protocol: 'openai-responses', outcome: 'complete' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'omitted' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'length' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'content_filter' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'message_refusal' },
+        { surface: 'cli', protocol: 'anthropic', outcome: 'omitted' },
+        { surface: 'cli', protocol: 'anthropic', outcome: 'max_tokens' },
+        { surface: 'cli', protocol: 'anthropic', outcome: 'refusal' },
+    ] as const)('publishes the scoped Git commit draft only on a complete $protocol result ($surface, $outcome)', async ({ surface, protocol, outcome }) => {
         const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'broker-commit-draft-' });
         onTestFinished(() => rm(git.rootPath, { recursive: true, force: true }));
         await writeFile(join(git.rootPath, git.trackedPath), 'broker commit draft evidence\n');
         const draft = { title: 'Update the tracked file', body: 'Describe the change.',
             message: 'Update the tracked file\n\nDescribe the change.' };
+        const mayPublish = outcome === 'complete' || outcome === 'omitted';
         const requests: { path: string | undefined; body: Record<string, unknown> }[] = [];
         const provider = createServer(async (request, response) => {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(Buffer.from(chunk));
             requests.push({ path: request.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
             response.writeHead(200, { 'content-type': 'application/json' });
-            response.end(JSON.stringify({ status: 'completed', output: [
+            const output = protocol === 'openai-responses' ? { status: 'completed', output: [
                 { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(draft) }] },
-            ] }));
+            ] } : protocol === 'openai-chat' ? { choices: [{
+                ...(outcome === 'length' || outcome === 'content_filter' ? { finish_reason: outcome } : {}),
+                message: { content: draft.message, ...(outcome === 'message_refusal' ? { refusal: 'Unable to continue.' } : {}) },
+            }] } : {
+                ...(mayPublish ? {} : { stop_reason: outcome }),
+                content: [{ type: 'text', text: draft.message }],
+            };
+            response.end(JSON.stringify(output));
         });
         onTestFinished(() => new Promise<void>(resolve => provider.close(() => resolve())));
         await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
         const address = provider.address();
         if (!address || typeof address === 'string') throw new Error('Expected TCP Provider fixture');
-        const test = await createRecoveryFixture(true, { cwd: git.rootPath, useGit: true,
+        const test = await createRecoveryFixture(true, { cwd: git.rootPath, useGit: true, protocol,
             externalBaseUrl: `http://127.0.0.1:${address.port}/v1` });
         try {
             const executor = createExecutionRunRpcActionExecutor({ manager: test.bridge,
@@ -386,13 +405,23 @@ describe('admitted background Task transport', () => {
             const started = ExecutionRunStartResponseSchema.parse(response.result);
             await test.bridge.waitForTerminal(started.runId);
             const result = test.bridge.getPublic(started.runId);
-            expect(result, JSON.stringify(result?.error)).toMatchObject({ intent: 'scm_commit_message', status: 'succeeded', permissionMode: 'no_tools' });
-            expect(test.bridge.getLatestToolResult(started.runId)).toEqual(draft);
-            expect(requests).toEqual([{ path: '/v1/responses', body: expect.objectContaining({
-                input: expect.stringContaining('broker commit draft evidence'),
-            }) }]);
-            expect(requests[0]?.body.input).toContain('Prefer an imperative title.');
+            const path = protocol === 'openai-responses' ? '/v1/responses'
+                : protocol === 'openai-chat' ? '/v1/chat/completions' : '/v1/messages';
+            expect(requests).toEqual([{ path, body: expect.objectContaining({ model: 'gpt-5', stream: false }) }]);
+            const prompt = protocol === 'openai-responses' ? requests[0]?.body.input : requests[0]?.body.messages;
+            expect(JSON.stringify(prompt)).toContain('broker commit draft evidence');
+            expect(JSON.stringify(prompt)).toContain('Prefer an imperative title.');
             expect(test.nativeRequests).toHaveLength(0);
+            expect(result, JSON.stringify(result?.error)).toMatchObject({
+                intent: 'scm_commit_message', status: mayPublish ? 'succeeded' : 'failed', permissionMode: 'no_tools',
+            });
+            const toolResult = test.bridge.getLatestToolResult(started.runId);
+            if (mayPublish) {
+                expect(toolResult).toEqual(draft);
+            } else {
+                expect(toolResult).toMatchObject({ status: 'failed', error: { code: 'provider_probe_response_invalid' } });
+                expect(toolResult).not.toHaveProperty('message');
+            }
         } finally { await test.cleanup(); }
     });
 

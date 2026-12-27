@@ -18,6 +18,14 @@ import {
 } from '@happier-dev/protocol';
 
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import {
+  createProviderCatalogFingerprintV1,
+  createProviderObservationAuthorizationFingerprintV1,
+  createProviderProbeRequestFingerprintV1,
+} from '@happier-dev/protocol/providers/securityFingerprintsV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { applySessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
@@ -4410,6 +4418,127 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       recoveryNotify.mockReset(); recoveryBoundary.outboxRoot = '';
       await rm(outboxRoot, { recursive: true, force: true });
     }
+  });
+
+  it('keeps the active provider refusal when the connection has catalog evidence from another account', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-refusal-'));
+    Object.defineProperty(configuration, 'happyHomeDir', { configurable: true, value: happyHomeDir });
+    onTestFinished(async () => {
+      Reflect.deleteProperty(configuration, 'happyHomeDir');
+      await rm(happyHomeDir, { recursive: true, force: true });
+    });
+
+    const base = createLifecycleParams({ policyAgentId: 'opencode', runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_router');
+    const modelId = 'vendor/current-model';
+    const endpointUrl = 'https://router.example/v1';
+    const store = createProviderRuntimeStateStore({ happyHomeDir, machineId: base.machineId });
+    const catalogFingerprint = createProviderCatalogFingerprintV1({
+      probeRequestFingerprints: [createProviderProbeRequestFingerprintV1({
+        method: 'GET', endpointUrl, path: '/v1/models', parser: 'openai-models', publicHeaders: {},
+      })],
+    });
+    const observationAuthorizationFingerprint = createProviderObservationAuthorizationFingerprintV1({
+      accountSettingsScopeKey: 'account-a', selectedSecretBindingId: null, selectedSecretRecordFingerprint: null, credential: null,
+    });
+    await store.update(state => ({ ...state, catalogs: [{
+      key: { machineId: base.machineId, connectionId, catalogFingerprint, observationAuthorizationFingerprint },
+      sourceEndpointUrl: endpointUrl,
+      state: { catalogObservationId: 'observation-a', snapshot: {
+        models: [{ id: 'vendor/previous-model', name: 'Previous model' }], observedAt: 10, stale: false,
+      }, staleProbeModels: [] },
+      lastAccessedAt: 11,
+    }] }));
+    const currentBinding = applySessionProviderBindingMetadataV1({ ...createMetadata(), machineId: base.machineId }, {
+      v: 1, connectionId, contributionKey: null, connectionRevision: 2,
+      model: { id: modelId, name: 'Current model' }, protocol: 'openai-chat', materialization: 'spawnEnv',
+      compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'binding-b',
+      runtimeBindingBasis: {
+        v: 1, agentTargetKey: 'backend:opencode', connectionId, contributionKey: null,
+        deployment: { kind: 'external' },
+        endpoint: { endpointTemplateId: 'chat', normalizedUrl: endpointUrl, protocol: 'openai-chat', publicHeaders: {} },
+        runtimeCredentialTransport: null,
+        prepared: { v: 1, materialization: 'spawnEnv' },
+        adapterVersion: 1,
+        credentialAuthorization: {
+          connectionSecurityFingerprint: 'connection-b', grantFingerprint: 'grant-b',
+          selectedSecretBindingId: null, selectedSecretRecordFingerprint: null,
+        },
+        agentSupport: {
+          acceptsProtocols: ['openai-chat'], required: {},
+          credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+          materialization: 'spawnEnv', applyPolicy: 'live', supportsFreeformModelIds: true,
+        },
+      },
+      displaySnapshot: { providerName: 'Router', connectionName: 'Account B Router', connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+    });
+    vi.mocked(base.session.getMetadataSnapshot).mockReturnValue(currentBinding);
+    Object.assign(base.session, { getProjectKey: () => null });
+    base.permissionModeState.messageQueue.push({ text: 'Continue', localId: 'provider-refusal', userMessageSeq: 1 }, { permissionMode: 'default' });
+
+    const failureCause = {
+      phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400,
+      providerErrorMessage: 'vendor/current-model is not a valid model ID',
+    } as const;
+    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const provider: AgentSessionRuntime = {
+      async send(request) {
+        const turnId = request.delivery.turnId;
+        for (const event of [
+          { kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery },
+          { kind: 'turn-start', turnId, startedBy: 'host' },
+          { kind: 'turn-failed', turnId, diagnostic: {
+            code: 'opencode_provider_session_error', severity: 'error',
+            details: { v: 1, source: 'agent_session_error', failureCause },
+          } },
+          { kind: 'runtime-ended', cause: 'providerEnded', retryable: false },
+        ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId: base.session.sessionId, emittedAtMs: 1 }));
+        return { status: 'admitted' };
+      },
+      watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+      dispose() {},
+    };
+    const runtime = openAgentRuntime(
+      provider, base.session.sessionId, undefined, undefined, undefined, undefined, undefined,
+      {
+        context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+        cwd: '/workspace', connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+      }, undefined, [], undefined, undefined, async () => ({ status: 'admitted' }),
+    );
+    const lease = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({
+        contributes: getResolvedContributionRegistry(), pluginIds: [],
+      }),
+    });
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    try {
+      await runSessionLoopLifecycle({
+        ...base, runtime, hookRuntime: runtime,
+        deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+          termination = registerRunnerTerminationHandlers({
+            ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined,
+          });
+          return termination;
+        } },
+      });
+    } finally {
+      termination?.requestTermination({ kind: 'killSession' });
+      await lease.release();
+    }
+
+    expect(base.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
+      'opencode',
+      { type: 'message', message: `Test Agent turn failed: ${failureCause.providerErrorMessage}` },
+      expect.objectContaining({ meta: expect.objectContaining({
+        runtimeIssueHasNativeReason: true,
+        runtimeIssueV1: expect.objectContaining({
+          failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400 },
+        }),
+      }) }),
+    );
   });
 
   it('flushes streamed assistant text before publishing a turn-failed marker', async () => {
