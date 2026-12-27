@@ -1,5 +1,5 @@
 /** Decode literal POSIX shell words; refuse expansions and outer shell operations. */
-export function tokenizeShellWords(command: string, options?: Readonly<{ allowQuotedNewlines?: boolean }>): string[] | null {
+export function tokenizeShellWords(command: string, options?: Readonly<{ allowQuotedNewlines?: boolean; allowEmbeddedTilde?: boolean }>): string[] | null {
   const tokens: string[] = [];
   let current = '';
   let started = false;
@@ -39,7 +39,10 @@ export function tokenizeShellWords(command: string, options?: Readonly<{ allowQu
 
     if (!inSingle && (ch === '`' || ch === '$')) return null;
     if (!inSingle && !inDouble) {
-      if (';&|<>(){}*?[]~#'.includes(ch)) return null;
+      if (';&|<>(){}*?[]#'.includes(ch)) return null;
+      // Git revisions use a literal embedded tilde. A leading tilde or one in an
+      // assignment-shaped word can still trigger shell expansion.
+      if (ch === '~' && (!options?.allowEmbeddedTilde || !started || current.includes('='))) return null;
       if (ch === ' ' || ch === '\t') {
         if (started) tokens.push(current);
         current = '';

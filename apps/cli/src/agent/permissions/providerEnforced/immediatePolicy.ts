@@ -22,10 +22,12 @@ import { isToolAllowedForSession } from '../permissionToolIdentifier';
 import { isPermissionGuardToolName, isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from '../permissionTaxonomy';
 import { isAgentStructuredQuestionRequest, resolveAgentRequestKind } from '../requestKind';
 import { isDefaultReadOnlyToolName } from '../writeLikeToolNameHeuristics';
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { isOutwardOrDestructiveShellCommand, isReadOnlyWorkspaceShellCommand, isWorkspaceWriteDeniedByRole } from '../workspaceWritePolicy';
 
 export type RunToolPolicyOptions = Readonly<{
   permissionMode: string;
+  cwd?: string;
   allowedTools?: AgentSessionConfigurationSnapshotV1['allowedTools'];
   unlistedTools?: AgentSessionConfigurationSnapshotV1['unlistedTools'];
   workspaceWrites?: 'allow' | 'deny';
@@ -126,14 +128,14 @@ export function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
  * choice, so there it covers only calls known to read; anything else asks until the Session leaves the mode.
  */
 export function sessionGrantCountsNow(
-  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'sessionModeKind'>, toolName: string, toolInput: unknown,
+  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'sessionModeKind' | 'run'>, toolName: string, toolInput: unknown,
 ): boolean {
   if (!facts.effective.ok) return false;
   // A Run has its own mode; the Session's Agent mode doesn't govern it.
   const mode = facts.sessionModeKind ?? facts.effective.effectiveMode;
   if (!deniesHostMediatedFsWrites(mode)) return true;
   const command = ['bash', 'shell', 'execute'].includes(toolName.trim().toLowerCase()) ? extractShellCommand(toolInput) : null;
-  return command ? isReadOnlyWorkspaceShellCommand(command)
+  return command ? isReadOnlyWorkspaceShellCommand(command, facts.run?.cwd ?? readHostedSessionScope()?.workingDirectory, toolInput)
     : isSharedPermissionSafeToolName(toolName) || isDefaultReadOnlyToolName(toolName);
 }
 
@@ -200,9 +202,10 @@ export function resolveImmediateToolPermission(input: Readonly<{
     || (detachedRun?.unlistedTools === 'deny' && !primaryListed)) {
     return native(session || hostWorkspaceEffect ? deny('unlisted_tool_denied') : { decision: 'denied' });
   }
+  const cwd = run?.cwd ?? detachedRun?.cwd ?? readHostedSessionScope()?.workingDirectory;
   const workspaceWrites = run?.workspaceWrites === 'deny' || detachedRun?.workspaceWrites === 'deny'
     ? 'deny' : session?.readWorkspaceWrites();
-  if (isWorkspaceWriteDeniedByRole({ workspaceWrites, toolName, toolInput, mcpEffectClass: mcpTool?.decision.effectClass })) {
+  if (isWorkspaceWriteDeniedByRole({ workspaceWrites, toolName, toolInput, cwd, mcpEffectClass: mcpTool?.decision.effectClass })) {
     return native(session || hostWorkspaceEffect ? deny('workspace_write_denied') : { decision: 'denied' });
   }
   if (session?.isTitleDenied()) return native(deny('session_title_updates_disabled'));
@@ -250,7 +253,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
 
   const lower = toolName.trim().toLowerCase();
   if (session && deniesHostMediatedFsWrites(mode) && (confinement === 'listed' || session.isListed()) && !lower.startsWith('mcp__')
-    && isWorkspaceWriteDeniedByRole({ workspaceWrites: 'deny', toolName, toolInput })) {
+    && isWorkspaceWriteDeniedByRole({ workspaceWrites: 'deny', toolName, toolInput, cwd })) {
     return native(deny('permission_exceeds_ceiling'));
   }
   if (!run) {
@@ -269,7 +272,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
   if (mode === 'read-only' || mode === 'plan') {
     if (listed && lower.startsWith('mcp__')) return native({ decision: 'approved_for_session' });
     const command = shell ? extractShellCommand(toolInput) : null;
-    if (command && isReadOnlyWorkspaceShellCommand(command)) return native({ decision: 'approved' }, 'execution_run');
+    if (command && isReadOnlyWorkspaceShellCommand(command, cwd, toolInput)) return native({ decision: 'approved' }, 'execution_run');
     return native({ decision: !lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)
       ? 'denied' : 'approved' });
   }

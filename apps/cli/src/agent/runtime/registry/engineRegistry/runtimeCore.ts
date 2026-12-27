@@ -95,13 +95,14 @@ import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invoca
 import { readAgentRuntimeMaxInputUnicodeCharacters } from '@/capabilities/probes/agentRuntimeInputCapacity';
 
 export function resolveSessionOwnedRunToolPolicy(params: Readonly<{
-    options: Pick<CreateCliExecutionRunBackendParams, 'permissionMode' | 'workspaceWrites' | 'start' | 'causalPermissionAuthority'>;
+    options: Pick<CreateCliExecutionRunBackendParams, 'permissionMode' | 'workspaceWrites' | 'start' | 'causalPermissionAuthority'> & Partial<Pick<CreateCliExecutionRunBackendParams, 'cwd'>>;
     parentMetadata: Parameters<typeof readSessionWorkspaceWritesV1>[0];
     agentId: string;
 }>): Parameters<typeof createRunScopedExecutionPermissionHandler>[0]['toolPolicy'] {
     const { options } = params;
     return {
         permissionMode: options.permissionMode,
+        cwd: options.cwd,
         backendId: params.agentId,
         workspaceWrites: readSessionWorkspaceWritesV1(params.parentMetadata) === 'deny' ? 'deny' : options.workspaceWrites,
         allowedTools: options.start?.allowedTools,

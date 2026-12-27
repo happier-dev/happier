@@ -14,6 +14,9 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
+import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
+import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { StoredCredentials } from '@/persistence';
@@ -594,6 +597,7 @@ export async function startRun(
   runOptions?: Readonly<{ bounded?: true; permissionMode?: 'default' | 'workspace_write' | 'read_only' | 'yolo'; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
+    review?: true;
     /** The Home of the person who started it, which keeps their usage. */
     homeUrl?: string;
     accountId?: string;
@@ -673,7 +677,15 @@ export async function startRun(
   const { runId } = await host.start({ localInputId: nextInput(), sessionId: session?.sessionId ?? null, admittedAccountId: requesterAccountId,
     ...(runOptions?.sessionTitle
       ? { intent: 'task', intentInput: { taskId: 'session_title', input: { userText: text, currentTitle: null } } } as const
-      : { intent: 'agent' } as const),
+      : runOptions?.review ? { intent: 'review',
+        // The scripted vendor stands in for the selected Agent's native model catalog.
+        readNativeOfferedModel: async () => ({ id: engine.model, name: engine.model }),
+        preparedReviewScmScope: await resolveReviewScmScope({ cwd: engine.cwd, registry: createTestGitScmBackendRegistry() }),
+        // Isolate the Run's read-only policy from the independently tested Role ceiling.
+        resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: {
+          status: 'ready', overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'allow' } },
+        } }),
+      } as const : { intent: 'agent' } as const),
     modelSelection: null, modelId: engine.model,
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: runOptions?.permissionMode ?? 'default', sessionConfigOptionOverrides: options(engine),
     ...(runOptions?.bounded

@@ -1,27 +1,117 @@
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveHappierActionForMcpToolName } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { resolveAgentRequestKind } from './requestKind';
 import { isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from './permissionTaxonomy';
-import { isShellCommandAllowed } from './shellCommandAllowlist';
+import { isReadingShellCommandAllowed } from './shellCommandAllowlist';
 
-// Role ceilings never inherit approval grants. Diff/log prefixes can invoke writers.
+// The workspace ceiling never inherits approval grants.
 const READ_ONLY_SHELL_PATTERNS: Array<{ kind: 'exact' | 'prefix'; value: string }> = [
     { kind: 'exact', value: 'pwd' },
     { kind: 'prefix', value: 'ls' },
     { kind: 'prefix', value: 'cat' },
-    { kind: 'prefix', value: 'git status' },
-    { kind: 'exact', value: 'git diff' },
-    { kind: 'exact', value: 'git log' },
-    { kind: 'exact', value: 'git log -n 3 --oneline' },
-    { kind: 'exact', value: 'git branch --show-current' },
-    { kind: 'exact', value: 'git rev-parse --show-toplevel' },
-    { kind: 'exact', value: 'git --no-pager diff --no-ext-diff --no-textconv --stat' },
-    { kind: 'exact', value: 'git --no-pager diff --no-ext-diff --no-textconv --name-only' },
 ];
 
-export function isReadOnlyWorkspaceShellCommand(command: string): boolean {
-    return isShellCommandAllowed(command, READ_ONLY_SHELL_PATTERNS);
+const GIT_EXACT_READ_ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
+    branch: ['--show-current'],
+    'rev-parse': ['--show-toplevel'],
+};
+
+const GIT_REVIEW_SUBCOMMANDS = new Set(['log', 'diff', 'show']);
+
+export const READ_ONLY_WORKSPACE_SHELL_COMMANDS: readonly string[] = [
+    ...READ_ONLY_SHELL_PATTERNS.map(({ value }) => value),
+    'echo', 'printf',
+    'git status',
+    ...Array.from(GIT_REVIEW_SUBCOMMANDS, command => `git ${command}`),
+    ...Object.entries(GIT_EXACT_READ_ARGUMENTS).map(([command, args]) => `git ${command} ${args.join(' ')}`),
+];
+
+const GIT_READ_OPTIONS = new Set([
+    '-p', '--patch', '--no-patch', '--stat', '--name-only', '--name-status',
+    '--oneline', '--decorate', '--no-ext-diff', '--no-textconv', '--no-color', '--numstat', '--shortstat', '--summary', '--check',
+    '-w', '-b', '--ignore-all-space', '--ignore-space-change', '-M', '--find-renames', '--no-renames', '--function-context',
+]);
+
+const GIT_LOG_OPTIONS = new Set(['--graph', '--all', '--reverse', '--follow', '--no-merges']);
+
+/** Git runs programs named by the folder it starts in, so only the Run's own folder counts. */
+function isRunFolder(path: unknown, cwd: string | undefined): boolean {
+    if (typeof path !== 'string' || !path || !cwd || path.split(/[\\/]/).includes('..')) return false;
+    try {
+        return canonicalAbsolutePathsEqual(realpathSync.native(resolve(cwd, path)), realpathSync.native(cwd));
+    } catch {
+        return false;
+    }
+}
+
+function readRecord(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
+
+function startsInRunFolder(cwd: string | undefined, toolInput: unknown): boolean {
+    const input = readRecord(toolInput);
+    // The same two places extractShellCommand reads the command from.
+    return [input, readRecord(readRecord(input.toolCall).rawInput)]
+        .flatMap(call => [call.cwd, call.Cwd, call.workingDirectory, call.working_directory, call.workdir])
+        .every(folder => folder === undefined || folder === null || folder === '' || isRunFolder(folder, cwd));
+}
+
+function isGitReadCommand(argv: readonly string[], cwd: string | undefined): boolean {
+    if (argv[0] !== 'git') return false;
+    let subcommandIndex = 1;
+    if (argv[subcommandIndex] === '--no-pager') subcommandIndex++;
+    if (argv[subcommandIndex] === '-C') {
+        if (!isRunFolder(argv[subcommandIndex + 1], cwd)) return false;
+        subcommandIndex += 2;
+        if (subcommandIndex === 3 && argv[subcommandIndex] === '--no-pager') subcommandIndex++;
+    }
+    const subcommand = argv[subcommandIndex];
+    const args = argv.slice(subcommandIndex + 1);
+    const exact = Object.hasOwn(GIT_EXACT_READ_ARGUMENTS, subcommand) ? GIT_EXACT_READ_ARGUMENTS[subcommand] : undefined;
+    if (exact) return args.length === exact.length && args.every((word, i) => word === exact[i]);
+    if (subcommand === 'status') return true;
+    if (!GIT_REVIEW_SUBCOMMANDS.has(subcommand)) return false;
+
+    for (let i = subcommandIndex + 1; i < argv.length; i++) {
+        const word = argv[i];
+        if (!word) return false;
+        if (word === '--') return argv.slice(i + 1).every(path => path.length > 0);
+        if (!word.startsWith('-')) continue;
+        if (GIT_READ_OPTIONS.has(word) || /^(?:--unified=|-U)[0-9]+$|^--(?:stat|format|pretty|date|since|until|after|before|author|grep)=/.test(word)) continue;
+
+        if (subcommand === 'diff' && ['--cached', '--staged', '--merge-base'].includes(word)) continue;
+
+        if (subcommand === 'log') {
+            if (GIT_LOG_OPTIONS.has(word) || /^(?:--max-count=|-n?)[0-9]+$/.test(word)) continue;
+            if ((word === '-n' || word === '--max-count') && /^[0-9]+$/.test(argv[i + 1] ?? '')) {
+                i++;
+                continue;
+            }
+        }
+        // Git accepts abbreviated long options. Match the full names explicitly.
+        return false;
+    }
+
+    return true;
+}
+
+export function isReadOnlyWorkspaceShellCommand(command: string, cwd?: string, toolInput?: unknown): boolean {
+    const gitMayRun = startsInRunFolder(cwd, toolInput);
+    const patterns = gitMayRun ? [...READ_ONLY_SHELL_PATTERNS, { kind: 'prefix' as const, value: 'git status' }] : READ_ONLY_SHELL_PATTERNS;
+    return isReadingShellCommandAllowed(command, patterns, argv => {
+        if (argv[0] === 'echo') return true;
+        if (argv[0] === 'printf') {
+            const format = argv[1];
+            // Literal text, string substitution and a literal percent. Bash's %n and -v assign variables.
+            return format !== undefined && !format.startsWith('-') && /^(?:[^%]|%[%s])*$/.test(format);
+        }
+        return gitMayRun && isGitReadCommand(argv, cwd);
+    });
 }
 
 const GIT_GLOBAL_OPTS = String.raw`(?:\s+(?:-(?:C|c)\s+(?:'[^']*'|"[^"]*"|\S+)|--(?:git-dir|work-tree|namespace|config-env|super-prefix)(?:=|\s+)(?:'[^']*'|"[^"]*"|\S+)|-[^\s]+|--[^\s]+))*`;
@@ -73,6 +163,7 @@ export function isWorkspaceWriteDeniedByRole(input: Readonly<{
     workspaceWrites?: 'allow' | 'deny';
     toolName: string;
     toolInput?: unknown;
+    cwd?: string;
     /** Classified by the canonical MCP policy owner, never by the tool spelling. */
     mcpEffectClass?: 'read' | 'write' | 'unknown';
 }>): boolean {
@@ -84,7 +175,7 @@ export function isWorkspaceWriteDeniedByRole(input: Readonly<{
     const normalized = input.toolName.trim().toLowerCase();
     if (normalized === 'bash' || normalized === 'execute' || normalized === 'shell') {
         const command = extractShellCommand(input.toolInput);
-        return !command || !isReadOnlyWorkspaceShellCommand(command);
+        return !command || !isReadOnlyWorkspaceShellCommand(command, input.cwd, input.toolInput);
     }
     return isSharedPermissionWriteLikeToolName(input.toolName);
 }

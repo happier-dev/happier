@@ -66,6 +66,7 @@ export type ExecutionRunPermissionHandler = Omit<AcpPermissionHandler, 'handleTo
 
 export function createExecutionRunPermissionHandler(args: Readonly<{
   permissionMode: string;
+  cwd?: string;
   allowedTools?: AgentSessionConfigurationSnapshotV1['allowedTools'];
   unlistedTools?: AgentSessionConfigurationSnapshotV1['unlistedTools'];
   workspaceWrites?: 'allow' | 'deny';

@@ -312,6 +312,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     let readMcpToolContext: () => McpToolPolicyContext | null = () => null;
     const permissionHandler = createExecutionRunPermissionHandler({
         permissionMode: params.permissionMode,
+        cwd: params.directory,
         ...(params.start.allowedTools !== undefined ? { allowedTools: params.start.allowedTools } : {}),
         ...(params.start.unlistedTools !== undefined ? { unlistedTools: params.start.unlistedTools } : {}),
         workspaceWrites: params.workspaceWrites,

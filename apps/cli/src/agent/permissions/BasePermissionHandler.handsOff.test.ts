@@ -74,6 +74,19 @@ describe('BasePermissionHandler hands-off policy', () => {
     await handler.reset();
   });
 
+  it('admits Git review commands within the role ceiling and refuses unsafe variants', async () => {
+    const { session } = fixture();
+    const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[HandsOff]' });
+    handler.setPermissionMode('yolo');
+    for (const command of ['git log -n 5', 'git diff HEAD~1 -- total.js', 'git --no-pager show HEAD']) {
+      expect(handler.getImmediateDecision(command, 'Bash', { command }), command).toEqual({ decision: 'approved' });
+    }
+    for (const command of ['git diff --outp=notes.txt', 'git show --textconv HEAD', 'git -C ../other diff', 'git diff | tee notes.txt']) {
+      expect(handler.getImmediateDecision(command, 'Bash', { command }), command).toEqual(workspaceWriteDenied);
+    }
+    await handler.reset();
+  });
+
   it('rechecks a pending user approval after the session becomes hands-off', async () => {
     const { session, setMetadata, rpcHandlerManager } = fixture();
     setMetadata(null);

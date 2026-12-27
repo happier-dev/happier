@@ -1,3 +1,5 @@
+import { tokenizeShellWords } from '@happier-dev/protocol/tools/shellWords';
+
 type ShellSplitResult =
   | { ok: true; segments: string[] }
   | { ok: false };
@@ -30,7 +32,7 @@ export function splitShellCommandTopLevel(command: string): ShellSplitResult {
   return { ok: true, segments: detailed.items.map((it) => it.segment) };
 }
 
-function splitShellCommandTopLevelDetailed(command: string): ShellSplitDetailedResult {
+function splitShellCommandTopLevelDetailed(command: string, dropStderrRedirects = false): ShellSplitDetailedResult {
   const src = command.trim();
   if (!src) return { ok: true, items: [] };
 
@@ -57,7 +59,8 @@ function splitShellCommandTopLevelDetailed(command: string): ShellSplitDetailedR
       continue;
     }
 
-    if (ch === '\\') {
+    // Inside single quotes a backslash is an ordinary character.
+    if (ch === '\\' && !inSingle) {
       current += ch;
       escaped = true;
       continue;
@@ -78,12 +81,24 @@ function splitShellCommandTopLevelDetailed(command: string): ShellSplitDetailedR
     // Substitution executes in double quotes too; single quotes alone make it literal.
     if (!inSingle) {
       if (ch === '`') return { ok: false };
-      if (ch === '$' && src[i + 1] === '(') return { ok: false };
+      if (ch === '$' && /^\$(?:[(\\]|\{(?!\w+\}))/.test(src.slice(i))) return { ok: false };
     }
     if (!inSingle && !inDouble) {
-      // Fail-closed on process substitution: it embeds a command in an I/O redirection.
-      if (ch === '<' && src[i + 1] === '(') return { ok: false };
-      if (ch === '>' && src[i + 1] === '(') return { ok: false };
+      // $'…' has its own escapes, and a comment hides quotes from the shell.
+      if (ch === '$' && src[i + 1] === '\'') return { ok: false };
+      // Brackets start a subshell or a process substitution, or define a function.
+      if (ch === '(' || ch === ')') return { ok: false };
+      if (ch === '#' && (i === 0 || /[\s;&|]/.test(src[i - 1]))) return { ok: false };
+
+      if (dropStderrRedirects && process.platform !== 'win32' && ch === '2' && (i === 0 || /[ \t]/.test(src[i - 1]))) {
+        const redirect = ['2>/dev/null', '2>&1'].find(value =>
+          src.startsWith(value, i) && /^(?:[ \t\n;|&]|$)/.test(src.slice(i + value.length, i + value.length + 1)));
+        if (redirect) {
+          current += ' ';
+          i += redirect.length - 1;
+          continue;
+        }
+      }
 
       // Control operators.
       if (ch === '\n' || ch === ';') {
@@ -177,6 +192,24 @@ export function isShellCommandAllowed(command: string, patterns: ShellAllowPatte
   }
 
   return split.items.length > 0;
+}
+
+/** Every segment is a named reading command, or has literal words the caller accepts. */
+export function isReadingShellCommandAllowed(
+  command: string,
+  patterns: ShellAllowPattern[],
+  acceptsArgv: (argv: readonly string[]) => boolean,
+): boolean {
+  if (command.trim().includes('\r')) return false;
+  const split = splitShellCommandTopLevelDetailed(command, true);
+  return split.ok && split.items.length > 0 && split.items.every(({ segment }) => {
+    if (hasUnquotedRedirection(segment)) return false;
+    if (isSegmentAllowed(segment, patterns)) return true;
+    // cmd.exe and PowerShell read these characters differently.
+    if (process.platform === 'win32' && /[\\%'!^]/u.test(segment)) return false;
+    const argv = tokenizeShellWords(segment, { allowEmbeddedTilde: true });
+    return argv !== null && acceptsArgv(argv);
+  });
 }
 
 function hasUnquotedRedirection(command: string): boolean {

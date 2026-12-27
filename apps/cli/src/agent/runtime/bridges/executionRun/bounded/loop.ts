@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { withRunShellGuidance } from '../profileStart';
 import {
   resolveExecutionRunIntentProfile,
   resolveExecutionRunIntentProfileFromCatalog,
@@ -134,7 +135,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       instructions: typeof start.instructions;
       structuredInput: AgentSessionInput['structuredInput'];
     }> = { instructions: start.instructions, structuredInput: params.structuredInput && normalizeStrictJsonValue(params.structuredInput) };
-    const prompt = profile.buildPrompt(start);
+    const prompt = withRunShellGuidance(profile.buildPrompt(start), start.permissionMode);
     const outputSchema = profile.buildNativeOutputSchema?.(start);
 
     function waitForLiveIntervention(waiting: ReadonlySet<ExecutionRunLiveIntervention>): Promise<void> {
@@ -327,7 +328,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       effectiveInput = { instructions, structuredInput };
       return {
         ...input,
-        text: profile.buildPrompt({ ...start, instructions }),
+        text: withRunShellGuidance(profile.buildPrompt({ ...start, instructions }), start.permissionMode),
         ...(structuredInput ? { structuredInput } : {}),
         ...(outputSchema ? { outputSchema } : {}),
       };

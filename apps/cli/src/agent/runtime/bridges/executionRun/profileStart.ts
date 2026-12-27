@@ -1,7 +1,20 @@
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { READ_ONLY_WORKSPACE_SHELL_COMMANDS } from '@/agent/permissions/workspaceWritePolicy';
 import type { ExecutionRunIntentProfile, ExecutionRunProfileStartParams } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunState } from './executionRunTypes';
 import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmComparisonOperations } from '@/scm/comparisons/comparisonOperations';
+
+export function withRunShellGuidance(prompt: string, permissionMode: string): string {
+  if (permissionMode.trim().toLowerCase() === 'no_tools') return prompt;
+  const mode = executionRunPermissionIntentV1(permissionMode);
+  if (mode !== 'read-only' && mode !== 'plan') return prompt;
+  return [
+    `This Run is read-only. Of the shell commands that need approval, only these are allowed: ${READ_ONLY_WORKSPACE_SHELL_COMMANDS.join(', ')}.`,
+    'Send them plainly, without scripts or redirections, and read files with your own reading tools.',
+    prompt,
+  ].filter(Boolean).join('\n\n');
+}
 
 export function buildExecutionRunProfileStartParams(run: ExecutionRunState): ExecutionRunProfileStartParams {
   return {

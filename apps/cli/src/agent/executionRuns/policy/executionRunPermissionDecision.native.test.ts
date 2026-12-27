@@ -22,7 +22,10 @@ it('applies the Happier Action owner decision through the exact native offer wit
     .toEqual({ decision: 'approved', nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'one-native-choice' } });
   expect(f.handler.getImmediateDecision('write', 'mcp__happier__action_execute',
     { actionId: 'daemon.filesystem.writeFile' }, context)).toMatchObject({ decision: 'denied' });
-  expect(f.handler.getImmediateDecision('shell', 'Bash', { command: 'pwd' }, context)).toBeNull();
+  // A command that only reads is allowed through the same offer; any other shell command never is.
+  expect(f.handler.getImmediateDecision('reading', 'Bash', { command: 'pwd' }, context))
+    .toEqual({ decision: 'approved', nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'one-native-choice' } });
+  expect(f.handler.getImmediateDecision('shell', 'Bash', { command: 'touch marker' }, context)?.decision).not.toBe('approved');
 });
 
 function fixture(permissionMode = 'default', allowedTools?: string[]) {
