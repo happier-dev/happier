@@ -82,6 +82,34 @@ describe('service manager availability before mutation', () => {
       }
     });
   });
+  it('names the missing manager, not the running daemon, when a computer without one is set up again', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'service-manager-install-again-', env: {
+      PATH: '', HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
+      HAPPIER_DAEMON_SERVICE_UID: '123', HAPPIER_DAEMON_SERVICE_NODE_PATH: process.execPath,
+      HAPPIER_DAEMON_SERVICE_ENTRY_PATH: process.argv[1],
+    } }, async ({ homeDir }) => {
+      await writeDaemonSettingsFixture(homeDir);
+      const port = await reserveEphemeralPort();
+      const daemon = spawnStoppableHttpDaemon(port, 500, { controlToken: 'test-token' });
+      const output = captureStdoutJsonOutput<{ ok: boolean; error: string }>();
+      try {
+        await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+          pid: daemon.pid, httpPort: port, controlToken: 'test-token',
+          startedWithCliVersion: '0.0.0-test', startedWithPublicReleaseChannel: 'stable', startupSource: 'manual',
+        });
+        expect(await waitForHttpReady(port)).toBe(true);
+        await runDaemonServiceCliCommand({ argv: ['install', '--json'] });
+        // Remote set-up falls back to a plain daemon process on exactly these facts.
+        expect(output.json()).toMatchObject({
+          ok: false, error: 'service_manager_unavailable', serviceStep: 'preflight', serviceStepStatus: 'unavailable',
+        });
+        expect(await waitForHttpReady(port)).toBe(true);
+      } finally {
+        output.restore();
+        await daemon.kill();
+      }
+    });
+  });
   it('preserves existing bytes and leaves no new definition on a missing-manager install', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'service-manager-apply-', env: { PATH: '' } }, async ({ homeDir }) => {
       const existing = join(homeDir, 'existing.service');

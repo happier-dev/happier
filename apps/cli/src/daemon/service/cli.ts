@@ -16,7 +16,7 @@ import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolve
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
 import { defaultNameFromUrl, defaultWebappUrlFromServerUrl } from '@/cli/commands/server/commandUtilities';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
-import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, runDaemonServiceCommands, runDaemonServiceStopCommands } from './apply';
+import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, assertUserServiceManagerAvailable, runDaemonServiceCommands, runDaemonServiceStopCommands } from './apply';
 import {
   buildReadWindowsScheduledTaskStatusPowerShellCommand,
   buildServiceCommandEnv,
@@ -1738,6 +1738,8 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       ? buildDaemonServiceTakeoverNotice({ action: 'install' })
       : null;
     if (takeoverDecision.kind === 'conflict' && standingByFor.length === 0) {
+      // Without a service manager the running daemon is how this computer runs Happier, so stopping it wouldn't help.
+      if (runtime.platform === 'linux' && mode === 'user' && !flags.dryRun) assertUserServiceManagerAvailable(ownershipDeadlineMs);
       const message = renderDaemonServiceLifecycleOwnershipConflict({
         action: 'install',
         conflict: takeoverDecision.conflict,
