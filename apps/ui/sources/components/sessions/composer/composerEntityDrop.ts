@@ -191,9 +191,9 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
                 ? resolveWorkspaceRefByAddress([source.ref], workspace.workspace).kind !== 'resolved'
                 : isManagedWorkspaceRefV2(source.ref))) return refuse('workspaceMismatch');
         } else if (workspace.workspace) return refuse('workspaceMismatch');
-        const path = normalizeLocalPathForComparison(item.path);
+        const path = normalizeLocalPathForComparison(item.path, { preserveWhitespace: true });
         if (!path || !isAbsoluteLocalPath(path) || path.split('/').some(part => part === '..')) return refuse('workspaceMismatch');
-        const relative = resolvePathRelativeToRoot({ path: item.path, root: workspace.rootPath });
+        const relative = resolvePathRelativeToRoot({ path: item.path, root: workspace.rootPath, preservePathSpelling: true });
         if (!relative || relative === '.') return refuse('workspaceMismatch');
         operations = buildFileReferenceOperation(item.entryKind === 'directory' ? `${relative.replace(/\/$/, '')}/` : relative, snapshot, context.at);
     } else if (item.kind === 'plugin') {

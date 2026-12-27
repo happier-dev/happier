@@ -15,6 +15,11 @@ describe('transient entity identity', () => {
         expect(EntityDragItemV1Schema.safeParse({ kind: 'workflow', scope, workflowId: '' }).success).toBe(false);
         expect(EntityDragItemV1Schema.safeParse({ kind: 'repository-file', scope, machineId: 'machine', path: '/src', entryKind: 'link' }).success).toBe(false);
     });
+    it('carries a file path exactly as it is spelled', () => {
+        const file = (path: string) => ({ kind: 'repository-file', scope, machineId: 'machine', path, entryKind: 'file' });
+        expect(EntityDragItemV1Schema.parse(file('/repo/notes '))).toEqual(file('/repo/notes '));
+        expect(EntityDragItemV1Schema.safeParse(file('  ')).success).toBe(false);
+    });
     it('carries layout groups only in the supported Account-scoped group hosts', () => {
         const group = { kind: 'widget-layout-group', scope, ref: { surface: { ...scope, owner: { kind: 'home' } }, instanceId: 'group' } };
         expect(EntityDragItemV1Schema.safeParse(group).success).toBe(true);

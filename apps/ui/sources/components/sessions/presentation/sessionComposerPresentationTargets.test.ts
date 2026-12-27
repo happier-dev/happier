@@ -585,6 +585,10 @@ describe('composer presentation targets', () => {
         const admission = resolveComposerEntityDrop({ kind: 'repository-file', scope, machineId: workspace.machineId, path: '/repo/src/a.ts' },
             { scope, ref, snapshot: document.readCurrent(), sessions: [], workspace, preview: { verb: 'Mention', target: 'Composer' }, reason: code => code });
         if (admission.status !== 'allowed') throw new Error('Expected a file reference');
+        // "notes" and "notes " can lie side by side: the reference names the one that was dragged.
+        const spaced = resolveComposerEntityDrop({ kind: 'repository-file', scope, machineId: workspace.machineId, path: '/repo/notes ' },
+            { scope, ref, snapshot: document.readCurrent(), sessions: [], workspace, preview: { verb: 'Mention', target: 'Composer' }, reason: code => code });
+        expect(JSON.stringify(spaced)).toContain('"ref":"file:notes%20"');
         expect(await execute(admission.effect.input)).toMatchObject({ ok: true, result: { status: 'applied' } });
         expect(readRecentComposerReferenceInsertions(scope, workspace)[0]?.reference).toMatchObject({ ref: 'file:src/a.ts' });
         expect(readRecentComposerReferenceInsertions(scope, { ...workspace, rootPath: '/another-repo' })
