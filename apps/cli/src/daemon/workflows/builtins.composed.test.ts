@@ -1035,8 +1035,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         outcomeReferences: expect.arrayContaining([expect.objectContaining({ kind: 'failed' }), expect.objectContaining({ kind: 'answer', result: 'FAST-ANSWER' })]) } });
     expect(h.sessionInputs.filter(input => input.stepId === 'answer')).toHaveLength(2);
     expect(h.sessionInputs.filter(input => input.stepId === 'answer').every(input => !input.text.includes('FAST-ANSWER'))).toBe(true);
-    expect(h.sessionInputs.find(input => input.stepId === 'synthesis')?.text).toContain('FAST-ANSWER');
-    expect(h.sessionInputs.find(input => input.stepId === 'synthesis')?.text).toContain('failed');
+    const synthesis = h.sessionInputs.find(input => input.stepId === 'synthesis')?.text;
+    expect(synthesis?.split('\n').find(line => line.includes('FAST-ANSWER')))
+      .toContain('"author":{"kind":"agent_session","sessionId":"one"}');
+    expect(synthesis).toContain('failed');
   });
   it('reviews the exact first answer through a typed reviewer and does not review a pass', async () => {
     const h = harness({ session: id => id === 'answer' ? 'EXACT-FIRST-ANSWER' : 'reviewed' });

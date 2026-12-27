@@ -1,5 +1,6 @@
 import { renderDiscussionContextBlockV1, renderSessionInputContextPromptV1, type DiscussionPromptAuthorV1, type DiscussionPromptContextEntryV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows';
+import { WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1 } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 
@@ -12,11 +13,38 @@ export type WorkflowPromptContext = {
   incomplete?: true;
 };
 
+type WorkflowPromptResultProducer = Readonly<{
+  author: DiscussionPromptAuthorV1;
+  source: WorkflowJsonValue;
+  actionId?: string;
+}>;
+
+export type WorkflowPromptResultSource = WorkflowPromptResultProducer & Readonly<{
+  entries?: readonly (WorkflowPromptResultProducer & Readonly<{ value: WorkflowJsonValue }>)[];
+}>;
+
+function projectDiscussionMessages(
+  { reference, token }: Readonly<{ reference: WorkflowValueReference; token?: string }>,
+  value: WorkflowJsonValue | undefined,
+): WorkflowPromptContext[] | undefined {
+  if (!isWorkflowJsonObject(value) || !Array.isArray(value.messages) || !isWorkflowJsonObject(value.discussion)) return undefined;
+  const { discussion, messages, throughSeq } = value;
+  return messages.map(message => {
+    const row = isWorkflowJsonObject(message) ? message : {};
+    const producer = isWorkflowJsonObject(row.producerV1) ? row.producerV1 : undefined;
+    return { reference, ...(token ? { token } : {}),
+      author: producer?.kind === 'public_share_guest' ? { kind: 'person', displayName: 'Public link guest' } : { kind: producer ? 'agent_session' : 'person',
+        ...(typeof row.authorAccountId === 'string' ? { accountId: row.authorAccountId } : {}),
+        ...(typeof producer?.sessionId === 'string' ? { sessionId: producer.sessionId } : {}) },
+      source: { discussion, messageId: row.id ?? null, throughSeq: throughSeq ?? null, readAction: 'discussion.read' },
+      value: message };
+  });
+}
+
 /** Source identities remain descriptive; reads still pass through their authorized Actions. */
 export function projectWorkflowPromptContext(input: Readonly<{
   token?: string; reference: WorkflowValueReference; value: WorkflowJsonValue;
-  resultSource?: Readonly<{ author: DiscussionPromptAuthorV1; source: WorkflowJsonValue;
-    entries?: readonly Readonly<{ author: DiscussionPromptAuthorV1; source: WorkflowJsonValue; value: WorkflowJsonValue }>[] }>;
+  resultSource?: WorkflowPromptResultSource;
 }>): WorkflowPromptContext[] {
   const { reference, value } = input;
   // The declared PR input is opaque forge data, even if its JSON happens to
@@ -26,14 +54,22 @@ export function projectWorkflowPromptContext(input: Readonly<{
       author: { kind: 'person', displayName: 'Workflow input' } }];
   }
   if (reference.kind === 'result' && reference.path.length === 0 && input.resultSource?.entries) {
-    return input.resultSource.entries.flatMap(entry => projectWorkflowPromptContext({ reference, value: entry.value,
-      resultSource: { author: entry.author, source: entry.source } }));
+    return input.resultSource.entries.flatMap(({ value, ...resultSource }) =>
+      projectWorkflowPromptContext({ reference, value, resultSource }));
   }
-  if (isWorkflowJsonObject(value) && Array.isArray(value.outcomeReferences)) {
+  const projectValue = (value: WorkflowJsonValue): WorkflowPromptContext => ({
+    reference, ...(input.token ? { token: input.token } : {}), value,
+    author: input.resultSource?.author ?? (reference.kind === 'result'
+      ? { kind: 'agent_session', displayName: `Workflow result: ${reference.producer.blockId}` }
+      : { kind: 'person', displayName: 'Workflow input' }),
+    ...(input.resultSource ? { source: input.resultSource.source } : {}),
+  });
+  const round = reference.kind === 'result' && input.resultSource?.actionId === WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1;
+  if (round && reference.path.length === 0 && isWorkflowJsonObject(value) && Array.isArray(value.outcomeReferences)) {
     const { outcomeReferences, context, nextParticipants: _nextParticipants, ...summary } = value;
     return [
-      ...projectWorkflowPromptContext({ ...input, value: summary }),
-      ...(isWorkflowJsonObject(context) ? projectWorkflowPromptContext({ ...input, value: context }) : []),
+      projectValue(summary),
+      ...(projectDiscussionMessages(input, context) ?? []),
       ...outcomeReferences.map(outcome => {
         const row = isWorkflowJsonObject(outcome) ? outcome : {};
         const participant = isWorkflowJsonObject(row.participant) ? row.participant : {};
@@ -47,23 +83,10 @@ export function projectWorkflowPromptContext(input: Readonly<{
       }),
     ];
   }
-  if (isWorkflowJsonObject(value) && Array.isArray(value.messages) && isWorkflowJsonObject(value.discussion)) {
-    return value.messages.map(message => {
-      const row = isWorkflowJsonObject(message) ? message : {};
-      const producer = isWorkflowJsonObject(row.producerV1) ? row.producerV1 : undefined;
-      return { reference, ...(input.token ? { token: input.token } : {}),
-        author: producer?.kind === 'public_share_guest' ? { kind: 'person', displayName: 'Public link guest' } : { kind: producer ? 'agent_session' : 'person',
-          ...(typeof row.authorAccountId === 'string' ? { accountId: row.authorAccountId } : {}),
-          ...(typeof producer?.sessionId === 'string' ? { sessionId: producer.sessionId } : {}) },
-        source: { discussion: value.discussion!, messageId: row.id ?? null, throughSeq: value.throughSeq ?? null,
-          readAction: 'discussion.read' }, value: message };
-    });
+  if (reference.kind === 'discussion_context' || (round && reference.path.length === 1 && reference.path[0] === 'context')) {
+    return projectDiscussionMessages(input, value) ?? [projectValue(value)];
   }
-  return [{ reference, ...(input.token ? { token: input.token } : {}), value,
-    author: input.resultSource?.author ?? (reference.kind === 'result'
-      ? { kind: 'agent_session', displayName: `Workflow result: ${reference.producer.blockId}` }
-      : { kind: 'person', displayName: 'Workflow input' }),
-    ...(input.resultSource ? { source: input.resultSource.source } : {}) }];
+  return [projectValue(value)];
 }
 
 function serializeWorkflowPromptContextEntry({ author, value, ...metadata }: WorkflowPromptContext): DiscussionPromptContextEntryV1[] {

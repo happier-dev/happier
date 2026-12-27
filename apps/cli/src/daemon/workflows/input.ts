@@ -10,11 +10,10 @@ import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-c
 import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
-import type { DiscussionPromptAuthorV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
-import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext } from './workflowPromptContext';
+import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 import { deriveMetricSeriesRange, evaluateWorkflowMetricSeries, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
@@ -149,10 +148,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
     path: readonly (string | number)[],
     missingPathCode?: 'invalid_reference_scope' | 'missing_reference',
   ) => Promise<WorkflowJsonValue>;
-  resolveResultSource?: (producer: WorkflowAuthoredProducerRef) => Promise<Readonly<{
-    author: DiscussionPromptAuthorV1; source: WorkflowJsonValue;
-    entries?: readonly Readonly<{ author: DiscussionPromptAuthorV1; source: WorkflowJsonValue; value: WorkflowJsonValue }>[];
-  }>>;
+  resolveResultSource?: (producer: WorkflowAuthoredProducerRef, path: readonly (string | number)[]) => Promise<WorkflowPromptResultSource>;
   resolveWorkspace: (
     producer: WorkflowAuthoredProducerRef,
   ) => Promise<Readonly<{ directory: string; checkoutRootPath: string }>>;
@@ -305,12 +301,8 @@ async function referenceExists(
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<boolean> {
   try {
-    // Result scope is required; its optional leaf may legitimately be absent.
-    if (reference.kind === 'result') {
-      const result = await runtime.resolveResult(reference.producer);
-      return readWorkflowValuePathV1(result, reference.path) !== undefined;
-    }
-    await resolveWorkflowValueReference(reference, runtime);
+    // An absent selected result is false; an invalid producer scope is still an error.
+    await resolveWorkflowValueReference(reference.kind === 'result' ? { ...reference, optional: true } : reference, runtime);
     return true;
   } catch (error) {
     if (error instanceof WorkflowInputResolutionError) {
@@ -546,7 +538,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   }
   const promptContext = (await Promise.all(resolvedInputs.map(async entry => projectWorkflowPromptContext({ ...entry,
     ...(entry.reference.kind === 'result' && runtime.resolveResultSource
-      ? { resultSource: await runtime.resolveResultSource(entry.reference.producer) } : {}) })))).flat();
+      ? { resultSource: await runtime.resolveResultSource(entry.reference.producer, entry.reference.path) } : {}) })))).flat();
   const render = () => {
     const authored = values.length === 0 ? params.document.text
       : `${params.document.text}\n\n${renderWorkflowPromptContext(promptContext)}`;

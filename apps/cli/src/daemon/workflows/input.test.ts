@@ -10,6 +10,7 @@ import { parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@h
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { getWorkflowStarterExamplesV1, resolveBuiltinWorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
 import type { JsonValue } from '@happier-dev/protocol';
+import { WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1 } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { Session } from 'node:inspector/promises';
 import { manifest as socialManifest } from '@happier-dev/plugins-social/manifest';
@@ -311,10 +312,32 @@ describe('workflow input materialization', () => {
     expect(result.text).toContain('"author":{"kind":"person","displayName":"Public link guest"}');
     expect(result.text).not.toContain('"kind":"agent_session"');
   });
+  it.each([
+    { discussion: { serverId: 'home', discussionId: 'ordinary' }, messages: [], retained: 'keep empty messages' },
+    { discussion: { serverId: 'home', discussionId: 'ordinary' }, messages: [{ id: 'ordinary' }], retained: 'keep enclosing fields' },
+    { outcomeReferences: [{ participant: { kind: 'custom' }, result: 'value' }],
+      nextParticipants: ['ordinary'], context: { detail: 'keep context' }, retained: 'keep all fields' },
+  ] satisfies JsonValue[])('keeps an ordinary result intact in the Agent prompt ($retained)', async value => {
+    const result = await materializeWorkflowStepInput({
+      document: { text: 'Read this result', references: [], attachments: [] },
+      references: [{ kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [] }],
+      runtime: { ...runtime, resolveResult: async () => value },
+    });
+
+    expect(result.values).toEqual([value]);
+    expect(result.text).toContain('<happier_discussion_context>');
+    expect(promptValues(result.text).map(entry => entry.value)).toEqual([value]);
+  });
+  const discussionRoundSource: NonNullable<WorkflowValueResolutionRuntime['resolveResultSource']> = async () => ({
+    author: { kind: 'agent_session', displayName: 'Collect opinions' },
+    source: { invocation: { recordId: 'collect-opinions' } },
+    actionId: WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1,
+  });
+
   it('labels collected outcomes by their actual participant rather than the projection Action', async () => {
     const result = await materializeWorkflowStepInput({ document: { text: 'Synthesize', references: [], attachments: [] },
       references: [{ kind: 'result', producer: { blockId: 'outcomes', scope: { kind: 'current' } }, path: [] }],
-      runtime: { ...runtime, resolveResult: async () => ({ allPassed: false, outcomeReferences: [{
+      runtime: { ...runtime, resolveResultSource: discussionRoundSource, resolveResult: async () => ({ allPassed: false, outcomeReferences: [{
         participant: { kind: 'session', session: { serverId: 'home', sessionId: 'actual-author' } }, kind: 'answer', result: 'opinion',
         runId: 'run', invocationRecordId: 'answer-invocation' }] }) } });
     expect(result.text).toContain('"sessionId":"actual-author"');
@@ -325,7 +348,7 @@ describe('workflow input materialization', () => {
       profileId: 'PRIVATE-CREDENTIAL-SELECTION' } };
     const result = await materializeWorkflowStepInput({ document: { text: 'Synthesize', references: [], attachments: [] },
       references: [{ kind: 'result', producer: { blockId: 'outcomes', scope: { kind: 'current' } }, path: [] }],
-      runtime: { ...runtime, resolveResult: async () => ({ allPassed: false, hasNext: true, nextParticipants: [model], outcomeReferences: [{
+      runtime: { ...runtime, resolveResultSource: discussionRoundSource, resolveResult: async () => ({ allPassed: false, hasNext: true, nextParticipants: [model], outcomeReferences: [{
         participant: model, kind: 'answer', result: 'Opinion to summarize', runId: 'run', invocationRecordId: 'invocation' }] }) } });
     expect(result.text).toContain('Opinion to summarize');
     expect(result.text).toContain('"kind":"model"');

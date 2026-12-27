@@ -53,6 +53,32 @@ describe('workflow loop outcomes', () => {
     ]);
   });
 
+  it('includes Code and Session results in the next Agent prompt after a Parallel', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition = workflow([{
+      kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
+        { id: 'code-branch', blocks: [{ kind: 'code', id: 'inspect-code', input: [], timeoutMs: 10_000,
+          code: 'return { outcome: "continue", report: "Code evidence" };' }] },
+        { id: 'session-branch', blocks: [step('inspect-session')] },
+      ],
+    }, { ...step('summarize'), input: [{ kind: 'result', producer: { blockId: 'checks', scope: { kind: 'current' } }, path: [] }] }]);
+    let prompt = '';
+    const coordinator = createWorkflowCoordinator({
+      ...deps(store, async params => {
+        await params.beforeInputAdmission();
+        if (params.step.id === 'summarize') prompt = params.input.text;
+        return { kind: 'completed', result: 'Session evidence' };
+      }),
+      resolveWorkspace: async () => ({ ok: true, workspace: { ...workspace, directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+    });
+
+    await expect(coordinator.run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(prompt).toContain('"displayName":"inspect-session"');
+    expect(prompt).toContain('Session evidence');
+    expect(prompt).toContain('"displayName":"inspect-code"');
+    expect(prompt).toContain('Code evidence');
+  });
+
   it('resolves an earlier parallel loop member by its original index after an earlier member failed', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const authored = workflow([
@@ -196,6 +222,42 @@ describe('workflow loop outcomes', () => {
     expect(values[1]).toHaveLength(2);
   });
 
+  it.each([2, 24])('reads no descendant lists for a selected outcome from %i rounds', async rounds => {
+    const base = createInMemoryWorkflowCoordinatorStore();
+    let descendantLists = 0;
+    const store: WorkflowCoordinatorStore = {
+      ...base,
+      listCurrentMembers: async key => {
+        const row = await base.read(key);
+        if (row?.blockId === 'rounds' && row.container?.kind === 'loop' && row.lifecycle === 'completed') descendantLists++;
+        return await base.listCurrentMembers(key);
+      },
+    };
+    const definition = { ...workflow([
+      { kind: 'loop', id: 'rounds', body: [step('work')], repetition: {
+        kind: 'until', maxIterations: rounds, stopWhen: { kind: 'exists', value: { kind: 'input', name: 'missing' } },
+      } },
+      { ...step('selected'), input: [outcome] },
+      { ...step('whole'), input: [{ ...outcome, path: [] }] },
+    ]), inputs: [{ name: 'missing', valueType: 'boolean' as const, required: false }] };
+    const observed: { lists: number; values: unknown; prompt: string }[] = [];
+    const execute: WorkflowStepExecutor = async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'selected' || params.step.id === 'whole') {
+        observed.push({ lists: descendantLists, values: params.input.values, prompt: params.input.text });
+        descendantLists = 0;
+      }
+      return { kind: 'completed', result: 'work evidence' };
+    };
+
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(observed[0]?.values).toEqual([{ kind: 'exhausted', rounds }]);
+    expect(observed[1]?.prompt).toContain('"displayName":"work"');
+    expect(observed[1]?.prompt).toContain('work evidence');
+    expect(observed[1]?.lists).toBeGreaterThan(0);
+    expect(observed[0]?.lists).toBe(0);
+  });
+
   it.each([
     { verdicts: ['no_progress', 'no_progress', 'no_progress'], usage: undefined, arm: 2, rounds: 3 },
     { verdicts: ['no_progress'], usage: 100, arm: 1, rounds: 1 },
@@ -247,6 +309,31 @@ describe('workflow loop outcomes', () => {
       expect(closingOutcome(first)).toMatchObject({ outcome: { kind: 'stop_condition', arm } });
     }
     expect(checked).toBe(rounds);
+  });
+
+  it.each(['until', 'count'] as const)('checks the exact closing outcome of a completed %s loop', async kind => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const repetition = kind === 'until'
+      ? { kind, maxIterations: 2, stopWhen: { kind: 'exists' as const, value: { kind: 'input' as const, name: 'missing' } } }
+      : { kind, count: { kind: 'literal' as const, value: 2 } };
+    const definition = { ...workflow([
+      { kind: 'loop', id: 'rounds', body: [step('work')], repetition },
+      { kind: 'if', id: 'check-outcome', when: { kind: 'exists', value: outcome },
+        then: [step('present')], otherwise: [step('absent')] },
+      { ...step('consume'), input: [{ ...outcome, path: [] }] },
+    ]), inputs: [{ name: 'missing', valueType: 'boolean' as const, required: false }] };
+    const executed: string[] = [];
+    let wholeResult: unknown;
+    const execute: WorkflowStepExecutor = async params => {
+      await params.beforeInputAdmission();
+      executed.push(params.step.id);
+      if (params.step.id === 'consume') [wholeResult] = params.input.values;
+      return { kind: 'completed', result: 'worked' };
+    };
+
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(definition))).resolves.toEqual({ state: 'succeeded' });
+    expect(wholeResult).toHaveLength(2);
+    expect(executed).toEqual(['work', 'work', kind === 'until' ? 'present' : 'absent', 'consume']);
   });
 
   it('records no arm for a non-any condition and never reevaluates a committed stop', async () => {

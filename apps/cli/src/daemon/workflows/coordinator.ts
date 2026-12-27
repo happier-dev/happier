@@ -728,22 +728,25 @@ function createResolutionRuntime(
     ...(frame.item ? { item: frame.item } : {}),
     ...(frame.iteration ? { iteration: frame.iteration } : {}),
     resolveResult: async (producer) => await resultOf(await readResultProducer(producer)),
-    resolveResultSource: async producer => {
+    resolveResultSource: async (producer, path) => {
       const record = await readResultProducer(producer);
       if (!record) throw new WorkflowInputResolutionError('missing_reference');
-      const sourceOf = (row: WorkflowCoordinatorInvocation) => ({
+      const sourceOf = (row: WorkflowCoordinatorInvocation, displayName: string) => ({
         author: { kind: 'agent_session' as const,
-          ...(row.execution?.kind === 'session' ? { sessionId: row.execution.sessionId } : {}), displayName: row.blockId },
-        source: { ...provenanceOf(row), status: row.lifecycle,
-          ...(row.reason ? { reason: row.reason } : {}), ...(row.replyOutcome ? { reply: StrictJsonValueSchema.parse(row.replyOutcome) } : {}) },
+          ...(row.execution?.kind === 'session' ? { sessionId: row.execution.sessionId } : {}), displayName },
+        source: { ...provenanceOf(row),
+          ...(row.replyOutcome ? { reply: StrictJsonValueSchema.parse(row.replyOutcome) } : {}) },
+        ...(row.blockKind === 'action' && row.execution?.kind === 'action' ? { actionId: row.execution.actionId } : {}),
       });
-      const entries: { author: ReturnType<typeof sourceOf>['author']; source: WorkflowJsonValue; value: WorkflowJsonValue }[] = [];
-      if (record.container || record.frame) {
+      const entries: (ReturnType<typeof sourceOf> & { value: WorkflowJsonValue })[] = [];
+      if (path.length === 0 && (record.container || record.frame)) {
         const pending = [record];
         while (pending.length) {
           const row = pending.pop()!;
-          if (row.blockKind === 'step' || row.blockKind === 'action' || row.blockKind === 'wait') {
-            entries.push({ ...sourceOf(row), value: row.result ?? null });
+          if (row.blockKind === 'step' || row.blockKind === 'action' || row.blockKind === 'wait' || row.blockKind === 'code') {
+            const producerSource = sourceOf(row, row.blockId);
+            entries.push({ ...producerSource, value: row.result ?? null,
+              source: { ...producerSource.source, status: row.lifecycle, ...(row.reason ? { reason: row.reason } : {}) } });
           } else {
             const children = await store.listCurrentMembers(row.key);
             const members = await Promise.all(children.map(child => store.readByLogicalInvocation(child.id)));
@@ -752,12 +755,7 @@ function createResolutionRuntime(
           }
         }
       }
-      return { author: { kind: 'agent_session',
-        ...(record.execution?.kind === 'session' ? { sessionId: record.execution.sessionId } : {}),
-        displayName: `Workflow result: ${producer.blockId}` },
-        source: { ...provenanceOf(record),
-          ...(record.replyOutcome ? { reply: StrictJsonValueSchema.parse(record.replyOutcome) } : {}) },
-        ...(entries.length ? { entries } : {}) };
+      return { ...sourceOf(record, `Workflow result: ${producer.blockId}`), ...(entries.length ? { entries } : {}) };
     },
     resolveResultPath: async (producer, path, missingPathCode) =>
       await readInvocationResultPath(await readResultProducer(producer), path, store, frame, sessionContext, missingPathCode),
