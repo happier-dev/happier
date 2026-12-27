@@ -22,6 +22,8 @@ export type RelayHostReachableServerUrlOutcome =
   | Readonly<{
     /** Nothing outside this computer can reach the relay. */
     kind: 'localOnly';
+    /** An answer that could not be read as a URL. */
+    rejectedAnswer?: string;
   }>
   | Readonly<{
     kind: 'selected';
@@ -76,12 +78,10 @@ export async function resolveRelayHostReachableServerUrl(
   const candidates = await collectCurrentMachineReachableServerUrlCandidates({
     localServerUrl: params.relayUrl,
   }).catch((): readonly CurrentMachineReachableServerUrlCandidate[] => []);
-  if (candidates.length === 0) return { kind: 'localOnly' };
-
-  const defaultUrl = resolveDefaultUrl(params.relayUrl, candidates);
-  if (!params.interactive) {
-    return { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates };
-  }
+  const fallback: RelayHostReachableServerUrlOutcome = candidates.length === 0
+    ? { kind: 'localOnly' }
+    : { kind: 'selected', url: resolveDefaultUrl(params.relayUrl, candidates), chosenBy: 'default', candidates };
+  if (!params.interactive) return fallback;
 
   const answer = await promptForCurrentMachineReachableServerUrl({
     localServerUrl: params.relayUrl,
@@ -91,14 +91,10 @@ export async function resolveRelayHostReachableServerUrl(
   });
 
   const trimmed = String(answer ?? '').trim();
-  if (!trimmed) {
-    return { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates };
-  }
+  if (!trimmed) return fallback;
 
   const normalized = normalizeHttpUrl(trimmed);
-  if (!normalized) {
-    return { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates, rejectedAnswer: trimmed };
-  }
+  if (!normalized) return { ...fallback, rejectedAnswer: trimmed };
 
   return { kind: 'selected', url: normalized, chosenBy: 'user', candidates };
 }

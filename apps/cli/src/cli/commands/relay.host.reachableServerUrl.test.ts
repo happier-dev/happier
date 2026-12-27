@@ -268,6 +268,31 @@ describe('happier relay host install reachable relay URL selection', () => {
         const active = await getActiveServerProfile();
         expect(active.serverUrl).toBe('http://127.0.0.1:3005');
         expect(logs.join('\n')).toContain('This will work only on this same machine.');
+        expect(promptedQuestions).toEqual([]);
+    });
+
+    it('saves an address typed by hand when none was found', { timeout: 120_000 }, async () => {
+        mockedInteractive = true;
+        promptAnswers = ['https://home.example.test'];
+
+        await runInstall();
+
+        const active = await getActiveServerProfile();
+        expect(active.serverUrl).toBe('https://home.example.test');
+        expect(active.localServerUrl).toBe('http://127.0.0.1:3005');
+    });
+
+    it.each(['', 'not an address'])('stays on this computer when none was found and the answer is "%s"', { timeout: 120_000 }, async (answer) => {
+        mockedInteractive = true;
+        promptAnswers = [answer];
+
+        const logs = await runInstall();
+
+        const active = await getActiveServerProfile();
+        expect(promptedQuestions).toHaveLength(1);
+        expect(active.serverUrl).toBe('http://127.0.0.1:3005');
+        expect(logs.join('\n')).toContain('This will work only on this same machine.');
+        expect(logs.join('\n').includes('Not a usable Home address: not an address')).toBe(answer !== '');
     });
 
     it('uses the address the user picked at the prompt', { timeout: 120_000 }, async () => {

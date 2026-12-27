@@ -859,6 +859,9 @@ export async function runRelayHostSubcommand(
         })
       : null;
 
+    if (reachable?.rejectedAnswer) {
+      console.log(chalk.yellow(`  Not a usable Home address: ${reachable.rejectedAnswer}`));
+    }
     if (reachable?.kind === 'localOnly') {
       for (const line of buildServerUrlReachabilityHintLines(payload.relayUrl)) {
         console.log(chalk.gray(`  ${line}`));
@@ -868,9 +871,6 @@ export async function runRelayHostSubcommand(
         console.log(chalk.gray('  Reachable from other devices at:'));
         for (const candidate of reachable.candidates) {
           console.log(chalk.gray(`    ${candidate.url} (${candidate.label})`));
-        }
-        if (reachable.rejectedAnswer) {
-          console.log(chalk.yellow(`  Not a usable Home address: ${reachable.rejectedAnswer}`));
         }
       }
       console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
