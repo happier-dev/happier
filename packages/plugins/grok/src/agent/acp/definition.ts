@@ -33,6 +33,7 @@ import {
   projectGrokChildLifecycle,
   readGrokBackgroundReplyId,
 } from './sessionNotifications.js';
+import { resolveGrokAcpToolName } from './toolNames.js';
 
 export function buildGrokAcpRuntimeDefinition(
   launchEnvironment: Readonly<Record<string, string>>,
@@ -51,6 +52,7 @@ export function buildGrokAcpRuntimeDefinition(
     acceptsVerifiedImageInput: true,
     managedHooks: GROK_ACP_MANAGED_HOOKS,
     toolNameInference: createAcpToolNameInferencePreset(),
+    toolNameResolver: resolveGrokAcpToolName,
     toolUpdates: {
       minInProgressIntervalMs: 250,
       maxStringChars: 8_192,
