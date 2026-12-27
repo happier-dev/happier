@@ -14,11 +14,12 @@ import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js
 import { settleDesignBulkWriteFailure } from './designBulkApplyResult.js';
 import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing.js';
 import {
-    decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
+    decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAddImageResultSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
     DesignRepoFrameEditResultSchema,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
+    DesignRepoWorkReadResultSchema,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
@@ -690,27 +691,23 @@ export const designActions = {
             const preferences = readDesignSettings(context);
             // The Work read may fail first. Keep its failure and let breakpoint resolution surface any preferences failure.
             void preferences.catch(() => undefined);
-            const readOptions: WorkReadOptions = { includeAssets: input.includeAssets === true,
-                ...(input.includeAssets === 'scene' ? { repoAssetDemand: 'scene' } : {}) };
-            if (input.ref.kind === 'repo' && input.revision) fail('design_invalid_edit', 'Repository Work history is available in Git.');
-            const basis = input.ref.kind === 'repo' ? await openRepoWorkEnvelope(context, input.ref, readOptions)
-                : await openSelectedWork(context, input.ref, input.revision, readOptions);
+            if (input.ref.kind === 'repo') {
+                if (input.revision) fail('design_invalid_edit', 'Repository Work history is available in Git.');
+                const { breakpoints, alwaysIncludePersonalBreakpoints } = await preferences;
+                const result = await executeRepoAction(context, ids.repoRead, input.ref.machineId, {
+                    ref: input.ref, includeAssets: input.includeAssets ?? false,
+                    workReadPreferences: {
+                        ...(breakpoints ? { breakpoints } : {}),
+                        ...(alwaysIncludePersonalBreakpoints ? { alwaysIncludePersonalBreakpoints } : {}),
+                    },
+                });
+                return DesignRepoWorkReadResultSchema.parse(result);
+            }
+            const basis = await openSelectedWork(context, input.ref, input.revision, { includeAssets: input.includeAssets === true });
             const { work } = basis;
             const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);
             const breakpointProjection = { breakpoints: [...breakpoints], personalBreakpoints: [...personalBreakpoints] };
             const mergedBreakpoints = [...new Set([...breakpoints, ...personalBreakpoints])];
-            if ('repoSaveBasis' in basis) {
-                const { ref, title, header, repoSaveBasis, diagnostics, designSystemRef, media, repoTokenModes } = basis;
-                const baseResult: Record<string, JsonValue> = {
-                    ref, title, header, repoSaveBasis, diagnostics, work, breakpoints: mergedBreakpoints, breakpointProjection,
-                    ...(designSystemRef ? { designSystemRef } : {}),
-                    ...(repoTokenModes ? { repoTokenModes } : {}),
-                };
-                return {
-                    ...baseResult,
-                    ...(media ? { media: fitDesignRepoActionMediaForEnvelope(baseResult, media) } : {}),
-                };
-            }
             const { artifact } = basis;
             const renderTarget = input.renderTarget && (() => {
                 const frame = work.frames[input.renderTarget.frameId];

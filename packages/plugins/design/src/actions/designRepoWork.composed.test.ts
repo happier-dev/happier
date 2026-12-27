@@ -680,9 +680,7 @@ it('fetches scene media through the Studio read without opening unrelated asset 
         io.reads.length = 0;
         io.listings.length = 0;
         const opened = await openStudio();
-        // Inline bytes still finish the same finite descriptor, without a range Action.
-        await Promise.all(io.transferClosures);
-        expect(io.transferCounts).toEqual({ opened: 1, closed: 1 });
+        expect(io.transferCounts).toEqual({ opened: 0, closed: 0 });
         expect(io.ranges).toEqual([]);
         expect(io.reads).toHaveLength(2);
         expect(io.listings).toEqual([]);
@@ -872,10 +870,8 @@ it('FC4: opens an available checkout and a Home Work while the selected checkout
         });
         await expect(invoke(DESIGN_ACTION_IDS.read, { ref: { serverId: accountScope.serverId, artifactId: 'home-work' },
             includeAssets: false })).resolves.toMatchObject({ header: { title: 'Home Work' } });
-        // The online read releases its finite inline-media transfer independently of the unavailable read.
-        expect(machineReads).toEqual([online.machineId, online.machineId, ref.machineId]);
-        await Promise.all(io.transferClosures);
-        expect(io.transferCounts).toEqual({ opened: 1, closed: 1 });
+        expect(machineReads).toEqual([online.machineId, ref.machineId]);
+        expect(io.transferCounts).toEqual({ opened: 0, closed: 0 });
         expect(io.reads).toEqual([]);
     } finally { await account.dispose(); await daemon.dispose(); }
 });
@@ -1002,11 +998,12 @@ it('lists valid and unreadable repository Works together through the public Acti
 });
 
 it.each([
-    { label: '20 MiB', size: 20 * 1024 * 1024, title: 'Large media' },
-    // The daemon can inline this asset; the Account adds a second title in its header.
-    { label: 'newly deferred inline', size: 512 * 1024,
+    { label: '20 MiB', size: 20 * 1024 * 1024, title: 'Large media', personalBreakpoints: [] },
+    { label: 'metadata-heavy', size: 512 * 1024, personalBreakpoints: [],
         title: 'x'.repeat(Math.floor(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2) - 250_000) },
-])('transfers a $label repo media asset through the chunked carrier within the public Action envelope limit without reading undemanded assets', async ({ size, title }) => {
+    { label: 'breakpoint-sensitive', size: 512 * 1024, personalBreakpoints: Array.from({ length: 10_000 }, (_, i) => 10_000 + i),
+        title: 'x'.repeat(Math.floor(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2) - 370_000) },
+])('transfers a $label repo media asset through the chunked carrier within the public Action envelope limit without reading undemanded assets', async ({ size, title, personalBreakpoints }) => {
     const io = await checkout();
     let checkoutAdmissions = 0;
     const largeBytes = new Uint8Array(size);
@@ -1048,7 +1045,9 @@ it.each([
             throw new Error(`Unexpected action ${JSON.stringify(id)}`);
         },
     };
-    const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const storage = { account: { kv: { async get() {
+        return personalBreakpoints.length ? { value: { alwaysIncludePersonalBreakpoints: true, breakpoints: personalBreakpoints } } : null;
+    } } } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;
     const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
     try {
         io.reads.length = 0;
@@ -1056,12 +1055,21 @@ it.each([
             const res = await account.invokeAction(id, inputs, { surface: 'ui', accountScope });
             expect(isExternalActionResultWithinResponseEnvelopeLimitV1(res)).toBe(true);
             if (publicResponses.length === 0) {
-                const media = DesignRepoWorkReadResultSchema.parse(res).media;
+                const response = DesignRepoWorkReadResultSchema.parse(res);
+                const { media } = response;
                 const deferred = media?.assets.find(entry => entry.assetId === largeImage.assetId);
                 const transferId = media?.transfer?.id;
                 const path = media?.transfer?.paths[largeImage.assetId];
                 if (!deferred || !('transfer' in deferred) || !transferId || !path) {
                     throw new Error('Expected admitted repository media transfer.');
+                }
+                if (personalBreakpoints.length) {
+                    const breakpoints = work.breakpoints!;
+                    const inline = { assets: [{ assetId: largeImage.assetId, mime: largeImage.mime, base64: Buffer.from(largeBytes).toString('base64') }] };
+                    expect(response.breakpointProjection?.personalBreakpoints).toEqual(personalBreakpoints);
+                    expect(isExternalActionResultWithinResponseEnvelopeLimitV1({ ...response, media: inline })).toBe(false);
+                    expect(isExternalActionResultWithinResponseEnvelopeLimitV1({ ...response, media: inline, breakpoints,
+                        breakpointProjection: { breakpoints, personalBreakpoints: [] } })).toBe(true);
                 }
                 const rangesBeforeRefusal = io.ranges.length;
                 await expect(account.invokeAction(DESIGN_ACTION_IDS.read, { ref, assetChunk: {
@@ -1443,7 +1451,9 @@ it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDe
 
 it.each(['Studio success', 'Studio failure', 'Account export'] as const)('settles %s at its media close boundary', async mode => {
     const io = await checkout();
-    await seed(io.port);
+    const largeImage = createDesignPackageAssetV1('image/png', new Uint8Array(20 * 1024 * 1024).fill(28));
+    const withLargeImage = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work).replaceAll(image.assetId, largeImage.assetId)));
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: withLargeImage, media: { assets: [largeImage] } });
     const closeStarted = Promise.withResolvers<void>();
     const releaseClose = Promise.withResolvers<void>();
     const closeFinished = Promise.withResolvers<void>();

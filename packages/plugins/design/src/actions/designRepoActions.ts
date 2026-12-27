@@ -6,6 +6,7 @@ import { z } from 'zod/v4';
 import { createDesignImageAsset, decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
 import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent } from './designActions.js';
 import {
@@ -14,8 +15,9 @@ import {
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
     DesignRepoFrameEditInputSchema, DesignRepoFrameEditResultSchema,
     DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
-    encodeDesignRepoActionMediaForEnvelope,
+    DesignRepoWorkReadResultSchema, encodeDesignRepoActionMediaForEnvelope, fitDesignRepoActionMediaForEnvelope,
 } from './designRepoContracts.js';
+import { DesignPreferencesSchema } from './designWorkBreakpoints.js';
 import {
     addDesignRepoMedia, admitDesignRepoCheckout, copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork,
 } from './designRepoWork.js';
@@ -45,6 +47,7 @@ const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: Desi
     includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
     requireSceneBasis: z.literal(true).optional(),
+    workReadPreferences: DesignPreferencesSchema.pick({ breakpoints: true, alwaysIncludePersonalBreakpoints: true }).optional(),
     assetChunk: DesignRepoAssetChunkRequestSchema.optional(), assetTransferClose: z.string().min(1).optional() });
 const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     linkedTokens: z.literal(true).optional(),
@@ -67,8 +70,8 @@ function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
 
 export const designRepoActions = {
     [DESIGN_ACTION_IDS.repoRead]: { ...daemonAction('Read Design from checkout', 'read', readInput,
-        z.union([DesignRepoReadResultSchema, DesignRepoAssetChunkResultSchema, z.strictObject({ closed: z.literal(true) })]),
-        async ({ ref, assetChunk, assetTransferClose, ...options }, context): Promise<JsonValue> => {
+        z.union([DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema, DesignRepoAssetChunkResultSchema, z.strictObject({ closed: z.literal(true) })]),
+        async ({ ref, assetChunk, assetTransferClose, workReadPreferences, ...options }, context): Promise<JsonValue> => {
             if (assetTransferClose) {
                 await context.services.worktreeEnvironment?.closeTransfer?.({ id: assetTransferClose });
                 return { closed: true };
@@ -78,22 +81,26 @@ export const designRepoActions = {
             }
             const checkout = await admitDesignRepoCheckout(context, ref, 'read');
             const { media, designSystemRef, mediaTransferPaths, ...opened } = await openDesignRepoWork(checkout, ref, options);
-            const base = { ...opened, ...(designSystemRef ? { designSystemRef } : {}) };
-            let transfer: { id: string; paths: Record<string, string> } | undefined;
-            if (media?.assets.size) {
-                if (!checkout.openReadTransfer || !context.services.worktreeEnvironment?.readTransfer || !context.services.worktreeEnvironment.closeTransfer) {
-                    throw new PluginError({ code: 'source_unavailable', message: 'This Machine does not support finite repository media transfers.' });
-                }
-                const issued = await checkout.openReadTransfer({ paths: Object.values(mediaTransferPaths) });
-                transfer = { id: issued.id, paths: mediaTransferPaths };
-            }
-            const encoded = media && encodeDesignRepoActionMediaForEnvelope(base, {
-                assets: media.assets.values(), fontFaces: media.fontFaces, ...(transfer ? { transfer } : {}),
+            const breakpointProjection = workReadPreferences && projectDesignBreakpoints({
+                work: opened.work.breakpoints, account: workReadPreferences.breakpoints,
+                alwaysIncludePersonal: workReadPreferences.alwaysIncludePersonalBreakpoints,
             });
-            return {
-                ...base,
-                ...(encoded ? { media: encoded } : {}),
-            };
+            // Size the same response the viewer receives, including its exact breakpoint projection.
+            const base = { ...opened, ...(designSystemRef ? { designSystemRef } : {}), ...(breakpointProjection ? {
+                header: { kind: opened.work.kind, title: opened.title },
+                breakpoints: [...new Set([...breakpointProjection.breakpoints, ...breakpointProjection.personalBreakpoints])],
+                breakpointProjection: { breakpoints: [...breakpointProjection.breakpoints], personalBreakpoints: [...breakpointProjection.personalBreakpoints] },
+            } : {}) };
+            if (!media) return base;
+            const encoded = encodeDesignRepoActionMediaForEnvelope(base, { assets: media.assets.values(), fontFaces: media.fontFaces });
+            if (encoded.assets.every(asset => 'base64' in asset)) return { ...base, media: encoded };
+
+            if (!checkout.openReadTransfer || !context.services.worktreeEnvironment?.readTransfer || !context.services.worktreeEnvironment.closeTransfer) {
+                throw new PluginError({ code: 'source_unavailable', message: 'This Machine does not support finite repository media transfers.' });
+            }
+            const issued = await checkout.openReadTransfer({ paths: Object.values(mediaTransferPaths) });
+            const transfer = { id: issued.id, paths: mediaTransferPaths };
+            return { ...base, media: fitDesignRepoActionMediaForEnvelope(base, { ...encoded, transfer }) };
         }), returnsContent: 'files' },
     [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput,
         z.union([DesignRepoSaveResultSchema, DesignRepoAddImageResultSchema, DesignRepoFrameEditResultSchema]),
