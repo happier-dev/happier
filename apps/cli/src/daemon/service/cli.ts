@@ -1821,10 +1821,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       expectedServiceLabel: paths.label,
       action: 'install',
     });
-    const restartRunningDaemon = shouldStopWindowsOwner || isRunningServiceDaemonStale({
-      ownership,
-      expectedServiceLabel: paths.label,
-    });
+    const restartRunningDaemon = shouldStopWindowsOwner
+      || isRunningServiceDaemonStale({ ownership, expectedServiceLabel: paths.label })
+      || (standingByFor.length === 0 && enablement !== 'disabled' && (ownership.kind === 'none' || takeoverNotice !== null));
 
     const strategy: DaemonServiceInstallStrategy | undefined =
       flags.replaceExisting === 'ring' ? 'replace-ring'
