@@ -422,6 +422,33 @@ describe('MachineSuggestionWidget', () => {
     await screen.unmount();
   });
 
+  it('shows and approves the selected amount when a Caution item is present', async () => {
+    const [safe, caution] = proposalArgs.items;
+    const fallback = daemonRpc.getMockImplementation();
+    if (!fallback || !safe || !caution) throw new Error('Missing proposal fixture');
+    daemonRpc.mockImplementation(async call => {
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return fallback(call);
+      const review: PileReviewV1 = {
+        items: [
+          { ref: safe.ref, expect: safe.expect, verdict: 'safe', reason: { code: 'rebuilds' }, size: size(3 * GB), absorbs: [] },
+          { ref: caution.ref, expect: caution.expect, verdict: 'caution', reason: { code: 'not_rebuildable' }, size: size(7 * GB), absorbs: [] },
+        ],
+        staying: [], countedOnceBytes: 10 * GB, totalFreesBytes: 10 * GB, trashVolumes: [],
+      };
+      return review;
+    });
+    const request = signed({ ...proposal(), actionArgs: { ...proposalArgs, items: [safe, caution] } });
+    const screen = await render('full', request);
+    await vi.waitFor(() => expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false));
+    expect(screen.findByTestId('widget.hero')?.findAllByType('Text').map(node => node.props.children).flat()).toContain('3');
+    expect(screen.findByTestId(`widget.included.${safe.ref.itemId}`)?.props.accessibilityState.checked).toBe(true);
+    expect(screen.findByTestId(`widget.included.${caution.ref.itemId}`)?.props.accessibilityState.checked).toBe(false);
+    await screen.pressByTestIdAsync('widget.approve');
+    await vi.waitFor(() => expect(readApproval()).toMatchObject({
+      decision: { kind: 'approve', narrowedInput: { items: [{ ref: { itemId: safe.ref.itemId } }] } },
+    }));
+  });
+
   it('approves eight visible items at Full through the existing decision owner', async () => {
     const items = [...proposalArgs.items, ...['cache-seven', 'cache-eight'].map(itemId => ({
       ref: ref(itemId), expect: `claimed-${itemId}`, claimedVerdict: 'safe' as const, reason: { code: 'rebuilds' as const },

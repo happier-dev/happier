@@ -30,6 +30,7 @@ import {
   machineBytesParts,
 } from '@/components/machines/vitals/machineVitalsPresentation';
 import { useApprovalDecisionHandler } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -299,7 +300,7 @@ function MachineProposalSuggestion(
   const present = controller.rows.filter(
     (row) => row.facts?.status === 'present' || row.facts === null,
   );
-  const bytes = present.reduce((sum, row) => sum + (row.facts?.bytes ?? 0), 0);
+  const bytes = size === 'full' ? controller.selectedBytes : present.reduce((sum, row) => sum + (row.facts?.bytes ?? 0), 0);
   const checked =
     controller.check.kind === 'ready' ||
     (controller.check.kind === 'checking' &&
@@ -491,13 +492,19 @@ function ProposalRows(
           largest={largest}
           chip={null}
           trailing={
-            props.withVerdict && row.reason ? (
-              <StorageVerdictPill
-                chip={describeStorageVerdict({
-                  verdict: row.verdict,
-                  reason: row.reason,
-                })}
-              />
+            props.withVerdict ? (
+              <View style={styles.valueRow}>
+                {row.reason ? <StorageVerdictPill chip={describeStorageVerdict({ verdict: row.verdict, reason: row.reason })} /> : null}
+                <View
+                  accessible
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={titleOf(row.item.path)}
+                  accessibilityState={{ checked: row.selected, disabled: true }}
+                  testID={`${props.testID}.included.${row.item.key}`}
+                >
+                  <SelectionCheckGlyph state={row.selected ? 'checked' : 'unchecked'} size="compact" />
+                </View>
+              </View>
             ) : undefined
           }
           compact
