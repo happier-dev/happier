@@ -7,6 +7,7 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
+import { recordCachedMachineRpcDirectRouteUnavailable } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import { SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR, SERVER_TRANSFER_POLICY_UNAVAILABLE_ERROR } from '@/sync/domains/transfers/runtime/resolveTransferAvailability';
 
 const {
@@ -228,6 +229,33 @@ describe('daemonSessionFiles session fallback (boundary-only)', () => {
             request: { path: '/repo', asZip: true },
             destination: { writeBytes: vi.fn(), close: vi.fn() },
         })).resolves.toEqual({ ok: true, name: 'file.zip', sizeBytes: 0 });
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a Machine-only download on its admitted route if the Session becomes active', async () => {
+        const sessionId = 'session-resuming-during-download';
+        const machineId = 'machine-only-download-target';
+        seedSessionAndMachine({ sessionId, machineId, machineActive: true, sessionActive: false });
+        getReadyServerFeaturesMock.mockResolvedValue({
+            features: { machines: { enabled: true, transfer: { enabled: true, serverRouted: { enabled: false } } } },
+            capabilities: {},
+        } as FeaturesResponse);
+        recordCachedMachineRpcDirectRouteUnavailable({
+            serverId: getActiveServerSnapshot().serverId,
+            remoteMachineId: machineId,
+        }, 'direct_route_unavailable');
+        machineRpcWithServerScopeMock.mockImplementationOnce(async () => {
+            seedSessionAndMachine({ sessionId, machineId, machineActive: true, sessionActive: true });
+            throw Object.assign(new Error('Machine context unavailable'), { rpcErrorCode: 'machine_rpc_context_unavailable' });
+        });
+        sessionRpcWithServerScopeMock.mockResolvedValue({ success: false, error: 'Unexpected Session initialization' });
+
+        await expect(downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: vi.fn(), close: vi.fn() },
+        })).resolves.toEqual({ ok: false, error: 'Machine context unavailable' });
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 

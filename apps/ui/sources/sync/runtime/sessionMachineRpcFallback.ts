@@ -363,7 +363,8 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                     try {
                         return await invoke({ kind: 'machine_rpc_scoped', machineTarget, serverId });
                     } catch (error) {
-                        if (!isInit || !canFallback(error)) throw error;
+                        // The inactive-Session exception admits only the Machine route.
+                        if (!isInit || fallback.kind !== 'selected' || !canFallback(error)) throw error;
                         const errorCode = readRpcErrorCode(error) ?? 'unknown';
                         log.log('[sessionMachineRpcFallback] Falling back to session RPC method='
                             + method + ' errorCode=' + errorCode);
