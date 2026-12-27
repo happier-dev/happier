@@ -1,5 +1,5 @@
 import type { AppPaneContextValue } from '../panes/AppPaneContext';
-import { setActiveUnsavedChangesGuard, clearActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { setActiveUnsavedChangesGuard, clearActiveUnsavedChangesGuard, type ActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { AppPaneProvider, useAppPaneContext } from '../panes/AppPaneProvider';
 import { invokeWorkspaceAction } from './workspaceActionRuntime';
 import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
@@ -263,9 +263,9 @@ describe('workspace open-in-place through real entries', () => {
 
         const draft = { current: 'Edits in the first tab' };
         const dirty = { current: true };
-        const requestDecision = vi.fn(async () => 'discard' as const);
+        const requestDecision = vi.fn<ActiveUnsavedChangesGuard['requestDecision']>(async () => 'discard');
         setActiveUnsavedChangesGuard({ tabId: draftTab, isDirtyRef: dirty, requestDecision,
-            onDiscard: () => { draft.current = ''; }, tag: 'machines-rail-draft' });
+            onSave: async () => false, onDiscard: () => { draft.current = ''; }, tag: 'machines-rail-draft' });
         onTestFinished(clearActiveUnsavedChangesGuard);
 
         await screen.pressByTestIdAsync('sidebar-machines-all');
@@ -281,6 +281,17 @@ describe('workspace open-in-place through real entries', () => {
         expect(navigation().state.tabs[draftTab].target).toEqual(draftTarget);
         expect(draft.current).toBe('Edits in the first tab');
         expect(dirty.current).toBe(true);
+
+        requestDecision.mockResolvedValueOnce('save');
+        await act(async () => { navigation().navigationForTab(draftTab).replace('/settings'); });
+        expect(requestDecision).toHaveBeenCalledTimes(1);
+        expect(navigation().state.tabs[draftTab].target).toEqual(draftTarget);
+
+        requestDecision.mockResolvedValueOnce('save');
+        await act(async () => { navigation().closeTab(group().id, draftTab); });
+        expect(requestDecision).toHaveBeenCalledTimes(2);
+        expect(navigation().state.tabs[draftTab].target).toEqual(draftTarget);
+        expect(draft.current).toBe('Edits in the first tab');
     });
 
     it.each(['rail', 'row'] as const)('opens a real %s in place, focuses an existing destination, and reserves new tabs for explicit intent', async entry => {

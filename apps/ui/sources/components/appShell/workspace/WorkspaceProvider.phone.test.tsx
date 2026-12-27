@@ -247,10 +247,13 @@ describe('workspace owner on a phone', () => {
     it('keeps tab membership and focus unchanged when a phone open or close is declined', async () => {
         const screen = await render();
         const before = read(screen).workspace.state;
-        setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision: async () => 'keepEditing', tag: 'phone-test' });
+        const requestDecision = vi.fn(async () => 'save' as const);
+        setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision, onSave: async () => false, tag: 'phone-test' });
         await act(async () => { read(screen).workspace.phone?.openHref('/session/A3?serverId=home-a', 'newTab'); });
+        expect(requestDecision).toHaveBeenCalledTimes(1);
         expect(read(screen).workspace.state).toBe(before);
         await act(async () => { read(screen).tabs.close(before.groups[before.focusedGroupId].activeTabId); });
+        expect(requestDecision).toHaveBeenCalledTimes(2);
         expect(read(screen).workspace.state).toBe(before);
         expect(boundary.replaces).toEqual([]);
     });
