@@ -834,6 +834,45 @@ describe('SessionFollowEdge service', () => {
         expect(afterWithdrawal.observations.some(row => 'sourceSessionId' in row && row.sourceSessionId === source.id)).toBe(true);
     });
 
+    it.each(['changed interval', 'latest turn'])('observes primary Session input alongside detached Run input through the %s', async lookup => {
+        const owner = await createAccount();
+        const source = await createSession(owner.id);
+        const destination = await createSession(owner.id);
+        await placeSessionOnMachine(destination);
+        const follow = () => setSessionFollowSource({ policy: { preset: 'everything' }, accountId: owner.id,
+            sourceSessionId: source.id, destinationSessionId: destination.id });
+        if (lookup === 'changed interval') expect(await follow()).toMatchObject({ ok: true });
+
+        const turnId = 'primary-turn';
+        await db.sessionMessage.createMany({ data: [
+            { localId: 'primary-input', seq: 1, acceptedTurnId: turnId },
+            { localId: 'detached-input', seq: 2, targetExecutionRunId: 'detached-run',
+                acceptedTurnId: lookup === 'latest turn' ? turnId : 'detached-turn' },
+        ].map(row => ({ ...row, sessionId: source.id, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start a turn' } } },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' },
+            acceptedTurnKind: 'newTurn', turnStartWitnessId: row.acceptedTurnId,
+        })) });
+        await db.session.update({ where: { id: source.id }, data: { seq: 2 } });
+        if (lookup === 'latest turn') expect(await follow()).toMatchObject({ ok: true });
+        await db.sessionTurn.create({ data: { sessionId: source.id, turnId, status: 'completed', startedAt: 1n, updatedAt: 2n } });
+        await db.session.update({ where: { id: source.id }, data: { latestTurnId: turnId, latestTurnStatus: 'completed' } });
+
+        const principal = runtimePrincipal(owner.id);
+        const request = { principal, destinationSessionId: destination.id };
+        const [observation] = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, request));
+        if (!observation) throw new Error('Expected pending Session source');
+        expect(observation.delivered.transcriptSeq).toBe(lookup === 'latest turn' ? 2 : 0);
+        expect(observation.observed.transcriptSeq).toBe(2);
+        const observations = [{ policy: { preset: 'everything' as const }, sourceSessionId: source.id, relation: 'follower' as const,
+            expected: observation.delivered, consumed: observation.observed }];
+        expect(await inTx(tx => observeSessionFollowForDestinationInTx(tx, { ...request, wakeAdmission: {
+            eventLocalId: deriveSessionFollowWakeEventLocalIdV1({ destinationSessionId: destination.id,
+                publisherGeneration: destination.publisherGeneration.toString(), observations }),
+            observations, autonomousCheckIn: { afterTurns: 5 },
+        } }))).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+    });
+
     it.each(['host', 'workflow'])('counts a Follow wake for a turn a %s started without an accepted input in the latest input\'s exchange', async initiator => {
         const owner = await createAccount();
         const source = await createSession(owner.id);

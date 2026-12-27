@@ -1494,14 +1494,14 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
             continue;
         }
         const changedInputs = observation.consumed.transcriptSeq > observation.expected.transcriptSeq
-            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId,
+            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId, targetExecutionRunId: null,
                 seq: { gt: observation.expected.transcriptSeq, lte: observation.consumed.transcriptSeq },
                 acceptedTurnId: { not: null } }, select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, orderBy: { seq: 'asc' } })
             : [];
         // Agent-state and ready-event changes may not append an accepted input;
         // the current source Turn then supplies its already-bound original row.
         const sourceInputs = changedInputs.length > 0 ? changedInputs : source.latestTurnId
-            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId,
+            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId, targetExecutionRunId: null,
                 acceptedTurnId: source.latestTurnId }, select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, orderBy: { seq: 'asc' } })
             : [];
         const inputlessTurnRoot = sourceInputs.length === 0 && source.latestTurnId ? await readInputlessTurnExchangeRootInTx(tx, {
