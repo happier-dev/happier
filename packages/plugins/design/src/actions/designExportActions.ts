@@ -4,7 +4,7 @@ import {
     DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS, exportDesignTokens,
 } from '../artifacts/designExport.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { defineDesignAccountAction, designArtifactRevision, designCodeFrameAddress, designWorkRef,
+import { defineDesignAccountAction, designArtifactRevision, designCodeFrameAddress, designRepoSaveBasis, designWorkRef,
     openDesignExportSource, readDesignFrameCode } from './designActions.js';
 
 const codeInput = z.strictObject({
@@ -15,6 +15,7 @@ const codeInput = z.strictObject({
 const tokenInput = z.strictObject({
     ref: designWorkRef,
     revision: z.optional(designArtifactRevision),
+    repoSaveBasis: designRepoSaveBasis.optional(),
     format: z.enum(DESIGN_TOKEN_EXPORT_FORMATS),
 });
 
@@ -22,7 +23,7 @@ export const designExportActions = {
     [ids.exportCode]: defineDesignAccountAction(ids.exportCode, { key: 'plugins.design.actions.export.code', fallback: 'Export Design code' }, codeInput, false, readDesignFrameCode,
         { invokingUi: true, settings: true, returnsContent: 'files' }),
     [ids.exportTokens]: defineDesignAccountAction(ids.exportTokens, { key: 'plugins.design.actions.export.tokens', fallback: 'Export Design tokens' }, tokenInput, false, async (input, context) => {
-        const source = await openDesignExportSource(context, input.ref, input.revision);
+        const source = await openDesignExportSource(context, input.ref, input.revision, input.repoSaveBasis);
         return source.kind === 'system'
             ? exportDesignTokens(input.format, source.system.tokenModes, source.system)
             : exportDesignTokens(input.format, source.tokenModes);

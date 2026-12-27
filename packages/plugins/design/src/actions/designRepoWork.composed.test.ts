@@ -691,7 +691,20 @@ it('fetches scene media through the Studio read without opening unrelated asset 
         expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
         expect(io.reads.flat().every(path => !path.includes('/neighbor/'))).toBe(true);
         expect(opened.repoTokenModes?.[0]?.tokens['--sc-ink']).toBe('blue');
+        const code = { ref, frameId: 'Frame', format: 'html-css' } as const;
+        const tokenExport = { ref, format: 'css-tokens' } as const;
+        const context = { surface: 'cli', accountScope } as const;
+        const repoSaveBasis = opened.repoSaveBasis;
+        await expect(account.invokeAction(DESIGN_ACTION_IDS.exportCode, { ...code, repoSaveBasis }, context))
+            .resolves.toMatchObject({ code: expect.stringMatching(/--sc-ink:\s*blue/u) });
+        await expect(account.invokeAction(DESIGN_ACTION_IDS.exportTokens, { ...tokenExport, repoSaveBasis }, context))
+            .resolves.toMatchObject({ code: expect.stringMatching(/--sc-ink:\s*blue/u) });
+
         await writeFile(join(root, 'tokens.css'), ':root { --sc-ink: green; }');
+        await expect(account.invokeAction(DESIGN_ACTION_IDS.exportCode, { ...code, repoSaveBasis }, context))
+            .rejects.toMatchObject({ code: 'version_mismatch' });
+        await expect(account.invokeAction(DESIGN_ACTION_IDS.exportTokens, { ...tokenExport, repoSaveBasis }, context))
+            .rejects.toMatchObject({ code: 'version_mismatch' });
         io.reads.length = 0;
         const exported = await account.invokeAction(DESIGN_ACTION_IDS.exportCode, { ref, frameId: 'Frame', format: 'html-css' }, { surface: 'cli', accountScope });
         expect(JSON.stringify(exported)).toMatch(/--sc-ink:\s*green/u);

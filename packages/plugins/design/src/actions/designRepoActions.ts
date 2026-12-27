@@ -44,6 +44,7 @@ const repoWorkInput = { ref: DesignRepoRefSchema, work: DesignWorkV1Schema, medi
 const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: DesignRepoAssetDemandSchema.optional(),
     includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
+    requireSceneBasis: z.literal(true).optional(),
     assetChunk: DesignRepoAssetChunkRequestSchema.optional(), assetTransferClose: z.string().min(1).optional() });
 const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     linkedTokens: z.literal(true).optional(),

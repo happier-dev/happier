@@ -2252,12 +2252,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   // The export sheet says it itself.
   const presentExportFailure = (error: unknown) => failureText(error, say('plugins.design.ui.theExportCouldNotBe', 'The export could not be generated.'), input.presentFailure, input.signal);
+  async function exportBasis() {
+    // All exports use the scene once its pending edits are saved.
+    await savedWork();
+    input.signal.throwIfAborted();
+    if (repo?.failure) throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
+    if (repo) return { ref: repo.ref, repoSaveBasis: repo.basis };
+    const { ref, revision } = artifactBasis();
+    return { ref, revision };
+  }
+
   const readCode: Parameters<typeof DesignCanvasEditor>[0]['readCode'] = async (frameId, format, modeId, viewportId, nodeId) => {
     const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
     const result = await input.executeAction(
       frameFormat ? DESIGN_ACTION_IDS.exportCode : DESIGN_ACTION_IDS.exportTokens,
       {
-        ref: workRef, format, ...(artifact ? { revision: artifact.revision } : {}),
+        ...await exportBasis(), format,
         ...(frameFormat ? { frameId, ...(modeId ? { modeId } : {}), ...(viewportId ? { viewportId } : {}), ...(nodeId ? { nodeId } : {}) } : {}),
       },
       options,
@@ -2269,14 +2279,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
   type ExportTarget = Parameters<RenderExports['preflight']>[0];
   async function renderTarget(target: ExportTarget) {
-    // An edit made a moment ago belongs in the picture: wait for it to be saved.
-    await savedWork();
-    input.signal.throwIfAborted();
-    if (repo?.failure) throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
-    const scene = { ...target, modeId: target.modeId ?? DEFAULT_DESIGN_RENDER_MODE };
-    if (repo) return { ...scene, ref: repo.ref, repoSaveBasis: repo.basis };
-    const { ref, revision } = artifactBasis();
-    return { ...scene, ref, revision };
+    return { ...target, modeId: target.modeId ?? DEFAULT_DESIGN_RENDER_MODE, ...await exportBasis() };
   }
 
   type AddressedExport = Awaited<ReturnType<typeof renderTarget>>;

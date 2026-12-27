@@ -4196,13 +4196,19 @@ describe('Studio editing commands', () => {
         expect(f.confirm).not.toHaveBeenCalled();
     });
 
-    it('waits for an edit that is still being saved before it checks the frame for export', async () => {
+    it('waits for a pending scene save before previewing code, downloading it or checking the frame', async () => {
         const f = await studio({ locked: true });
         const run = f.executeAction.getMockImplementation()!;
         let save!: () => void;
         const saving = new Promise<void>(resolve => { save = resolve; });
+        const exported: JsonValue[] = [];
         const checked: JsonValue[] = [];
         f.executeAction.mockImplementation(async (id, value) => {
+            if (id === DESIGN_ACTION_IDS.exportCode) {
+                exported.push(value);
+                const { revision } = value as { revision: { bodyVersion: number } };
+                return { code: `saved scene ${revision.bodyVersion}` };
+            }
             if (id === DESIGN_ACTION_IDS.lint) {
                 checked.push(value);
                 return { issues: [], summary: { errors: 0, warnings: 0 } };
@@ -4212,14 +4218,36 @@ describe('Studio editing commands', () => {
         });
         const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
             .find(button => button.textContent?.trim() === label || button.getAttribute('aria-label') === label)!.click());
-        await press('Unlock');
-        await press('Export / Code');
-        await press('Image');
-        await press('Run checks');
-        expect(checked).toHaveLength(0);
-        await act(async () => { save(); await saving; });
-        await vi.waitFor(() => expect(checked).toEqual([expect.objectContaining({ revision: { headerVersion: 1, bodyVersion: 2 } })]));
-        expect(f.host.textContent).not.toContain('Save the current Design changes');
+        const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+        let downloaded: Blob | undefined;
+        URL.createObjectURL = (blob: Blob | MediaSource) => { downloaded = blob as Blob; return 'blob:design'; };
+        URL.revokeObjectURL = () => undefined;
+        const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        try {
+            await press('Unlock');
+            await press('Export / Code');
+            await press('Download');
+            await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+                .find(button => button.textContent?.includes('design.html'))!.click());
+            expect(exported).toEqual([]);
+            await act(async () => { save(); await saving; });
+            expect(f.host.textContent).toContain('saved scene 2');
+            expect(downloaded).toBeDefined();
+            const file = await new Promise((resolve) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.readAsText(downloaded!);
+            });
+            expect(file).toBe('saved scene 2');
+            await press('Image');
+            await press('Run checks');
+            expect(checked).toEqual([expect.objectContaining({ revision: { headerVersion: 1, bodyVersion: 2 } })]);
+        } finally {
+            save();
+            click.mockRestore();
+            URL.createObjectURL = urls.create;
+            URL.revokeObjectURL = urls.revoke;
+        }
     });
 
     it('submits a parameterized repository Work from Studio Fill using the template Action contract', async () => {

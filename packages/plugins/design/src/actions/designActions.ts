@@ -68,7 +68,7 @@ export const designWorkMutation = { ref, expectedRevision: revision.optional(), 
 const mutation = designWorkMutation;
 const frameAddress = { ref, frameId: designId };
 const readRenderTarget = z.strictObject({ frameId: designId });
-export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(revision),
+export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(revision), repoSaveBasis: designRepoSaveBasis.optional(),
     viewportId: z.optional(designId), modeId: z.optional(designId), nodeId: z.optional(designId) };
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
 const settingsKey = 'design-preferences';
@@ -94,6 +94,7 @@ type WorkReadOptions = DesignPackageReadOptionsV1 & Readonly<{
     includeAssetMimes?: true;
     repoSaveBasis?: DesignRepoSaveBasis;
     verifyAllObserved?: boolean;
+    requireSceneBasis?: true;
 }>;
 export type OpenArtifactWork = Awaited<ReturnType<typeof openDesignWorkContent>>;
 type OpenRepoWork = Awaited<ReturnType<typeof openRepoWork>>;
@@ -118,6 +119,7 @@ async function openRepoWorkEnvelope(context: PluginAccountActionContext, target:
         ref: target, includeAssets: options?.repoAssetDemand ?? (options?.includeAssets !== false),
         ...(options?.includeAssetMimes ? { includeAssetMimes: true } : {}),
         ...(options?.repoSaveBasis ? { repoSaveBasis: options.repoSaveBasis } : {}),
+        ...(options?.requireSceneBasis ? { requireSceneBasis: true } : {}),
         ...(options?.verifyAllObserved === undefined ? {} : { verifyAllObserved: options.verifyAllObserved }),
     }));
     return { ...repo, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: repo.title } };
@@ -204,9 +206,10 @@ function openSelectedWork(context: PluginAccountActionContext, target: DesignWor
     return openDesignWorkRevision(context, target, selected, options);
 }
 
-export async function openDesignExportSource(context: PluginAccountActionContext, target: DesignWorkRefV1, selected?: z.infer<typeof revision>) {
+export async function openDesignExportSource(context: PluginAccountActionContext, target: DesignWorkRefV1,
+    selected?: z.infer<typeof revision>, repoSaveBasis?: DesignRepoSaveBasis) {
     if (target.kind === 'repo' || selected) {
-        const opened = await openSelectedWork(context, target, selected, { includeAssets: false });
+        const opened = await openSelectedWork(context, target, selected, { includeAssets: false, repoSaveBasis });
         return { kind: 'work' as const, tokenModes: projectDesignSceneTokenModes(opened.work,
             'repoSaveBasis' in opened ? opened.repoTokenModes : undefined) };
     }
@@ -445,7 +448,10 @@ export function readWorkBreakpoints(
 
 export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof designCodeFrameAddress>> & { format: DesignCodeExportFormat },
     context: PluginAccountActionContext) {
-    const basis = await openSelectedWork(context, input.ref, input.revision, { repoAssetDemand: 'scene' });
+    const basis = await openSelectedWork(context, input.ref, input.revision, {
+        repoAssetDemand: 'scene', repoSaveBasis: input.repoSaveBasis,
+        ...(input.repoSaveBasis ? { requireSceneBasis: true } : {}),
+    });
     const { work, media } = basis;
     const frame = readDesignFrame(work, input.frameId);
     const projection = frame.viewportId === undefined ? await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis) : undefined;
