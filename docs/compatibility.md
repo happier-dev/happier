@@ -10872,11 +10872,13 @@ Connected Account schema trees have no qualified V4 group transport.
 ### Failed-request account attribution (0.3 development)
 
 Runtime-auth classifications add optional `providerReportedOrganizationId` as
-independent provider evidence. Explicit null means the organization is unproven;
-absence preserves predecessor interpretation. Sanitization and the canonical
-report-source projection retain this distinction through direct daemon reporting
-and recovery-intent comparison. Current runtime registration does not
-replace a captured failed credential tuple. Existing persisted intents remain
+independent provider evidence. Explicit null means the provider reported no
+organization. Absence preserves predecessor account-only evidence. Sanitization
+and the canonical report-source projection retain this distinction through
+direct daemon reporting and recovery-intent comparison. The captured credential
+tuple stands unless both organizations are known and disagree. With a
+contradiction or no captured profile, vendor organization evidence identifies a
+member only when it matches exactly one member. Existing persisted intents remain
 readable; missing history cannot reconstruct an identity already recorded
 incorrectly.
 

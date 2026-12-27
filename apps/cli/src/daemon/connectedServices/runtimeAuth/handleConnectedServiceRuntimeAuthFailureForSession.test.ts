@@ -444,7 +444,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         const classification: ConnectedServiceRuntimeFailureClassification = {
             kind: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription', profileId: 'launch', groupId: 'pool',
             groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
-            sourceProviderAccountId: 'same-user', sourceProviderOrganizationId: 'org-absent',
+            sourceProviderAccountId: 'same-user', sourceProviderOrganizationId: 'launch', providerReportedOrganizationId: 'org-absent',
             resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
         };
         await expect(authorizeConnectedServiceRuntimeAuthFailureSource({
@@ -476,7 +476,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         const classification: ConnectedServiceRuntimeFailureClassification = { kind: 'usage_limit', serviceId, profileId: null, groupId: null,
             quotaScope: 'account', groupGeneration: null, expectedCredentialRevision: null, resetsAtMs: null, planType: null,
             rateLimits: null, source: 'structured_provider_error', ...(modern ? {
-                profileId: 'old', groupId: 'pool', sourceProviderAccountId: null, providerReportedOrganizationId: null,
+                groupId: 'pool', sourceProviderAccountId: null, providerReportedOrganizationId: null,
             } : {}) };
         const resolveRegisteredRuntimeAuthFailureSource = async () => {
             const target = registry.getBySessionId(tracked.happySessionId);

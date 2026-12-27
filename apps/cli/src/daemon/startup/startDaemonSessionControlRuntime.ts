@@ -9432,26 +9432,9 @@ export async function startDaemonSessionControlRuntime(
   > = async ({ sessionId, classification }) => {
     return await withSessionAccountContext(sessionId, async (accountContext) =>
       await withSessionAccountHome(accountContext, async () => {
-        const groupId =
-          typeof classification.groupId === 'string'
-            ? classification.groupId.trim()
-            : '';
-        if (!groupId || typeof classification.serviceId !== 'string')
-          return classification;
-        // The V4 group owner accepts canonical qualified service refs directly.
-        if (
-          !(await readQualifiedConnectedServiceAuthGroup({
-            sessionId,
-            serviceId: classification.serviceId,
-            groupId,
-          }))
-        ) {
-          return classification;
-        }
         return await resolveRuntimeAuthFailureSourceProfile({
           classification,
-          requiresProviderOrganizationId: (await resolveConnectedAccountUsageIdentity(classification.serviceId))?.requiredContext === 'organization',
-          getGroupMembers: async () =>
+          getGroupMembers: async (groupId) =>
             (
               await readQualifiedConnectedServiceAuthGroup({
                 sessionId,

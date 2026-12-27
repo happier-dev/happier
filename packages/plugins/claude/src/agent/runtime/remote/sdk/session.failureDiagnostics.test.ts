@@ -927,17 +927,19 @@ it.each(['proven', 'unavailable', 'profile', 'rekey'] as const)('retains the dis
     row: {type: 'attachment', attachment: {type: 'credential_org', organizationUuid}, sessionId: 'native-issued', timestamp, ...extra},
   });
   try {
-    await observe('proof-org', 1000, 'initial_replay');
+    await observe('earlier-org', Date.now() - 1000, 'initial_replay');
     expect(events.filter(event => event.kind === 'connected-account-identity-observed')).toEqual([]);
     expect(readFiles).not.toHaveBeenCalled();
     await native.send({inputIds: ['issued-input'], input: {text: 'prompt'}, delivery: {kind: 'newTurn', turnId: 'issued-turn'}});
     await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
     expect(readFiles).toHaveBeenCalledWith(['.claude.json', '.credentials.json', '.happier-claude-connected-service-home.json']);
     accountId = 'later-account'; profileId = 'later-profile'; generation = 5;
-    await observe('future-org', 3000);
-    await observe('foreign-org', 1500, undefined, {sessionId: 'foreign'});
-    await observe('sidechain-org', 1600, undefined, {isSidechain: true});
-    await observe('future-org', 4000);
+    const sentAtMs = Date.now();
+    await observe('proof-org', sentAtMs + 1000, 'initial_replay');
+    await observe('future-org', sentAtMs + 3000);
+    await observe('foreign-org', sentAtMs + 1500, undefined, {sessionId: 'foreign'});
+    await observe('sidechain-org', sentAtMs + 1600, undefined, {isSidechain: true});
+    await observe('future-org', sentAtMs + 4000);
     expect(events.filter(event => event.kind === 'connected-account-identity-observed')).toMatchObject(identityMode === 'profile' ? [] : [
       {nativeSessionId: 'native-issued', providerOrganizationId: 'future-org'},
       {nativeSessionId: 'native-issued', providerOrganizationId: 'future-org'},
@@ -945,7 +947,7 @@ it.each(['proven', 'unavailable', 'profile', 'rekey'] as const)('retains the dis
     expect(readFiles.mock.calls.filter(([files]) => files.includes('.happier-claude-connected-service-home.json'))).toHaveLength(1);
     if (identityMode === 'rekey') await exec.emit({type: 'system', subtype: 'init', session_id: 'native-next'});
     const reportedOrganizationId = identityMode === 'rekey' ? null : 'proof-org';
-    await exec.emit({type: 'assistant', timestamp: 2000, error: 'rate_limit_error', isApiErrorMessage: true,
+    await exec.emit({type: 'assistant', timestamp: sentAtMs + 2000, error: 'rate_limit_error', isApiErrorMessage: true,
       message: {role: 'assistant', content: [{type: 'text', text: 'Usage limit reached'}]}});
     await exec.emit({type: 'result', subtype: 'error_during_execution', is_error: true, session_id: identityMode === 'rekey' ? 'native-next' : 'native-issued', errors: ['Usage limit reached']});
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({kind: 'turn-failed', diagnostic: expect.objectContaining({details: expect.objectContaining({

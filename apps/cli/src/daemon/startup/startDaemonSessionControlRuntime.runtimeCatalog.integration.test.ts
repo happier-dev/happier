@@ -8363,8 +8363,10 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; fromRun?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
+    type ClaudePoolIdentity = 'setup without organization row' | 'setup with organization row' | 'OAuth with shared organization' | 'OAuth with distinct organizations' | 'OAuth with distinct organizations, the second refused before its row';
     type RunOnPool = (pool: Readonly<{
         staged: readonly unknown[]; readActive: () => string;
+        askClaudePool: (resetsAtMs: number) => Promise<{ answer: string | null; requests: readonly string[]; memberStates: ReadonlyMap<string, unknown>; recoveries: readonly unknown[] }>;
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }) => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
@@ -8397,24 +8399,38 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi') => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
         const clock = gatewayAgent ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
         onTestFinished(() => { clock?.mockRestore(); });
         const service = gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
-            : { pluginId: 'acme.accounts', localId: 'keys' };
+            : claudeIdentity ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+                : { pluginId: 'acme.accounts', localId: 'keys' };
         const serviceId = buildQualifiedPluginContributionKey(service);
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const members = claudeIdentity ? ['first', 'second', 'third'] : ['first', 'second'];
+        const setupToken = claudeIdentity?.startsWith('setup');
+        const organization = (profileId: string) => claudeIdentity?.startsWith('OAuth with distinct organizations') ? 'org-' + profileId : 'org-shared';
+        const claudeCredential = (profileId: string) => buildConnectedServiceCredentialRecord({
+            now: Date.now(), serviceId: 'claude-subscription', profileId,
+            ...(setupToken ? { kind: 'token' as const, token: { token: 'fixture-' + profileId, providerAccountId: null, providerEmail: null } }
+                : { kind: 'oauth' as const, expiresAt: Date.now() + 60 * 60_000, oauth: {
+                    accessToken: 'fixture-' + profileId, refreshToken: 'refresh-' + profileId, idToken: null,
+                    scope: 'user:inference user:profile user:sessions:claude_code', tokenType: 'Bearer', providerAccountId: 'user-' + profileId,
+                    providerEmail: null, raw: { claudeAiOauth: { organizationUuid: organization(profileId) } },
+                } }),
+        });
         let active = 'first';
         let generation = 1;
         let runtimeStateRevision = 1;
         const memberStates = new Map<string, unknown>();
+        let applyClaudeGeneration: ((profileId: string, generation: number) => Promise<void>) | undefined;
         const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
             v: 1, ref: { service, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
             policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch },
             activeConnectedAccountId: active, generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
-            members: ['first', 'second'].map((connectedAccountId, priority) => ({
+            members: members.map((connectedAccountId, priority) => ({
                 v: 1, connectedAccountId, priority, enabled: true, state: memberStates.get(connectedAccountId) ?? {}, createdAt: 1, updatedAt: 1 })) });
         const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
             '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator');
@@ -8423,10 +8439,18 @@ describe('startDaemonSessionControlRuntime', () => {
         createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(((params: Parameters<
             typeof actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]) =>
             actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ ...params,
-                ...(gatewayAgent ? {} : { probeQuotaSnapshotsForGroup: undefined }), api: {
+                ...(gatewayAgent ? {} : { probeQuotaSnapshotsForGroup: undefined }),
+                ...(claudeIdentity ? { applyGeneration: async ({ activeProfileId: profileId, generation: targetGeneration }) => {
+                    if (!applyClaudeGeneration || !profileId || targetGeneration === null) throw new Error('Expected Claude runner generation');
+                    await applyClaudeGeneration(profileId, targetGeneration);
+                    return { ok: true as const, mode: 'hot_apply' as const, materializedTargetByServiceId: {
+                        [serviceId]: { serviceId, groupId: 'two-keys', profileId, generation: targetGeneration, credentialRevision },
+                    } };
+                } } : {}),
+                api: {
                 readGroup,
                 listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
+                    accounts: members.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: claudeIdentity ? (setupToken ? 'setup-token' : 'oauth') : 'manual',
                         revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })) }),
                 setActiveAccount: async ({ mutation }) => {
                     if (!('connectedAccountId' in mutation)) throw new Error('Unexpected Team member');
@@ -8452,8 +8476,18 @@ describe('startDaemonSessionControlRuntime', () => {
         // The Session's owner sent the stopped turn's message.
         fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
-            if (gatewayAgent && new URL(String(url)).pathname === '/v4/connect/qualified/group') {
+            const request = new URL(String(url));
+            if ((gatewayAgent || claudeIdentity) && request.pathname === '/v4/connect/qualified/group') {
                 return { status: 200, data: { group: await readGroup() } };
+            }
+            if (claudeIdentity && request.pathname === '/v4/connect/qualified/credential') {
+                const { accountId } = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
+                if (!members.includes(accountId)) throw new Error('Expected a saved Claude pool member');
+                return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                    ref: { service, accountId }, authenticationModeId: setupToken ? 'setup-token' : 'oauth', revisionSemantics: 'revisioned',
+                    credentialRevision, configurationRevision: null, content: { t: 'plain', v: claudeCredential(accountId) },
+                    metadata: { scopes: [], ...(!setupToken && { providerIdentity: { accountId: 'user-' + accountId, organizationId: organization(accountId) } }) },
+                }) };
             }
             return answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? answerLatestTurnInputsRead(url, 'other-session', 'stopped') ?? { status: 404, data: null };
         });
@@ -8507,6 +8541,23 @@ describe('startDaemonSessionControlRuntime', () => {
         let waitMetadata: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         let runtimeIssue: SessionRuntimeIssueV1 | undefined;
         const credentials = { token: 'token-daemon', encryption: null };
+        const accountApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
+        const refreshCoordinator = claudeIdentity ? new ConnectedServiceRefreshCoordinator({
+            api: accountApi, credentials, machineIdProvider: () => 'machine-1', activeServerDir: requestAuthDirectory,
+            baseDir: requestAuthDirectory, refreshWindowMs: 60_000, refreshLeaseMs: 60_000, now: Date.now,
+            qualifiedConnectedAccountRuntime: {
+                resolvePeerClass: () => 'advertised_v4',
+                readCredential: (await import('@/api/client/qualifiedConnectedAccountApi')).readQualifiedConnectedAccountCredentialV4,
+                establishedRuntimeOwner: {
+                    invokeWithReceipt: (async () => ({
+                        result: { status: 'connected' },
+                        basis: { credentialRevision, credentialConfigurationRevision: null, isCurrent: () => true },
+                    })) as unknown as NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['establishedRuntimeOwner']['invokeWithReceipt'],
+                    admitCredentialSeal: unexpected,
+                },
+                mutateCredentialHealth: unexpected, acquireRefreshLease: unexpected, mutateCredential: unexpected,
+            },
+        }) : null;
         const keyLimits = new Map([['first', true], ['second', false]]);
         const quotaWrites = new Map<string, ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>>();
         const quotaRefreshTimes = new Map<string, number>();
@@ -8517,7 +8568,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }).accounts;
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
-            api: { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
+            api: claudeIdentity ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, eventId, data, usageLimitRecovery }) => {
                 if (usageLimitRecovery) {
@@ -8529,7 +8580,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 stagedEventIds.add(`${sessionId}/${eventId}`);
                 return { persisted: true, delivered: true };
             } },
-            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => quotaCoordinator,
+            getConnectedServiceRefreshCoordinator: () => refreshCoordinator, getConnectedServiceQuotasCoordinator: () => quotaCoordinator,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised', connectedServiceRuntimeRegistry: registry,
             trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
@@ -8796,8 +8847,78 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
+            const askClaudePool = async (resetsAtMs: number) => {
+                if (!claudeIdentity) throw new Error('Expected a Claude subscription pool');
+                const { createClaudeRuntimeAuthIdentity } = await import('../../../../../packages/plugins/claude/src/agent/auth/services/runtime/requestIdentity');
+                const { createClaudeConnectedAccountNativeAuthCodec, classifyClaudeConnectedServiceRuntimeAuthFailure } =
+                    await import('../../../../../packages/plugins/claude/src/agent/auth/services/runtime/failure');
+                const codec = createClaudeConnectedAccountNativeAuthCodec();
+                const nativeHome = { readFiles: async (names: readonly string[]) => Object.fromEntries(
+                    await Promise.all(names.map(async name => [name, await readFile(join(requestAuthDirectory, name))] as const)),
+                ) };
+                const identity = createClaudeRuntimeAuthIdentity({ launchEnv: {
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                        kind: 'group', serviceId, groupId: 'two-keys', activeProfileId: active, fallbackProfileId: active, generation, credentialRevision,
+                    }]),
+                }, nativeHome, logger: { warn() {} } });
+                const requests: string[] = [];
+                const recoveries: unknown[] = [];
+                let files: Readonly<Record<string, Uint8Array>> | undefined;
+                applyClaudeGeneration = async (profileId, targetGeneration) => {
+                    const selection = { kind: 'group' as const, serviceId, groupId: 'two-keys', activeProfileId: profileId,
+                        groupGeneration: targetGeneration, credentialRevision };
+                    files = codec.materialize({ credential: claudeCredential(profileId), selection, files }).files;
+                    await Promise.all(Object.entries(files).map(([name, bytes]) => writeFile(join(requestAuthDirectory, name), bytes)));
+                    registry.registerTarget({ pid: tracked.pid, sessionId: 'pool-session', agentId: 'claude',
+                        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+                            [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId },
+                        } },
+                        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
+                            { ...selection, generation: targetGeneration, fallbackProfileId: 'first' },
+                        ]) },
+                    });
+                };
+                await applyClaudeGeneration(active, generation);
+                // Send at most three requests so a regression reports the repeated member.
+                for (let attempt = 0; attempt < members.length; attempt += 1) {
+                    await identity.captureRequest();
+                    const { claudeAiOauth } = JSON.parse(await readFile(join(requestAuthDirectory, '.credentials.json'), 'utf8')) as {
+                        claudeAiOauth: { accessToken: string };
+                    };
+                    const vendorAccount = members.find(member => claudeAiOauth.accessToken === 'fixture-' + member);
+                    if (!vendorAccount) throw new Error('The vendor did not receive a pool credential');
+                    requests.push(vendorAccount);
+                    if (vendorAccount === 'third') return { answer: 'The third account answered', requests, memberStates, recoveries };
+                    const now = Date.now();
+                    const namesOrganization = claudeIdentity !== 'setup without organization row'
+                        && !(claudeIdentity.endsWith('before its row') && attempt === 1);
+                    if (namesOrganization) identity.observeSource({
+                        providerSessionId: 'claude-pool', sourceId: 'organization-' + attempt,
+                        row: { type: 'attachment', attachment: { type: 'credential_org', organizationUuid: organization(vendorAccount) },
+                            sessionId: 'claude-pool', timestamp: new Date(now).toISOString(), isSidechain: false },
+                    });
+                    const evidence = identity.readFailure(now, 'claude-pool');
+                    expect(evidence).toMatchObject({
+                        profileId: vendorAccount, groupGeneration: generation, credentialRevision,
+                        sourceProviderOrganizationId: setupToken ? null : organization(vendorAccount),
+                        providerReportedOrganizationId: namesOrganization ? organization(vendorAccount) : null,
+                    });
+                    if (!evidence) throw new Error('Expected captured Claude request identity');
+                    const classification = classifyClaudeConnectedServiceRuntimeAuthFailure({ ...evidence,
+                        error: { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: resetsAtMs, utilization: 100 } },
+                    });
+                    expect(classification).toMatchObject({ kind: 'usage_limit', resetsAtMs });
+                    const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+                        headers: { 'x-happier-daemon-token': 'control' },
+                        payload: { sessionId: 'pool-session', reportId: 'claude-refusal-' + attempt, switchesThisTurn: attempt, classification },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    recoveries.push(response.json().result);
+                }
+                return { answer: null, requests, memberStates, recoveries };
+            };
             try {
-                await run({ staged, readActive: () => active,
+                await run({ staged, readActive: () => active, askClaudePool,
                     reportCloudRefusal: async (kind, used) => {
                         const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                             headers: { 'x-happier-daemon-token': 'control' },
@@ -8943,6 +9064,19 @@ describe('startDaemonSessionControlRuntime', () => {
             await rm(requestAuthDirectory, { recursive: true, force: true });
         }
     };
+
+    it.each<ClaudePoolIdentity>(['OAuth with distinct organizations', 'setup without organization row', 'setup with organization row',
+        'OAuth with shared organization', 'OAuth with distinct organizations, the second refused before its row'])('uses each spent Claude pool member once (%s)', async identity => {
+        await withSessionsOnPool('direct', false, async ({ askClaudePool }) => {
+            const resetsAtMs = Date.now() + 60 * 60_000;
+            const { answer, requests, memberStates, recoveries } = await askClaudePool(resetsAtMs);
+            expect(requests, JSON.stringify(recoveries)).toEqual(['first', 'second', 'third']);
+            expect(answer).toBe('The third account answered');
+            for (const profileId of ['first', 'second']) expect(memberStates.get(profileId)).toMatchObject({
+                lastFailureKind: 'usage_limit', lastFailureProviderLimitId: 'five_hour', quotaExhaustedUntilMs: resetsAtMs,
+            });
+        }, true, undefined, identity);
+    });
 
     it.each(['usage_limit', 'auth_expired'] as const)('moves the pool on after the cloud refused its account (%s), and neither restarts the Session nor sends anything', async kind => {
         await withSessionsOnPool('cloud', true, async ({ staged, readActive, reportCloudRefusal }) => {
