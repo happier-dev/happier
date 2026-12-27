@@ -7152,6 +7152,7 @@ const externalSessionOperationTranslations = { ja: {
     operationActionErrorUpgradeRequired: 'この操作を使用するには、ソースマシンの Happier を更新してください。',
     operationActionErrorNotFound: 'この処理は利用できなくなりました。',
     operationActionErrorConflict: '別の処理がこのセッションを制御しています。',
+    takeoverActionErrorAlreadyActive: 'この会話はすでに別のデバイスで引き継ぎ中です。',
     operationActionErrorStaleRevision: '処理内容が変更されました。最新の進行状況を確認してから再試行してください。',
     operationActionErrorInvalidState: '現在の処理状態ではこの操作を使用できません。',
     operationActionErrorNotAllowed: 'この処理を制御する権限がありません。',

@@ -1,5 +1,5 @@
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ExternalSessionOperationActionErrorCodeV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import type { ExternalSessionOperationActionErrorCodeV1, ExternalSessionOperationActionErrorV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
@@ -49,6 +49,18 @@ export function presentExternalSessionOperationActionError(
     code: ExternalSessionOperationActionErrorCodeV1,
 ): ExternalSessionOperationActionErrorTranslationKey {
     return ERROR_TRANSLATION_KEYS[code];
+}
+
+export function presentExternalSessionTakeoverActionError(
+    error: ExternalSessionOperationActionErrorV1,
+    phase: 'start' | 'resume',
+): string {
+    if (error.code === 'operation_conflict') {
+        return t('externalSessions.takeoverActionErrorAlreadyActive');
+    }
+    return phase === 'start'
+        ? error.message
+        : t(presentExternalSessionOperationActionError(error.code));
 }
 
 export type NativeImportMissingCliPresentation = Readonly<{

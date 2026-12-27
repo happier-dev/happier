@@ -7092,6 +7092,7 @@ const externalSessionOperationTranslations = { zhHans: {
     operationActionErrorUpgradeRequired: '请更新源机器上的 Happier 以使用此操作。',
     operationActionErrorNotFound: '此操作已不可用。',
     operationActionErrorConflict: '另一项操作已在控制此会话。',
+    takeoverActionErrorAlreadyActive: '另一台设备正在接管此对话。',
     operationActionErrorStaleRevision: '操作已发生变化。请查看最新进度后重试。',
     operationActionErrorInvalidState: '当前操作状态下无法使用此操作。',
     operationActionErrorNotAllowed: '你没有控制此操作的权限。',

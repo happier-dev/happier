@@ -7204,6 +7204,7 @@ const externalSessionOperationTranslations = { de: {
     operationActionErrorUpgradeRequired: 'Aktualisiere Happier auf dem Quellrechner, um diese Aktion zu nutzen.',
     operationActionErrorNotFound: 'Diese Operation ist nicht mehr verfügbar.',
     operationActionErrorConflict: 'Eine andere Operation steuert diese Session bereits.',
+    takeoverActionErrorAlreadyActive: 'Diese Unterhaltung wird bereits auf einem anderen Gerät übernommen.',
     operationActionErrorStaleRevision: 'Die Operation hat sich geändert. Prüfe ihren aktuellen Fortschritt und versuche es dann noch einmal.',
     operationActionErrorInvalidState: 'Diese Aktion gibt es im aktuellen Zustand der Operation nicht.',
     operationActionErrorNotAllowed: 'Du darfst diese Operation nicht steuern.',

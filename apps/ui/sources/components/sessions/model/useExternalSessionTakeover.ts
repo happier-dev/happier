@@ -23,7 +23,7 @@ import { t } from '@/text';
 import {
     createExternalSessionTranscriptLiveSourceKeyFromLink,
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
-import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import { presentExternalSessionTakeoverActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import type { ExternalSessionTakeoverDirectorySuggestion } from '@/components/sessions/external/takeover/suggestExternalSessionTakeoverDirectory';
 import { resolveExternalSessionTakeoverTargetDirectory } from '@/components/sessions/external/takeover/resolveExternalSessionTakeoverTargetDirectory';
 
@@ -239,7 +239,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 return null;
             }
             if (!result.ok) {
-                Modal.alert(t('common.error'), result.error.message);
+                Modal.alert(t('common.error'), presentExternalSessionTakeoverActionError(result.error, 'start'));
                 return null;
             }
 
@@ -254,7 +254,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 );
                 if (!isRequestCurrent() && (!sendSignal || sendSignal.aborted)) return null;
                 if (!continued.ok) {
-                    Modal.alert(t('common.error'), t(presentExternalSessionOperationActionError(continued.error.code)));
+                    Modal.alert(t('common.error'), presentExternalSessionTakeoverActionError(continued.error, 'resume'));
                 } else {
                     presentation = continued.presentation;
                 }

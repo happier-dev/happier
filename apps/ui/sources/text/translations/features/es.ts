@@ -7090,6 +7090,7 @@ const externalSessionOperationTranslations = { es: {
     operationActionErrorUpgradeRequired: 'Actualiza Happier en la máquina de origen para usar esta acción.',
     operationActionErrorNotFound: 'Esta operación ya no está disponible.',
     operationActionErrorConflict: 'Otra operación ya está controlando esta sesión.',
+    takeoverActionErrorAlreadyActive: 'Ya se está tomando el control de esta conversación en otro dispositivo.',
     operationActionErrorStaleRevision: 'La operación cambió. Revisa el progreso más reciente e inténtalo de nuevo.',
     operationActionErrorInvalidState: 'Esta acción no está disponible en el estado actual de la operación.',
     operationActionErrorNotAllowed: 'No tienes permiso para controlar esta operación.',

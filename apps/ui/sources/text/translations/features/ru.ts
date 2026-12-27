@@ -7227,6 +7227,7 @@ const externalSessionOperationTranslations = { ru: {
     operationActionErrorUpgradeRequired: 'Обновите Happier на исходной машине, чтобы использовать это действие.',
     operationActionErrorNotFound: 'Эта операция больше недоступна.',
     operationActionErrorConflict: 'Другая операция уже управляет этой сессией.',
+    takeoverActionErrorAlreadyActive: 'Эту беседу уже перехватывают на другом устройстве.',
     operationActionErrorStaleRevision: 'Операция изменилась. Проверьте актуальный прогресс и повторите попытку.',
     operationActionErrorInvalidState: 'Это действие недоступно в текущем состоянии операции.',
     operationActionErrorNotAllowed: 'У вас нет разрешения управлять этой операцией.',

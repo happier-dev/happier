@@ -83,6 +83,7 @@ export const en = {
     operationActionErrorUpgradeRequired: 'Update Happier on the source machine to use this action.',
     operationActionErrorNotFound: 'This operation is no longer available.',
     operationActionErrorConflict: 'Another operation is already controlling this session.',
+    takeoverActionErrorAlreadyActive: 'This conversation is already being taken over on another device.',
     operationActionErrorStaleRevision: 'The operation changed. Review its latest progress, then try again.',
     operationActionErrorInvalidState: 'This action is not available for the operation’s current state.',
     operationActionErrorNotAllowed: 'You do not have permission to control this operation.',

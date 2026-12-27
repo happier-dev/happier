@@ -7228,6 +7228,7 @@ const externalSessionOperationTranslations = { fr: {
     operationActionErrorUpgradeRequired: 'Mets Happier à jour sur la machine source pour utiliser cette action.',
     operationActionErrorNotFound: 'Cette opération n’est plus disponible.',
     operationActionErrorConflict: 'Une autre opération contrôle déjà cette session.',
+    takeoverActionErrorAlreadyActive: 'La reprise de cette conversation est déjà en cours sur un autre appareil.',
     operationActionErrorStaleRevision: 'L’opération a changé. Vérifie sa progression la plus récente, puis réessaie.',
     operationActionErrorInvalidState: 'Cette action n’est pas disponible dans l’état actuel de l’opération.',
     operationActionErrorNotAllowed: 'Tu n’as pas la permission de contrôler cette opération.',

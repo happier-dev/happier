@@ -248,6 +248,26 @@ it('reuses an uncertain Start key only for the same takeover and renews it after
     }
 });
 
+it.each([
+    'Takeover idempotency request changed.',
+    'Takeover operation is already active.',
+])('explains a concurrent takeover to the second device (%s)', async (message) => {
+    answerRpc = (request) => {
+        expect(request.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START}`);
+        return { ok: false, error: { code: 'operation_conflict', message } };
+    };
+    const hook = await mount();
+    try {
+        expect(await confirmTakeover(hook, 'persisted')).toBe(false);
+        expect(modal.spies.alert).toHaveBeenCalledWith(
+            expect.any(String),
+            'This conversation is already being taken over on another device.',
+        );
+    } finally {
+        await hook.unmount();
+    }
+});
+
 it.each(['persisted', 'direct'] as const)('goes on after Start without a second press (%s)', async (action) => {
     const hook = await mount();
     try {
