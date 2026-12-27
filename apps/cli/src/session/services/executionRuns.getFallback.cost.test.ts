@@ -61,6 +61,23 @@ describe('getExecutionRun fallback O(1) lookup cost contract', () => {
     }
   });
 
+  it.each([
+    { waitForInputId: 'missing-input' },
+    { waitForOutput: { kind: 'review_walkthrough', comparisonId: 'exact-comparison' } },
+  ] as const)(
+    'reports an unavailable observation for an exact Get after the Run ends (%j)', async wait => {
+      homeDir = await createTempDir('happier-execrun-exact-get-', tmpdir());
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' });
+      reloadConfiguration();
+      await retainExecutionRunState(makeRunState('ended', 10_000));
+      const context = { token: 'tok', sessionId: 'sess-1', mode: 'plain' as const, ctx: null };
+      await expect(getExecutionRun({ ...context, request: { runId: 'ended' } }))
+        .resolves.toMatchObject({ ok: true, data: { run: { runId: 'ended', status: 'succeeded' } } });
+      await expect(getExecutionRun({ ...context, request: { runId: 'ended', ...wait } }))
+        .resolves.toMatchObject({ ok: false, code: 'execution_run_target_unavailable' });
+    },
+  );
+
   it('opens only the requested run sealed file and marker file instead of scanning all retained runs and markers', async () => {
     homeDir = await createTempDir('happier-execrun-get-cost-', tmpdir());
     envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' });

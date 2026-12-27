@@ -237,7 +237,14 @@ async function listRetainedExecutionRuns(sessionId: string, requesterAccountId?:
         .map((record) => projectExecutionRunPublicState(record.state));
 }
 
-type RetainedExecutionRunRequest = Pick<ExecutionRunGetRequest, 'runId' | 'includeStructured' | 'includeLatestToolResult'>;
+type RetainedExecutionRunRequest = Pick<ExecutionRunGetRequest,
+    'runId' | 'includeStructured' | 'includeLatestToolResult' | 'waitForInputId' | 'waitForOutput'>;
+
+function refuseRetainedExecutionRunObservation(request: RetainedExecutionRunRequest) {
+    return request.waitForInputId || request.waitForOutput
+        ? { ok: false as const, code: 'execution_run_target_unavailable' as const }
+        : undefined;
+}
 
 async function getRetainedExecutionRun(
     params: Readonly<{ sessionId: string; request: RetainedExecutionRunRequest; requesterAccountId?: string }>,
@@ -274,7 +281,7 @@ export async function readRetainedAttachedExecutionRun(params: Readonly<{
     signal?: AbortSignal;
 }>): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
     params.signal?.throwIfAborted();
-    const retained = await getRetainedExecutionRun(params);
+    const retained = refuseRetainedExecutionRunObservation(params.request) ?? await getRetainedExecutionRun(params);
     params.signal?.throwIfAborted();
     return retained;
 }
@@ -397,7 +404,10 @@ async function buildExecutionRunListFallbackRuns(
 
 async function buildExecutionRunGetFallback(
     context: ExecutionRunRpcContext & Readonly<{ request: RetainedExecutionRunRequest }>,
-): Promise<Readonly<{ ok: true; data: ExecutionRunGetResponse | null }> | Readonly<{ ok: false }>> {
+): Promise<Readonly<{ ok: true; data: ExecutionRunGetResponse | null }>
+    | Readonly<{ ok: false; code?: 'execution_run_target_unavailable' }>> {
+    const refusal = refuseRetainedExecutionRunObservation(context.request);
+    if (refusal) return refusal;
     const retained = await getRetainedExecutionRun(context);
     if (retained.ok) return { ok: true, data: retained.data };
     const params = { ...context, runId: context.request.runId };
@@ -791,6 +801,7 @@ export async function getExecutionRun(
 
         const fallback = await buildExecutionRunGetFallback({ ...params, request });
         if (!fallback.ok) {
+            if (fallback.code) return { ok: false, code: fallback.code };
             return { ...result, code: classifyExecutionRunServiceFallback(result) ?? result.code };
         }
         if (!fallback.data) {
@@ -810,13 +821,8 @@ export async function getExecutionRun(
         }
 
         const fallback = await buildExecutionRunGetFallback({ ...params, request });
-        if (!fallback.ok) {
-            return toExecutionRunFallbackExhaustedError(
-                error,
-                classifyExecutionRunRpcFallback(error) ?? 'execution_run_target_unavailable',
-            );
-        }
-        if (!fallback.data) {
+        if (!fallback.ok && fallback.code) return { ok: false, code: fallback.code };
+        if (!fallback.ok || !fallback.data) {
             return toExecutionRunFallbackExhaustedError(
                 error,
                 classifyExecutionRunRpcFallback(error) ?? 'execution_run_target_unavailable',
