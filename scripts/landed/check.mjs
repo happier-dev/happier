@@ -180,6 +180,8 @@ export function diagnostics(output, folder) {
 }
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
+const AGENT_CODE = /^(?:apps\/cli\/src\/agent|packages\/(?:agents|plugins))\//u;
+const ENGINE_TEST = /^apps\/cli\/src\/(?:testkit\/engines|agent\/runtime\/bridges\/executionRun)\//u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
 const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
 const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
@@ -459,6 +461,10 @@ export async function tests({ entry, sha, tell, quick }) {
     const before = changed.length ? listed(entry.sha) : undefined;
     // A failure is somebody's only when the same file ran before, or did not exist.
     for (const [i, file] of changed.entries()) entry.open[file] = { from: waits(file) ? entry.open[file].from : entry.ran[file] ?? (before.has(file) ? null : entry.sha), reason: WAITS, next: 'round', since: landed.get(file) - i };
+    // One changed file of an Agent can break any engine, and no test beside it says so. They take turns with the repeated ones.
+    if ([...landed.keys()].some(file => AGENT_CODE.test(file) && SOURCE.test(file) && !isTest(file))) {
+      for (const file of known) if (ENGINE_TEST.test(file) && isTest(file) && !waits(file) && entry.open[file]?.next !== 'change') entry.open[file] = { from: entry.ran[file] ?? null, reason: AGENTS, next: 'round', tried: Date.now() };
+    }
     if (!changed.length) entry.notRun.push('tests: no tests ran at this commit');
     entry.sha = entry.at = sha;
   }
@@ -572,13 +578,14 @@ export async function tests({ entry, sha, tell, quick }) {
     tell({ events, now: [] });
     return next;
   };
-  // Ordinary tests share a run, behind the question whether the start files load. Each other group has its own place.
+  // Ordinary tests share a run, behind the question whether the start files load, and wait like everybody. Each other group
+  // has its own place and lets all others go first.
   const together = groups.filter(({ kind }) => ordinary(kind)).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
   if (quick !== false && entry.startsSeen !== sha && known.has(ENTRY_LOADS)) together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
   const shared = async () => {
     if (!together.length) return;
     const argument = quote(JSON.stringify(together.map(([folder, command]) => [folder, command])));
-    const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { options: '--queue-last', onStart: i => tell({ now: [together[i][0]] }), onEnd: (i, run) => together[i][2](run) });
+    const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { onStart: i => tell({ now: [together[i][0]] }), onEnd: (i, run) => together[i][2](run) });
     for (const [, , , group] of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
   };
   const alone = async one => { // what its first setup leaves out goes to the next one; what needs more memory runs again with more
@@ -730,6 +737,7 @@ const MARK = '\t';
 /** One line of a complete list: the failure, how sure the commit is, the commit, its Lane. */
 export const row = ({ file, text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, !known ? 'first look' : inTests({ file }) ? 'new in a test' : 'new', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
 const WAITS = 'waits for its turn';
+const AGENTS = 'code of an Agent changed, they run again';
 /** How many test files landed and did not run yet, and since when. */
 export function untried({ open = {} } = {}) {
   const since = Object.values(open).filter(({ reason }) => reason === WAITS).map(one => one.since);
@@ -785,7 +793,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (untried(entry)) own.push(`tests: ${untried(entry)}`);
     for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
-      own.push(`${group}: ${names.join(', ')}`);
+      own.push(`${group}: ${group.endsWith(AGENTS) ? `${names.length} files` : names.join(', ')}`);
     }
     const packages = Object.entries(entry.packages ?? {});
     const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));
@@ -881,8 +889,14 @@ async function follow(folder) {
     if (events?.length) appendFileSync(join(folder, 'LANDED.log'), events.map(event => `${clock(Date.now())} ${event}\n`).join(''));
     publish();
   };
-  const local = async (name, step, revision, own = name) => {
+  // The types of the small packages and the ordinary tests take turns: the check holds one small place that others could use.
+  let turn = Promise.resolve();
+  const local = async (name, step, revision, own = name, shares = false) => {
     for (;;) {
+      let done;
+      const before = turn;
+      if (shares) turn = new Promise(resolve => { done = resolve; });
+      if (shares) await before;
       const entry = state[name] ??= { failures: {} };
       running[own] = { since: Date.now() };
       try {
@@ -894,6 +908,7 @@ async function follow(folder) {
       }
       delete running[own];
       publish();
+      done?.();
       await new Promise(next => setTimeout(next, MINUTE));
     }
   };
@@ -936,13 +951,13 @@ async function follow(folder) {
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
   };
-  const loops = { generated: () => remote('generated'), tests: () => Promise.all([true, false].map(quick => local('tests', options => tests({ ...options, quick }), () => git('rev-parse', NEWEST).trim(), quick ? 'tests' : 'tests that need more'))),
+  const loops = { generated: () => remote('generated'), tests: () => Promise.all([true, false].map(quick => local('tests', options => tests({ ...options, quick }), () => git('rev-parse', NEWEST).trim(), quick ? 'tests' : 'tests that need more', quick))),
     // One group that waits long for a place holds up no other.
     types: () => Promise.all([...LARGE, undefined].map(large => local('types', options => types({ ...options, large }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
-    }, large ? `types (${large})` : 'types (small packages)'))) };
+    }, large ? `types (${large})` : 'types (small packages)', !large))) };
   // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
   const sweep = async worker => {
     for (;;) {

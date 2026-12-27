@@ -384,6 +384,35 @@ test('keeps the failed generated landing visible at the same revision', async t 
   assert.doesNotMatch(recovered, /standing still|delivery refused/u);
 });
 
+test('the types of the small packages and the ordinary tests hold one place between them, one after the other', async t => {
+  const { home, repo, git, write, push } = landingRepository(t);
+  write('package.json', JSON.stringify({ private: true }));
+  write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
+  mkdirSync(join(repo, 'packages/a'), { recursive: true });
+  write('packages/a/package.json', JSON.stringify({ name: 'a', version: '1.0.0', scripts: { typecheck: 'true' } }));
+  // In place of the launcher: it says when a run begins and ends, and takes a while.
+  const log = join(home, 'runs');
+  mkdirSync(join(repo, 'apps/stack/bin'), { recursive: true });
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `#!/bin/sh\ncase "$*" in *--types*) what=types ;; *) what=tests ;; esac\necho "$what begins" >>${log}; sleep 2; echo "$what ends" >>${log}\n`, { mode: 0o755 });
+  execFileSync('pnpm', ['install', '--lockfile-only', '--offline'], { cwd: repo });
+  push('feat: start');
+  const sha = git('rev-parse', 'HEAD').trim();
+  write('packages/a/one.test.ts', '');
+  push('test: add one');
+  git('push', '-q', 'origin', 'HEAD:refs/p03/generated-current');
+  const out = join(home, 'out');
+  mkdirSync(out);
+  writeFileSync(join(out, 'landed-state.json'), JSON.stringify({ tests: { sha, failures: {} } }));
+  git('config', 'happier.landedSteps', 'types tests');
+  const follower = spawn(process.execPath, ['scripts/landed/check.mjs', '--follow', out], { cwd: repo, env: { ...process.env, LANDED_CHECK_LIMITED: '1' }, stdio: 'inherit' });
+  const closed = once(follower, 'close');
+  t.after(async () => { follower.kill(); await closed; });
+  const said = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
+  for (let i = 0; i < 300 && said().length < 4; i += 1) await new Promise(next => setTimeout(next, 100));
+  assert.equal(said().length, 4, readFileSync(join(out, 'LANDED.md'), 'utf8'));
+  for (const i of [0, 2]) assert.equal(said()[i].split(' ')[0], said()[i + 1].split(' ')[0], said().join(', '));
+});
+
 test('the page tells what a worker says, and that its files did not land', async t => {
   const home = mkdtempSync(join(tmpdir(), 'landed-'));
   mkdirSync(join(home, 'worker/repo/scripts/landed'), { recursive: true });
@@ -676,7 +705,7 @@ test('a round takes the last landed files first, the others keep their turn thro
   assert.equal(Object.keys((await tests()).ran).length, 168);
 });
 
-test('the tests let every other run go first, and what needs more memory runs again with more', async t => {
+test('ordinary tests have one place in the line, the others let every run go first, and what needs more memory runs again with more', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
   write('apps/stack/bin/hstack-exec', launcher.replace('echo run', 'case "$2 $*" in --cwd=packages/a*--large*) ;; --cwd=packages/a*) echo "$*" >>asked; echo OUT OF MEMORY; exit 137 ;; esac\necho run'));
@@ -688,7 +717,27 @@ test('the tests let every other run go first, and what needs more memory runs ag
   const { ran, page } = await tests();
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/big.integration.test.ts', 'packages/a/src/one.test.ts'], page);
   const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
-  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-last|queue-first|large)/gu) ?? []).join(' ')).sort(), ['--large --queue-first', '--queue-last', '--queue-last']);
+  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-last|queue-first|large)/gu) ?? []).join(' ')).sort(), ['', '--large --queue-first', '--queue-last']);
+});
+
+test('a change of an Agent brings the tests of the engines and of Runs back, each once', async t => {
+  const { entry, write, commit, file, tests } = await repositoryWithTests(t);
+  const engine = 'apps/cli/src/testkit/engines/one.composed.test.ts';
+  const run = 'apps/cli/src/agent/runtime/bridges/executionRun/two.test.ts';
+  const waiting = () => Object.entries(entry.open).filter(([, { next }]) => next === 'round').map(([path]) => path).sort();
+  write('apps/cli/package.json', JSON.stringify({ name: 'cli' }));
+  write('apps/cli/vitest.config.ts', 'export default {};\n');
+  for (const path of [engine, run]) write(path, "import { it } from 'vitest';\nit('is there', () => {});\n");
+  commit('test: add both', 'TWO');
+  const first = await tests();
+  assert.deepEqual(Object.keys(first.ran).sort(), [run, engine]);
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  commit('test: add one elsewhere', 'THREE');
+  assert.equal((await tests()).ran[engine], first.sha);
+  write('packages/plugins/x/src/index.ts', 'export const x = 1;\n');
+  commit('feat: change a plugin', 'FOUR');
+  const after = await tests();
+  assert.deepEqual([after.ran[engine], after.ran[run], waiting()], [after.sha, after.sha, []]);
 });
 
 test('the slow tests have a loop of their own, and a file that lands again while it runs keeps its turn', async t => {
