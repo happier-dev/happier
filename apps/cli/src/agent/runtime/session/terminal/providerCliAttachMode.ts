@@ -7,6 +7,7 @@ import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/cr
 import type { HostProviderCliAttachSurface, HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
 import { logger } from '@/ui/logger';
 import { requireAgentNativeLaunchAuthorityForHost, type HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1';
 import type { SessionProviderCliAttachPrepareRequestV1, SessionProviderCliAttachPrepareResultV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -469,10 +470,15 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 if (lifecycleSignal.aborted) return { type: 'exit' as const, code: 0 };
                 if (localAbortController.signal.aborted) return { type: 'switch' as const };
                 const detail = readNativeStartupFailureDetail(error);
+                const refusal = isPluginError(error) && error.code === 'agent_isolation_unavailable' ? error.details : undefined;
+                const isolatedHostedAttach = params.hostPresentation && refusal && typeof refusal === 'object'
+                    && !Array.isArray(refusal) && 'launchKind' in refusal && refusal.launchKind === 'attach'
+                    && 'reason' in refusal && refusal.reason === 'agent_launch_kind_unavailable';
                 return followAfterAttachFailure({
                     sessionId: params.session.sessionId,
                     code: detail.providerErrorCode,
                     message: detail.providerErrorMessage,
+                    ...(isolatedHostedAttach ? { isolatedHostedAttach: true } : {}),
                 });
             } finally {
                 activeAttach = null;
@@ -524,15 +530,22 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     return Object.freeze({ runtime, terminalRemoteModeLoop: modeLoop });
 }
 
-function followAfterAttachFailure({ sessionId, code, message }: Readonly<{
+function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAttach }: Readonly<{
     sessionId: string;
     code?: string | number;
     message?: string;
+    isolatedHostedAttach?: true;
 }>) {
     const reason = message && projectNativeStartupFailureMessage(redactTranscriptSecrets(message));
     logger.infoFile('[native-agent] Managed terminal restoration failed; retaining remote Session', {
         error: 'managed_provider_attach_startup_failed', sessionId, reason, causeCode: code,
     });
+    if (isolatedHostedAttach) {
+        return {
+            type: 'switch' as const,
+            followerNotice: 'With Separate users turned on, this Agent has no terminal of its own to show. The Session continues in chat.',
+        };
+    }
     const publicReason = code === 'project_account_rows_unavailable'
         ? 'The Session’s Project is temporarily unavailable from Home'
         : code === 'project_requester_home_unavailable'

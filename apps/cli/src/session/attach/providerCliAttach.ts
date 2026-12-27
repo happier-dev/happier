@@ -8,6 +8,7 @@ import {
     resolveWindowsCommandInvocation,
     type CommandInvocation,
 } from '@happier-dev/cli-common/process';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { CatalogAgentLookupId } from '@/agent/catalog/types';
 import type {
     AttachAvailabilityRequestV1,
@@ -599,13 +600,13 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     phase = 'wait_for_retirement';
                     await retirement;
                     return { ok: true, value: { exitCode: 0 } };
-                } catch {
+                } catch (error) {
                     logger.infoFile('[provider-attach] Hosted native presentation unavailable', {
                         error: 'managed_provider_attach_startup_failed', sessionId, phase,
                     });
-                    return signal?.aborted
-                        ? { ok: true, value: { exitCode: 0 } }
-                        : { ok: false, code: 'attach_failed', message: 'Hosted native presentation startup failed.' };
+                    if (signal?.aborted) return { ok: true, value: { exitCode: 0 } };
+                    if (isPluginError(error) && error.code === 'PLUGIN_TERMINAL_HOST_UNAVAILABLE') throw error;
+                    return { ok: false, code: 'attach_failed', message: 'Hosted native presentation startup failed.' };
                 } finally {
                     // Cancel pending receipt/lifecycle work before awaiting exact disposal.
                     localAbort.abort();

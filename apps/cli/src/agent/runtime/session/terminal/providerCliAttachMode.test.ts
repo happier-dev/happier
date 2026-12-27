@@ -40,13 +40,16 @@ import { createNativeAgentProviderAttachModeBinding } from './providerCliAttachM
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { configuration } from '@/configuration';
 import { createTerminalAttachmentId, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { createDefaultPreparedTerminalHostOwner } from '@/plugins/runtime/context/terminalHost';
+import * as tmux from '@/integrations/tmux';
 
 // The real launcher runs as its own Node process, and a source checkout may have no built packages for it.
 let launcher: Awaited<ReturnType<typeof createBundledTerminalLauncher>> | undefined;
 beforeAll(async () => { launcher = await createBundledTerminalLauncher(); });
 afterAll(async () => { await launcher?.dispose(); });
 
-it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', 'concurrent', 'concurrent-detach', 'unbound', 'project-outage', 'attach-refused'] as const)('keeps one private native presentation owner through real Session attach and Detach (restored preparation: %s)', async (restoredPreparation, { task }) => {
+it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', 'concurrent', 'concurrent-detach', 'unbound', 'project-outage', 'attach-refused',
+    ...(process.platform === 'linux' ? ['isolated-tmux' as const] : []), 'missing-tmux'] as const)('keeps one private native presentation owner through real Session attach and Detach (restored preparation: %s)', async (restoredPreparation, { task }) => {
   await withHerdrApi(async api => {
     const root = await mkdtemp(join(tmpdir(), 'native-attach-mode-'));
     const previousHome = configuration.happyHomeDir;
@@ -146,7 +149,13 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: process.execPath, command: process.execPath,
                 args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,args:process.argv.slice(1)}));setInterval(()=>{},1000)`] }),
         });
-        // The Session's own admitted Exec service supplies attach authority for the Machine's person.
+        const tmuxPresentation = restoredPreparation === 'isolated-tmux' || restoredPreparation === 'missing-tmux';
+        const requesterIdentity = { kind: 'isolated' as const, separationRequired: restoredPreparation === 'isolated-tmux',
+            requester: { serverId: 'home', accountId: restoredPreparation === 'isolated-tmux' ? 'member' : 'owner',
+                machineId: 'machine-local', installationId: 'installation' } };
+        // Stub the executable probe at the OS boundary. The terminal host still decides and reports the result.
+        const probeTmux = tmuxPresentation ? vi.spyOn(tmux, 'isTmuxAvailable').mockResolvedValue(false) : undefined;
+        const owner = tmuxPresentation ? createDefaultPreparedTerminalHostOwner({ happyHomeDir: root }) : undefined;
         const exec = createStablePluginExecService({ signal: externalAbort.signal, isOccurrenceCurrent: () => true,
             resolveExecutable: async () => { throw new Error('Attach launches its resolved native client'); },
             resolvePath: async () => root, prepareAgentNativeLaunch: async () => {
@@ -155,12 +164,20 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 }
                 return undefined;
             },
-            requesterIdentity: { kind: 'isolated', separationRequired: false, requester: {
-                serverId: 'home', accountId: 'owner', machineId: 'machine-local', installationId: 'installation' } },
+            requesterIdentity,
+            ...(restoredPreparation === 'isolated-tmux' ? { agentIsolation: {
+                read: () => ({ enabled: true, status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [] }),
+            } } : {}),
         });
         const readNativeAttachLaunchAuthority = () => captureAgentNativeLaunchAuthorityForHost(exec, 'attach');
         binding = createNativeAgentProviderAttachModeBinding({ runtime, attach, session, readNativeAttachLaunchAuthority,
             agentId: 'opencode', topology: 'shared', remoteWritable: true, startingMode: 'remote',
+            ...(owner ? { hostPresentation: {
+                owner, preference: 'tmux' as const, sessionName: 'work', workingDirectory: root,
+                startupDeadline: () => Date.now() + task.timeout,
+                bindHost: async () => { throw new Error('An unavailable host cannot bind a pane'); },
+                waitForRetirement: async () => false,
+            }, disposePresentation: () => owner.disposePending() } : {}),
             // Only the daemon HTTP notification is substituted; the real report
             // owner still receives and settles the published metadata.
             reportSessionMetadataToDaemon: opts => reportSessionToDaemonIfRunning(opts, {
@@ -187,7 +204,12 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 }),
             });
         }
-        if (restoredPreparation) {
+        if (restoredPreparation === 'isolated-tmux') {
+            await expect(session.rpcHandlerManager.invokeLocal('session.providerCliAttach.prepare.v1', {
+                providerSessionId: 'native-one',
+            })).rejects.toMatchObject({ code: 'agent_isolation_unavailable',
+                details: { reason: 'agent_launch_kind_unavailable', launchKind: 'attach' } });
+        } else if (restoredPreparation && !tmuxPresentation) {
             await expect(session.rpcHandlerManager.invokeLocal('session.providerCliAttach.prepare.v1', {
                 providerSessionId: 'native-one',
             })).resolves.toMatchObject({ ok: true, providerSessionId: 'native-one' });
@@ -334,6 +356,19 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             }
             await expect(Promise.race([observed, externalAttach.then(() => false)])).resolves.toBe(true);
         } else terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'initial' });
+        if (tmuxPresentation) {
+            const result = await terminal;
+            expect(result).toMatchObject({ type: 'switch', followerNotice: restoredPreparation === 'isolated-tmux'
+                ? expect.stringMatching(/Separate users.*no terminal.*chat/i)
+                : expect.stringContaining('tmux is required for the selected terminal host') });
+            if (restoredPreparation === 'isolated-tmux') {
+                expect(result).toMatchObject({ followerNotice: expect.not.stringContaining('retry') });
+                expect(probeTmux).not.toHaveBeenCalled();
+            }
+            await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(session.getAgentStateSnapshot()?.localControl?.attached).toBe(false);
+            return;
+        }
         if (restoredPreparation === 'attach-refused') {
             await expect(terminal).resolves.toMatchObject({
                 type: 'switch',
