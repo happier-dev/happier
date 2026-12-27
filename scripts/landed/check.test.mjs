@@ -95,7 +95,7 @@ test('reads the small packages in one run, and one that ends early loses only wh
 
 // Its packages print what a compiler would.
 test('names new type errors with the commit that made them, and never calls an unfinished check green', async t => {
-  const { write, commit, start, types } = repository(t);
+  const { repo, write, commit, start, types } = repository(t);
   const typecheck = 'cat messages; test ! -s messages';
   for (const [name, dependencies] of [['a', {}], ['b', { a: 'workspace:*' }], ['c', {}]]) {
     write(`packages/${name}/package.json`, JSON.stringify({ name, dependencies, scripts: { typecheck } }));
@@ -104,6 +104,8 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/a/src/value.ts', 'export const value = 1;\n');
   write('packages/b/src/use.ts', "import { value } from '@happier-dev/a/value';\n");
   start();
+  write('.project/tmp/TWO/FROM-P03.md', '- an older word\n');
+  const told = () => readFileSync(join(repo, '.project/tmp/TWO/FROM-P03.md'), 'utf8').trim().split('\n');
   const first = await types();
   assert.deepEqual([first.checked.sort(), first.events, first.stopped], [['packages/a', 'packages/b', 'packages/c'], [], undefined]);
 
@@ -117,10 +119,13 @@ test('names new type errors with the commit that made them, and never calls an u
   const [failure] = Object.values(broken.failures);
   assert.deepEqual([failure.file, failure.by.lane, failure.known], ['packages/b/src/use.ts', 'TWO', true]);
   assert.match(broken.events[0], /^NEW types .*TS2322.*make the value a text/u);
+  assert.equal(told().length, 2);
+  assert.match(told()[1], /make the value a text.*packages\/b\/src\/use\.ts.*TS2322/u);
 
   write('packages/b/messages', "src/use.ts(7,10): error TS2322: Type 'string' is not assignable to type 'number'.\n");
   commit('docs: move it down', 'FOUR');
   assert.deepEqual((await types()).events, [], 'a moved line is not a new failure');
+  assert.equal(told().length, 2, 'a Lane hears of an error once');
 
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'echo no memory; exit 3' } }));
   commit('chore: break the command', 'FIVE');

@@ -273,6 +273,7 @@ export async function types({ entry, sha, tell, large }) {
     if (unbuilt) found.clear();
     const before = perLane(entry, folder);
     const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types', text);
+    if (complete && from) tellLanes(Object.values(entry.failures).filter(failure => failure.folder === folder && failure.since === sha && failure.known && !inTests(failure) && !borrowed(entry, failure)));
     const change = complete && from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : entry.packages[folder].change;
     entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, worker: run.worker, seconds: Math.round((Date.now() - started) / 1000), waited: run.waited, prepared: run.prepared,
       projects: [...run.output.matchAll(new RegExp(COMPILED, 'gmu'))]
@@ -581,6 +582,15 @@ function perLane(entry, folder, chosen = () => true) {
     if (lane && failure.folder === folder && !borrowed(entry, failure) && chosen(failure)) (lanes[lane] ??= [0, 0])[Number(inTests(failure))] += 1;
   }
   return lanes;
+}
+
+/** New type errors in product code go to the Lane whose commit most likely made them, into the file it reads anyway. */
+function tellLanes(failures) {
+  for (const failure of failures) {
+    const lane = laneOf(failure);
+    const file = lane && /^[\w.-]+$/u.test(lane) && join(root, '.project/tmp', lane, 'FROM-P03.md');
+    if (file && existsSync(file)) appendFileSync(file, `- ${clock(Date.now())} (type reading of v0.3): new error, most likely from your ${failure.by.sha} ${failure.by.subject}: ${failure.text.slice(0, 400)}\n`);
+  }
 }
 
 /** Replaces the failures of an entry by those of a new run and returns what changed. `keep` names those the run could not see. */
