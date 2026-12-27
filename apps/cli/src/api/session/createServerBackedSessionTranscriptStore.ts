@@ -301,7 +301,7 @@ export function createServerBackedSessionTranscriptStore(
                 ...(signal ? { signal } : {}),
             });
             tailCursor = typeof page.nextAfterSeq === 'number' ? String(page.nextAfterSeq) : tailCursor;
-            const limited = limitItemsByEncodedBytes(
+            const limited = limitItemsByEncodedBytes<HistoryFollowItem>(
                 openedProjection ? page.messages.map((row) => rowToOpenedMessage(row, params))
                     : rowsToTranscriptItems(page.messages, params.settledHistoryFollow !== undefined),
                 maxBytes,

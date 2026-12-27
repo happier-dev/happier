@@ -698,11 +698,12 @@ export function createDiscussionActionDeps(options: Readonly<{
         if (createdId && value.discussion.id !== createdId) return failure('outcome_unknown');
         // The create transaction already includes every chosen grant. Key
         // delivery then uses the admitted resource census, never a fake one.
+        const encryptedItemOwnerId = commentedItem?.mode === 'e2ee' ? commentedItem.ownerAccountId : undefined;
         if (!taskKey && key.mode === 'e2ee' && discussionCreateHasOtherReadersV1({
-          creatorAccountId: accountId, artifactOwnerAccountId: commentedItem?.ownerAccountId, participants })) {
+          creatorAccountId: accountId, artifactOwnerAccountId: encryptedItemOwnerId, participants })) {
           try {
             const chosen = admitCreatedDiscussionRecipientsV1(openTitle(key, value.discussion), participants);
-            await prepareRecipients(value.discussion, key, recipientId => chosen(recipientId) || recipientId === commentedItem?.ownerAccountId);
+            await prepareRecipients(value.discussion, key, recipientId => chosen(recipientId) || recipientId === encryptedItemOwnerId);
           } catch (error) {
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
             return failure('outcome_unknown');
