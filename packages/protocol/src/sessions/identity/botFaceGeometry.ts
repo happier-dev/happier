@@ -347,20 +347,12 @@ function raster(prep: Prepared, cy: number): Uint8Array {
     (sx - 45) * k + N / 2,
     (sy - cy) * k + N / 2,
   ];
-  const scratch = new Uint8Array(N * N);
-  for (const polys of prep.fills) {
-    scratch.fill(0);
-    fillPolys(scratch, polys, toPx, 1);
-    for (let i = 0; i < mask.length; i++) mask[i] |= scratch[i];
-  }
+  for (const polys of prep.fills) fillPolys(mask, polys, toPx, 1);
   for (const s of prep.strokes)
     strokePolys(mask, s.polys, (s.w / 2) * k, toPx, 1);
   for (const c of prep.cuts) {
-    if (c.w === null) {
-      scratch.fill(0);
-      fillPolys(scratch, c.polys, toPx, 1);
-      for (let i = 0; i < mask.length; i++) if (scratch[i]) mask[i] = 0;
-    } else strokePolys(mask, c.polys, (c.w / 2) * k, toPx, 0);
+    if (c.w === null) fillPolys(mask, c.polys, toPx, 0);
+    else strokePolys(mask, c.polys, (c.w / 2) * k, toPx, 0);
   }
   return mask;
 }

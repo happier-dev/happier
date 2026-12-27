@@ -213,9 +213,8 @@ export function budgetInlineCompletionContext(
     return { text: end ? value.slice(boundary) : value.slice(0, boundary), bytes: used };
   };
   let prefix = take(context.prefix, Math.ceil(budget / 2), true);
-  let suffix = take(context.suffix, budget - prefix.bytes, false);
+  const suffix = take(context.suffix, budget - prefix.bytes, false);
   prefix = take(context.prefix, budget - suffix.bytes, true);
-  suffix = take(context.suffix, budget - prefix.bytes, false);
   return { prefix: prefix.text, suffix: suffix.text };
 }
 
