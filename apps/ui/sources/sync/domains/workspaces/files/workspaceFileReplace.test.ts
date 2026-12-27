@@ -296,6 +296,15 @@ describe('useWorkspaceReplace', () => {
             .map(([request]) => ({ workspace: request.payload.workspace, kind: request.payload.operation.kind })))
             .toEqual([{ workspace, kind: 'replace' }, { workspace, kind: 'restore' }]);
         expect(writes).toEqual({ first: [hash('c'), hash('b')], second: [], controller: [] });
+
+        await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+        await act(async () => { await hook.getCurrent().apply(); });
+        const replacements = rpc.call.mock.calls.filter(([request]) => request.payload?.operation?.kind === 'replace');
+        expect(replacements[0]?.[0].payload.operation.files.map((file: { path: string }) => file.path)).toEqual([doc.path]);
+        expect(replacements[1]?.[0].payload).toMatchObject({
+            workspace: second.workspace,
+            operation: { files: [{ path: modal.path }, { path: doc.path }] },
+        });
     });
 
     it('shows every unmodified target when an oversized apply reply is explicitly truncated', async () => {

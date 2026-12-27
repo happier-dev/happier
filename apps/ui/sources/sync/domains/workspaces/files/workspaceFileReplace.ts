@@ -509,8 +509,11 @@ export function useWorkspaceReplace(
   } | null>(null);
   const [retryVersion, setRetryVersion] = React.useState(0);
   const [loadingMore, setLoadingMore] = React.useState(false);
-  const [excluded, setExcluded] =
-    React.useState<WorkspaceReplaceExclusions>(NO_EXCLUSIONS);
+  const [selection, setSelection] = React.useState<Readonly<{
+    targetKey: string | null;
+    excluded: WorkspaceReplaceExclusions;
+  }> | null>(null);
+  const excluded = selection?.targetKey === targetKey ? selection.excluded : NO_EXCLUSIONS;
   // The operation closure outlives its mounted projection; there is still only one retained result.
   const retainedResult = React.useRef<RetainedReplaceResult | null>(null);
   const pendingRestoreApproval = React.useRef<string | null>(null);
@@ -752,27 +755,29 @@ export function useWorkspaceReplace(
     (path: string) => {
       const file = allFiles.find((entry) => entry.path === path);
       if (!file) return;
-      setExcluded((previous) => {
+      setSelection((selection) => {
+        const previous = selection?.targetKey === targetKey ? selection.excluded : NO_EXCLUSIONS;
         const next = new Map(previous);
         if (replaceFileSelection(file, previous).state === 'all')
           next.set(path, new Set(file.matches.map(replaceMatchKey)));
         else next.delete(path);
-        return next;
+        return { targetKey, excluded: next };
       });
     },
-    [allFiles],
+    [allFiles, targetKey],
   );
   const toggleMatch = React.useCallback((path: string, matchKey: string) => {
-    setExcluded((previous) => {
+    setSelection((selection) => {
+      const previous = selection?.targetKey === targetKey ? selection.excluded : NO_EXCLUSIONS;
       const next = new Map(previous);
       const keys = new Set(previous.get(path));
       if (keys.has(matchKey)) keys.delete(matchKey);
       else keys.add(matchKey);
       if (keys.size) next.set(path, keys);
       else next.delete(path);
-      return next;
+      return { targetKey, excluded: next };
     });
-  }, []);
+  }, [targetKey]);
 
   const canApply =
     author.ready &&
@@ -1040,7 +1045,7 @@ export function useWorkspaceReplace(
     setResultState(null);
     setApplyFailure(null);
     setApproval(null);
-    setExcluded(NO_EXCLUSIONS);
+    setSelection(null);
     setLoadedKey(null);
     setRetryVersion((value) => value + 1);
   }, [setResultState]);
