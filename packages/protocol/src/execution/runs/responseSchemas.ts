@@ -43,6 +43,7 @@ import {
   type ExecutionRunInteractionV1,
 } from './executionRunInteractionV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { ResolvedMcpToolIdentityV1Schema } from '../../mcp/servers/tools/mcpToolIdentityV1.js';
 import { ExecutionRunRequestedConfigurationSchema, ExecutionRunResolvedSelectionSchema } from './requestedConfiguration.js';
 import {
   ExecutionRunLifecycleV1Schema,
@@ -506,6 +507,15 @@ export const ExecutionRunQuestionOfferSchema = lazyZodSchema(() => z.strictObjec
   questions: z.array(InteractionTransientQuestionV1Schema).check(z.minLength(1)),
 }));
 
+/** Content of a pending approval from an exact, structured detached Run read. */
+export const ExecutionRunPermissionOfferSchema = lazyZodSchema(() => z.strictObject({
+  requestId: z.string().check(z.minLength(1)),
+  tool: z.string().check(z.minLength(1)),
+  arguments: z.optional(StrictJsonValueSchema),
+  createdAt: z.number().check(z.int(), z.nonnegative()),
+  mcpTool: z.optional(ResolvedMcpToolIdentityV1Schema),
+}));
+
 export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     run: typeof ExecutionRunPublicStateSchema;
     startEnvironmentReceipt: z.ZodMiniOptional<ReturnType<typeof z.base64>>;
@@ -516,6 +526,7 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     }, z.core.$loose>>;
     reviewFindings: z.ZodMiniOptional<typeof ReviewFindingsV2Schema>;
     questionOffers: z.ZodMiniOptional<z.ZodMiniArray<typeof ExecutionRunQuestionOfferSchema>>;
+    permissionOffers: z.ZodMiniOptional<z.ZodMiniArray<typeof ExecutionRunPermissionOfferSchema>>;
     usage: z.ZodMiniOptional<typeof ExecutionRunUsageV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
@@ -524,6 +535,7 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),
   reviewFindings: z.optional(ReviewFindingsV2Schema),
   questionOffers: z.optional(z.array(ExecutionRunQuestionOfferSchema)),
+  permissionOffers: z.optional(z.array(ExecutionRunPermissionOfferSchema)),
   /** Reported only for a Run a Workflow started, whose step shows it. */
   usage: z.optional(ExecutionRunUsageV1Schema),
 }));

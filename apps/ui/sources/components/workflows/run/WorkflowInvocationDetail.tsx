@@ -13,12 +13,11 @@ import {
     type WorkflowInvocationLifecycleV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
+import { ExecutionRunPromptCard } from '@/components/tools/shell/permissions/ExecutionRunPromptCard';
 import type {
     ExecutionRunPromptResponse,
     ExecutionRunPromptResponseTarget,
 } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
-import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -512,22 +511,11 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                             ...(request.nativeChoices !== undefined ? { nativeChoices: request.nativeChoices } : {}),
                             ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
                         };
-                        return request.kind === 'user_action' ? (
-                            <UserActionPromptCard
+                        return (
+                            <ExecutionRunPromptCard
                                 key={request.requestId}
                                 request={pendingRequest}
-                                location={null}
                                 executionRun={executionRunTarget}
-                                metadata={null}
-                                canApprovePermissions={true}
-                            />
-                        ) : (
-                            <PermissionPromptCard
-                                key={request.requestId}
-                                request={pendingRequest}
-                                location={null}
-                                executionRun={executionRunTarget}
-                                metadata={null}
                                 canApprovePermissions={true}
                             />
                         );

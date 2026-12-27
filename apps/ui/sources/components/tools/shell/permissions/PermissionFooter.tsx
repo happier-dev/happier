@@ -35,6 +35,7 @@ import { isOfferedPermissionChoice } from './offeredChoiceLayout';
 import { readExitPlanInput, useExitPlanApproval, type ExitPlanApproval, type ExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { readActionExecutionFailureRecord, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     clearPermissionAnswerUnconfirmed,
     isPermissionAnswerUnconfirmed,
@@ -97,6 +98,7 @@ type PermissionActionInFlight = Readonly<{
 type PermissionActionFailureDisplay = Readonly<{
     requestIdentity: PermissionRequestIdentity;
     failure: PermissionActionFailureState;
+    reason?: string;
 }>;
 
 function isSamePermissionRequest(
@@ -373,7 +375,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const loadingForSessionCommandName = isCurrentRequestLoading && storedLoadingForSessionCommandName;
     const loadingExecPolicy = isCurrentRequestLoading && storedLoadingExecPolicy;
     const actionFailure = isSamePermissionRequest(storedActionFailure?.requestIdentity ?? null, requestIdentity)
-        ? storedActionFailure?.failure ?? null
+        ? storedActionFailure
         : null;
     /** An answer the Execution Run's caller already holds keeps both decisions withdrawn. */
     const executionRunAnswerPending = executionRun?.pendingRequestIds.has(permission.id) === true;
@@ -544,6 +546,9 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             if (isMounted.current && permissionActionInFlight.current?.token === token) {
                 setStoredActionFailure((previousDisplay) => ({
                     requestIdentity,
+                    reason: executionRun === undefined ? undefined : resolveActionExecutionErrorMessage(
+                        (error instanceof Error && readActionExecutionFailureRecord(error.cause)) || error, '',
+                    ),
                     failure: recordPermissionActionFailure(
                         action,
                         error,
@@ -812,7 +817,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                 kind="error"
                 size="line"
                 accessibilitySemantics="alert"
-                title={`${t('errors.operationFailed')} ${t('errors.tryAgain')}`}
+                title={actionFailure.reason || `${t('errors.operationFailed')} ${t('errors.tryAgain')}`}
             />
         </HappierBodyEdgeContext.Provider>
     ) : null;

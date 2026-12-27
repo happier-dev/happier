@@ -6283,6 +6283,12 @@ The keyboard reference is generated from the same command registry.
 
 ### Detached Run responses (development)
 
+The detached Run page reads pending permission and structured question content
+through the exact `execution.run.get` request with `includeStructured: true`.
+Run lists and Inbox rows use attention summaries. The page uses the shared
+prompt cards, including the native choices offered by the Agent. Run activity
+updates refresh the open prompts after an answer on any device.
+
 `execution.run.permission.respond` answers an exact detached Run request with
 either a permission decision or structured question answers. The Run screen and
 Action share the daemon request writer, including request-identity validation

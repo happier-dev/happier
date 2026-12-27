@@ -1863,6 +1863,110 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             expect.objectContaining({ id: runRequestId, approved: true })]]));
     });
 
+    it('answers a detached permission through the Run Action and removes a question answered on another device', async () => {
+        const permissionId = 'detached-permission';
+        const questionId = 'detached-question';
+        const removedQuestionId = 'removed-on-another-device';
+        const pending = [permissionId, questionId, removedQuestionId];
+        const readPending = () => {
+            runState = liveRun({ intent: 'agent', turnInFlight: pending.length > 0, ...(pending.length ? {
+                attention: pending.includes(permissionId)
+                    ? { kind: 'permission_required', requestIds: [...pending], questionRequestIds: [questionId, removedQuestionId] }
+                    : { kind: 'user_action_required', requestIds: [...pending] },
+            } : {}) });
+            return {
+                ...wireResult(),
+                ...(pending.includes(permissionId) ? { permissionOffers: [{
+                    requestId: permissionId, tool: 'Bash', arguments: { command: 'printf runask' }, createdAt: 1,
+                }] } : {}),
+                questionOffers: [
+                    ...(pending.includes(questionId) ? [{
+                        requestId: questionId,
+                        questions: [{ id: 'target', type: 'singleChoice', prompt: 'Where should the report go?', required: true,
+                            allowCustom: false, choices: [{ id: 'inbox', label: 'Inbox' }, { id: 'drafts', label: 'Drafts' }] }],
+                    }] : []),
+                    ...(pending.includes(removedQuestionId) ? [{
+                        requestId: removedQuestionId,
+                        questions: [{ id: 'format', type: 'text', prompt: 'What format should the report use?', required: true }],
+                    }] : []),
+                ],
+            };
+        };
+        getReply = async () => readPending();
+        const originalCall = boundary.call.getMockImplementation()!;
+        boundary.call.mockImplementation(async (method, input) => {
+            if (method !== RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND) return originalCall(method, input);
+            if (pending.includes(permissionId)) {
+                if (calls(method).length === 1) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Answer refused' };
+            }
+            const requestId = (input as { requestId: string }).requestId;
+            pending.splice(pending.indexOf(requestId), 1);
+            notifyExecutionRunActivity({ serverId, machineId: 'm1' }, { runId: 'run_1' });
+            return { ok: true };
+        });
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const mountDetachedPage = async () => {
+            screen = await renderScreen(<AppPaneProvider>
+                <SessionExecutionRunDetailsView sessionId={null} serverId={serverId} runId="run_1" presentation="panel"
+                    workspace={{ machineId: 'm1' }} />
+            </AppPaneProvider>);
+        };
+        await mountDetachedPage(); await loaded();
+        expect(screen.findByTestId('permission-footer.allow')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Where should the report go?');
+        await screen.pressByTestIdAsync('permission-footer.allow');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Answer refused'));
+        await screen.pressByTestIdAsync('permission-footer.deny');
+        await vi.waitFor(() => expect(boundary.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND))
+            .toEqual([true, false].map(approved => expect.objectContaining({ targetId: 'm1', payload: {
+                runId: 'run_1', requestId: permissionId, approved,
+            } }))));
+        await vi.waitFor(() => expect(screen.findByTestId('permission-prompt-card')).toBeNull());
+        await screen.unmount();
+        await mountDetachedPage(); await loaded();
+        expect(screen.getTextContent()).toContain('Where should the report go?');
+        expect(screen.getTextContent()).toContain('What format should the report use?');
+        pending.splice(pending.indexOf(removedQuestionId), 1);
+        await act(async () => notifyExecutionRunActivity({ serverId, machineId: 'm1' }, { runId: 'run_1' }));
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('What format should the report use?'));
+        await screen.pressByTestIdAsync('ask-user-question.option:0:1');
+        await screen.pressByTestIdAsync('ask-user-question.submit');
+        await vi.waitFor(() => {
+            expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND).at(-1)).toEqual([
+                RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND,
+                expect.objectContaining({ runId: 'run_1', requestId: questionId, answers: { target: ['drafts'] } }),
+            ]);
+            expect(screen.getTextContent()).not.toContain('Where should the report go?');
+        });
+    });
+
+    it('offers the detached Run Agent’s native permission choices and sends the selected choice unchanged', async () => {
+        const requestId = 'native-permission';
+        runState = liveRun({ intent: 'agent', turnInFlight: true, attention: {
+            kind: 'permission_required', requestIds: [requestId],
+            requests: [{ requestId, createdAt: 1, nativeChoices: {
+                requirementId: 'native-offer', source: 'agent', choices: [
+                    { id: 'approve-once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true } },
+                    { id: 'skip-command', label: 'Skip command', decision: 'denied', scope: 'once', response: { approved: false } },
+                ],
+            } }],
+        } });
+        getReply = async () => ({ ...wireResult(), permissionOffers: [{
+            requestId, tool: 'Bash', arguments: { command: 'printf runask' }, createdAt: 1,
+        }] });
+        const originalCall = boundary.call.getMockImplementation()!;
+        boundary.call.mockImplementation(async (method, input) => method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND
+            ? { ok: true } : originalCall(method, input));
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+        expect(screen.getTextContent()).toContain('Skip command');
+        await screen.pressByTestIdAsync('permission-footer.choice.skip-command');
+        await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND)).toEqual([
+            [RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND, expect.objectContaining({
+                runId: 'run_1', requestId, nativeChoice: { requirementId: 'native-offer', choiceId: 'skip-command' },
+            })],
+        ]));
+    });
+
     it('shows a guest who may not approve the question without a decision', async () => {
         runState = liveRun({ intent: 'delegate', turnInFlight: true });
         shareWithGuest('m1');

@@ -80,7 +80,7 @@ export interface ExecutionRunHostBridgeContract {
   deleteForRequest(runId: string, requester: RequesterWorkAttributionV1 | undefined): Promise<ExecutionRunHistoryDeleteResult>;
   hasAttachedRun(runId: string): boolean;
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState;
-  projectDetachedQuestionOffers(run: ExecutionRunState, requestIds: readonly string[]): NonNullable<ExecutionRunGetResponse['questionOffers']>;
+  projectDetachedRunOffers(run: ExecutionRunState, attention: ExecutionRunPublicState['attention']): Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers'>;
   getRunningCount(): number;
   getStructuredMeta(runId: string): { kind: string; payload: unknown } | null;
   projectReviewFindings(run: ExecutionRunState): Promise<import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null>;

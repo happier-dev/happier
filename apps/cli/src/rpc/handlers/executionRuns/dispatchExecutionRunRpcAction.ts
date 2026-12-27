@@ -1095,13 +1095,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         : admittedRun;
       if (!run) return executionRunNotFound();
       const projected = await projectExecutionRunGetResponse(run, parsed, params.manager);
-      const attention = projected.run.attention;
-      const questionRequestIds = attention?.kind === 'user_action_required' ? attention.requestIds : attention?.questionRequestIds;
-      const questionOffers = sessionId === null && parsed.includeStructured === true && questionRequestIds?.length
-        ? params.manager.projectDetachedQuestionOffers(run, questionRequestIds) : [];
+      const offers = sessionId === null && parsed.includeStructured === true && projected.run.attention
+        ? params.manager.projectDetachedRunOffers(run, projected.run.attention) : {};
       const response = {
         ...projected,
-        ...(questionOffers.length ? { questionOffers } : {}),
+        ...offers,
         ...(run.launch?.startEnvironment?.receipt
           && (projected.run.lifecycle?.state === 'recoverable_with_input' || projected.run.lifecycle?.state === 'recoverable')
           ? { startEnvironmentReceipt: run.launch.startEnvironment.receipt } : {}),

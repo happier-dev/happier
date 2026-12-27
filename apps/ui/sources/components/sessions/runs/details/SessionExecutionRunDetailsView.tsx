@@ -1,6 +1,7 @@
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
-import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
@@ -86,6 +87,10 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
+import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/ExecutionRunPromptSource';
+import { ExecutionRunPromptCard, toExecutionRunQuestionPrompt } from '@/components/tools/shell/permissions/ExecutionRunPromptCard';
+import type { ExecutionRunPromptResponse, ExecutionRunPromptResponseTarget } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
+import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -143,8 +148,9 @@ type LoadState =
         latestToolResult?: unknown;
         structuredMeta?: unknown;
         source: 'session_rpc' | 'transcript_fallback' | 'daemon_fallback';
-    };
+    } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers'>;
 
+const NO_PENDING_RUN_RESPONSES: ReadonlySet<string> = new Set();
 const NO_DISCUSSION_IDS: readonly string[] = Object.freeze([]);
 
 /** The Run result projection is read standalone; it carries no transcript around it. */
@@ -222,6 +228,38 @@ const RunPendingPrompts = React.memo(function RunPendingPrompts(props: Readonly<
     ) : null;
 });
 
+const DetachedRunPendingPrompts = React.memo(function DetachedRunPendingPrompts(props: Readonly<{
+    executionRun: ExecutionRunPromptResponseTarget;
+    serverId?: string;
+    permissionOffers?: ExecutionRunGetResponse['permissionOffers'];
+    questionOffers?: ExecutionRunGetResponse['questionOffers'];
+    attention?: ExecutionRunPublicState['attention'];
+}>) {
+    const { executionRun, serverId, permissionOffers, questionOffers, attention } = props;
+    const requests = React.useMemo((): PendingPermissionRequest[] => {
+        const choicesByRequest = new Map(attention?.requests?.map(request => [request.requestId, request.nativeChoices]));
+        return [
+            ...(permissionOffers ?? []).map((offer): PendingPermissionRequest => ({
+                id: offer.requestId,
+                kind: 'permission',
+                tool: offer.tool,
+                arguments: offer.arguments,
+                createdAt: offer.createdAt,
+                mcpTool: offer.mcpTool,
+                nativeChoices: choicesByRequest.get(offer.requestId) ?? undefined,
+            })),
+            ...(questionOffers ?? []).map(toExecutionRunQuestionPrompt),
+        ];
+    }, [permissionOffers, questionOffers, attention?.requests]);
+    if (requests.length === 0) return null;
+    return (
+        <ExecutionRunPromptSource runId={executionRun.executionRunId} serverId={serverId}>
+            {requests.map(request => <ExecutionRunPromptCard key={request.id} request={request} executionRun={executionRun}
+                serverId={serverId} canApprovePermissions={executionRun.respond !== undefined} />)}
+        </ExecutionRunPromptSource>
+    );
+});
+
 const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDetailsViewHandle, SessionExecutionRunDetailsViewProps>((props, ref) => {
     const source = useOptionalSessionTranscriptSource();
     const { theme } = useUnistyles();
@@ -235,11 +273,19 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     useSessionRealtimeTranscriptConsumer(presented && hasQualifiedSession ? props.sessionId : null, pendingScopeServerId);
     const pendingScopeResolution = useServerCredentialAccountScopeResolution(pendingScopeServerId);
     const pendingOutboxScope = pendingScopeResolution.kind === 'bound' ? pendingScopeResolution.scope : null;
-    const { execute: executeAction, isCurrent: actionScopeIsCurrent, approval } = useMountedActionExecution(pendingOutboxScope);
+    const { execute: executeAction, executeValue, isCurrent: actionScopeIsCurrent, approval, ready: actionReady } = useMountedActionExecution(pendingOutboxScope);
     const runOperation = React.useMemo(() => props.sessionId === null && props.workspace ? {
         executionRunTargetMachineId: props.workspace.machineId,
         externalActionTarget: { kind: 'machine' as const, machineId: props.workspace.machineId },
     } : {}, [props.sessionId, props.workspace?.machineId]);
+    const respondToRunPrompt = React.useCallback(async (response: ExecutionRunPromptResponse) => {
+        await executeValue(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, { runId: props.runId, ...response }, runOperation);
+    }, [executeValue, props.runId, runOperation]);
+    const detachedPromptTarget = React.useMemo((): ExecutionRunPromptResponseTarget => ({
+        executionRunId: props.runId,
+        pendingRequestIds: NO_PENDING_RUN_RESPONSES,
+        respond: actionReady ? respondToRunPrompt : undefined,
+    }), [props.runId, actionReady, respondToRunPrompt]);
     const [state, setState] = React.useState<LoadState>({ status: 'loading' });
     const [daemonProcessLine, setDaemonProcessLine] = React.useState<string | null>(null);
     const [stopFailure, setStopFailure] = React.useState<Readonly<{ message: string; diagnostic: string | null }> | null>(null);
@@ -424,6 +470,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             run,
             latestToolResult: result.latestToolResult,
             structuredMeta: result.structuredMeta,
+            ...(props.sessionId === null ? { permissionOffers: result.permissionOffers, questionOffers: result.questionOffers } : {}),
             source: 'session_rpc',
         });
     }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
@@ -473,7 +520,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const runActivityMachineId = props.workspace?.machineId;
     const onRunActivity = useEventCallback((notification: ExecutionRunActivityNotification) => {
         if (notification.runId !== null && notification.runId !== props.runId) return;
-        const next = state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
+        const next = props.sessionId !== null && state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
             ? applyExecutionRunActivityState(state, notification) : null;
         if (next) {
             setState(next);
@@ -1439,6 +1486,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         </Text>
                     ) : null}
                 </View>
+            ) : null}
+            {props.sessionId === null ? (
+                <DetachedRunPendingPrompts key={runAddressKey} serverId={pendingOutboxScope?.serverId}
+                    executionRun={detachedPromptTarget} attention={state.run.attention}
+                    permissionOffers={state.permissionOffers} questionOffers={state.questionOffers} />
             ) : null}
             {props.sessionId !== null && pendingScopeServerId && !composerShown ? (
                 <RunPendingPrompts sessionId={props.sessionId} serverId={pendingScopeServerId} runId={props.runId} />

@@ -221,7 +221,9 @@ import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/r
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
-import { ExecutionRunQuestionOfferSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunPermissionOfferSchema, ExecutionRunQuestionOfferSchema, isExecutionRunActive,
+  type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { readExecutionRunAttentionRequestIds } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import {
   LaunchSecretReferenceOverlayError,
   attachLaunchSecretReferenceOverlayProviderError,
@@ -3089,28 +3091,46 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || (run.projectSetup !== undefined && readExecutionRunProjectSetupSnapshot(run.projectSetup)?.setupReview !== undefined));
   }
 
-  projectDetachedQuestionOffers(run: ExecutionRunState, requestIds: readonly string[]): ReturnType<ExecutionRunHostBridgeContract['projectDetachedQuestionOffers']> {
+  projectDetachedRunOffers(run: ExecutionRunState, attention: ExecutionRunPublicState['attention']): Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers'> {
     const controller = this.controllers.get(run.runId);
     const store = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
-    if (!store?.readOutstandingRequest) return [];
-    return runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(run.runId), () => requestIds.flatMap(requestId => {
-      const request = store.readOutstandingRequest?.(requestId);
-      if (!request) return [];
-      const questions = readStructuredQuestionPermissionQuestions(request).map(question => {
-        const prompt = redactTranscriptSecrets(question.prompt);
-        if (question.type === 'text') return { ...question, prompt };
-        return { ...question, prompt, choices: question.choices.map(choice => ({
-          ...choice, label: redactTranscriptSecrets(choice.label),
-          ...(choice.description === undefined ? {} : { description: redactTranscriptSecrets(choice.description) }),
-        })) };
+    if (!attention || !store?.readOutstandingRequest) return {};
+    return runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(run.runId), () => {
+      const permissionOffers = readExecutionRunAttentionRequestIds(attention, 'approval').flatMap(requestId => {
+        const request = store.readOutstandingRequest?.(requestId);
+        if (!request) return [];
+        const offer = ExecutionRunPermissionOfferSchema.safeParse({
+          requestId,
+          tool: redactTranscriptSecrets(request.toolName),
+          arguments: redactTranscriptSecrets(request.toolInput),
+          createdAt: request.createdAt,
+          mcpTool: redactTranscriptSecrets(request.mcpTool),
+        });
+        return offer.success ? [offer.data] : [];
       });
-      // A legacy answer key may be the prompt or choice text itself. A masked key
-      // would no longer address the original question, so omit that whole form.
-      if (questions.some(question => redactTranscriptSecrets(question.id) !== question.id
-        || (question.type !== 'text' && question.choices.some(choice => redactTranscriptSecrets(choice.id) !== choice.id)))) return [];
-      const offer = ExecutionRunQuestionOfferSchema.safeParse({ requestId, questions });
-      return offer.success ? [offer.data] : [];
-    }));
+      const questionOffers = readExecutionRunAttentionRequestIds(attention, 'decision').flatMap(requestId => {
+        const request = store.readOutstandingRequest?.(requestId);
+        if (!request) return [];
+        const questions = readStructuredQuestionPermissionQuestions(request).map(question => {
+          const prompt = redactTranscriptSecrets(question.prompt);
+          if (question.type === 'text') return { ...question, prompt };
+          return { ...question, prompt, choices: question.choices.map(choice => ({
+            ...choice, label: redactTranscriptSecrets(choice.label),
+            ...(choice.description === undefined ? {} : { description: redactTranscriptSecrets(choice.description) }),
+          })) };
+        });
+        // A legacy answer key may be the prompt or choice text itself. A masked key
+        // would no longer address the original question, so omit that whole form.
+        if (questions.some(question => redactTranscriptSecrets(question.id) !== question.id
+          || (question.type !== 'text' && question.choices.some(choice => redactTranscriptSecrets(choice.id) !== choice.id)))) return [];
+        const offer = ExecutionRunQuestionOfferSchema.safeParse({ requestId, questions });
+        return offer.success ? [offer.data] : [];
+      });
+      return {
+        ...(permissionOffers.length ? { permissionOffers } : {}),
+        ...(questionOffers.length ? { questionOffers } : {}),
+      };
+    });
   }
 
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState {

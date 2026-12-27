@@ -2408,6 +2408,13 @@ it.each(['before-native-admission', 'active', 'allowed'] as const)('persists a d
     })]);
     expect(projectWorkflowPermissionRequests(openRowProgress(kit, rowFor(kit, 'judge')!)))
       .toMatchObject([{ requestId, tool: 'Bash' }]);
+    const readRun = async (includeStructured: boolean) => ExecutionRunGetResponseSchema.parse(
+      await native.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+        { runId: nativeRunId, includeStructured }, { rpcContext: native.rpcContext }));
+    expect(await readRun(false)).not.toHaveProperty('permissionOffers');
+    expect((await readRun(true)).permissionOffers).toEqual([
+      { requestId, tool: 'Bash', arguments: { command: 'pwd' }, createdAt: expect.any(Number) },
+    ]);
     await expect(native.rpc.invokeLocal(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND,
       { runId: nativeRunId, requestId, approved: true }, { rpcContext: native.rpcContext })).resolves.toEqual({ ok: true });
     await expect(approval).resolves.toMatchObject({ kind: 'approval', status: 'approved' });

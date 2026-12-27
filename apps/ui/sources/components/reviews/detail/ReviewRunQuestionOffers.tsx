@@ -1,13 +1,11 @@
 import * as React from 'react';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/ExecutionRunPromptSource';
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
-import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
+import { ExecutionRunPromptCard, toExecutionRunQuestionPrompt } from '@/components/tools/shell/permissions/ExecutionRunPromptCard';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { ReviewRunQuestionOffer } from './useReviewQuestionRuns';
 
 const NO_PENDING_REQUESTS: ReadonlySet<string> = new Set();
@@ -20,20 +18,14 @@ const ReviewRunQuestionCard = React.memo(function ReviewRunQuestionCard(props: R
     answer?: AnswerOffer;
 }>) {
     const { row, answer } = props;
-    const request = React.useMemo((): PendingPermissionRequest => ({
-        id: row.offer.requestId,
-        tool: 'AskUserQuestion',
-        kind: 'user_action',
-        arguments: toStructuredQuestionPermissionInput(row.offer),
-        createdAt: null,
-    }), [row.offer]);
+    const request = React.useMemo(() => toExecutionRunQuestionPrompt(row.offer), [row.offer]);
     const target = React.useMemo(() => ({
         executionRunId: row.runId,
         pendingRequestIds: NO_PENDING_REQUESTS,
         respond: answer ? (response: ExecutionRunPromptResponse) => answer(row, response) : undefined,
     }), [row, answer]);
     return <ExecutionRunPromptSource runId={row.runId} serverId={props.serverId}>
-        <UserActionPromptCard request={request} metadata={null} location={null} serverId={props.serverId}
+        <ExecutionRunPromptCard request={request} serverId={props.serverId}
             canApprovePermissions={answer !== undefined} executionRun={target} />
     </ExecutionRunPromptSource>;
 });
