@@ -3387,6 +3387,22 @@ describe('McpServerEditorScreen', () => {
     expect(navigationPreventRemove.enabled).toBe(false);
   });
 
+  it('names the missing page when another browser deletes the last server', async () => {
+    const screen = await renderEditorScreen();
+    expect(configField(screen, 'mcp.server.editor.command')).toBeDefined();
+
+    liveMcpSettings = { v: 1, strictMode: false, servers: [], bindings: [] };
+    catalogRevision = 4;
+    await act(async () => {
+      await refreshMcpServerCatalog(accountScope!);
+    });
+
+    const header = screen.find((node) =>
+      node.props.testID === 'mcp.server.editor.header' && typeof node.props.title === 'string',
+    );
+    expect(header.props.title).toBe('settings.mcpServersServerNotFound');
+  });
+
   it('retains an edited server after another writer deletes it and never recreates it on Review', async () => {
     const screen = await renderEditorScreen();
     const { McpServerDetailPage } =

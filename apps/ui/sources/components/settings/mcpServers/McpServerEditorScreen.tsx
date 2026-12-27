@@ -403,8 +403,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 <PageHeader
                     testID="mcp.server.editor.header"
                     alwaysShowTitle
-                    title={serverId}
-                    description={t('settings.mcpServersServerNotFound')}
+                    title={t('settings.mcpServersServerNotFound')}
                 />
             </ItemList>
         );
