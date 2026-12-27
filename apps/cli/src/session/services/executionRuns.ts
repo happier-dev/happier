@@ -455,6 +455,14 @@ function projectExecutionRunStartRpcRefusal(failure: ActionExecuteFailure): Exec
     };
 }
 
+export function normalizeExecutionRunRpcPayload(
+    payload: Readonly<Record<string, unknown> & { ok: false }>,
+    options?: Readonly<{ executionRunStart?: boolean }>,
+): ExecutionRunServiceFailure;
+export function normalizeExecutionRunRpcPayload<T>(
+    payload: unknown,
+    options?: Readonly<{ executionRunStart?: boolean }>,
+): ExecutionRunServiceResult<T>;
 export function normalizeExecutionRunRpcPayload<T>(
     payload: unknown,
     options: Readonly<{ executionRunStart?: boolean }> = {},

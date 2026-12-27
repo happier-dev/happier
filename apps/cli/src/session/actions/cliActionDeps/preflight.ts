@@ -74,6 +74,6 @@ export async function describeExecutionRunProtocolV2(
   return projectExecutionRunMachineAdmissionFailure({
     ok: false, errorCode, error: answered?.errorCode === errorCode ? answered.error : errorCode,
     failureCause,
-    details: { executionRunPreflight: { phase: 'capabilities.describe', cause: { code: causeCode } } },
+    details: { executionRunPreflight: { phase: 'capabilities.describe', cause: { code: causeCode } } } satisfies PreflightFailureDetails,
   });
 }

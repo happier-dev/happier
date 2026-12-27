@@ -48,7 +48,9 @@ export function selectWorkspaceSyncRequesterRows(authorization?: ExternalActionE
   return { kind: 'device', rows };
 }
 
-export function projectWorkspaceSyncDeviceSnapshot(rows: WorkspaceSyncRequestRowsV1, accountId: string): ActiveProjectAccountRowsSnapshot {
+export function projectWorkspaceSyncDeviceSnapshot(
+  rows: Parameters<typeof projectWorkspaceSyncRequestSnapshotV1>[0], accountId: string,
+): ActiveProjectAccountRowsSnapshot {
   return { ...projectWorkspaceSyncRequestSnapshotV1(rows), source: 'network', accountMode: 'e2ee', organizations: [], rows: [],
     graphRevision: 0, loadedAtMs: Date.now(), scopeKey: `workspace-sync-device:${accountId}` };
 }
@@ -84,7 +86,7 @@ export function readWorkspaceSyncOpenDeviceSnapshot(
 }
 
 /** The rows serve only a link that this computer runs and that has a folder here. */
-export function admitWorkspaceSyncDeviceSnapshot(rows: WorkspaceSyncRequestRowsV1, input: Readonly<{
+export function admitWorkspaceSyncDeviceSnapshot(rows: Parameters<typeof projectWorkspaceSyncDeviceSnapshot>[0], input: Readonly<{
   accountId: string; serverId: string; localMachineId: string;
 }>): ActiveProjectAccountRowsSnapshot {
   if (rows.workspaceRefs.some(ref => ref.serverId !== input.serverId)
