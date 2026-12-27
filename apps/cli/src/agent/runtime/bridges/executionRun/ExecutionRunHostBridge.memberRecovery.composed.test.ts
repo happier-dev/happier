@@ -405,7 +405,14 @@ it.each([
           readNativeOfferedModel.mockRejectedValueOnce(Object.assign(new Error('Selected source is unavailable.'), {
             code: 'provider_catalog_unavailable',
           }));
-          expect(await executeRound()).toMatchObject({ ok: false, errorCode: 'provider_catalog_unavailable' });
+          // A Review starts without a readable model list.
+          const withoutCatalog = ExecutionRunActionResponseSchema.parse(await executeRound());
+          expect(withoutCatalog).toMatchObject({ ok: true, result: { runId: expect.any(String),
+            reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 3 } } });
+          if (!withoutCatalog.ok) return;
+          const { runId } = withoutCatalog.result as { runId: string };
+          await fixture.bridge!.stop(runId);
+          await fixture.bridge!.waitForTerminal(runId);
           const unavailable = () => machineActions.execute('execution.run.action', request, {
             ...buildActionExecutorContextForRpc({ actionId: 'execution.run.action', serverId: requester.serverId,
               callerAuthority: 'present_user', callerInputAuthorization: authorization, localActionContext: { surface: 'rpc', actionAutomationPort } }),
