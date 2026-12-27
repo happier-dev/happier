@@ -204,9 +204,9 @@ export type WorkflowsActionInputById = {
         runId?: string | undefined;
         cursor?: string | undefined;
         limit?: number | undefined;
-        starter?: 'current_account' | undefined;
-        originSessionId?: string | undefined;
         sourceArtifactId?: string | undefined;
+        originSessionId?: string | undefined;
+        starter?: 'current_account' | undefined;
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
