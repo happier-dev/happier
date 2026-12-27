@@ -2861,8 +2861,7 @@ export async function startDaemonSessionControlRuntime(
         }) : null;
     if (refusedSession && refusal) {
       const previous = modelSourceRefusals.get(refusedSession);
-      const earlier = previous?.classification.serviceId === refusal.serviceId && previous.classification.groupId === refusal.groupId
-        && !(previous.usedUp && previous.reported) ? previous : undefined;
+      const earlier = previous?.usedUp && previous.reported ? undefined : previous;
       modelSourceRefusals.set(refusedSession, { classification: refusal, reported: false, continuedOn: earlier?.continuedOn ?? null,
         triedProfileIds: new Set([...(earlier?.triedProfileIds ?? []), input.failure.observedProfileId].filter(id => typeof id === 'string')),
         turnId: refusedSession.activeTurnId ?? earlier?.turnId ?? null,
@@ -2897,10 +2896,6 @@ export async function startDaemonSessionControlRuntime(
     const moved = await coordinator.switchAfterClassifiedFailure({
       ...input.failure,
       serviceId: input.service,
-      ...(refusedInCloud && input.failure.reason === 'usage_limit' ? { usageLimitRecoveryStartedAtMs: 0 } : {}),
-      ...(refusedSession && refusal?.kind === 'usage_limit' ? {
-        usageLimitRefusedProfileIds: modelSourceRefusals.get(refusedSession)?.triedProfileIds,
-      } : {}),
     });
     if (noticeSessionId && moved.status === 'stale_context') {
       // Another Session had moved the pool before this refusal arrived. This one goes on with the pool's current account.
@@ -9528,16 +9523,11 @@ export async function startDaemonSessionControlRuntime(
       ? input.isCurrent ?? sessionRunnerRespawnManager.prepareAutomaticResumeAdmission(input.sessionId)
       : () => false;
     const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
-    const recentRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
-    const modelSourceRefusal = recentRefusal?.classification.groupId === input.classification.groupId ? recentRefusal : null;
+    const modelSourceRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
     // Once the turn has tried the pool, a matching quota observation can wake its wait.
     if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved) {
       return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs };
     }
-    const usageLimitRefusedProfileIds = input.classification.kind === 'usage_limit'
-      && !input.quotaObserved && !input.classification.allowUnprovenUsageLimitRetry
-      ? modelSourceRefusal?.triedProfileIds
-      : undefined;
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;
@@ -9660,9 +9650,7 @@ export async function startDaemonSessionControlRuntime(
                 observeCurrentGenerationForRecovery: async (observation) => {
                   if (observation.serviceId !== runtimeAuthServiceKey) throw new Error('qualified_connected_account_runtime_auth_service_mismatch');
                   await assertSessionAccountCurrent(input.sessionId, accountContext);
-                  return await qualifiedCoordinator.observeCurrentGenerationForRecovery({
-                    ...observation, serviceId: qualifiedRuntimeAuthService, usageLimitRefusedProfileIds,
-                  });
+                  return await qualifiedCoordinator.observeCurrentGenerationForRecovery({ ...observation, serviceId: qualifiedRuntimeAuthService });
                 },
                 switchAfterClassifiedFailure: async (switchInput) => {
                   if (switchInput.serviceId !== runtimeAuthServiceKey)
@@ -9676,7 +9664,6 @@ export async function startDaemonSessionControlRuntime(
                   return await qualifiedCoordinator.switchAfterClassifiedFailure({
                     ...switchInput,
                     serviceId: qualifiedRuntimeAuthService,
-                    usageLimitRefusedProfileIds,
                   });
                 },
               }
@@ -9978,7 +9965,6 @@ export async function startDaemonSessionControlRuntime(
           if (result.status !== 'switch_attempted' || !('result' in result)) return result;
           const moved = result.result;
           if ((moved.status === 'switched' || moved.status === 'observed_generation') && moved.activeProfileId && moved.credentialRevision) {
-            modelSourceRefusal.usedUp = false;
             modelSourceRefusal.continuedOn = { serviceId: modelSourceRefusal.classification.serviceId, profileId: moved.activeProfileId,
               groupId: modelSourceRefusal.classification.groupId, groupGeneration: moved.generation, credentialRevision: moved.credentialRevision };
           }

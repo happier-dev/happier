@@ -8829,6 +8829,39 @@ describe('startDaemonSessionControlRuntime', () => {
         });
     });
 
+    it.each(['direct', 'cloud'] as const)('returns to an account whose vendor refused it seven days earlier (%s)', async road => {
+        const originalNow = Date.now;
+        const clock = vi.spyOn(Date, 'now');
+        try {
+            await withSessionsOnPool(road, road === 'cloud', async ({
+                readActive, refuseCurrentAccount, reportFailedTurn, reportCloudRefusal, switchAccountNow,
+            }) => {
+                if (road === 'cloud') {
+                    await expect(reportCloudRefusal('usage_limit')).resolves.toEqual({ ok: true, result: { status: 'account_left' } });
+                } else {
+                    await refuseCurrentAccount();
+                    await reportFailedTurn();
+                    await expect(switchAccountNow()).resolves.toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                }
+                expect(readActive()).toBe('second');
+
+                clock.mockImplementation(() => originalNow() + 7 * 24 * 60 * 60 * 1000);
+                if (road === 'cloud') {
+                    await expect(reportCloudRefusal('usage_limit')).resolves.toEqual({ ok: true, result: { status: 'account_left' } });
+                    expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                } else {
+                    await refuseCurrentAccount();
+                    await reportFailedTurn();
+                    expect(readActive()).toBe('second');
+                    await expect(switchAccountNow()).resolves.toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                }
+                expect(readActive()).toBe('first');
+            }, road === 'cloud');
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('does not count a cloud Session as moved while its Agent keeps the account it opened with', async () => {
         await withSessionsOnPool('fixed-cloud', true, async ({ readActive, reportCloudRefusal }) => {
             await expect(reportCloudRefusal('usage_limit')).resolves.not.toMatchObject({ result: { status: 'account_left' } });

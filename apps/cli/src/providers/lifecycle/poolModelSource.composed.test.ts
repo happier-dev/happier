@@ -182,7 +182,7 @@ async function openPoolQuotaReader(pool: ReturnType<typeof createSavedPool>, spe
 }
 
 /** The pool owner's Machine: real purpose, request-auth and switch owners around one vendor. */
-async function openPoolHost(homeDir: string, alternateModel = false, promoteBeforeRecording = false, anthropic = false, managedDailyResetAtMs?: number, readVendorQuota = false) {
+async function openPoolHost(homeDir: string, alternateModel = false, promoteBeforeRecording = false, anthropic = false, managedDailyResetAtMs?: number, readVendorQuota = false, threeAccounts = false) {
   const vendorKeys: (string | undefined)[] = [];
   const spent = new Set([alternateModel ? 'Bearer key-second' : 'Bearer key-first']);
   const vendor = (authorization: string | undefined) => {
@@ -190,7 +190,8 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
     return spent.has(authorization!)
       ? { status: 402, body: spentCredit } : { status: 200, body: 'answered' };
   };
-  const pool = createSavedPool(alternateModel ? ['first', 'second', 'third'] : ['first', 'second'],
+  const pool = createSavedPool(alternateModel || threeAccounts ? ['first', 'second', 'third'] : ['first', 'second'],
+    // The vendor already refused this model on the first account.
     alternateModel ? { modelUnavailableUntilMsByModelId: { example: Date.now() + 60_000 } } : {}, readVendorQuota ? 'token' : 'manual');
   const quota = readVendorQuota ? await openPoolQuotaReader(pool, spent) : null;
   const owner = createConnectedAccountPurposeBindingOwner({
@@ -309,10 +310,17 @@ it.each([
   { gateway: 'managed', kind: 'session', alternate: true },
   { gateway: 'direct', kind: 'session', alternate: true },
   { gateway: 'direct', kind: 'session', alternate: true, promoteBeforeRecording: true },
-] as const)('moves to another pool account when the model source runs out of credit ($gateway, $kind, alternate=$alternate, late=$promoteBeforeRecording, daily limit=$dailyLimit)', async scenario => {
+  { gateway: 'managed', kind: 'session', alternate: true, third: true },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true },
+  { gateway: 'managed', kind: 'session', alternate: false, third: true },
+  { gateway: 'direct', kind: 'session', alternate: false, third: true },
+  { gateway: 'managed', kind: 'execution_run', alternate: false, third: true },
+  { gateway: 'direct', kind: 'execution_run', alternate: false, third: true },
+] as const)('moves to another pool account when the model source runs out of credit ($gateway, $kind, alternate=$alternate, late=$promoteBeforeRecording, daily limit=$dailyLimit, third=$third)', async scenario => {
   await withConfiguredDaemonTestHome({ prefix: 'pool-model-source-' }, async ({ homeDir }) => {
     const { gateway: route, kind, alternate } = scenario;
     const promoteBeforeRecording = 'promoteBeforeRecording' in scenario;
+    const threeAccounts = 'third' in scenario;
     const dailyLimit = 'dailyLimit' in scenario ? scenario.dailyLimit : null;
     if (dailyLimit === 'restored') {
       vi.useFakeTimers({ toFake: ['Date'] });
@@ -322,8 +330,8 @@ it.each([
     const answerMessage = { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'answered' }] };
     const { vendorKeys, vendorQuotaReads, vendor, spent, pool, owner, requestAuth, fixture, accountAuthority, quotaGroups, close } = await openPoolHost(
       homeDir, alternate, promoteBeforeRecording, route === 'direct' && dailyLimit !== null,
-      route === 'managed' && dailyLimit !== null ? resetAtMs : undefined, dailyLimit === 'restored');
-    if (dailyLimit === 'exhausted' || dailyLimit === 'restored') spent.add('Bearer key-second');
+      route === 'managed' && dailyLimit !== null ? resetAtMs : undefined, dailyLimit === 'restored', threeAccounts);
+    if (threeAccounts || dailyLimit === 'exhausted' || dailyLimit === 'restored') spent.add('Bearer key-second');
     let lease = fixture.lease;
     if (route === 'direct') {
       const contributes = lease.registry.contributes;
@@ -385,6 +393,9 @@ it.each([
       });
       const launched = await launch();
       if (!launched.ok || launched.kind !== 'managedPurpose') throw new Error(`Launch refused: ${JSON.stringify(launched)}`);
+      if (threeAccounts && alternate) {
+        expect(launched.sessionAdmission?.accountAtAdmission.accountId).toBe('second');
+      }
       const scope = kind === 'session' ? { kind, sessionId: 'pool-session' } : { kind, executionRunId: 'pool-run' };
       const running = await (async () => {
         if (dailyLimit !== 'restored') {
@@ -421,6 +432,22 @@ it.each([
       })();
       const { send } = running;
       try {
+        if (threeAccounts) {
+          const firstAnswer = await send();
+          expect({ status: firstAnswer.status, body: await firstAnswer.text(), vendorKeys }).toEqual({
+            status: 200, body: 'answered',
+            vendorKeys: alternate ? ['Bearer key-second', 'Bearer key-third'] : ['Bearer key-first', 'Bearer key-second', 'Bearer key-third'],
+          });
+          expect(await pool.readGroup()).toMatchObject({ activeConnectedAccountId: alternate ? 'first' : 'third' });
+          for (let message = 0; message < 3; message += 1) {
+            vendorKeys.length = 0;
+            const answer = await send();
+            expect({ status: answer.status, body: await answer.text(), vendorKeys }).toEqual({
+              status: 200, body: 'answered', vendorKeys: ['Bearer key-third'],
+            });
+          }
+          return;
+        }
         const refused = await send();
         if (dailyLimit === 'replay') {
           expect({ status: refused.status, body: await refused.json(), vendorKeys })
@@ -552,11 +579,14 @@ it.each([
 });
 
 it.each([
-  { kind: 'session', sessionId: 'team-session' },
-  { kind: 'execution_run', executionRunId: 'team-run' },
-] as const)('moves a pool shared with a Team to its second Account once the first one\'s credit is spent ($kind)', async operation => {
+  { operation: { kind: 'session', sessionId: 'team-session' }, third: false },
+  { operation: { kind: 'execution_run', executionRunId: 'team-run' }, third: false },
+  { operation: { kind: 'session', sessionId: 'team-session' }, third: true },
+] as const)('moves a pool shared with a Team when an account runs out of credit ($operation.kind, third=$third)', async ({ operation, third }) => {
   await withConfiguredDaemonTestHome({ prefix: 'team-pool-source-' }, async ({ homeDir }) => {
-    const { vendorKeys, owner, fixture, accountAuthority, finishLongAnswer, close } = await openPoolHost(homeDir);
+    const { vendorKeys, owner, fixture, accountAuthority, finishLongAnswer, close, spent, pool } = await openPoolHost(
+      homeDir, false, false, false, undefined, false, third);
+    if (third) spent.add('Bearer key-second');
     const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: provider,
       endpointTemplateId: 'api', protocol: 'openai-responses' } as const;
     const source = { v: 1, kind: 'connected_pool', poolIncarnation: 'pool-incarnation',
@@ -571,7 +601,7 @@ it.each([
       openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({ ...selection, custody }),
       openProviderConnectionSource: unused });
     // An Agent opens more than one connection for the same Session or Run.
-    const streams = [0, 1, 2].map(() => createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation }));
+    const streams = Array.from({ length: third ? 4 : 3 }, () => createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation }));
     // The Home admits each request against the member the sharer's Machine selected for it.
     const open = async (stream: (typeof streams)[number], input: string) => {
       const admittedSource = await sourceOwner.selectSourceMember({ source, application, signal });
@@ -595,19 +625,26 @@ it.each([
       const read = async () => { const { done, value } = await reader.read(); return done ? null : new TextDecoder().decode(value); };
       expect(await read()).toBe('begun ');
       expect(await send(streams[0]!)).toEqual({ status: 402, body: spentCredit });
-      expect(await send(streams[1]!)).toEqual({ status: 200, body: 'answered' });
+      if (third) {
+        expect(await send(streams[1]!)).toEqual({ status: 402, body: spentCredit });
+      }
+      expect(await send(streams[third ? 3 : 1]!)).toEqual({ status: 200, body: 'answered' });
+      expect(await pool.readGroup()).toMatchObject({ activeConnectedAccountId: third ? 'third' : 'second' });
       finishLongAnswer();
       expect(await read()).toBe('finished');
       expect(await read()).toBeNull();
-      expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-first', 'Bearer key-second']);
+      expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-first', 'Bearer key-second',
+        ...(third ? ['Bearer key-third'] : [])]);
 
       // The first Account's gateway goes once nothing uses it any more.
-      const [first, second] = await gateways();
+      const pids = await gateways();
+      const first = pids[0]!;
+      const current = pids.at(-1)!;
       await streams[0]!.close();
-      expect(runs(first!)).toBe(true);
+      expect(runs(first)).toBe(true);
       await streams[2]!.close();
-      await vi.waitFor(() => expect(runs(first!)).toBe(false), { timeout: 5_000 });
-      expect(runs(second!)).toBe(true);
+      await vi.waitFor(() => expect(runs(first)).toBe(false), { timeout: 5_000 });
+      expect(runs(current)).toBe(true);
 
       // The borrowing side ending its Session or Run ends an answer at once, on either Account.
       const lateStream = createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation });
@@ -615,7 +652,7 @@ it.each([
       await late.read();
       await sourceOwner.retireOperation({ operation, application });
       await expect(late.read()).rejects.toBeDefined();
-      await vi.waitFor(() => expect(runs(second!)).toBe(false), { timeout: 5_000 });
+      await vi.waitFor(() => expect(runs(current)).toBe(false), { timeout: 5_000 });
     } finally {
       for (const stream of streams) await stream.retire();
       await close();

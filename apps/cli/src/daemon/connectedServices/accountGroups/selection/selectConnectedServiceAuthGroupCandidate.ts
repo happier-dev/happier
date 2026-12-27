@@ -241,13 +241,12 @@ function resolveQuotaRuntimeExhaustion(
   state: ConnectedServiceAuthGroupMemberRuntimeState | null,
   nowMs: number,
   usageLimitRecoveryStartedAtMs: number | undefined,
-  refusedForRecovery: boolean,
 ): number | null | undefined {
   const quotaExhaustedUntilMs = numberOrNull(state?.quotaExhaustedUntilMs);
   const lastObservedAtMs = numberOrNull(state?.lastObservedAtMs);
   // An undated refusal (including an elapsed reset the vendor rejected again) belongs to this recovery.
-  if (state?.lastFailureKind === 'usage_limit' && lastObservedAtMs !== null
-    && (refusedForRecovery || (usageLimitRecoveryStartedAtMs !== undefined && lastObservedAtMs >= usageLimitRecoveryStartedAtMs))
+  if (usageLimitRecoveryStartedAtMs !== undefined && state?.lastFailureKind === 'usage_limit'
+    && lastObservedAtMs !== null && lastObservedAtMs >= usageLimitRecoveryStartedAtMs
     && (quotaExhaustedUntilMs === null || quotaExhaustedUntilMs <= lastObservedAtMs)) {
     return null;
   }
@@ -274,7 +273,7 @@ function resolveRecentLimiterRetry(params: Readonly<{
   const state = params.state;
   if (!state) return null;
   const lastFailureKind = state.lastFailureKind;
-  if (lastFailureKind !== 'rate_limit' && lastFailureKind !== 'capacity') return null;
+  if (!isConnectedServiceAuthGroupLimiterFailureKind(lastFailureKind)) return null;
   const lastObservedAtMs = numberOrNull(state.lastObservedAtMs);
   if (lastObservedAtMs === null) return null;
   const retryAtMs = lastObservedAtMs + params.policy.cooldownMs;
@@ -725,7 +724,6 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   allowCurrentProfileRetry?: boolean;
   unavailableProfileIds?: ReadonlySet<string>;
   exhaustedForRequestProfileIds?: ReadonlySet<string>;
-  usageLimitRefusedProfileIds?: ReadonlySet<string>;
   usageLimitRecoveryStartedAtMs?: number;
   requireFreshQuotaEvidence?: boolean;
   quotaProbeIsAdvisory?: boolean;
@@ -790,10 +788,9 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       exclude('disabled');
       continue;
     }
-    const persistedQuotaRetryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs,
-      params.usageLimitRefusedProfileIds?.has(member.profileId) === true);
     if (!params.allowCurrentProfileRetry && params.activeProfileId === member.profileId) {
-      const retryAtMs = params.reason === 'usage_limit' || params.reason === 'rate_limit' ? persistedQuotaRetryAtMs : null;
+      const retryAtMs = params.reason === 'usage_limit' || params.reason === 'rate_limit'
+        ? resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs) : null;
       exclude('current_active', retryAtMs ?? undefined);
       continue;
     }
@@ -842,6 +839,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
         continue;
       }
     }
+    const persistedQuotaRetryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs);
     if (persistedQuotaRetryAtMs !== undefined || params.exhaustedForRequestProfileIds?.has(member.profileId)) {
       const confirmedReset = typeof persistedQuotaRetryAtMs === 'number' && (effectiveState?.lastFailureKind === 'usage_limit'
         || effectiveState?.lastFailureKind === 'rate_limit') ? effectiveState.providerResetsAtMs : undefined;
@@ -854,7 +852,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       policy: params.policy,
       nowMs: params.nowMs,
     });
-    if (recentLimiterRetry !== null) {
+    if (recentLimiterRetry !== null && !(params.quotaProbeIsAdvisory && effectiveState?.lastFailureKind === 'usage_limit')) {
       exclude(recentLimiterRetry.reason, recentLimiterRetry.retryAtMs);
       continue;
     }
