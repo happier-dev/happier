@@ -332,12 +332,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     registerOperation(LOCAL_HISTORY_ACTION.letGo, LocalHistoryItemsInputV1Schema,
         async (service, request, { signal }) => (await requireLocalHistory(service)).letGo(request, signal), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.setRetention, LocalHistoryRetentionSetInputV1Schema,
-        async (service, request) => {
-            if (request.days !== 'never' && request.expectedCurrentDays === undefined) {
-                throw new RpcError('Review the current retention period first', 'local_history_retention_review_required');
-            }
-            return (await requireLocalHistory(service)).setRetention(request);
-        }, true, true);
+        async (service, request) => (await requireLocalHistory(service)).setRetention(request), true, true);
 
     registerOperation(RPC_METHODS.DAEMON_STORAGE_PILE_GET, MachineStoragePileGetInputV1Schema,
         (service, _request, operation) => service.pileGet(operation));

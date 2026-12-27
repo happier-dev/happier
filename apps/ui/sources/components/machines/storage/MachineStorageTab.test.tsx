@@ -309,17 +309,17 @@ describe('MachineStorageTab', () => {
     ])('sets Never for writable native history when inventory is $inventory', async ({ unavailable, sizing }) => {
         const claude = { agentId: 'claude', sourceKey: 'native' };
         const opencode = { agentId: 'opencode', sourceKey: 'native' };
-        const status: LocalHistoryStatusResultV1 = {
+        let retention = { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true };
+        const status = (): LocalHistoryStatusResultV1 => ({
             sources: [
                 { source: { agentId: 'codex', sourceKey: 'default' }, label: 'Codex', storage: 'files',
                     canKeep: true, retention: null, olderThanDays: 90, count: unavailable ? null : 0, sizeBytes: unavailable ? null : 0 },
-                { source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: unavailable ? null : 0, sizeBytes: unavailable ? null : 0,
-                    retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } },
+                { source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: unavailable ? null : 0, sizeBytes: unavailable ? null : 0, retention },
                 { source: opencode, label: 'OpenCode', storage: 'database', canKeep: false,
                     retention: null, olderThanDays: null, count: unavailable ? null : 1, sizeBytes: null },
             ],
             keptDueAtMs: null,
-        };
+        });
         const row: LocalHistorySessionRowV1 = {
             source: opencode, remoteSessionId: 'database-log', title: 'Native OpenCode log', project: null,
             updatedAtMs: SUMMARY.sizedAt, sizeBytes: null, subagentTranscripts: null, linkedSessionId: null,
@@ -330,12 +330,13 @@ describe('MachineStorageTab', () => {
                 return { ...SUMMARY, agentSessionsAvailable: true,
                     ...(sizing ? { measurement: { status: 'measuring', hasMeasured: false } } : {}) };
             }
-            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status();
             if (rpc.method === LOCAL_HISTORY_ACTION.list) {
                 if (unavailable) throw new RpcError('Inventory unavailable', 'agent_unavailable');
                 return { rows: [row], nextCursor: null, totalCount: 1 };
             }
             if (rpc.method === LOCAL_HISTORY_ACTION.setRetention && rpc.payload?.days === 'never') {
+                retention = { ...retention, currentDays: 36500, never: true };
                 return { currentDays: 36500, never: true };
             }
         });
@@ -365,7 +366,7 @@ describe('MachineStorageTab', () => {
         let retention = { currentDays: 365, never: false, defaultDays: 30, minDays: 1, presets: [30, 90, 365, 3650], neverDays: 36500, writable: true };
         const status = (): LocalHistoryStatusResultV1 => ({
             sources: [{ source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 6, sizeBytes: 600, retention }],
-            keptDueAtMs: null,
+            keptDueAtMs: null, leavingSoonCount: retention.currentDays === 30 ? 2 : 0,
         });
         const previews: unknown[] = [];
         const writes: unknown[] = [];
@@ -419,6 +420,8 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(writes).toMatchObject([{ days: 3650 }, { source: claude, days: 30, expectedCurrentDays: 3650 }]));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(30)));
         expect(modal.current!.spies.confirm).toHaveBeenCalledTimes(2);
+        // The shorter period leaves two logs leaving soon; the page says so without being left and opened again.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leavingSoonCount', { count: 2 })));
     });
 
     it('says Claude retention changed, shows the new period and saves against it on the next choice', async () => {

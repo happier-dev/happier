@@ -6099,9 +6099,9 @@ refuses cleanup writes, and the page hides their controls. Claude retention can 
 lengthened at once. A shorter period first has `local_history.status` count the
 logs Claude would remove at its next start, Kept ones included, and then needs the
 person's approval through the `local_history.setRetention` review. Happier deletes
-nothing itself. Each numeric write re-reads Claude's settings under the settings
-write lock and applies only while the period still equals the one the person saw
-(`expectedCurrentDays`). Claude Keep moves the selected log's timestamp
+nothing itself. Each write re-reads Claude's settings under the settings write
+lock. A shorter period applies only while the current one still equals the one the
+person saw (`expectedCurrentDays`); a longer one removes nothing and always applies. Claude Keep moves the selected log's timestamp
 forward. Happier persists a private reminder and publishes its next due date.
 The Local History owner recomputes kept deadlines from current native retention
 on review and connection. While kept records exist, it uses the host's file

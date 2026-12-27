@@ -46,7 +46,7 @@ describe('Claude persistent session retention', () => {
     }
   });
 
-  it('writes a numeric period only against the period the person saw', async () => {
+  it('shortens only against the period the person saw, and lengthens from any', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-review-'));
     try {
       const path = join(configDir, 'settings.json');
@@ -54,17 +54,22 @@ describe('Claude persistent session retention', () => {
       const original = '{"model":"sonnet"}';
       await writeFile(path, original);
 
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7 })).resolves.toMatchObject({
-        ok: false, code: 'source_invalid', message: 'local_history_retention_review_required',
-      });
-      // The person saw 90 days, but Claude's settings now say the default 30: nothing is written.
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 365, expectedCurrentDays: 90 })).resolves.toEqual({
+      // Without the period the person saw, nothing gets shorter.
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7 })).resolves.toEqual({
         ok: false, code: 'source_invalid', message: 'local_history_policy_changed',
       });
       expect(await readFile(path, 'utf8')).toBe(original);
 
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 365, expectedCurrentDays: 30 })).resolves.toEqual({
+      // A longer period removes nothing, so it is written although the person saw 90 days, or none, and the settings say 30.
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 180 })).resolves.toEqual({
+        ok: true, value: { currentDays: 180, never: false },
+      });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 365, expectedCurrentDays: 90 })).resolves.toEqual({
         ok: true, value: { currentDays: 365, never: false },
+      });
+      // The person saw 30 and chose "longer", but 90 is shorter than today's 365.
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 90, expectedCurrentDays: 30 })).resolves.toMatchObject({
+        ok: false, message: 'local_history_policy_changed',
       });
       expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 365 });
       await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7, expectedCurrentDays: 30 })).resolves.toEqual({

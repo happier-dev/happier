@@ -169,14 +169,15 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         await expect(handlers.get(LOCAL_HISTORY_ACTION.status)!({ ...request, retentionPreview: { source, days: 3650 } }, context()))
             .resolves.not.toHaveProperty('retentionPreviewCount');
         const setRetention = handlers.get(LOCAL_HISTORY_ACTION.setRetention)!;
-        await expect(setRetention({ ...request, source, days: 3650 }, context()))
-            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_review_required' });
-        // The person saw 30 days; Claude's settings say 365, so nothing is written.
-        await expect(setRetention({ ...request, source, days: 3650, expectedCurrentDays: 30 }, context()))
+        // The person saw 30 days, or none; Claude's settings say 365, so nothing gets shorter.
+        await expect(setRetention({ ...request, source, days: 90, expectedCurrentDays: 30 }, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_policy_changed' });
+        await expect(setRetention({ ...request, source, days: 90 }, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_policy_changed' });
         expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 365 });
         expect(published).toEqual([oldNotice]);
-        await expect(setRetention({ ...request, source, days: 3650, expectedCurrentDays: 365 }, context()))
+        // A longer period removes nothing, so the moved period doesn't stop it.
+        await expect(setRetention({ ...request, source, days: 3650, expectedCurrentDays: 30 }, context()))
             .resolves.toEqual({ currentDays: 3650, never: false });
         expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 3650 });
         await vi.waitFor(() => expect(published.at(-1)).toBe(Math.floor(keptAtMs + (3650 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs)));
