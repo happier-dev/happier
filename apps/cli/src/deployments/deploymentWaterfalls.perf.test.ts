@@ -956,7 +956,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                     providerEnvironment: providerContent.providerEnvironment,
                     observation: { v: 1, state: 'queued', observedAtMs: 1 },
                 },
-            } as never,
+            } as unknown as typeof baseReceipt.content,
         };
 
         const priorReceipt = {

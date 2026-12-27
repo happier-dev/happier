@@ -29,7 +29,7 @@ describe('managed creation preferences on the addressed Account', () => {
         const counter = createRenderCommitCounter();
         const wizard = await renderHook(() => {
             useRenderCommitCounter(counter);
-            return NewAppMachineSetup({ serverId: target, draft: null, onDraftChange: vi.fn(),
+            return NewAppMachineSetup({ serverId: target, creating: false, draft: null, onCreate: vi.fn(), onDraftChange: vi.fn(),
                 onArrived: () => false, onCancel: vi.fn() });
         });
         try {

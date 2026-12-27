@@ -349,7 +349,7 @@ describe('settlement notice admission and arrival cost', () => {
       rows.clear();
       const publishFailure = async (failed: typeof receipt) => publish(request,
         { environment: structuredClone(environment), receipt: failed },
-        { environment: structuredClone(environment), receipt: failed }, { kind: 'available' });
+        { environment: structuredClone(environment), receipt: failed }, Promise.resolve({ kind: 'available' }));
       const first = structuredClone(receipt);
       first.deployment.settledAtMs = first.deployment.requestedAtMs + 1_000;
       const next = structuredClone(first);

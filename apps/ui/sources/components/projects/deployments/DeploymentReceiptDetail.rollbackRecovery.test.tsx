@@ -10,6 +10,7 @@ import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionResponseEnvelopeV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -135,7 +136,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
           presentUserConfirmation: transport.invocation.presentUserConfirmation,
           serverId, serverIdentityId: homeId, runtimeAccountId: accountId, actionRequestId: transport.requestId,
           externalActionTarget: transport.target, externalActionExecutionAuthorization: transport.authorization,
-          actionsSettings: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }),
           originalActionEnvelope: transport.envelope,
         });
         return result.ok ? result.result : result;
