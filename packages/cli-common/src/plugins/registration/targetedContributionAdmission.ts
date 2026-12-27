@@ -818,7 +818,8 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
         }
         const knownSurfaceRoles = Object.keys(pointProtocol.surfaces ?? {}).sort();
         const requiredSurfaceRole = knownSurfaceRoles.find((role) => (
-            pointProtocol.surfaces?.[role]?.required && definition.surfaces?.[role] === undefined
+            pointProtocol.surfaces![role]!.required
+                && (!Object.hasOwn(definition.surfaces ?? {}, role) || definition.surfaces![role] === undefined)
         ));
         if (requiredSurfaceRole !== undefined) {
             oneDiagnostic(diagnostics, candidate.declaration, 'required_surface_missing');
@@ -891,7 +892,9 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
                 // As above, validate an additive binding against its owning
                 // contributor first, then omit it where the older target has
                 // no role contract to project.
-                const requirement = pointProtocol.surfaces?.[role];
+                const requirement = pointProtocol.surfaces && Object.hasOwn(pointProtocol.surfaces, role)
+                    ? pointProtocol.surfaces[role]
+                    : undefined;
                 if (!requirement) continue;
                 const inputValidation = prepareSurfaceValidation(
                     surfaceValidationsByLifecycleKey,
