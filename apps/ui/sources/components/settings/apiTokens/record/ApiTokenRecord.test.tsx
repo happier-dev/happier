@@ -213,6 +213,15 @@ describe('a key’s record', () => {
         expect(screen.getTextContent()).toContain('settingsApiTokens.encryptedContentConsent.reachesComputer');
     });
 
+    it.each([['e2ee', 'edit-access', 'retry'], ['plain', 'retry', 'edit-access']] as const)(
+        'offers what brings an outdated connection without a proof back (%s)', async (mode, offered, absent) => {
+            const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth, actions: { families: [], ids: ['session.status.get'] },
+                approvalProfile: { profileId: '33333333-3333-4333-8333-333333333333', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
+                approvalProfileUpdating: true }, null, { mode });
+            await vi.waitFor(() => expect(screen.findByTestId(`settings-api-token-profile.${offered}`)).not.toBeNull());
+            expect(screen.findByTestId(`settings-api-token-profile.${absent}`)).toBeNull();
+        });
+
     it('on an encrypted Account, an older connection with the switch off says what its access reaches on the computer', async () => {
         const row = async (grant: Partial<ApiTokenGrantV1>) => {
             const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth, ...grant }, null, { mode: 'e2ee' });

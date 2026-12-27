@@ -4,6 +4,7 @@ import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/app
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -23,6 +24,7 @@ const TEST_ID = 'settings-api-token-profile';
 export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(props: Readonly<{
     token: ApiTokenSettingsToken;
     controller: ApiTokenSettingsController;
+    onEditAccess: () => void;
 }>) {
     const { controller, token } = props;
     const scope = useActiveServerAccountScope();
@@ -58,7 +60,8 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     // A profile someone else can edit can't be retried into use; a choice brings the key back, this profile included once
     // the Home accepts it again.
     if (state.status === 'out_of_date' && reason !== 'not_owner_exclusive') {
-        return <OutOfDateNotice token={token} stopped={state.stopped} alert={reason !== null} reasonText={reasonText} onRetry={() => { void apply(state.profileId, true); }} />;
+        return <OutOfDateNotice token={token} stopped={state.stopped} alert={reason !== null} reasonText={reasonText}
+            onEditAccess={props.onEditAccess} onRetry={() => { void apply(state.profileId, true); }} />;
     }
     const shared = state.status === 'unavailable' ? state.reason === 'shared' : reason === 'not_owner_exclusive';
     return (
@@ -76,9 +79,13 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     );
 });
 
-/** Out of date, with Retry. Which profile changed is read only here, so a working key's page reads no profile name. */
-function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped: boolean; alert: boolean; reasonText: string | null; onRetry: () => void }>) {
+/** Out of date, with Retry, or Edit access where a retry is always refused. Which profile changed is read only here, so a working key's page reads no profile name. */
+function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped: boolean; alert: boolean; reasonText: string | null; onEditAccess: () => void; onRetry: () => void }>) {
     const profileName = useApiTokenGrantProfileName(props.token.grant);
+    const connection = props.token.grant.oauth;
+    // On an encrypted Account the Home refuses every retry for a connection without a proof; saving its access makes one.
+    const withoutProof = connection !== undefined && connection !== null && connection.encryptedContentProof === undefined;
+    const needsProof = useAccountEncryptionMode({ enabled: withoutProof }) === 'e2ee' && withoutProof;
     return (
         <AttentionBanner
             testID={TEST_ID}
@@ -88,9 +95,11 @@ function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped
             description={[
                 profileName ? t('approvalProfileConnections.outOfDateChanged', { profile: profileName }) : null,
                 t(props.stopped ? 'approvalProfileConnections.outOfDateStoppedBody' : 'approvalProfileConnections.outOfDateBody'),
-                props.reasonText,
+                needsProof ? t('apiTokenRecord.saveAccessForComputerCalls') : props.reasonText,
             ].filter(Boolean).join(' ')}
-            action={{ label: t('common.retry'), testID: `${TEST_ID}.retry`, display: 'default', onPress: props.onRetry }}
+            action={needsProof
+                ? { label: t('settingsApiTokens.detail.editAccess'), testID: `${TEST_ID}.edit-access`, display: 'default', onPress: props.onEditAccess }
+                : { label: t('common.retry'), testID: `${TEST_ID}.retry`, display: 'default', onPress: props.onRetry }}
         />
     );
 }

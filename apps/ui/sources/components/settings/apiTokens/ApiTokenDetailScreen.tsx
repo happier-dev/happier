@@ -161,7 +161,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                     action={connection ? { label: t('apiTokenRecord.reconnect'), testID: 'settings-api-token-detail-reconnect', display: 'default',
                         onPress: () => router.push(API_TOKENS_CONNECT_PATH) } : null}
                 />
-            ) : <ApiTokenProfileNotice token={token} controller={controller} />}
+            ) : <ApiTokenProfileNotice token={token} controller={controller} onEditAccess={() => operations.editAccess(token)} />}
 
             <ApiTokenAccessSection token={token} home={home} />
             <ApiTokenEncryptedContent token={token} />
