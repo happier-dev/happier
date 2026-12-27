@@ -123,11 +123,15 @@ export function designBlockInstanceTree(tree: DesignLayerTreeV1, viewport?: Elem
 }
 
 type Element = Extract<DesignLayerV1, { kind: 'element' }>;
-type SlotValue = { kind: 'text'; text: string } | { kind: 'image'; assetId?: string; alt?: string; objectPosition?: string };
+type SlotValue = { kind: 'text'; text: string }
+    | { kind: 'image'; assetId?: string; alt?: string; objectPosition?: string }
+    | { kind: 'boolean'; visible: boolean };
+type EditedVisibility = ReadonlyMap<string, { label: string; visible: boolean }>;
 
 function sameSlotValue(left: SlotValue | undefined, right: SlotValue | undefined): boolean {
     if (left === right) return true;
     if (!left || !right || left.kind !== right.kind) return false;
+    if (left.kind === 'boolean' && right.kind === 'boolean') return left.visible === right.visible;
     if (left.kind === 'text' && right.kind === 'text') return left.text === right.text;
     if (left.kind === 'image' && right.kind === 'image') {
         return left.assetId === right.assetId && left.alt === right.alt && left.objectPosition === right.objectPosition;
@@ -290,7 +294,7 @@ function nodePaths(tree: DesignLayerTreeV1) {
     return result;
 }
 
-function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1) {
+function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1, editedVisibility: EditedVisibility) {
     if (base.kind === 'text' && local.kind === 'text' && next.kind === 'text') {
         if (base.text === local.text) return 0;
         next.text = local.text;
@@ -298,9 +302,12 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
     }
     if (base.kind !== 'element' || local.kind !== 'element' || next.kind !== 'element') return 0;
     let changes = 0;
+    const binding = designBlockParameterKey(base);
     for (const field of ['attributes', 'styles'] as const) {
         for (const key of new Set([...Object.keys(base[field]), ...Object.keys(local[field])])) {
             if (field === 'attributes' && (designBlockProvenanceAttributes.has(key) || key === parameterAttribute)) continue;
+            if (field === 'styles' && key === 'display' && binding !== undefined && editedVisibility.has(binding)
+                && (base.styles.display === 'none') !== (local.styles.display === 'none')) continue;
             if (base[field][key] === local[field][key]) continue;
             setOptionalValue(next[field], key, local[field][key]);
             // Moved with its gradient, which is counted as a style.
@@ -329,18 +336,19 @@ function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
     return textIds;
 }
 
-function readSlots(tree: DesignLayerTreeV1): Map<string, SlotValue> {
+function readSlots(tree: DesignLayerTreeV1, visibility: ReadonlySet<string> = new Set()): Map<string, SlotValue> {
     const slots = new Map<string, SlotValue>();
     for (const layer of Object.values(tree.nodes)) {
         if (layer.kind !== 'element') continue;
         const name = designBlockParameterKey(layer);
         if (name === undefined || slots.has(name)) continue;
-        const value: SlotValue = layer.tag === 'img'
-            ? { kind: 'image', assetId: layer.assetId, alt: layer.attributes.alt, objectPosition: layer.styles['object-position'] }
-            : { kind: 'text', text: slotTextNodes(tree, layer).map(id => {
-                const child = tree.nodes[id]!;
-                return child.kind === 'text' ? child.text : '';
-            }).join('') };
+        const value: SlotValue = visibility.has(name) ? { kind: 'boolean', visible: layer.styles.display !== 'none' }
+            : layer.tag === 'img'
+                ? { kind: 'image', assetId: layer.assetId, alt: layer.attributes.alt, objectPosition: layer.styles['object-position'] }
+                : { kind: 'text', text: slotTextNodes(tree, layer).map(id => {
+                    const child = tree.nodes[id]!;
+                    return child.kind === 'text' ? child.text : '';
+                }).join('') };
         slots.set(name, value);
     }
     return slots;
@@ -351,16 +359,20 @@ function setOptionalValue(object: Record<string, string>, key: string, value: st
     else object[key] = value;
 }
 
-function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValue>, allocateId: () => string): Set<string> {
+function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValue>, visibility: ReadonlySet<string>,
+    allocateId: () => string): Set<string> {
     const preserved = new Set<string>();
     for (const layer of Object.values(tree.nodes)) {
         if (layer.kind !== 'element') continue;
-        const expectedKind = layer.tag === 'img' ? 'image' : 'text';
         const name = designBlockParameterKey(layer);
         if (name === undefined) continue;
+        const expectedKind = visibility.has(name) ? 'boolean' : layer.tag === 'img' ? 'image' : 'text';
         const value = slots.get(name);
         if (value?.kind !== expectedKind) continue;
-        if (value.kind === 'image') {
+        if (value.kind === 'boolean') {
+            if (!value.visible) layer.styles.display = 'none';
+            else if (layer.styles.display === 'none') delete layer.styles.display;
+        } else if (value.kind === 'image') {
             if (value.assetId === undefined) delete layer.assetId;
             else layer.assetId = value.assetId;
             setOptionalValue(layer.attributes, 'alt', value.alt);
@@ -388,7 +400,7 @@ export function refreshDesignBlockInstance(
     oldRootId: string,
     latestBlock: DesignBlockV1,
     systemId: string,
-    { preserveParameters = true }: { preserveParameters?: boolean } = {},
+    { preserveParameters = true, editedVisibility = new Map() }: { preserveParameters?: boolean; editedVisibility?: EditedVisibility } = {},
 ) {
     const location = designLayerLocation(workTree, oldRootId);
     if (!location) throw new PluginError({ code: 'design_invalid_edit', message: 'The selected block instance is missing.' });
@@ -441,7 +453,7 @@ export function refreshDesignBlockInstance(
             const next = replacement.nodes[nextId];
             if (!local || !next || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
-            localChangesKept += keepLocalProperties(own, local, next);
+            localChangesKept += keepLocalProperties(own, local, next, editedVisibility);
         }
     }
     if (!base && oldRoot.kind === 'element' && newRoot.kind === 'element') {
@@ -454,9 +466,12 @@ export function refreshDesignBlockInstance(
         const initial = baseValues?.get(key);
         return !initial || !sameSlotValue(initial, value);
     })) : new Map<string, SlotValue>();
-    const alreadyMerged = base ? readSlots(replacement) : undefined;
-    const merged = new Set([...slots].flatMap(([key, value]) => sameSlotValue(alreadyMerged?.get(key), value) ? [key] : []));
-    const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), allocateId);
+    for (const [key, { visible }] of editedVisibility) slots.set(key, { kind: 'boolean', visible });
+    const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));
+    const alreadyMerged = base ? readSlots(replacement, visibility) : undefined;
+    const merged = new Set([...slots].flatMap(([key, value]) => value.kind !== 'boolean'
+        && sameSlotValue(alreadyMerged?.get(key), value) ? [key] : []));
+    const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId);
     for (const key of merged) preserved.add(key);
     const operations: DesignLayerEditV1[] = [
         { op: 'delete', nodeId: oldRootId },
@@ -465,6 +480,7 @@ export function refreshDesignBlockInstance(
     return {
         operations, parameters, refreshedRootIds: replacement.roots,
         localChangesKept: base ? localChangesKept + preserved.size - merged.size : preserved.size,
-        preservedSlots: [...preserved].sort(), droppedSlots: [...slots.keys()].filter(name => !preserved.has(name)).sort(),
+        preservedSlots: [...preserved].sort(),
+        droppedSlots: [...slots.keys()].filter(name => !preserved.has(name)).map(name => editedVisibility.get(name)?.label ?? name).sort(),
     };
 }

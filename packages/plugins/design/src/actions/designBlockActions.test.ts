@@ -735,6 +735,37 @@ it('refreshes and undoes all placements with one write, reports removed paramete
     expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
 });
 
+it('reports edited visibility that a library update drops, without reporting untouched placements', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');
+    const block = { id: 'hero', title: 'Hero', revision: 1, parameters: [
+        { kind: 'boolean' as const, label: 'Show badge', key: 'badge' },
+        { kind: 'boolean' as const, label: 'Show detail', key: 'detail' },
+    ], layerTree: importDesignHtml('<article><span data-design-param="badge">Badge</span><small data-design-param="detail">Detail</small></article>') };
+    seed('system', { ...system, blocks: [block] } as typeof system);
+    for (let index = 0; index < 2; index++) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    }
+    const before = readWork('target');
+    const [edited, untouched] = before.frames.frame!.layerTree.roots.slice(1);
+    const operations = before.parameters!.slice(0, 2).flatMap(({ key }) =>
+        planDesignPlacementParameterEdit(before, 'frame', edited!, key, false).operations);
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'hide-block-fields', edits: [{ frameId: 'frame', operations }] }, context);
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, parameters: [block.parameters[1]!],
+        layerTree: importDesignHtml('<article><span>Replacement</span><section data-design-param="detail">Moved detail</section></article>') }] } as typeof system);
+    const refresh = (nodeId: string) => invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId, systemRef: ref('system') }] });
+    await expect(refresh(untouched!)).resolves.toMatchObject({ droppedSlots: [] });
+    await expect(refresh(edited!)).resolves.toMatchObject({ droppedSlots: ['Show badge'] });
+    const updated = readWork('target').frames.frame!.layerTree;
+    const root = updated.nodes[edited!];
+    if (root?.kind !== 'element') throw new Error('Expected the refreshed block root');
+    expect(updated.nodes[root.children[0]!]).toMatchObject({ tag: 'span', styles: {} });
+    expect(updated.nodes[root.children[1]!]).toMatchObject({ tag: 'section', styles: { display: 'none' } });
+});
+
 it('inserts a template by copying its frames, images, tokens, size and fields into the open Work', async () => {
     const { rows, seed, readWork, context } = setup();
     const source = makeWork('<h1 data-design-param="headline" style="color:var(--sc-brand)">Before</h1><button>Open</button><img alt="Hero">', image.assetId);

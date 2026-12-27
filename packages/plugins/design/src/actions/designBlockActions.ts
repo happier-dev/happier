@@ -7,6 +7,7 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resource
 import { designPlacementResetAssetIds, designBlockParameters, projectDesignBlockLayer, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
+import { projectDesignPlacementParameters } from '../artifacts/designParameters.js';
 import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
@@ -237,8 +238,11 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             const block = readBlock(source, mode === 'swap' && blockId ? blockId : provenance.blockId);
             if (mode !== 'reset' && systemRef.artifactId === provenance.systemId
                 && block.id === provenance.blockId && block.revision === provenance.revision) continue;
+            const editedVisibility = new Map(mode === 'reset' ? [] : projectDesignPlacementParameters(work, frameId, nodeId)
+                .flatMap(({ parameter, value, edited }) => edited && parameter.kind === 'boolean' && typeof value === 'boolean'
+                    ? [[parameter.key, { label: parameter.label, visible: value }] as const] : []));
             const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, block, systemRef.artifactId, {
-                preserveParameters: mode !== 'reset',
+                preserveParameters: mode !== 'reset', editedVisibility,
             });
             const { operations: refreshOperations, parameters: placementParameters, localChangesKept: kept, ...metadata } = refreshed;
             localChangesKept += kept;
