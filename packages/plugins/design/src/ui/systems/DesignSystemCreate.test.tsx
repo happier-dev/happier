@@ -7,10 +7,11 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
 import { activate, activateAccount, manifest } from '../../manifest.js';
 
-import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { freezePublishedDesignSystemV1 } from '../../artifacts/publishedDesignContentV1.js';
 import { blendDesignSystem } from '../../sources/blendDesignSystem.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
@@ -266,7 +267,10 @@ describe('Design system sources and the run', () => {
 
     it('imports a design system from a registry without work on the computer the page is open on', async () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
-            if (id === 'registries.items.read') return registryItem;
+            if (id === REGISTRY_ITEMS_READ_ACTION_ID_V1) {
+                expect(input).toEqual({ kind: 'designSystem', sourceId: 'catalog', itemId: 'design', version: 'a'.repeat(40) });
+                return registryItem;
+            }
             const action = Object.entries(designSourceActions).find(([actionId]) => actionId === id)?.[1];
             if (action?.execution.target !== 'account' || !action.execution.invokingUi) {
                 throw new PluginError({ code: 'target_unavailable' });
@@ -277,7 +281,10 @@ describe('Design system sources and the run', () => {
         const imported = vi.fn(async (reference: DesignReference, evidence: DesignEvidenceV1) =>
             await blendDesignReferences(executeAction, [{ reference, evidence }], signal));
         const { sourceId, itemId, title, version } = registryItem.item.summary;
-        const view = render(<DesignRegistryBrowser executeAction={executeAction} signal={signal} phone={false} onImported={async (reference, evidence) => { await imported(reference, evidence); }}
+        const view = render(<DesignRegistryBrowser executeAction={executeAction} signal={signal} phone={false} onImported={async (reference, result) => {
+                if (result.kind !== 'evidence') throw new Error('Expected Git evidence');
+                await imported(reference, result.evidence);
+            }}
             initial={{ sources: [{ sourceId, title: 'Catalog', total: 1 }], items: [{ sourceId, itemId, title, version }] }} />);
         try {
             await view.render();
@@ -286,6 +293,45 @@ describe('Design system sources and the run', () => {
             const outcome = await imported.mock.results[0]!.value;
             expect(outcome.evidence).toEqual([registryEvidence]);
             expect(outcome.result.system.tokenModes[0]?.tokens).toMatchObject({ '--sc-primary': '#112233' });
+        } finally { await view.unmount(); }
+    });
+
+    it('adds a published System as blend evidence at the selected version', async () => {
+        const pointer = { sourceId: 'community', itemId: 'published-system', version: '2.0.0' };
+        const summary = { ...pointer, kind: 'designSystem', title: 'Published system' };
+        const repoSystem = blendDesignSystem({ evidence: [repoEvidence] }).system;
+        const system = { ...repoSystem, designMarkdown: '# Published guidance',
+            tokenModes: repoSystem.tokenModes.map(mode => ({ ...mode, id: 'paper', name: 'Paper' })) };
+        const onBlended = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'registries.sources.list') return { sources: [{ id: pointer.sourceId, title: 'Community' }] };
+            if (id === REGISTRY_ITEMS_LIST_ACTION_ID_V1) {
+                return { pages: [{ sourceId: pointer.sourceId, status: { state: 'ok' }, items: [summary], nextCursor: null }] };
+            }
+            if (id === REGISTRY_ITEMS_READ_ACTION_ID_V1) {
+                expect(input).toEqual({ kind: 'designSystem', ...pointer });
+                return { item: { summary, fetchedAt: 1, payload: { kind: 'designSystem', state: 'published', version: pointer.version,
+                    contentBase64: Buffer.from(freezePublishedDesignSystemV1(system, undefined)).toString('base64') } } };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} onClose={() => undefined} onBlended={onBlended} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Registry').click());
+            await flush();
+            await act(async () => view.button('Published system').click());
+            await act(async () => [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')].find(button => button.textContent === 'Add')!.click());
+            await act(async () => view.button('Extract').click());
+            await flush();
+            expect(onBlended).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                evidence: [expect.objectContaining({ source: 'registry', revision: pointer.version })],
+                result: expect.objectContaining({ system: expect.objectContaining({
+                    tokenModes: expect.arrayContaining([expect.objectContaining({ id: 'paper', tokens: expect.objectContaining({ '--sc-primary': '#C4471F' }) })]),
+                }) }),
+            }));
         } finally { await view.unmount(); }
     });
 
@@ -306,7 +352,10 @@ describe('Design system sources and the run', () => {
         );
         const { sourceId, itemId, title, version } = registryItem.item.summary;
         const view = render(<DesignRegistryBrowser executeAction={executeAction} signal={signal} phone={false}
-            onImported={async (reference, evidence) => { await blendDesignReferences(executeAction, [{ reference, evidence }], signal); }}
+            onImported={async (reference, result) => {
+                if (result.kind !== 'evidence') throw new Error('Expected Git evidence');
+                await blendDesignReferences(executeAction, [{ reference, evidence: result.evidence }], signal);
+            }}
             initial={{ sources: [{ sourceId, title: 'Catalog', total: 1 }], items: [{ sourceId, itemId, title, version }] }} />);
         try {
             await view.render();
@@ -545,6 +594,73 @@ describe('ProjectDesignSystemFlow', () => {
 
     const checkout = { serverId: 'home', workspaceId: 'ws-1', machineId: 'm-1', rootPath: '/repo' };
     const project = { projectKey: 'landing', name: 'Landing', sourceId: 'src-1', checkout };
+
+    it('imports the listed publication into a Team Project after the registry advances', async () => {
+        const pointer = { sourceId: 'community', itemId: 'published-system', version: '2.0.0' };
+        const summary = { ...pointer, kind: 'designSystem', title: 'Published system' };
+        const system = blendDesignSystem({ evidence: [repoEvidence] }).system;
+        const published = { ...system, designMarkdown: '# Guidance\n\nRetain the reserved space for annotations.' };
+        const latest = { ...system, designMarkdown: '# Guidance\n\nFill the space with a status card.' };
+        const owner = { kind: 'team', teamId: 'design-team' };
+        const source = { id: 'src-1', revision: 7, attachments: [], owner };
+        const revision = { headerVersion: 1, bodyVersion: 4 };
+        const saved = vi.fn();
+        const attached = vi.fn();
+        const onSaved = vi.fn();
+        const actions = {
+            async execute(id: string | { localId: string }, input: JsonValue) {
+                if (id === 'registries.sources.list') return { sources: [{ id: pointer.sourceId, title: 'Community' }] };
+                if (id === REGISTRY_ITEMS_LIST_ACTION_ID_V1) {
+                    return { pages: [{ sourceId: pointer.sourceId, status: { state: 'ok' }, items: [summary], nextCursor: null }] };
+                }
+                if (id === REGISTRY_ITEMS_READ_ACTION_ID_V1) {
+                    const version = (input as { version?: string }).version ?? '3.0.0';
+                    const content = version === pointer.version ? published : latest;
+                    return { item: { summary: { ...summary, version }, fetchedAt: 1, payload: {
+                        kind: 'designSystem', state: 'published', version,
+                        contentBase64: Buffer.from(freezePublishedDesignSystemV1(content, undefined)).toString('base64'),
+                    } } };
+                }
+                if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source };
+                if (id === 'artifact.create') {
+                    saved(input);
+                    return { artifactId: 'published-copy', revision };
+                }
+                if (id === DESIGN_ACTION_IDS.attach) {
+                    attached(input);
+                    return { source };
+                }
+                throw new Error(String(id));
+            },
+        };
+        const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions } });
+        const caller = { accountScope: { serverId: 'home', accountId: 'designer' }, surface: 'ui' } as const;
+        const executeAction: ExecuteDesignAction = (id, input) => id === DESIGN_ACTION_IDS.storeAdopt
+            ? kit.invokeAction(id, input, caller)
+            : actions.execute(id, input);
+        const view = render(<ProjectDesignSystemFlow executeAction={executeAction} signal={new AbortController().signal}
+            serverId="home" project={{ ...project, team: true }} flow="registry" phone={false} mode="light"
+            onSaved={onSaved} onLeave={() => undefined} />);
+        try {
+            await view.render();
+            await flush();
+            await act(async () => view.button('Import').click());
+            expect(view.container.querySelector('[role="alert"]')?.textContent).toBeUndefined();
+            expect(view.container.textContent).toContain('Retain the reserved space for annotations.');
+            expect(view.container.textContent).not.toContain('Fill the space with a status card.');
+            await act(async () => view.button('Save to Landing').click());
+            await flush();
+            expect(saved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                owner, header: expect.objectContaining({ storeLineage: expect.objectContaining({ source: pointer }) }),
+                body: Buffer.from(freezePublishedDesignSystemV1(published, undefined)).toString('utf8'),
+            }));
+            expect(attached).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                artifactId: 'published-copy', sourceId: source.id, expectedRevision: source.revision,
+                revision: { kind: 'published', bodyVersion: revision.bodyVersion },
+            }));
+            expect(onSaved).toHaveBeenCalledExactlyOnceWith('published-copy');
+        } finally { await view.unmount(); }
+    });
 
     it('blocks Save to Project when Project Source read fails, avoids orphan artifacts, and attaches once the read recovers', async () => {
         let sourceReadAttempts = 0;

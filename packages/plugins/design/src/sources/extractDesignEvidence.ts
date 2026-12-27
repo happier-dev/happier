@@ -119,8 +119,10 @@ function readTailwindConfigTokens(config?: string): Record<string, string> {
     return tokens;
 }
 
-export function readDeclaredDesignTokens(input: Readonly<{ designMarkdown?: string; tokensCss?: string; tailwindConfig?: string }>) {
-    const modes = input.tokensCss ? readCssTokens(input.tokensCss) : [];
+export function readDeclaredDesignTokens(input: Readonly<{
+    designMarkdown?: string; tokensCss?: string; tailwindConfig?: string; declaredTokenModes?: readonly DesignTokenModeV1[];
+}>) {
+    const modes = input.declaredTokenModes ? [...input.declaredTokenModes] : input.tokensCss ? readCssTokens(input.tokensCss) : [];
     const document = readDesignMdDocumentV1(input.designMarkdown ?? '');
     const declaredTokens = { ...readTailwindConfigTokens(input.tailwindConfig), ...readDocumentTokens(document.frontmatter) };
     if (Object.keys(declaredTokens).length) {
@@ -133,8 +135,8 @@ export function readDeclaredDesignTokens(input: Readonly<{ designMarkdown?: stri
 
 export function extractDesignEvidence(input: Readonly<{
     source: DesignEvidenceV1['source']; locator: string; revision: string; license?: string;
-    designMarkdown?: string; tokensCss?: string; tailwindConfig?: string; observedTokens?: Record<string, string | undefined>;
-    palette?: readonly string[]; observedRoles?: readonly string[];
+    designMarkdown?: string; tokensCss?: string; tailwindConfig?: string; declaredTokenModes?: readonly DesignTokenModeV1[];
+    observedTokens?: Record<string, string | undefined>; palette?: readonly string[]; observedRoles?: readonly string[];
 }>): DesignEvidenceV1 {
     const { source, locator, revision, license } = input;
     const { document, modes } = readDeclaredDesignTokens(input);

@@ -1,6 +1,7 @@
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
+import type { z } from 'zod/v4';
 import type { HostedWebArtifactBinaryClient, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -72,6 +73,21 @@ export async function createDesignSystemArtifact(
         body: JSON.stringify(system),
         ...(owner ? { owner } : {}),
     }, { signal });
+    return readCreatedDesignSystem(result);
+}
+
+export async function adoptPublishedDesignSystem(
+    executeAction: DesignArtifactExecute,
+    source: z.infer<typeof RegistryItemPointerV1Schema>,
+    signal: AbortSignal,
+    owner?: DesignTeamOwner,
+) {
+    return readCreatedDesignSystem(await executeAction(DESIGN_ACTION_IDS.storeAdopt, {
+        kind: 'designSystem', source, ...(owner ? { owner } : {}),
+    }, { signal }));
+}
+
+function readCreatedDesignSystem(result: unknown) {
     if (isPluginActionApprovalRequestCreated(result)) {
         throw new Error(say('plugins.design.ui.approveTheRequestToFinishSaving', 'Approve the request to finish saving the design system.'));
     }

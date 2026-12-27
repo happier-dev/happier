@@ -632,7 +632,7 @@ export const designActions = {
             ...prepareDesignImageWork(placement.title, images.map(({ data, ...item }) => ({ ...item, bytes: decodeBase64(data) }))),
         });
     }, { invokingUi: true }),
-    [ids.storeAdopt]: action(ids.storeAdopt, { key: 'plugins.design.actions.store.adopt', fallback: 'Use published Design' }, z.strictObject(storeDesign), true, async ({ kind, source }, context) => {
+    [ids.storeAdopt]: action(ids.storeAdopt, { key: 'plugins.design.actions.store.adopt', fallback: 'Use published Design' }, z.strictObject({ ...storeDesign, owner: artifactOwner }), true, async ({ kind, source, owner }, context) => {
         const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source },
             { signal: context.signal }));
         const { bytes, snapshot, media, title } = openPinnedStoreDesign(result, kind, source);
@@ -640,7 +640,7 @@ export const designActions = {
             kind: kind === 'designTemplate' ? DESIGN_WORK_ARTIFACT_KIND_V1 : DESIGN_SYSTEM_ARTIFACT_KIND_V1,
             title,
             storeLineage: { source, baseContentHash: computeSha256HexDigest(bytes) },
-        }, snapshot, media);
+        }, snapshot, media, undefined, owner);
     }, { invokingUi: true }),
     [ids.listRepo]: action(ids.listRepo, { key: 'plugins.design.actions.work.list-repo', fallback: 'List repository Designs' }, DesignRepoCheckoutAddressSchema, false, async (input, context) =>
         DesignRepoListResultSchema.parse(await executeRepoAction(context, ids.repoList, input.machineId, input))),

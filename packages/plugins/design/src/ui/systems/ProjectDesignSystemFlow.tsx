@@ -17,7 +17,8 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { designHandoffDefaults } from '../designWorkIntents.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
-import { createDesignSystemArtifact, type DesignTeamOwner } from '../designArtifactWrites.js';
+import type { RegistryDesignImport } from '../../sources/readRegistryDesignEvidence.js';
+import { adoptPublishedDesignSystem, createDesignSystemArtifact, type DesignTeamOwner } from '../designArtifactWrites.js';
 import { readDesignHandoff, errorMessage, type PresentDesignFailure } from '../designMessages.js';
 import type {
   DesignProjectSystemFlow,
@@ -35,14 +36,16 @@ import {
   type ExecuteDesignAction,
 } from './DesignSystemCreate.js';
 import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
-import type { DesignReference } from './designSystemsModel.js';
+import { savedDesignSystemOutcome, type DesignReference } from './designSystemsModel.js';
 import { say } from '../designText.js';
+
+type PublishedDesignSource = Extract<RegistryDesignImport, { kind: 'published' }>['source'];
 
 type FlowView =
   | Readonly<{ kind: 'create'; references?: readonly DesignReference[] }>
   | Readonly<{ kind: 'registry'; addUrl?: boolean }>
   | Readonly<{ kind: 'blending'; error?: string }>
-  | Readonly<{ kind: 'preview'; outcome: DesignBlendOutcome }>;
+  | Readonly<{ kind: 'preview'; outcome: DesignBlendOutcome; publication?: PublishedDesignSource }>;
 
 export type ProjectDesignSystemFlowProps = Readonly<{
   executeAction: ExecuteDesignAction;
@@ -100,8 +103,12 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   /** The page says that it will belong to the Team; only then is Save the person's yes to that. */
   const [saysTeam, setSaysTeam] = useState(project?.team === true);
   const save = async (outcome: DesignBlendOutcome, owner?: DesignTeamOwner) => {
+    const publication = view.kind === 'preview' ? view.publication : undefined;
+    const create = (destination?: DesignTeamOwner) => publication
+      ? adoptPublishedDesignSystem(executeAction, publication, signal, destination)
+      : createDesignSystemArtifact(executeAction, title, outcome.result.system, signal, destination);
     if (!project) {
-      const created = await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal, owner);
+      const created = await create(owner);
       props.onSaved(created.artifactId);
       return;
     }
@@ -126,7 +133,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
     const team = targetSource?.owner?.kind === 'team' ? targetSource.owner : undefined;
     const created = savedCopy.current?.outcome === outcome && savedCopy.current.teamId === team?.teamId
       ? savedCopy.current.created
-      : await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal, team);
+      : await create(team);
     savedCopy.current = { outcome, teamId: team?.teamId, created };
     if (targetSource) {
       const attached = await executeAction(
@@ -258,7 +265,12 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           initialAddUrl={view.addUrl}
           {...(props.registryHost ? { registryHost: props.registryHost } : {})}
           onBack={props.onLeave}
-          onImported={blendOne}
+          onImported={async (reference, imported) => {
+            if (signal.aborted) return;
+            if (imported.kind === 'evidence') return blendOne(reference, imported.evidence);
+            setView({ kind: 'preview', publication: imported.source,
+              outcome: { ...savedDesignSystemOutcome(imported.system), references: [reference] } });
+          }}
         />
       ) : (
         <DesignSystemCreate

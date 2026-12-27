@@ -36,6 +36,15 @@ export function openPinnedStoreDesign(
     options: Readonly<{ includeAssets?: boolean }> = {},
 ) {
     const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(result);
+    return openPinnedStoreDesignItem(item, kind, source, options);
+}
+
+export function openPinnedStoreDesignItem(
+    item: ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[typeof REGISTRY_ITEMS_READ_ACTION_ID_V1]['parse']>['item'],
+    kind: 'designTemplate' | 'designSystem',
+    source: z.infer<typeof RegistryItemPointerV1Schema>,
+    options: Readonly<{ includeAssets?: boolean }> = {},
+) {
     const { payload } = item;
     if (item.summary.sourceId !== source.sourceId || item.summary.itemId !== source.itemId || payload.kind !== kind
         || (payload.kind === 'designSystem' && payload.state !== 'published') || payload.version !== source.version) {

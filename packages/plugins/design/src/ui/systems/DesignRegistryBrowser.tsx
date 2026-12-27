@@ -1,17 +1,16 @@
 /**
  * Design systems from the registry sources: one search, source chips bound to the sources and their real counts,
- * cards grouped into picks and the community. Import reads the listing at its pinned commit through the evidence
- * owner (`readRegistryDesignEvidence`); the page then proposes and previews it like any other source.
+ * cards grouped into picks and the community. Import uses the selected listing version for the preview.
  */
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { REGISTRY_SOURCE_CREATE_ACTION_ID_V1, REGISTRY_SOURCE_DETECT_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/actions';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiActionControlController, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
-import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { readRegistryDesign, type RegistryDesignImport } from '../../sources/readRegistryDesignEvidence.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { designActionFailureWords, errorMessage, refusalText } from '../designMessages.js';
-import { pinnedRegistryInput, readDesignSourceEvidence, type ExecuteDesignAction } from './DesignSystemCreate.js';
+import { pinnedRegistryInput, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem, type DesignRegistrySeed } from './designRegistryQuery.js';
 import type { DesignReference } from './designSystemsModel.js';
 import { say } from '../designText.js';
@@ -31,7 +30,7 @@ export type DesignRegistryBrowserProps = Readonly<{
     initial?: DesignRegistrySeed;
     initialAddUrl?: boolean;
     onBack?(): void;
-    onImported(reference: DesignReference, evidence: DesignEvidenceV1): void | Promise<void>;
+    onImported(reference: DesignReference, imported: RegistryDesignImport): void | Promise<void>;
 }>;
 
 export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
@@ -108,9 +107,11 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
         setImporting(key);
         setMessage(undefined);
         try {
-            const input = await pinnedRegistryInput(executeAction, item, signal);
-            const evidence = await readDesignSourceEvidence(executeAction, input, { signal });
-            await props.onImported({ id: `registry-${key}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry', 'Registry · {value}', { value: sourceTitle(item.sourceId) }), input }, evidence);
+            const source = pinnedRegistryInput(item);
+            const imported = await readRegistryDesign(request => executeAction(REGISTRY_ITEMS_READ_ACTION_ID_V1, request, { signal }), source);
+            await props.onImported({ id: `registry-${key}`, kind: 'registry', name: item.title,
+                detail: say('plugins.design.ui.registry', 'Registry · {value}', { value: sourceTitle(item.sourceId) }),
+                input: { kind: 'registry', ...source } }, imported);
         } catch (error) {
             const reason = await refusalText(error, say('plugins.design.ui.couldNotBeImported', '{title} could not be imported.', { title: item.title }));
             if (!signal.aborted) setMessage(reason);
@@ -122,7 +123,7 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
         return (
             <div key={key} className="dss-rc">
                 <div className="cv">
-                    {/* The listing carries no tokens until it is read at its pinned commit: a quiet type cover, not an invented palette. */}
+                    {/* The listing carries no tokens until it is read at its pinned version: a quiet type cover, not an invented palette. */}
                     <div className="dss-cover" aria-hidden="true"><span className="aa">Aa</span></div>
                     <div className="hv">
                         <button type="button" className="dce-btn primary" disabled={importing === key} onClick={() => void importItem(item)} aria-label={say('plugins.design.ui.import', 'Import {title}', { title: item.title })}>

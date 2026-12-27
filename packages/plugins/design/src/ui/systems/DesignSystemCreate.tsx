@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type Dra
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { SessionListActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import type { QualifiedProjectKeyV1 } from '@happier-dev/plugin-sdk/actions';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1, type QualifiedProjectKeyV1 } from '@happier-dev/plugin-sdk/actions';
 import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/plugin-sdk/sessions';
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -58,7 +58,7 @@ export function readBlendResult(value: unknown): DesignBlendResult {
 export async function readDesignSourceEvidence(executeAction: ExecuteDesignAction, input: DesignExtractInput,
     options: Parameters<ExecuteDesignAction>[2]) {
     if (input.kind === 'registry') {
-        return readRegistryDesignEvidence(request => executeAction('registries.items.read', request, options),
+        return readRegistryDesignEvidence(request => executeAction(REGISTRY_ITEMS_READ_ACTION_ID_V1, request, options),
             { sourceId: String(input.sourceId), itemId: String(input.itemId), version: String(input.version) });
     }
     const actionId = input.kind === 'repo' ? DESIGN_ACTION_IDS.extractCheckout : DESIGN_ACTION_IDS.extract;
@@ -117,15 +117,9 @@ function Thumb({ reference }: { reference: DesignReference }) {
 
 type WindowTarget = Readonly<{ displayId: string; pid: number; windowId: number | string; title: string }>;
 
-/** A registry listing pinned to its commit: the summary's version when it is one, otherwise the item's own ref. */
-export async function pinnedRegistryInput(execute: ExecuteDesignAction, item: DesignRegistryItem, signal: AbortSignal) {
-    let version = item.version && /^[a-f0-9]{40}$/iu.test(item.version) ? item.version : undefined;
-    if (!version) {
-        const read = await execute('registries.items.read', { kind: 'designSystem', sourceId: item.sourceId, itemId: item.itemId }, { signal }) as { item?: { payload?: { ref?: { commit?: string } } } };
-        version = read.item?.payload?.ref?.commit;
-        if (!version) throw new Error(say('plugins.design.ui.thisListingHasNoPinned', 'This listing has no pinned version yet.'));
-    }
-    return { kind: 'registry', sourceId: item.sourceId, itemId: item.itemId, version } as const;
+export function pinnedRegistryInput({ sourceId, itemId, version }: DesignRegistryItem) {
+    if (!version) throw new Error(say('plugins.design.ui.thisListingHasNoPinned', 'This listing has no pinned version yet.'));
+    return { sourceId, itemId, version };
 }
 
 export type DesignSystemCreateProps = Readonly<{
@@ -196,7 +190,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
     };
     const addRegistry = async (item: DesignRegistryItem) => {
         try {
-            const input = await pinnedRegistryInput(executeAction, item, signal);
+            const input = { kind: 'registry' as const, ...pinnedRegistryInput(item) };
             onAdd([{ id: `registry-${item.sourceId}-${item.itemId}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry3', 'Registry · {sourceId}', { sourceId: registry.sourceTitle(item.sourceId) }), input }]);
         } catch (error) {
             const reason = await refusalText(error, say('plugins.design.ui.thisListingCouldNotBe', 'This listing could not be added.'));
