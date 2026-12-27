@@ -13681,7 +13681,9 @@ This is a development-source helper, with no runtime ABI or wire change.
 In 0.3 development, UI Usage acquisition currentness is owned by
 `sync/api/account/usageQueryInvalidation.ts`. Retained qualified quota and
 Provider Account Usage rows consume the existing Home persisted-usage change
-wake, connected wake and foreground recovery through that owner. A change
+wake, connected wake and foreground recovery through that owner. A new or
+changed quota source link wakes open views even when the linked record already
+holds a newer observation. Repeating an unchanged link emits no connected wake. A change
 received during a read or manual refresh is drained after settlement; read
 failures retain their existing retry backoff and last-known-good presentation.
 Observation aging updates presentation at its deadline without another GET;

@@ -298,6 +298,52 @@ describe("qualified Connected Account usage stored identity", () => {
         expect(await readQualifiedConnectedAccountUsageRecord({ accountId: account.id, ref })).toEqual(successful);
     });
 
+    it('publishes a newly linked quota when the retained observation is newer', async () => {
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const { credential, ref } = await createCredential(account.id);
+        const alias = { ...ref, accountId: 'second-credential' };
+        const second = await mutateQualifiedConnectedServiceCredential({
+            accountId: account.id, ref: alias, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+            content: { t: 'plain', v: { token: 'second-credential' } },
+            metadata: { scopes: [], providerIdentity: { accountId: providerAccountId } },
+        });
+        if (second.status !== 'written') throw new Error('Expected second credential create');
+        const fetchedAt = Date.now();
+        const retained = buildUsageWrite(account.id, { credentialRevision: credential.credentialRevision,
+            source: { ref, bindingKind: 'account' }, fetchedAt, planLabel: 'Retained quota' });
+        const older = buildUsageWrite(account.id, { credentialRevision: second.credentialRevision,
+            source: { ref: alias, bindingKind: 'account' }, fetchedAt: fetchedAt - 1000, planLabel: 'Older quota' });
+        const { kind, entityId } = buildConnectedServicesAccountChangeV1(service);
+        const cursor = async () => (await db.accountChange.findFirst({
+            where: { accountId: account.id, kind, entityId }, select: { cursor: true },
+        }))?.cursor ?? 0;
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async writer => {
+            await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async reader => {
+                const headers = { 'x-test-user-id': account.id };
+                const publish = async ({ accountId: _accountId, ...payload }: typeof retained) => {
+                    const response = await writer.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers, payload });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ source: { status: 'linked' } });
+                };
+                const quota = () => reader.inject({ method: 'GET', url: '/v4/connect/qualified/quotas',
+                    headers, query: { ref: JSON.stringify(alias) } });
+                await publish(retained);
+                expect((await quota()).statusCode).toBe(404);
+                const before = await cursor();
+                await publish(older);
+                const after = await cursor();
+                expect(after).toBeGreaterThan(before);
+                const response = await quota();
+                expect(response.statusCode, response.body).toBe(200);
+                expect(openQualifiedConnectedAccountQuotaResponseV4({
+                    response: QualifiedConnectedAccountQuotaResponseV4Schema.parse(response.json()), expectedRef: alias,
+                })).toMatchObject({ fetchedAtMs: fetchedAt, planLabel: 'Retained quota' });
+                await publish(older);
+                expect(await cursor()).toBe(after);
+            });
+        });
+    });
+
     it.each(['record', 'account'] as const)('publishes an exact quota-refresh wake after the %s refresh marker commits', async target => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const { credential, ref } = await createCredential(account.id);
