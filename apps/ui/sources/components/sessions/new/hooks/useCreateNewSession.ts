@@ -25,6 +25,7 @@ import { resolveMachineAgentAcquireIntentV1 } from '@happier-dev/protocol/capabi
 import { sync } from '@/sync/sync';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
 import { useAccountSettingsScope, useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { storage, useSetting } from '@/sync/domains/state/storage';
@@ -902,7 +903,7 @@ export function useCreateNewSession(params: Readonly<{
             launchAbortIntentRef.current = deletesManagedMachine ? null : admitted;
             return admitted;
         };
-        const settings = storage.getState().settings;
+        const { settings, settingsScope } = storage.getState();
         const poolSuppliesLaunchRoute = current.poolLaunchSelection?.suppliesLaunchRoute === true;
         const poolSuppliesAgent = poolSuppliesLaunchRoute && !current.authoringDraft?.agentTarget;
         let managedCreation: SessionManagedCreationV1 | undefined;
@@ -2289,7 +2290,11 @@ export function useCreateNewSession(params: Readonly<{
             const spawnSessionExtras: ReturnType<typeof buildSpawnSessionExtrasFromUiState> = spawnBehaviorAgentId
                 ? buildSpawnSessionExtrasFromUiState({
                     agentId: spawnBehaviorAgentId,
-                    settings,
+                    settings: readAccountSettingsForScope({
+                        scope: executionAccountScope,
+                        focusedScope: settingsScope,
+                        focusedSettings: settings,
+                    }),
                     pluginSettings: current.pluginSettings,
                     machineId: selectedMachineId,
                     resumeSessionId: current.resumeSessionId,

@@ -8,6 +8,7 @@ import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/
 import { resolveAgentSessionStartBlock } from '@/components/machines/agents/machineAgentPresentation';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { storage } from '@/sync/domains/state/storage';
+import { saveAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -680,17 +681,18 @@ describe('New Session purpose catalog authority', () => {
         } finally { await hook.unmount(); await connection.dispose(); bridge.dispose(); }
     });
 
-    it.each([false, true])('inherits credential-bound target Home defaults across focus and reader lifetime (empty/unmounted: %s)', async (empty) => {
+    it.each(['default', 'empty', 'picker'] as const)('uses the credential-bound target Home for New Session (%s)', async (mode) => {
+        const empty = mode === 'empty';
         const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
         const bridge = await loadSyncSingletonForTests();
-        const focusedAccountId = `borrowed-purpose-focus-${empty}`;
-        const targetAccountId = `borrowed-purpose-target-${empty}`;
-        const focusedUrl = `https://borrowed-purpose-focus-${empty}.test`;
-        const targetUrl = `https://borrowed-purpose-target-${empty}.test`;
+        const focusedAccountId = `borrowed-purpose-focus-${mode}`;
+        const targetAccountId = `borrowed-purpose-target-${mode}`;
+        const focusedUrl = `https://borrowed-purpose-focus-${mode}.test`;
+        const targetUrl = `https://borrowed-purpose-target-${mode}.test`;
         const focusedHttp = createHomeHubArtifactHttpBoundary(focusedAccountId);
         const targetHttp = createHomeHubArtifactHttpBoundary(targetAccountId);
         const features = buildServerFeaturesResponse();
@@ -720,7 +722,22 @@ describe('New Session purpose catalog authority', () => {
         expect(await TokenStorage.setCredentialsForServerUrl(targetUrl, { serverId: target.id }, targetCredentials)).toBe(true);
         setRuntimeFetch(request);
         const focusedScope = { serverId: connection.home.id, accountId: focusedAccountId };
-        storage.setState({ profileScope: focusedScope, profile: AccountProfileSchema.parse({ id: focusedAccountId }) });
+        const targetProfileRevision = 'csr_bcdefghijklmnopqrstuvw';
+        storage.setState({ profileScope: focusedScope, profile: AccountProfileSchema.parse({
+            id: focusedAccountId, connectedAccountsV4: mode === 'picker'
+                ? [v4Account({ ...service, accountId: 'focused-only', kind: 'token' })] : [],
+        }) });
+        if (mode === 'picker') {
+            saveAccountProfile({ serverId: target.id, accountId: targetAccountId }, AccountProfileSchema.parse({
+                id: targetAccountId, connectedAccountsV4: [
+                    v4Account({ ...service, accountId: 'target-work', kind: 'token' }),
+                    v4Account({ ...service, accountId: 'target-personal', kind: 'token' }),
+                ],
+                connectedServiceCredentialRevisionsV1: [{
+                    serviceId: 'anthropic', profileId: 'target-personal', credentialRevision: targetProfileRevision,
+                }],
+            }));
+        }
         const hook = await renderHook(() => ({
             targetBinding: useServerCredentialAccountScopeBinding(target.id),
             defaults: useNewSessionConnectedServices({
@@ -742,6 +759,27 @@ describe('New Session purpose catalog authority', () => {
             else expect(hook.getCurrent().defaults.connectedServicesBindingsPayload).toMatchObject({ bindingsByServiceId: {
                 [CLAUDE_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'target-work' },
             } });
+            if (mode === 'picker') {
+                const { AuthProvider } = await import('@/auth/context/AuthContext');
+                const renderContent = requireCollapsedContentPopover(hook.getCurrent().defaults.connectedServicesAuthChip).renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected account picker content');
+                const picker = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
+                    {renderContent({ requestClose() {}, maxHeight: 420 })}
+                </AuthProvider>);
+                try {
+                    const optionId = createConnectedServiceOptionId(CLAUDE_SERVICE_KEY, 'target-personal');
+                    expect(renderedAccountOptionIds(picker)).toContain(optionId);
+                    expect(renderedAccountOptionIds(picker)).not.toContain(createConnectedServiceOptionId(CLAUDE_SERVICE_KEY, 'focused-only'));
+                    await picker.pressByTestIdAsync(`new-session.connected-services.selection-list:new-session-connected-services-root:option:${optionId}`);
+                    const expected = { bindingsByServiceId: {
+                        [CLAUDE_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'target-personal' },
+                    } };
+                    expect(hook.getCurrent().defaults.authoredConnectedServices).toMatchObject(expected);
+                    expect(hook.getCurrent().defaults.connectedServicesBindingsPayload).toMatchObject(expected);
+                    expect(hook.getCurrent().defaults.connectedServicesModelProbeCacheIdentity).toContain(targetProfileRevision);
+                } finally { await picker.unmount(); }
+                return;
+            }
             const admitted = hook.getCurrent().defaults.requireConnectedAccountDefaultsReady;
             expect(() => admitted()).not.toThrow();
             if (empty) {

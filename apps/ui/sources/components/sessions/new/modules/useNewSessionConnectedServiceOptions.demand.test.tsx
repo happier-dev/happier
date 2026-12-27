@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
+import { saveAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -32,6 +34,46 @@ describe('useNewSessionConnectedServiceOptions metadata demand', () => {
     afterEach(() => {
         standardCleanup();
         resetRuntimeFetch();
+    });
+
+    it('reads the launch Home’s connected account and credential revision when the focused Home differs', async () => {
+        const focused = { serverId: 'focused-home', accountId: 'focused-account' };
+        const target = { serverId: 'launch-home', accountId: 'launch-account' };
+        const profile = (scope: typeof target, id: string, revision: string) => ({
+            ...profileDefaults,
+            id: scope.accountId,
+            connectedAccountsV4: [{
+                ref: { service: TEST_SERVICE, accountId: id },
+                status: 'connected' as const,
+                displayName: id, authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
+                revisionSemantics: 'revisioned' as const, credentialRevision: revision, scopes: [], providerIdentity: {},
+            }],
+            connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref: { service: TEST_SERVICE, groupId: `${id}-pool` },
+                displayName: `${id} pool`, incarnation: 'primary:1', generation: 2, runtimeStateRevision: 3,
+                policy: {}, activeConnectedAccountId: null, state: {}, createdAt: 0, updatedAt: 0, members: [],
+            })],
+            connectedServiceCredentialRevisionsV1: [],
+        });
+        storage.setState({ profileScope: focused, profile: profile(focused, 'focused-profile', 'csr_abcdefghijklmnopqrstuv') });
+        saveAccountProfile(target, profile(target, 'launch-profile', 'csr_bcdefghijklmnopqrstuvw'));
+
+        const hook = await renderHook(() => useNewSessionConnectedServiceOptions({
+            connectedAccounts: [],
+            supportedServiceIds: [TEST_SERVICE_KEY],
+            scope: target,
+            resolveServiceTitle: () => 'OpenAI Codex',
+        }));
+
+        expect(hook.getCurrent().profileOptionsByServiceId[TEST_SERVICE_KEY]).toEqual([
+            expect.objectContaining({ profileId: 'launch-profile' }),
+        ]);
+        expect(hook.getCurrent().groupOptionsByServiceId[TEST_SERVICE_KEY]).toEqual([
+            expect.objectContaining({ groupId: 'launch-profile-pool' }),
+        ]);
+        expect(hook.getCurrent().accountProfile.connectedAccountsV4).toEqual([
+            expect.objectContaining({ ref: { service: TEST_SERVICE, accountId: 'launch-profile' }, credentialRevision: 'csr_bcdefghijklmnopqrstuvw' }),
+        ]);
     });
 
     it('reads zero connected-metadata rows when the Account has no connected accounts or pools, then reads once a connected account arrives', async () => {

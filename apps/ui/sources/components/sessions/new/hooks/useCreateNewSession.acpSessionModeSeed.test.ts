@@ -118,6 +118,7 @@ type HarnessOptions = Readonly<{
   /** The Home's prompt-library rows never answer (a saturated server); everything else responds. */
   promptLibraryRowsNeverAnswer?: boolean;
   browserAutomation?: boolean;
+  destinationCodexSettings?: { scopedMode: 'acp' | null };
 }>;
 let currentHarnessOptions: HarnessOptions | undefined;
 async function createHarness() {
@@ -172,12 +173,20 @@ async function createHarness() {
         }
         // This manually added Home has no portable identity. Its real profile
         // scope stays server-a, matching the authenticated authoring fixture.
-        return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: null } } });
+        return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: target.origin === 'https://server-b'
+          && currentHarnessOptions?.destinationCodexSettings ? 'srv_codex_destination' : null } } });
       }
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
       if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
       if (path === '/v1/account/profile') return Response.json({ id: target.origin === 'https://server-b' ? 'account-b' : 'account-a' });
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+      if (target.origin === 'https://server-b' && path === '/v1/account/plugin-settings/happier.agent.codex'
+        && currentHarnessOptions?.destinationCodexSettings) {
+        const { scopedMode } = currentHarnessOptions.destinationCodexSettings;
+        return Response.json(scopedMode ? { status: 'present', revision: 1,
+          content: { t: 'plain', v: { v: 1, values: { codexBackendMode: scopedMode } } },
+        } : { status: 'absent' });
+      }
       if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
       if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
         sessions: [...sessionRows.values()], nextCursor: null, hasNext: false,
@@ -204,10 +213,12 @@ async function createHarness() {
         return session ? Response.json({ session }) : Response.json({ error: 'not_found' }, { status: 404 });
       }
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-        id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
-      if (path === '/v1/machines/m1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }) });
+        id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId: target.origin === 'https://server-b' ? 'account-b' : 'account-a' }) : null);
+      const machineAccountId = target.origin === 'https://server-b' && currentHarnessOptions?.destinationCodexSettings
+        ? 'account-b' : 'account-a';
+      if (path === '/v1/machines/m1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId: machineAccountId }) });
       if (path === '/v1/machines/m1/access') {
-        const custodian = { accountId: 'account-a', displayName: 'Account A' };
+        const custodian = { accountId: machineAccountId, displayName: 'Machine custodian' };
         return Response.json({ machineId: 'm1', custodian,
           access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
           canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
@@ -284,7 +295,7 @@ async function createHarness() {
     seedOwnedSession(sessionId: string) {
       createdSessions.set(sessionId, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }));
     },
-    async seedTemporaryDestination(sessionId: string) {
+    async seedTemporaryDestination(sessionId: string, serverIdentityId?: string) {
       const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
       const { TokenStorage } = await import('@/auth/storage/tokenStorage');
       const home = await upsertServerProfileOnly({ serverUrl: 'https://server-b', name: 'Temporary destination' });
@@ -294,7 +305,11 @@ async function createHarness() {
       temporaryDestinationCredentials.push(write);
       temporaryDestinationToken = credentials.token;
       temporaryDestinationSessions.set(sessionId, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }));
-      return { serverId: home.id, accountId: 'account-b' };
+      if (serverIdentityId) {
+        const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+        await setServerProfileIdentityForUrl(home.serverUrl, serverIdentityId);
+      }
+      return { serverId: serverIdentityId ?? home.id, accountId: 'account-b' };
     },
     async reset(options?: HarnessOptions) {
       await authProjection?.unmount();
@@ -2264,6 +2279,77 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       v: 2, agentId: 'codex', updatedAt: expect.any(Number), currentModeId: null,
       availableModes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }],
     }));
+  });
+
+  it.each([
+    { scopedMode: null, focusedMode: 'acp', withSnapshot: true },
+    { scopedMode: 'acp', focusedMode: 'appServer', withSnapshot: true },
+    { scopedMode: null, focusedMode: 'acp', withSnapshot: false },
+  ] as const)('launches Codex with the destination Home preference ($scopedMode, snapshot $withSnapshot)', async ({ scopedMode, focusedMode, withSnapshot }) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedTemporaryDestination } = await setupHarness({
+      storageState: { settings: { codexBackendMode: focusedMode } },
+      destinationCodexSettings: { scopedMode },
+    });
+    const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
+    const target = await seedTemporaryDestination('sess_new', 'srv_codex_destination');
+    const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { getBundledAgentDeclaration } = await import('@/agents/registry/registryCore');
+    const { useAgentScopedPluginSettingsSnapshot } = await import('@/agents/registry/useAgentScopedPluginSettingsSnapshot');
+    const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
+    const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const declaration = getBundledAgentDeclaration('codex')!;
+    const group = declaration.accountSettings.find(group => group.fields.some(field => field.id === 'codexBackendMode'))!;
+    const field = group.fields.find(field => field.id === 'codexBackendMode')!;
+    const agentId = `${declaration.identity.pluginId}/${declaration.identity.localId}`;
+    const projectionInputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({
+      v: 2, generation: 1,
+      installedPackagesById: { [declaration.identity.pluginId]: {
+        id: declaration.identity.pluginId, enabled: true, displayName: 'Codex',
+        source: { kind: 'builtin', locator: declaration.identity.pluginId },
+      } },
+      settingsById: { [group.id]: {
+        id: group.id, pluginId: declaration.identity.pluginId, version: group.version, title: group.title,
+        scope: { kind: 'account' }, presentation: group.presentation, target: { kind: 'agent', agent: declaration.identity },
+        fields: [{ id: field.id, kind: 'settings.field', version: '1', valueSchema: field.schema,
+          valueType: 'string', control: 'select', secretCustody: null, displayKey: field.title, defaultValue: field.default }],
+      } },
+    }) });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const focused = storage.getState();
+    focused.applySettings(settingsParse({ ...focused.settings, codexBackendMode: focusedMode }), (focused.settingsVersion ?? 0) + 1);
+    expect((storage.getState().settings as Record<string, unknown>).codexBackendMode).toBe(focusedMode);
+    saveAccountSettings(target, settingsParse({ codexBackendMode: 'appServer' }), 2);
+    const captured = await captureLazyActionAccountContext(target.serverId);
+    try {
+      const params = buildCreateSessionHookParams({ targetServerId: target.serverId,
+        allowedTargetServerIds: [target.serverId], targetAccountScope: target });
+      const host: React.ComponentProps<typeof NewSessionEmbeddedHostProvider>['host'] = {
+        params: {}, demanded: true, targetServerId: target.serverId,
+        setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn(),
+        executeSpawnAction: async input => ({
+          ok: true, result: await sessionSpawnNewRpcSpy(SessionSpawnNewInputV2Schema.parse(input)),
+        }),
+      };
+      const hook = await renderHook(() => {
+        const pluginSettings = useAgentScopedPluginSettingsSnapshot({ agentId, projectionInputs, machineId: 'm1',
+          serverId: target.serverId, accountLifetime: captured.accountLifetime, enabled: true });
+        return { pluginSettings, launch: useCreateNewSession({ ...params, pluginSettings: withSnapshot ? pluginSettings.snapshot : undefined } as never) };
+      }, { wrapper: ({ children }: React.PropsWithChildren) =>
+        React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });
+      try {
+        await vi.waitFor(() => expect(hook.getCurrent().pluginSettings.ready).toBe(true));
+        expect(hook.getCurrent().pluginSettings.snapshot?.account.codexBackendMode).toBe(scopedMode ?? 'appServer');
+        await act(async () => { await hook.getCurrent().launch.handleCreateSession(); });
+        expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
+          executionTarget: { serverId: target.serverId, machineId: 'm1' },
+          configuration: expect.objectContaining({ options: expect.objectContaining({
+            codexBackendMode: expect.objectContaining({ value: scopedMode ?? 'appServer' }),
+          }) }),
+        }));
+      } finally { await hook.unmount(); }
+    } finally { captured.dispose(); }
   });
 
   it('carries the descriptor-owned Codex backend mode through strict V2 configuration', async () => {

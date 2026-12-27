@@ -18,7 +18,7 @@ import {
 } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { isReleasedFlatPluginSettingKey } from '@/sync/domains/settings/releasedFlatPluginSettings';
-import { useSettingsSelector } from '@/sync/store/hooks';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 
 const NO_SETTINGS_KEYS: readonly string[] = Object.freeze([]);
 
@@ -133,7 +133,11 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
             .map((field) => field.key.trim())
             .filter(isReleasedFlatPluginSettingKey) ?? NO_SETTINGS_KEYS
     ), [selectedAgentScopedSettingsDeclarations.account]);
-    const selectedAgentAccountFieldValues = useSettingsSelector(React.useCallback((accountSettings) => {
+    const { settings: accountSettings } = useScopedAccountSettingsValues(
+        params.accountLifetime?.scope ?? null,
+        selectedAgentReleasedFlatKeys,
+    );
+    const selectedAgentAccountFieldValues = React.useMemo(() => {
         const values: Record<string, unknown> = {};
         const declaration = selectedAgentScopedSettingsDeclarations.account;
         if (!declaration) return values;
@@ -148,8 +152,7 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
             if (value !== undefined) values[field.key] = value;
         }
         return values;
-    }, [selectedAgentAccountSettings.state.values, selectedAgentScopedSettingsDeclarations.account, params.serverId]),
-    selectedAgentReleasedFlatKeys);
+    }, [accountSettings, selectedAgentAccountSettings.state.values, selectedAgentScopedSettingsDeclarations.account, params.serverId]);
     const selectedAgentPluginSettings: AgentPluginSettingsSnapshot | null = React.useMemo(() => {
         if (!selectedAgentHasScopedSettings || !selectedAgentSettingsReady) return null;
         const serverIdentityId = resolveScopedPluginSettingsServerIdentity(params.serverId);
