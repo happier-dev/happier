@@ -5,6 +5,7 @@ import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCo
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { DocPassageMarginThread } from './docPassageMargin';
@@ -46,11 +47,11 @@ const thread = (
   quote: passage.quote, quoteRevision: passage.revision,
   replies: [], proposal: null, acceptedProposal: null, suggestion: null });
 
-async function mount(input: Readonly<{ thread: DocPassageMarginThread<DiscussionOpenedMessageV1>; attaching?: boolean }>) {
+async function mount(input: Readonly<{ thread: DocPassageMarginThread<DiscussionOpenedMessageV1>; attaching?: boolean; serverId?: string }>) {
   const handlers = { onReattach: vi.fn(), onCancelReattach: vi.fn(), onOpenHistory: vi.fn() };
   const screen = await renderScreen(
     <ArtifactPassageThreadCard thread={input.thread} focused={false} attaching={input.attaching === true}
-      client={createArtifactActionsClient({ serverId: 'home', accountId: 'alice' }, vi.fn() as never)}
+      client={createArtifactActionsClient({ serverId: input.serverId ?? 'home', accountId: 'alice' }, vi.fn() as never)}
       docRead={{ status: 'loading' }} mountThread={() => () => {}} viewerAccountId="alice"
       onFocus={() => {}} onOpen={() => {}} {...handlers} />,
   );
@@ -101,6 +102,21 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     const run = view.screen.findAllByType('EnrichedMarkdownText')[0];
     expect(run?.props.markdown).toBe('Ask [artifacts.browser.passage.you](happier-ref:account:alice) about this passage');
     expect(run?.props.selectable).toBe(true);
+  });
+
+  it('names a mentioned person who has written nothing in the thread', async () => {
+    const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://doc-mention.test', accountId: 'alice' }],
+      route: request => request.path === '/v1/user/profiles' ? Response.json({ users: [{ id: 'carol', name: 'Carol', firstName: '', lastName: null,
+        username: 'carol', avatar: null, bio: null, status: 'none', publicKey: null }] }) : undefined });
+    try {
+      const source = thread({ state: 'exact', range: firstPassage.range });
+      const { screen } = await mount({ serverId: home.homes.home!.id, thread: { ...source, root: { ...source.root, content: {
+        v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: 'carol' } }, { t: 'text', text: ' Is nine right?' }],
+      } } } });
+      await vi.waitFor(() => expect(screen.findAllByType('EnrichedMarkdownText')[0]?.props.markdown)
+        .toBe('[Carol](happier-ref:account:carol) Is nine right?'));
+      await screen.unmount();
+    } finally { await home.dispose(); }
   });
 
   it('renders a message without mentions as Markdown too, so an answer keeps its emphasis and code blocks', async () => {
