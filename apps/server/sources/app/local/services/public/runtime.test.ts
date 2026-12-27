@@ -133,7 +133,7 @@ describe("local service public exposure runtime", () => {
         const result = runtime.createExposure({ preview, requestedMode: 'secret_link', requestedTtlMs: 1,
             actorId: 'owner', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
 
-        expect(result).toMatchObject({ ok: true, exposure: { issuedAt: 1_000, expiresAt: 1_001 } });
+        expect(result).toMatchObject({ ok: true, exposure: { issuedAt: 1_001, expiresAt: 1_002 } });
     });
 
     it('keeps the exposure deadline after the last viewer leaves, even beyond the platform timer range', () => {

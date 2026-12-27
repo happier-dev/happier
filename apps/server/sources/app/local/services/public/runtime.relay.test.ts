@@ -1,5 +1,5 @@
 import type { LocalServicePreviewResourceV1 } from "@happier-dev/protocol";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createLocalServicePublicRuntime } from "./runtime";
 import type { LocalServicePublicRelayOrigin } from "./quickTunnel";
@@ -47,6 +47,29 @@ const create = (runtime: ReturnType<typeof homeWithoutAddress>, mode: 'secret_li
         sessionAuthorized: true, dnsTlsValid: false, rateLimitProfileId: 'default', ...(tunnel ? { relay: tunnel } : {}) });
 
 describe("a share relayed through the Home's quick tunnel", () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('lasts the chosen time from the moment its tunnel is open, and then closes open connections', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000_000);
+        const runtime = homeWithoutAddress();
+        const input = { preview, requestedMode: 'secret_link' as const, requestedTtlMs: 600_000, actorId: 'owner',
+            sessionAuthorized: true, dnsTlsValid: false, rateLimitProfileId: 'default' };
+        const admitted = runtime.admitExposure(input);
+        if (!admitted.ok) throw new Error(admitted.reasonCode);
+        vi.advanceTimersByTime(20_000);
+        const tunnel = relay('https://slow.trycloudflare.com');
+        const created = runtime.createExposure({ ...input, admission: admitted.admission, relay: tunnel.value });
+        if (!created.ok) throw new Error(created.reasonCode);
+        expect(created.exposure).toMatchObject({ issuedAt: 1_020_000, expiresAt: 1_620_000 });
+        let closed = 0;
+        runtime.retainConnection(created.exposure.exposureId, () => { closed += 1; });
+        vi.advanceTimersByTime(599_999);
+        expect([closed, tunnel.state.closed]).toEqual([0, 0]);
+        vi.advanceTimersByTime(1);
+        expect([closed, tunnel.state.closed]).toEqual([1, 1]);
+    });
+
     it('refuses without an address and, with a relay, links the share on its tunnel host bound to that share only', () => {
         const runtime = homeWithoutAddress();
         expect(create(runtime, 'secret_link')).toEqual({ ok: false, reasonCode: 'invalid_public_base_url' });

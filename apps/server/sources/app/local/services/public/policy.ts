@@ -19,7 +19,6 @@ export type LocalServicePublicExposureDecision =
           ok: true;
           mode: LocalServiceHomeExposureModeV1;
           ttlMs: number;
-          expiresAt: number;
           rateLimitProfileId: string;
       }>
     | Readonly<{
@@ -31,7 +30,6 @@ export type ResolveLocalServicePublicExposureDecisionInput = Readonly<{
     policy: LocalServicePublicPolicyV1;
     requestedMode: LocalServicePublicExposureModeV1;
     requestedTtlMs: number;
-    nowMs: number;
     sessionAuthorized: boolean;
     dnsTlsValid: boolean;
     rateLimitProfileId: string;
@@ -92,7 +90,6 @@ export function resolveLocalServicePublicExposureDecision(
         ok: true,
         mode,
         ttlMs,
-        expiresAt: input.nowMs + ttlMs,
         rateLimitProfileId: input.rateLimitProfileId,
     };
 }

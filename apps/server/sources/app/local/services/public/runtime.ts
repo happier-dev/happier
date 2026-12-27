@@ -361,7 +361,6 @@ export function createLocalServicePublicRuntime(
 
     type AdmittedExposure = Readonly<{
         decision: Extract<ReturnType<typeof resolveLocalServicePublicExposureDecision>, { ok: true }>;
-        decisionNowMs: number;
         publicBaseUrl: URL | null;
         tokenSecret: string | null;
         landingBase: URL | null;
@@ -377,9 +376,9 @@ export function createLocalServicePublicRuntime(
             return { ok: false, reasonCode: "invalid_public_base_url" };
         }
 
-        const decisionNowMs = nowMs();
+        const admittedAt = nowMs();
         for (const entry of entries.values()) {
-            expireExposureIfNeeded(entry, decisionNowMs);
+            expireExposureIfNeeded(entry, admittedAt);
         }
         if (!parsedRuntimePolicy.success) {
             return { ok: false, reasonCode: "invalid_policy" };
@@ -388,7 +387,6 @@ export function createLocalServicePublicRuntime(
             policy: parsedRuntimePolicy.data,
             requestedMode: createInput.requestedMode,
             requestedTtlMs: createInput.requestedTtlMs,
-            nowMs: decisionNowMs,
             sessionAuthorized: createInput.sessionAuthorized,
             // The quick tunnel terminates TLS at Cloudflare for its own host.
             dnsTlsValid: relayed ? true : createInput.dnsTlsValid,
@@ -412,7 +410,7 @@ export function createLocalServicePublicRuntime(
         }
         const landingBase = decision.mode === "people" ? parsePublicBaseUrl(createInput.landingBaseUrl) : null;
         if (decision.mode === "people" && !landingBase) return { ok: false, reasonCode: "public_origin_unavailable" };
-        return { ok: true, admitted: { decision, decisionNowMs, publicBaseUrl, tokenSecret, landingBase } };
+        return { ok: true, admitted: { decision, publicBaseUrl, tokenSecret, landingBase } };
     }
 
     function admitExposure(createInput: LocalServicePublicExposureCreateInput): ReturnType<LocalServicePublicRuntime["admitExposure"]> {
@@ -439,7 +437,7 @@ export function createLocalServicePublicRuntime(
             ? { ok: false as const, reasonCode: "invalid_policy" as const }
             : admit(createInput, Boolean(createInput.relay));
         if (!result.ok) return result;
-        const { decision, decisionNowMs, publicBaseUrl, tokenSecret, landingBase } = result.admitted;
+        const { decision, publicBaseUrl, tokenSecret, landingBase } = result.admitted;
         const secretToken = decision.mode === "secret_link" ? generateSecretToken() : null;
 
         const exposureId = generateExposureId();
@@ -456,7 +454,8 @@ export function createLocalServicePublicRuntime(
         if (!exposureOrigin.ok) {
             return { ok: false, reasonCode: "public_origin_unavailable" };
         }
-        const issuedAt = decisionNowMs;
+        // The person's time starts when the share is published, not while its tunnel was starting.
+        const issuedAt = nowMs();
         // The app's own path and the Home it names (`?server=`) stay part of the link.
         if (landingBase) landingBase.pathname = `${landingBase.pathname.replace(/\/+$/u, "")}${formatLocalServicePublicPreviewLandingPathV1(exposureId)}`;
         const landingUrl = landingBase?.toString() ?? null;
@@ -477,7 +476,7 @@ export function createLocalServicePublicRuntime(
                 relayed: Boolean(createInput.relay),
             }),
             issuedAt,
-            expiresAt: decision.expiresAt,
+            expiresAt: issuedAt + decision.ttlMs,
             rateLimitProfileId: decision.rateLimitProfileId,
         });
         if (!parsed.success) {
@@ -506,7 +505,7 @@ export function createLocalServicePublicRuntime(
         };
         entries.set(exposureId, entry);
         exposureIdByHostname.set(new URL(exposureOrigin.origin).hostname, exposureId);
-        scheduleExposureExpiry(exposureId, decisionNowMs);
+        scheduleExposureExpiry(exposureId, issuedAt);
         if (createInput.relay) {
             createInput.relay.bind(exposureId);
             // A tunnel that ends on its own ends the share. Retiring closes the relay first, so a
