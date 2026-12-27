@@ -572,7 +572,6 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
           const poolLabels = resolveProfileGroupReferenceLabels(profileId);
           const actions = buildConnectedServiceAccountRowActions({
             kind,
-            status,
             onOpen: () => handleOpenProfile(profileId),
             onEditLabel: () => void handleEditProfileLabel(profileId),
             onReplaceToken: () => void handleReplaceToken(profileId),

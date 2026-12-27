@@ -1,5 +1,4 @@
 import type { ItemAction } from '@/components/ui/lists/itemActions';
-import type { ConnectedServiceCredentialHealthStatusV1 } from '@happier-dev/protocol';
 import { t } from '@/text';
 
 /**
@@ -21,14 +20,13 @@ export type ConnectedServiceAccountKind = 'token' | 'oauth' | null;
  *
  * ONE builder for every account surface (the per-provider detail list, the
  * single-profile detail header, …) so the action set, ordering, icons, and
- * kind/status gating live in exactly one place. Each action is included only when
- * its handler is supplied AND its kind/status precondition holds, so a caller that
+ * kind gating live in exactly one place. Each action is included only when its
+ * handler is supplied AND the account kind supports it, so a caller that
  * lacks (say) an open/disconnect handler simply omits it — no parallel inline
  * action arrays drifting across screens.
  */
 export function buildConnectedServiceAccountRowActions(params: Readonly<{
     kind: ConnectedServiceAccountKind;
-    status: ConnectedServiceCredentialHealthStatusV1 | null;
     /** Open the account's own detail screen. */
     onOpen?: () => void;
     /** Rename the account's display label. */
@@ -37,7 +35,7 @@ export function buildConnectedServiceAccountRowActions(params: Readonly<{
     onReplaceToken?: () => void;
     /** Re-run the OAuth connect flow (oauth accounts only). */
     onReconnect?: () => void;
-    /** Disconnect / remove the credential (always offered, including when re-auth is needed). Labelled Remove because it deletes the stored profile. */
+    /** Delete the stored account. Offered whatever its health, so an account that can no longer sign in can still be removed. */
     onDisconnect?: () => void;
 }>): ItemAction[] {
     const { kind } = params;

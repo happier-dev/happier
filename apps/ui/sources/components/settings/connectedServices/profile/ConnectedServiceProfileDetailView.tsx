@@ -371,7 +371,6 @@ export const ConnectedServiceProfileDetailView = React.memo(function ConnectedSe
   // reconnect-required profiles fall through to the re-auth section below.
   const headerActions = buildConnectedServiceAccountRowActions({
     kind,
-    status,
     onReplaceToken: () => void handleReplaceToken(),
     onReconnect: handleReconnect,
   });
