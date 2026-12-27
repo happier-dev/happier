@@ -22,7 +22,7 @@ import {
 import type { ActionExecutorContext } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorDeps } from '../types.js';
-import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import { SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '../../../sessions/permissions/nativeChoicesV1.js';
@@ -91,17 +91,16 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
         }
 
-        if (actionId === 'session.turn.cancel') {
+        if (actionId === SESSION_TURN_CANCEL_ACTION_ID_V1) {
           const sessionId = normalizeId(data.sessionId);
           if (!sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           if (!deps.sessionTurnCancel) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const acknowledgement = await deps.sessionTurnCancel({ sessionId, context: ctx,
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
-          // The Session abort RPC acknowledges delivery with no response body.
-          return completeActionResult(acknowledgement ?? { requested: true });
+          return completeActionResult(acknowledgement ?? { requested: true }, { treatReturnedErrorEnvelopeAsFailure: true });
         }
 
         if (actionId === 'session.runtime.refresh') {

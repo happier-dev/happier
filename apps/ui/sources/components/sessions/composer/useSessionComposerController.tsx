@@ -4661,7 +4661,12 @@ export function useSessionComposerController({
         if (!reportedStatus) return null;
         const reportedRoute = modelSelectionDisposition?.lastAppliedRouteSelection;
         if (reportedRoute && 'source' in reportedRoute && reportedRoute.source === 'connected_account') {
-            return { ref: reportedRoute, status: reportedStatus };
+            return {
+                ref: reportedRoute,
+                status: reportedStatus,
+                connectedAccountBinding: appliedConnectedAccountBindings.find(binding =>
+                    qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(reportedRoute.purpose)),
+            };
         }
         if (!reportedSelection) return null;
         const canonicalReportedSelection = modelSelectionDisposition?.reportedTeamCredentialModel ?? resolveCanonicalNativeModelSelectionRef(
@@ -4676,6 +4681,7 @@ export function useSessionComposerController({
             status: reportedStatus,
         };
     }, [
+        appliedConnectedAccountBindings,
         existingSessionNativeModels,
         modelSelectionDisposition,
         boundProviderModel,

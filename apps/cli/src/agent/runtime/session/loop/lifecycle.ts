@@ -5,7 +5,8 @@ import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishS
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -1376,15 +1377,24 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           logger.infoFile(`${params.config.uiLogPrefix} Failed to cancel current operation`, {
             error: errorCode,
           });
-          const [firstInputId, ...laterInputIds] = replacementInputIds ?? [];
-          if (firstInputId !== undefined) {
-            const diagnostic = readStopAndSendRefusal(error);
-            if (diagnostic) {
+          const diagnostic = readStopAndSendRefusal(error);
+          if (diagnostic) {
+            const [firstInputId, ...laterInputIds] = replacementInputIds ?? [];
+            if (firstInputId !== undefined) {
               void runtimeFailureTranscriptProjector({ kind: 'input-rejected', sessionId: params.session.sessionId,
                 inputIds: [firstInputId, ...laterInputIds], emittedAtMs: Date.now(), diagnostic, retryable: false })?.catch(() => {
                 logger.infoFile(`${params.config.uiLogPrefix} Failed to record the reason Stop and send was refused`);
               });
             }
+            const status = isRecord(error) && isRecord(error.details) ? error.details.httpStatus : null;
+            const cause = readActionFailureCauseV1({
+              phase: SESSION_TURN_CANCEL_ACTION_ID_V1,
+              errorClass: typeof status === 'number' ? 'HttpStatusError' : 'Error',
+              errorCode,
+              nativeErrorCode: diagnostic.code,
+              httpStatus: status,
+            });
+            throw new RpcError(diagnostic.details.failureCause.providerErrorMessage, errorCode, cause);
           }
           throw new RpcError('The active turn could not be interrupted', errorCode);
         }

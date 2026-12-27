@@ -100,7 +100,10 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
     capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
     cancellation: { declared: true, cancel: async request => {
       expect(request.turnId).toBe(turnId);
-      if (rejectInterrupt) return { status: 'unavailable' };
+      if (rejectInterrupt) return { status: 'unavailable', diagnostic: {
+        severity: 'error', code: 'cursor_cloud_target_unavailable', message: 'The Cloud Agent could not be found.',
+        details: { httpStatus: 404 },
+      } };
       emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
       return { status: 'requested', turnId };
     } },
@@ -124,7 +127,10 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
     await vi.waitFor(() => expect(mutations()).toContainEqual(expect.objectContaining({ action: 'begin', turnId })));
     expect(runtime.canStartNewTurn?.()).toBe(false);
 
-    expect(await abort()).toMatchObject({ errorCode: 'runtime_cancel_failed' });
+    expect(await abort()).toMatchObject({
+      errorCode: 'cursor_cloud_target_unavailable', error: 'The Cloud Agent could not be found.',
+      failureCause: { phase: 'session.turn.cancel', errorCode: 'cursor_cloud_target_unavailable', httpStatus: 404 },
+    });
     expect(runtime.canStartNewTurn?.()).toBe(false);
     expect(cancellations()).toEqual([]);
 

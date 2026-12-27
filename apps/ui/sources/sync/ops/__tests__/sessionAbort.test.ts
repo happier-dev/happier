@@ -69,9 +69,11 @@ describe('sessionAbort', () => {
     expect(after?.optimisticThinkingAt ?? null).toBeNull();
   });
 
-  it('returns a typed refusal and leaves Cloud thinking state untouched', async () => {
-    const sessionId = 'cloud-turn';
-    const refusal = { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
+  it.each([
+    { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' },
+    { errorCode: 'cursor_cloud_target_unavailable', error: 'The Cloud Agent could not be found.' },
+  ])('returns $errorCode and leaves Cloud thinking state untouched', async (refusal) => {
+    const sessionId = `cloud-turn-${refusal.errorCode}`;
     storage.getState().applySessions([{ ...buildSession(sessionId), metadata: {
       path: '/private/controller', host: 'controller',
       runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },

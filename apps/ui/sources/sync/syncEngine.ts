@@ -16607,7 +16607,7 @@ class Sync {
                   invalidateSessionHydration: this.invalidateDeletedSessionHydration,
                   refreshPendingForRecipient: (sessionId, recipient) => this.fetchPendingMessages(sessionId, undefined, recipient),
 	              resetSessionTranscriptState: (sessionId) => this.releaseSessionTranscriptState(sessionId, true),
-	              applyMessages: (sessionId, messages) => this.applyMessages(sessionId, messages),
+	              applyMessages: (sessionId, messages) => this.applyMessages(sessionId, messages, { pushedTranscript: true }),
                   sessionReceivedMessages: this.sessionReceivedMessages,
                 onSessionVisible: (sessionId) => { if (hasCurrentCarrier(sessionId)) this.onSessionVisible(sessionId); },
                 isSessionMessagesLoaded: (sessionId) => hasCurrentCarrier(sessionId) && storage.getState().sessionMessages[sessionId]?.isLoaded === true,
@@ -17128,7 +17128,7 @@ class Sync {
         sessionId: string,
         messages: NormalizedMessage[],
         /** `alreadyThere`: the page a Session opens with. Its messages supply Voice context. */
-        options?: { notifyVoice?: boolean; replaceExisting?: boolean; alreadyThere?: boolean }
+        options?: { notifyVoice?: boolean; replaceExisting?: boolean; alreadyThere?: boolean; pushedTranscript?: boolean }
     ) => {
         const state = storage.getState();
         const session = state.sessions[sessionId] ?? null;
@@ -17143,6 +17143,17 @@ class Sync {
         const result = options?.replaceExisting === true
             ? storage.getState().replaceSessionMessages(sessionId, authorityFilteredMessages)
             : storage.getState().applyMessages(sessionId, authorityFilteredMessages);
+        if (options?.pushedTranscript && result.changed.length > 0
+            && state.getSessionCloudTranscriptIssue(sessionId)?.status === 'unavailable') {
+            const messagesMap = storage.getState().sessionMessages[sessionId]?.messagesMap;
+            const changedRawIds = new Set(result.changed.map(id => messagesMap?.[id]?.realID));
+            if (authorityFilteredMessages.some(({ id, role, isSidechain, transcriptObservationProvenance }) =>
+                changedRawIds.has(id) && role === 'agent' && !isSidechain
+                && transcriptObservationProvenance?.kind === 'non_dependent'
+                && transcriptObservationProvenance.source === 'external')) {
+                state.setSessionCloudTranscriptObservation(sessionId, { status: 'observed' });
+            }
+        }
         const checkpointSettings = storage.getState().settings;
         if (!this.embedSessionScope && checkpointSettings['scm.diffSummary.prefetch'] === true
             && checkpointSettings['scm.diffSummary.enabled'] !== false && result.changed.length > 0) {

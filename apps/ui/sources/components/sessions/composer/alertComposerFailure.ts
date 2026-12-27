@@ -1,3 +1,4 @@
+import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
@@ -72,6 +73,12 @@ export function isComposerHomeUnreachable(failure: unknown): boolean {
 /** A thrown Send or Action failure; the HappyError keeps the Action's `errorCode` and `details`. */
 export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryPresentation, session?: ComposerSessionMachine): void {
     if (stopRetry && error instanceof HappyError && tryShowSessionStopDaemonUnavailable(error, stopRetry)) return;
+    const cause = error instanceof HappyError ? error.failureCause : undefined;
+    if (error instanceof HappyError && cause?.phase === SESSION_TURN_CANCEL_ACTION_ID_V1
+        && 'nativeErrorCode' in cause && cause.nativeErrorCode) {
+        alertComposerTurnStopFailure(error, null, error.message);
+        return;
+    }
     const holdFailure = readOpenSessionStopHoldFailure(error);
     if (holdFailure && error instanceof HappyError) {
         alertActionFailure({ ...holdFailure, code: error.code ?? null,
@@ -113,11 +120,11 @@ export function alertComposerRuntimeStatusUnavailable(): void {
     alertActionFailure({ reason: t('session.staleRunner.banner.unavailableBody'), code: 'runner_status_unavailable' });
 }
 
-export function alertComposerTurnStopFailure(error: HappyError, stopSession: (() => void) | null): void {
+export function alertComposerTurnStopFailure(error: HappyError, stopSession: (() => void) | null, nativeReason?: string): void {
     const unreachable = t('session.abortFailed.unreachable');
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
     const withdrawal = cause.success ? resolveMachineAccessWithdrawalCopy(cause.data.errorCode) : null;
-    const reason = withdrawal ?? resolveActionExecutionErrorMessage(error, t('common.requestFailed'), {
+    const reason = withdrawal ?? nativeReason ?? resolveActionExecutionErrorMessage(error, t('common.requestFailed'), {
         closedCodesOnly: true,
         targetUnavailableMessage: unreachable,
     });

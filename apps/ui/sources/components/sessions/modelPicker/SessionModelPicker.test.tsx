@@ -110,6 +110,39 @@ function brokeredTeamModelFixture() {
 }
 
 describe('SessionModelPicker', () => {
+    it.each(['known', 'unknown'] as const)('announces the running connected-account row when the account is %s', async (account) => {
+        const { selected, providerGroups } = experimentalProviderGroup('pc_brokered_running');
+        const connected = {
+            source: 'connected_account' as const, agentTargetKey: selected.agentTargetKey,
+            modelId: selected.modelId, endpointTemplateId: 'connected-responses',
+            purpose: { consumer: { pluginId: 'happier.provider.test', localId: 'test' }, purpose: 'model-inference' },
+        };
+        const target = { kind: 'group' as const, service: connected.purpose.consumer, groupId: 'work' };
+        const binding = { purpose: connected.purpose, target };
+        const personalBinding = { ...binding, target: { ...target, groupId: 'personal' } };
+        const groups = [binding, personalBinding].map((route) => ({
+            ...providerGroups[0]!,
+            connectionId: ProviderConnectionIdSchema.parse(`connected-source:${route.target.groupId}`),
+            connectionName: route.target.groupId, connectedAccountTarget: route.target,
+            rows: [{ ...providerGroups[0]!.rows[0]!, ref: connected, gatewaySlots: [route] }],
+        }));
+        const reportedModel = {
+            ref: connected,
+            status: 'running' as const,
+            connectedAccountBinding: account === 'known' ? binding : undefined,
+        };
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={connected.agentTargetKey}
+            nativeModels={[]} providerGroups={groups} providerProjectionAuthoritative selected={connected}
+            selectedConnectedAccountBinding={personalBinding} reportedModel={reportedModel} onSelect={vi.fn()} />);
+        const announcements = screen.findByType(SelectionList).props.rootStep.sections
+            .flatMap((section: { options: readonly { id: string; label: string; accessibilityLabel?: string }[] }) => section.options)
+            .filter((option: { label: string; accessibilityLabel?: string }) => option.accessibilityLabel
+                ?.includes(t('agentInput.model.running', { model: option.label })));
+        const workKey = JSON.stringify([sessionModelSelectionKey(connected), groups[0]!.connectionId]);
+        expect(announcements.map((option: { id: string }) => option.id)).toEqual(account === 'known' ? [workKey] : []);
+        await screen.unmount();
+    });
+
     it('recalls the exact connected-account favorite and keeps it unavailable when its pool disappears', async () => {
         const { selected, providerGroups } = experimentalProviderGroup('pc_brokered_favorite');
         const connected = { source: 'connected_account' as const, agentTargetKey: selected.agentTargetKey,

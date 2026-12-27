@@ -1351,6 +1351,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             throw new PluginError({
                 code: result.diagnostic.code,
                 message: diagnosticMessage(result.diagnostic),
+                details: result.diagnostic.details,
             });
         }
         throw new Error(`Native Agent runtime cancel is ${result.status}`);

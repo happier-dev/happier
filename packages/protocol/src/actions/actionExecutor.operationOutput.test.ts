@@ -26,6 +26,18 @@ describe('operation and retained output Actions', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
 
+  it.each(['cli', 'ui'] as const)('reports a refused abort to the %s caller', async (surface) => {
+    const errorCode = 'cursor_cloud_target_unavailable';
+    const failure = {
+      errorCode, error: 'The Cloud Agent could not be found.',
+      failureCause: { phase: 'session.turn.cancel', errorClass: 'HttpStatusError', errorCode, nativeErrorCode: errorCode, httpStatus: 404 },
+    };
+    const executor = createActionExecutor({ sessionTurnCancel: async () => failure });
+    await expect(executor.execute('session.turn.cancel', { sessionId: 'session' }, {
+      surface, authority: 'present_user', actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: false, ...failure });
+  });
+
   it('binds a plugin exact-request lookup to its mounted runtime without changing qualified operands', async () => {
     const transport = vi.fn(async () => ({ items: [], nextCursor: null }));
     const executor = createActionExecutor({

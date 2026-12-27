@@ -1,5 +1,5 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
-import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AGENT_TURN_OUTPUT_LIMIT, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ExecutionRunRefusedToolSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -42,13 +42,13 @@ function formatRuntimeIssueTranscriptMessage(
   return `${providerLabel} ${kind === 'input-rejected' ? 'input rejected' : 'turn failed'}: ${nativeReason ?? detail}`;
 }
 
-/** Only the Agent's explicit cancellation diagnostic can explain a refused Stop and send. */
-export function readStopAndSendRefusal(error: unknown): PluginDiagnosticData | undefined {
+/** Only the Agent's explicit cancellation diagnostic can explain a refused Stop. */
+export function readStopAndSendRefusal(error: unknown) {
   if (!isPluginError(error) || !error.data.message || error.data.message === error.code) return undefined;
   const cause = { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: error.code } as const;
   const reason = projectNativeTurnFailureReason({ ...cause, providerErrorMessage: error.data.message });
   if (!reason) return undefined;
-  return { code: error.code, severity: 'error', details: { failureCause: { ...cause, providerErrorMessage: reason } } };
+  return { code: error.code, severity: 'error' as const, details: { failureCause: { ...cause, providerErrorMessage: reason } } };
 }
 
 /** The host's single failure-history writer, including rejections that never start a turn. */

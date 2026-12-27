@@ -46,6 +46,16 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('shows a Cloud provider refusal when the active turn could not be stopped', () => {
+        const code = 'cursor_cloud_target_unavailable';
+        const reason = 'The Cloud Agent could not be found.';
+        alertComposerError(new HappyError(reason, false, {
+            code,
+            failureCause: { phase: 'session.turn.cancel', errorClass: 'HttpStatusError', errorCode: code, nativeErrorCode: code, httpStatus: 404 },
+        }));
+        expect(openedAlert()).toMatchObject({ title: t('session.abortFailed.title'), message: reason });
+    });
+
     it('explains why a linked session Send was refused before reaching its Agent', () => {
         alertComposerActionResultFailure({
             type: 'rejected',

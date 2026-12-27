@@ -950,6 +950,7 @@ export async function sessionAbort(sessionId: string, options?: Readonly<{ serve
                 reason: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.`
             },
         });
+        if (readActionFailureEnvelope(acknowledgement, { treatReturnedErrorEnvelopeAsFailure: true })) return acknowledgement;
     } catch (error) {
         if (!(error instanceof Error)) throw error;
         const errorCode = readSessionRpcErrorCode(error);
@@ -963,9 +964,6 @@ export async function sessionAbort(sessionId: string, options?: Readonly<{ serve
         // but let the Action report that the abort could not be delivered.
         acknowledgement = { ok: false, errorCode, error: error.message };
     }
-
-    if (acknowledgement && typeof acknowledgement === 'object' && 'errorCode' in acknowledgement
-        && acknowledgement.errorCode === 'unsupported_action') return acknowledgement;
 
     if (!options?.signal?.aborted) {
         // Best-effort recovery belongs only to the Account and Home captured before issuance.

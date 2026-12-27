@@ -214,6 +214,7 @@ export type SessionModelPickerProps = Readonly<{
     selectedAttribution?: string | null;
     reportedModel?: Readonly<{
         ref: NonNullable<SessionModelPickerOptionValue>;
+        connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
         label?: string;
         status: ReportedModelStatus;
     }> | null;
@@ -796,10 +797,15 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             return { sections: baseSections, label: null };
         }
         const reportedKey = sessionModelSelectionKey(reportedModel.ref);
-        const reportedOption = baseSections
-            .flatMap((section) => section.options)
-            .find((option) => sessionModelSelectionKey(option.value) === reportedKey);
-        const label = reportedOption?.label ?? reportedModel.label ?? reportedModel.ref.modelId;
+        const options = baseSections.flatMap((section) => section.options);
+        const sameModel = (option: SessionModelPickerOption) => sessionModelSelectionKey(option.value) === reportedKey;
+        const isConnectedAccount = 'source' in reportedModel.ref && reportedModel.ref.source === 'connected_account';
+        const binding = reportedModel.connectedAccountBinding;
+        const reportedOption = isConnectedAccount
+            ? binding && options.find((option) => sameModel(option) && option.connectedAccountGroup
+                && findSessionModelProjectionRow([option.connectedAccountGroup], reportedKey, binding))
+            : undefined;
+        const label = reportedOption?.label ?? options.find(sameModel)?.label ?? reportedModel.label ?? reportedModel.ref.modelId;
         const summary = reportedModelSummary(reportedModel.status, label);
         // One mark per state (lab A2 review 4): the check marks the choice; "Running" lives in the header line
         // only. The running row still says so to assistive tech.
@@ -808,7 +814,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             sections: baseSections.map((section) => ({
                 ...section,
                 options: section.options.map((option) => (
-                    sessionModelSelectionKey(option.value) === reportedKey
+                    (isConnectedAccount ? option === reportedOption : sameModel(option))
                         ? { ...option, accessibilityLabel: `${option.accessibilityLabel ?? option.label}. ${summary}` }
                         : option
                 )),
