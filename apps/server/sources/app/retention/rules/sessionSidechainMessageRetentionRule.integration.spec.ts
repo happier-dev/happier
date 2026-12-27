@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { makeExternalSessionHistoricalImportBatchIdV1 } from '@happier-dev/protocol';
 
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { registerSessionTranscriptMutationObserver, type SessionTranscriptMutation } from '@/app/session/sessionTranscriptMutationObserver';
 import { executeExternalSessionHistoricalImportCommand } from '@/app/session/externalSessionHistoricalImportCommand';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -31,6 +33,7 @@ describe('sessionSidechainMessageRetentionRule', () => {
         });
         await harness.resetDbTables([
             () => db.simpleCache.deleteMany(),
+            () => db.messageReaction.deleteMany(),
             () => db.sessionMessage.deleteMany(),
             () => db.sessionSystemRecord.deleteMany(),
             () => db.session.deleteMany(),
@@ -68,7 +71,7 @@ describe('sessionSidechainMessageRetentionRule', () => {
         });
     }
 
-    it('prunes only wholly expired sidechains while preserving main and recently active transcripts', async () => {
+    it.each([false, true])('prunes expired sidechains and invalidates only removed messages (partial deletion: %s)', async partial => {
         await createSession('a-empty', 1);
         await createMessage({ sessionId: 'a-empty', seq: 1, sidechainId: null, createdAt: old });
 
@@ -81,7 +84,8 @@ describe('sessionSidechainMessageRetentionRule', () => {
         await createMessage({ sessionId: 'z-target', seq: 6, sidechainId: 'recent', createdAt: recent });
         const messages = await db.sessionMessage.findMany({
             where: { sessionId: 'z-target', sidechainId: { in: ['expired', 'mixed'] } },
-            select: { id: true, sidechainId: true },
+            orderBy: { seq: 'asc' },
+            select: { id: true, sidechainId: true, seq: true },
         });
         await db.messageReaction.createMany({ data: messages.map(message => ({
             targetKind: 'session_message', targetId: message.id, actorId: 'owner', equalityToken: 'A'.repeat(43),
@@ -89,27 +93,49 @@ describe('sessionSidechainMessageRetentionRule', () => {
         })) });
 
         const { runSessionSidechainMessageRetentionRule } = await import('./sessionSidechainMessageRetentionRule');
-        const result = await runSessionSidechainMessageRetentionRule({
-            cutoff,
-            batchSize: 1,
-            dryRun: false,
-            maxDeletesPerRulePerRun: 10,
-        });
+        // Simulate a database-side partial delete while keeping the real
+        // deletion count, surviving rows, and transaction callbacks.
+        if (partial) await db.$executeRaw`
+            CREATE TRIGGER keep_sidechain_message BEFORE DELETE ON SessionMessage
+            WHEN OLD.sessionId = 'z-target' AND OLD.seq = 3
+            BEGIN SELECT RAISE(IGNORE); END`;
+        const changes: SessionTranscriptMutation[] = [];
+        const unsubscribe = registerSessionTranscriptMutationObserver(change => changes.push(change));
+        let survivorReads = 0;
+        const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (model === 'SessionMessage' && action === 'findMany' &&
+                (args as { where?: { id?: { in?: readonly string[] } } })?.where?.id?.in) survivorReads++;
+        } });
+        try {
+            await expect(runSessionSidechainMessageRetentionRule({
+                cutoff,
+                batchSize: 2,
+                dryRun: false,
+                maxDeletesPerRulePerRun: 10,
+            })).resolves.toMatchObject({ deleted: partial ? 1 : 2 });
+        } finally {
+            stopObserving();
+            unsubscribe();
+            if (partial) await db.$executeRaw`DROP TRIGGER keep_sidechain_message`;
+        }
 
-        expect(result).toMatchObject({ deleted: 2 });
         await expect(db.sessionMessage.findMany({
             orderBy: [{ sessionId: 'asc' }, { seq: 'asc' }],
             select: { sessionId: true, seq: true, sidechainId: true },
         })).resolves.toEqual([
             { sessionId: 'a-empty', seq: 1, sidechainId: null },
             { sessionId: 'z-target', seq: 1, sidechainId: null },
+            ...(partial ? [{ sessionId: 'z-target', seq: 3, sidechainId: 'expired' }] : []),
             { sessionId: 'z-target', seq: 4, sidechainId: 'mixed' },
             { sessionId: 'z-target', seq: 5, sidechainId: 'mixed' },
             { sessionId: 'z-target', seq: 6, sidechainId: 'recent' },
         ]);
         const reactions = await db.messageReaction.findMany({ select: { targetId: true } });
+        const removed = messages.filter(message => message.sidechainId === 'expired' && (!partial || message.seq !== 3));
         expect(new Set(reactions.map(row => row.targetId)))
-            .toEqual(new Set(messages.filter(message => message.sidechainId === 'mixed').map(message => message.id)));
+            .toEqual(new Set(messages.filter(message => !removed.includes(message)).map(message => message.id)));
+        expect(changes).toEqual([{ kind: 'remove-messages', messageIds: removed.map(message => message.id) }]);
+        expect(survivorReads).toBe(partial ? 1 : 0);
     });
 
     it('honors dry-run and the per-rule delete cap across short database batches', async () => {

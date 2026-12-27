@@ -24,6 +24,7 @@ import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import { reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from "@/app/plans/hostedUsageBucket";
 import { writeVerifiedAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { eventRouter } from "@/app/events/connectionEventRouter";
@@ -1104,7 +1105,7 @@ describe("plugin Account data erasure", () => {
     });
 
     it("tombstones only the selected Account's durable plugin data, retires its derived records, and is retry-idempotent", async () => {
-        const { erasePluginAccountData } = await import("./accountDataErase");
+        const { erasePluginAccountData, erasePluginAccountDataInTx } = await import("./accountDataErase");
         const erasedAccountId = "account-erased";
         const retainedAccountId = "account-retained";
         await createPlainAccount(erasedAccountId);
@@ -1159,6 +1160,23 @@ describe("plugin Account data erasure", () => {
                 deletedAt: historicalDeletedAt,
             },
         });
+        const cleanTombstone = await db.pluginCollectionRow.create({
+            data: {
+                accountId: erasedAccountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                rowId: "task-clean", schemaVersion: contract.schemaVersion, revision: 23,
+                contractId: contract.id, contractDigest: contract.contractDigest,
+                contentEnvelope: getActivePrismaRuntime().JsonNull, deletedAt: historicalDeletedAt,
+            },
+        });
+
+        const scalarTombstone = await db.pluginCollectionRow.create({
+            data: {
+                accountId: erasedAccountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                rowId: "task-scalar", schemaVersion: contract.schemaVersion, revision: 29,
+                contractId: contract.id, contractDigest: contract.contractDigest,
+                contentEnvelope: "null", deletedAt: historicalDeletedAt,
+            },
+        });
 
         const storageKey = buildPluginAccountStoragePhysicalKey(PLUGIN_ID);
         const settingsKey = buildPluginDeclarativeSettingsPhysicalKey(PLUGIN_ID);
@@ -1200,7 +1218,7 @@ describe("plugin Account data erasure", () => {
             declarativeSettings: { status: "tombstoned", revision: 8 },
             collections: {
                 tombstonedRowCount: 2,
-                scrubbedHistoricalTombstoneContentCount: 1,
+                scrubbedHistoricalTombstoneContentCount: 2,
                 deletedProjectionCount: 2,
                 deletedIndexEntryCount: 2,
                 resetIndexStateCount: 1,
@@ -1231,6 +1249,7 @@ describe("plugin Account data erasure", () => {
         })).resolves.toEqual([
             expect.objectContaining({ id: erased.first.id, rowId: "task-1", revision: 2, deletedAt: expect.any(Date), contentEnvelope: null }),
             expect.objectContaining({ id: erased.second.id, rowId: "task-2", revision: 2, deletedAt: expect.any(Date), contentEnvelope: null }),
+            { id: cleanTombstone.id, rowId: "task-clean", revision: 23, deletedAt: historicalDeletedAt, contentEnvelope: null },
             {
                 id: historicalTombstone.id,
                 rowId: "task-historical",
@@ -1238,6 +1257,7 @@ describe("plugin Account data erasure", () => {
                 deletedAt: historicalDeletedAt,
                 contentEnvelope: null,
             },
+            { id: scalarTombstone.id, rowId: "task-scalar", revision: 29, deletedAt: historicalDeletedAt, contentEnvelope: null },
         ]);
         await expect(db.pluginCollectionProjection.count({ where: { accountId: erasedAccountId } })).resolves.toBe(0);
         await expect(db.pluginCollectionIndexEntry.count({ where: { indexStateId: erased.state.id } })).resolves.toBe(0);
@@ -1277,10 +1297,12 @@ describe("plugin Account data erasure", () => {
         ]);
         await expect(db.pluginCollectionIndexEntry.count({ where: { indexStateId: retained.state.id } })).resolves.toBe(2);
 
-        await expect(erasePluginAccountData({
-            accountId: erasedAccountId,
-            pluginId: PLUGIN_ID,
-        })).resolves.toMatchObject({
+        const retry = await inTx(async (tx) => {
+            const observed = observePrismaReads(tx, ["pluginCollectionRow"]);
+            const result = await erasePluginAccountDataInTx({ tx: observed.tx, accountId: erasedAccountId, pluginId: PLUGIN_ID });
+            return { result, rowsRead: observed.rows.reduce((total, read) => total + read.count, 0) };
+        });
+        expect(retry.result).toMatchObject({
             status: "erased",
             accountStorage: { status: "already-tombstoned", revision: 5 },
             declarativeSettings: { status: "already-tombstoned", revision: 8 },
@@ -1293,6 +1315,7 @@ describe("plugin Account data erasure", () => {
                 retiredRelationCount: 0,
             },
         });
+        expect(retry.rowsRead).toBe(0);
         await assertPluginCollectionUsageTotalsMatchRows(erasedAccountId);
         await assertPluginCollectionUsageTotalsMatchRows(retainedAccountId);
         await expect(db.account.findUniqueOrThrow({

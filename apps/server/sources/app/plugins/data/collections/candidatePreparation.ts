@@ -1386,29 +1386,11 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             sourceRowDbIds: liveRows.map(row => row.id),
         });
         promoted = true;
-        const finalTargetRows = await input.tx.pluginCollectionRow.aggregate({
-            where: {
-                ...liveRowWhere,
-                contractId: target.id,
-                schemaVersion: target.ref.schemaVersion,
-                contractDigest: target.ref.contractDigest,
-            },
-            _count: { _all: true },
-            _max: { revision: true },
-        });
-        const finalRevision = finalTargetRows._max.revision;
-        if (
-            finalTargetRows._count._all !== liveRowCount
-            || finalRevision === null
-            || finalRevision !== maximumPromotedRevision
-        ) {
-            promotionNotReady();
-        }
         const change = {
             pluginId: target.ref.pluginId,
             collectionId: target.ref.collectionId,
             contractDigest: target.ref.contractDigest,
-            revision: finalRevision,
+            revision: maximumPromotedRevision,
         };
         const key = `${change.pluginId}\u0000${change.collectionId}`;
         const existing = changesByCollection.get(key);

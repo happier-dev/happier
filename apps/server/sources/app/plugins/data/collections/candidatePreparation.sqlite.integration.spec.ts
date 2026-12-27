@@ -2245,17 +2245,25 @@ describe("plugin Collection candidate preparation", () => {
             sourceRevisions: [1, 7],
         });
 
-        await expect(service.setIntent({
-            accountId: ACCOUNT_ID,
-            input: {
-                pluginId: PLUGIN_ID,
-                desiredVersion: TARGET_VERSION,
-                enabled: true,
-                offlineUiHosting: "disabled",
-                writableCollections: [target],
-                expectedRevision: "0",
-            },
-        })).resolves.toMatchObject({ intent: { desiredVersion: TARGET_VERSION, revision: "1" } });
+        let rowAggregates = 0;
+        const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === "PluginCollectionRow" && action === "aggregate") rowAggregates++;
+        } });
+        try {
+            await expect(service.setIntent({
+                accountId: ACCOUNT_ID,
+                input: {
+                    pluginId: PLUGIN_ID,
+                    desiredVersion: TARGET_VERSION,
+                    enabled: true,
+                    offlineUiHosting: "disabled",
+                    writableCollections: [target],
+                    expectedRevision: "0",
+                },
+            })).resolves.toMatchObject({ intent: { desiredVersion: TARGET_VERSION, revision: "1" } });
+        } finally {
+            stopObserving();
+        }
         const hint = {
             pluginDomain: "dataCollection" as const,
             pluginId: PLUGIN_ID,
@@ -2274,6 +2282,8 @@ describe("plugin Collection candidate preparation", () => {
             },
             select: { hint: true },
         })).resolves.toEqual({ hint });
+        // Prisma's aggregate action also carries the initial live-row count.
+        expect(rowAggregates).toBe(1);
     });
 
     it("refuses an ordinary target release that omits a current Collection even with zero live rows", async () => {

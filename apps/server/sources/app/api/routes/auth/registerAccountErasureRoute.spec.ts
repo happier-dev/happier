@@ -5,6 +5,9 @@ import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
     AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
 
 import { auth } from "@/app/auth/auth";
+import type { Socket } from "socket.io";
+import { createFakeSocket } from "@/app/api/testkit/socketHarness";
+import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { startRetentionWorker } from "@/app/retention/runtime/startRetentionWorker";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -178,12 +181,10 @@ describe("registerAccountErasureRoute", () => {
         return db.account.create({ data: { id, publicKey: null, encryptionMode: "plain", homeRole } });
     }
 
-    async function erase(accountId: string, disconnect: (accountId: string) => void, confirmation = "DELETE") {
+    async function erase(accountId: string, confirmation = "DELETE") {
         let result: { statusCode: number; body: unknown } | undefined;
         await withAuthenticatedTestApp(app => {
-            // Socket eviction is an external transport effect; deletion and its
-            // authorization/persistence use their real owners.
-            app.decorate("disconnectAccountSockets", disconnect);
+            app.decorate("disconnectAccountSockets", (id: string) => eventRouter.disconnectAccountSockets(id));
             registerAccountErasureRoute(app);
         }, async app => {
             const response = await app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
@@ -193,15 +194,27 @@ describe("registerAccountErasureRoute", () => {
         return result;
     }
 
-    it("deletes only the authenticated Account and disconnects its sockets after deletion", async () => {
+    async function withAccountSocket(accountId: string, run: (disconnect: ReturnType<typeof vi.fn>) => Promise<void>) {
+        const disconnect = vi.fn();
+        const socket = Object.assign(createFakeSocket(), { disconnect });
+        const connection: ClientConnection = { connectionType: "user-scoped", userId: accountId, socket: socket as unknown as Socket };
+        eventRouter.addConnection(accountId, connection);
+        try {
+            await run(disconnect);
+        } finally {
+            eventRouter.removeConnection(accountId, connection);
+        }
+    }
+
+    it("deletes only the authenticated Account and evicts its sockets once", async () => {
         await createAccount("erased");
         await createAccount("survivor");
-        const disconnect = vi.fn((accountId: string) => {
-            expect(accountId).toBe("erased");
-        });
 
-        expect(await erase("erased", disconnect)).toEqual({ statusCode: 200, body: { status: "deleted", unconfirmedExternalSteps: [] } });
-        expect(disconnect).toHaveBeenCalledWith("erased");
+        await withAccountSocket("erased", async disconnect => {
+            expect(await erase("erased"))
+                .toEqual({ statusCode: 200, body: { status: "deleted", unconfirmedExternalSteps: [] } });
+            expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
+        });
         expect(await db.account.findUnique({ where: { id: "erased" } })).toBeNull();
         expect(await db.account.findUnique({ where: { id: "survivor" } })).not.toBeNull();
     });
@@ -215,17 +228,20 @@ describe("registerAccountErasureRoute", () => {
         const token = await auth.createToken("blob-owner", undefined, {
             signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
         });
-        await withAuthenticatedTestApp(app => {
-            app.decorate("disconnectAccountSockets", () => {});
-            registerAccountErasureRoute(app);
-        }, async app => {
-            const request = () => app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
-                headers: { authorization: `Bearer ${token}` }, payload: { confirmation: "DELETE" } });
-            const first = await request();
-            expect(first.statusCode, first.body).toBe(200);
-            expect(first.json()).toEqual({ status: "disabled_pending_completion" });
-            expect((await request()).statusCode).toBe(401);
-        }, { authentication: "real" });
+        await withAccountSocket("blob-owner", async disconnect => {
+            await withAuthenticatedTestApp(app => {
+                app.decorate("disconnectAccountSockets", (id: string) => eventRouter.disconnectAccountSockets(id));
+                registerAccountErasureRoute(app);
+            }, async app => {
+                const request = () => app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                    headers: { authorization: `Bearer ${token}` }, payload: { confirmation: "DELETE" } });
+                const first = await request();
+                expect(first.statusCode, first.body).toBe(200);
+                expect(first.json()).toEqual({ status: "disabled_pending_completion" });
+                expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
+                expect((await request()).statusCode).toBe(401);
+            }, { authentication: "real" });
+        });
         expect(await db.account.findUniqueOrThrow({ where: { id: "blob-owner" } })).toMatchObject({ status: "disabled" });
         expect(await db.uploadedFile.count({ where: { accountId: "blob-owner" } })).toBe(1);
 
@@ -255,7 +271,6 @@ describe("registerAccountErasureRoute", () => {
 
     it("returns an actionable ownership conflict and preserves the last Home owner", async () => {
         await createAccount("last-owner", "owner");
-        const disconnect = vi.fn();
 
         await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
             const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
@@ -264,11 +279,13 @@ describe("registerAccountErasureRoute", () => {
             expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(true);
         });
 
-        expect(await erase("last-owner", disconnect)).toEqual({
-            statusCode: 409, body: { error: "home_owner_transfer_required" },
+        await withAccountSocket("last-owner", async disconnect => {
+            expect(await erase("last-owner")).toEqual({
+                statusCode: 409, body: { error: "home_owner_transfer_required" },
+            });
+            expect(disconnect).not.toHaveBeenCalled();
         });
         expect(await db.account.findUnique({ where: { id: "last-owner" } })).not.toBeNull();
-        expect(disconnect).not.toHaveBeenCalled();
     });
 
     it("previews an active encryption transition as unsafe for upstream revoke without cancelling it", async () => {
@@ -319,7 +336,6 @@ describe("registerAccountErasureRoute", () => {
             environmentId: environment.id, createdByAccountId: account.id, role: "runtime", sourceKind: "plugin",
             pluginId: "happier.deploy.vercel", contributionLocalId: "runtime", targetKind: "vercel", state: "deployed", ...content,
         } });
-        const disconnect = vi.fn();
         await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
             const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
                 headers: { "x-test-user-id": account.id } });
@@ -328,11 +344,13 @@ describe("registerAccountErasureRoute", () => {
                 remainingDeployments: [{ environmentId: environment.id, targetLinkId: link.id, targetKind: "vercel", place: "platform",
                     projectName: "Deploy", environmentContent: content, targetContent: content }] });
         });
-        expect(await erase(account.id, disconnect)).toEqual({ statusCode: 200, body: {
-            status: "deleted", unconfirmedExternalSteps: [], deploymentsMayRemain: true,
-        } });
+        await withAccountSocket(account.id, async disconnect => {
+            expect(await erase(account.id)).toEqual({ statusCode: 200, body: {
+                status: "deleted", unconfirmedExternalSteps: [], deploymentsMayRemain: true,
+            } });
+            expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
+        });
         expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
-        expect(disconnect).toHaveBeenCalledOnce();
     });
 
     it("previews only the signed-in Account's shared Environments and counts each active reader once", async () => {
@@ -369,11 +387,11 @@ describe("registerAccountErasureRoute", () => {
 
     it("rejects malformed confirmation before deleting the Account or disconnecting sockets", async () => {
         await createAccount("malformed");
-        const disconnect = vi.fn();
-
-        expect(await erase("malformed", disconnect, "NO")).toEqual({ statusCode: 400, body: { error: "invalid_request" } });
+        await withAccountSocket("malformed", async disconnect => {
+            expect(await erase("malformed", "NO")).toEqual({ statusCode: 400, body: { error: "invalid_request" } });
+            expect(disconnect).not.toHaveBeenCalled();
+        });
         expect(await db.account.findUnique({ where: { id: "malformed" } })).not.toBeNull();
-        expect(disconnect).not.toHaveBeenCalled();
     });
 
     it("does not disclose managed-resource preview to an API token", async () => {

@@ -135,11 +135,6 @@ type ErasureLiveCollectionRow = Readonly<{
     revision: number;
 }>;
 
-type ErasureHistoricalTombstoneRow = Readonly<{
-    id: string;
-    contentEnvelope: unknown;
-}>;
-
 type ErasureIdRow = Readonly<{ id: string }>;
 
 /**
@@ -350,29 +345,26 @@ export async function erasePluginAccountDataInTx(input: Readonly<{
     // new logical Collection mutation.
     let scrubbedHistoricalTombstoneContentCount = 0;
     let lastHistoricalTombstoneId: string | null = null;
+    const jsonNull = getActivePrismaRuntime().JsonNull;
     for (;;) {
-        const historicalTombstones: ErasureHistoricalTombstoneRow[] = await input.tx.pluginCollectionRow.findMany({
+        const historicalTombstones: ErasureIdRow[] = await input.tx.pluginCollectionRow.findMany({
             where: {
                 accountId: input.accountId,
                 pluginId,
                 deletedAt: { not: null },
+                contentEnvelope: { not: jsonNull },
                 ...(lastHistoricalTombstoneId ? { id: { gt: lastHistoricalTombstoneId } } : {}),
             },
             orderBy: { id: "asc" },
             take: maximumBatchRows,
-            select: { id: true, contentEnvelope: true },
+            select: { id: true },
         });
         if (historicalTombstones.length === 0) break;
-        const historicalTombstoneContentIds = historicalTombstones
-            .filter((row) => row.contentEnvelope !== null)
-            .map((row) => row.id);
-        if (historicalTombstoneContentIds.length > 0) {
-            const scrub = await input.tx.pluginCollectionRow.updateMany({
-                where: { id: { in: historicalTombstoneContentIds } },
-                data: { contentEnvelope: getActivePrismaRuntime().JsonNull },
-            });
-            scrubbedHistoricalTombstoneContentCount += scrub.count;
-        }
+        const scrub = await input.tx.pluginCollectionRow.updateMany({
+            where: { id: { in: historicalTombstones.map((row) => row.id) } },
+            data: { contentEnvelope: jsonNull },
+        });
+        scrubbedHistoricalTombstoneContentCount += scrub.count;
         lastHistoricalTombstoneId = historicalTombstones[historicalTombstones.length - 1]!.id;
     }
 

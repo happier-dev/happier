@@ -244,15 +244,18 @@ async function deleteExpiredSidechainBatch(params: {
             deletedCount += result.count;
         }
         if (deletedCount > 0) {
-            const survivorIds = new Set<string>();
-            for (const idChunk of portableQueryChunks({ values: rowIds, bindingsPerValue: 1 })) {
-                const survivors = await tx.sessionMessage.findMany({
-                    where: { id: { in: [...idChunk] } },
-                    select: { id: true },
-                });
-                for (const row of survivors) survivorIds.add(row.id);
+            let deletedMessageIds = rowIds;
+            if (deletedCount !== rowIds.length) {
+                const survivorIds = new Set<string>();
+                for (const idChunk of portableQueryChunks({ values: rowIds, bindingsPerValue: 1 })) {
+                    const survivors = await tx.sessionMessage.findMany({
+                        where: { id: { in: [...idChunk] } },
+                        select: { id: true },
+                    });
+                    for (const row of survivors) survivorIds.add(row.id);
+                }
+                deletedMessageIds = rowIds.filter((id) => !survivorIds.has(id));
             }
-            const deletedMessageIds = rowIds.filter((id) => !survivorIds.has(id));
             await deleteMessageReactionsForMessageIdsInTx(tx, deletedMessageIds);
             notifySessionTranscriptMutationAfterCommit(tx, {
                 kind: 'remove-messages',
