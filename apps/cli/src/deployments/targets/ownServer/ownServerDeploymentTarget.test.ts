@@ -2133,21 +2133,37 @@ describe('own-server target at the Action host boundary', () => {
                             lastVerification: { operationId: verificationReceipt.operationId, completedAt: verificationReceipt.settledAt,
                                 configRevision: 1, backupOperationId: captured.operationId, snapshotId: manifest.snapshot.snapshotId,
                                 level: 'manifestReadBack', result: 'verified' } } });
+                        await boundary.setNextBackupSnapshotId('f'.repeat(64));
+                        const secondRun = await executor.execute('deployments.backups.run',
+                            buildDeploymentBackupActionInputV1('deployments.backups.run', targetInput),
+                            { ...actionContext, actionRequestId: 'public-backup-second-capture' });
+                        expect(secondRun, JSON.stringify(secondRun)).toMatchObject({ ok: true, result: { kind: 'verified' } });
+                        if (!secondRun.ok) throw new Error('Expected the second capture');
+                        const second = DeploymentBackupRunResultV1Schema.parse(secondRun.result);
+                        const secondSnapshotId = second.manifests[0]?.snapshot.snapshotId;
+                        expect(secondSnapshotId).toBe('f'.repeat(64));
+                        if (!secondSnapshotId) throw new Error('Expected the second snapshot');
+                        const verifySnapshot = (backupOperationId: string, snapshotId: string, requestId: string) =>
+                            executor.execute('deployments.backups.verify',
+                                buildDeploymentBackupActionInputV1('deployments.backups.verify', { ...targetInput,
+                                    backupOperationId, snapshotId, level: 'repositoryCheck' }),
+                                { ...actionContext, actionRequestId: requestId });
+                        expect(await verifySnapshot(second.operationId, secondSnapshotId, 'verify-current-recorded-health'))
+                            .toMatchObject({ ok: true, result: { kind: 'verified' } });
+                        expect(await verifySnapshot(captured.operationId, manifest.snapshot.snapshotId, 'verify-older-recorded-health'))
+                            .toMatchObject({ ok: true, result: { kind: 'verified' } });
+                        expect(await readRecordedHealth()).toMatchObject({ status: 'ready',
+                            backups: { lastSuccessfulBackup: { operationId: second.operationId } } });
+
                         // Docker is the genuine native boundary; fail the next repository check container.
                         await boundary.setRepositoryCheckExitCode(7);
-                        const failedVerification = await executor.execute('deployments.backups.verify',
-                            buildDeploymentBackupActionInputV1('deployments.backups.verify', { ...targetInput,
-                                backupOperationId: captured.operationId, snapshotId: manifest.snapshot.snapshotId, level: 'repositoryCheck' }),
-                            { ...actionContext, actionRequestId: 'public-backup-verify-failed' });
+                        const failedVerification = await verifySnapshot(second.operationId, secondSnapshotId, 'public-backup-verify-failed');
                         await boundary.setRepositoryCheckExitCode(0);
                         expect(failedVerification).toMatchObject({ ok: false, errorCode: 'backup_failed' });
                         await vi.waitFor(() => expect(backupNotice('verify')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false }));
                         const beforeFailedRejoin = await docker.readInvocations();
                         const beforeFailedRejoinEvents = await readFile(boundary.eventsFile, 'utf8');
-                        expect(await executor.execute('deployments.backups.verify',
-                            buildDeploymentBackupActionInputV1('deployments.backups.verify', { ...targetInput,
-                                backupOperationId: captured.operationId, snapshotId: manifest.snapshot.snapshotId, level: 'repositoryCheck' }),
-                            { ...actionContext, actionRequestId: 'public-backup-verify-failed' }))
+                        expect(await verifySnapshot(second.operationId, secondSnapshotId, 'public-backup-verify-failed'))
                             .toMatchObject({ ok: false, errorCode: 'backup_failed', details: { step: 'repositoryCheck', code: 'backup_failed' } });
                         expect(await docker.readInvocations()).toEqual(beforeFailedRejoin);
                         expect(await readFile(boundary.eventsFile, 'utf8')).toBe(beforeFailedRejoinEvents);
@@ -2155,9 +2171,9 @@ describe('own-server target at the Action host boundary', () => {
                             .find(row => row.snapshot.actionId === 'deployments.backups.verify' && row.snapshot.state === 'failed')?.snapshot;
                         if (!failedReceipt?.settledAt) throw new Error('Expected the failed verification receipt');
                         expect(await readRecordedHealth()).toMatchObject({ status: 'actionNeeded', backups: {
-                            lastSuccessfulBackup: { operationId: captured.operationId, completedAt: runReceipt.settledAt },
+                            lastSuccessfulBackup: { operationId: second.operationId, snapshotIds: [secondSnapshotId] },
                             lastVerification: { operationId: failedReceipt.operationId, completedAt: failedReceipt.settledAt,
-                                configRevision: 1, backupOperationId: captured.operationId, snapshotId: manifest.snapshot.snapshotId,
+                                configRevision: 1, backupOperationId: second.operationId, snapshotId: secondSnapshotId,
                                 level: 'repositoryCheck', result: 'failed', code: 'backup_failed', step: 'repositoryCheck' } } });
                         const historyInput = buildDeploymentBackupActionInputV1('deployments.backups.history', targetInput);
                         const beforeHistory = await docker.readInvocations();
@@ -2172,6 +2188,7 @@ describe('own-server target at the Action host boundary', () => {
                         }
                         expect(await docker.readInvocations()).toEqual(beforeHistory);
                         expect(await readFile(boundary.eventsFile, 'utf8')).toBe(beforeHistoryEvents);
+                        await boundary.setNextBackupSnapshotId('c'.repeat(64));
                         expect(await executor.execute('deployments.backups.run',
                             buildDeploymentBackupActionInputV1('deployments.backups.run', targetInput),
                             { ...actionContext, actionRequestId: 'run-does-not-recover-verification' })).toMatchObject({ ok: true });

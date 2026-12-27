@@ -222,9 +222,10 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         save(); output = JSON.stringify({message_type:'initialized',id:'c'.repeat(64)});
     }
     else if (argv.includes('snapshots')) {
-        const selected = argv.includes('d'.repeat(64)) ? [state.safetySnapshot]
-            : argv.includes('a'.repeat(64)) ? [state.snapshot]
-            : [state.snapshot, ...(state.safetySnapshot ? [state.safetySnapshot] : [])];
+        const snapshots = [state.snapshot, ...(state.previousSafetySnapshots || []),
+            ...(state.safetySnapshot ? [state.safetySnapshot] : [])];
+        const selectedId = argv.find(value => /^[a-f0-9]{64}$/.test(value));
+        const selected = selectedId ? snapshots.filter(snapshot => snapshot.id === selectedId) : snapshots;
         output = JSON.stringify(selected);
     }
     // restic 0.19.1 cat tree resolves a snapshot selector, not a tree blob ID.
@@ -237,7 +238,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         const filename = argv[argv.indexOf('--stdin-filename')+1];
         // A real restic snapshot becomes visible only when stdin reaches EOF.
         // The dump-failure test must distinguish stopped-before-EOF custody.
-        output = JSON.stringify({message_type:'summary',snapshot_id:'d'.repeat(64),
+        output = JSON.stringify({message_type:'summary',snapshot_id:state.nextSnapshotId || 'd'.repeat(64),
             total_bytes_processed:Buffer.from(state.archive,'base64').length,total_files_processed:1});
     }
     else if (argv.includes('dump')) output = argv.includes('/destination-probe') ? Buffer.from(state.probePayload,'base64') : Buffer.from(state.archive,'base64');
@@ -330,7 +331,9 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         process.stdin.on('data', data => { bytes += data.length; if (argv.includes('destination-probe')) probeChunks.push(data); });
         process.stdin.on('end', () => {
             const filename = argv[argv.indexOf('--stdin-filename')+1];
-            state.safetySnapshot = {...state.snapshot,id:'d'.repeat(64),tree:'e'.repeat(64),paths:['/'+filename],
+            if (state.nextSnapshotId && state.safetySnapshot)
+                state.previousSafetySnapshots = [...(state.previousSafetySnapshots || []), state.safetySnapshot];
+            state.safetySnapshot = {...state.snapshot,id:state.nextSnapshotId || 'd'.repeat(64),tree:'e'.repeat(64),paths:['/'+filename],
                 hostname:argv[argv.indexOf('--host')+1],
                 tags:argv.flatMap((value,index)=>value === '--tag' ? [argv[index+1]] : [])};
             if (filename === 'destination-probe') state.probePayload = Buffer.concat(probeChunks).toString('base64');
@@ -506,6 +509,11 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         async setRepositoryConfigExitCode(exitCode: number) {
             const state = JSON.parse(await readFile(stateFile, 'utf8'));
             state.repositoryConfigExitCode = exitCode;
+            await writeRestoreState(state);
+        },
+        async setNextBackupSnapshotId(snapshotId: string) {
+            const state = JSON.parse(await readFile(stateFile, 'utf8'));
+            state.nextSnapshotId = snapshotId;
             await writeRestoreState(state);
         },
         async setRepositoryCheckExitCode(exitCode: number) {

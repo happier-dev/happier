@@ -45,12 +45,15 @@ export function createDeploymentBackupRecordedHealthForHost(host: Readonly<{
         // A copy an earlier run made of a service the latest one left out doesn't show that it is still backed up.
         const incomplete = backups.lastSuccessfulBackup?.missingServices !== undefined;
         const allVerified = !incomplete && configuration.sources.every(source => {
-            const capture = captures.find(item => item.manifests.some(manifest => manifest.sourceId === source.sourceId
-                && manifest.kind === source.kind && manifest.configRevision === configuration.configRevision));
-            const latest = verifications.find(item => item.manifest?.sourceId === source.sourceId
-                && item.manifest.kind === source.kind && item.evidence.configRevision === configuration.configRevision);
-            return capture && latest?.evidence.result === 'verified'
-                && latest.evidence.backupOperationId === capture.snapshot.operationId;
+            for (const capture of captures) {
+                const manifest = capture.manifests.find(item => item.sourceId === source.sourceId
+                    && item.kind === source.kind && item.configRevision === configuration.configRevision);
+                if (!manifest) continue;
+                const latest = verifications.find(({ evidence }) => evidence.backupOperationId === capture.snapshot.operationId
+                    && evidence.snapshotId === manifest.snapshot.snapshotId && evidence.configRevision === manifest.configRevision);
+                return latest?.manifest !== undefined && latest.evidence.result === 'verified';
+            }
+            return false;
         });
         return { status: allVerified ? 'ready' : 'actionNeeded',
             reason: allVerified ? 'configured_sources_verified' : !backups.lastSuccessfulBackup ? 'no_verified_backup_yet'
