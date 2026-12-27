@@ -838,6 +838,46 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(rpc.calls).toHaveLength(0);
     });
 
+    it('opens a provider health push on its saved Home and still accepts a legacy hosted push', async () => {
+        const { getActiveServerUrl, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
+        const hosted = await upsertServerProfile({ serverUrl: HAPPIER_CLOUD_ORIGIN, source: 'manual' });
+        const homeB = await setServerProfileIdentityForUrl('https://home-b.example.test', 'srv_health_home_b');
+        if (!homeB) throw new Error('Could not save the second Home');
+        await saveNotificationAccount(homeB);
+        await saveNotificationAccount(hosted);
+        await setActiveServerId(hosted.id);
+        await mountRouting();
+        await waitFor(() => notifications.listener !== null);
+
+        const senderData = {
+            topic: 'connected_service_credential_health', homeServerIdentityId: 'srv_health_home_b',
+            registrationId: 'health-phone', accountId: 'notification-account',
+            serviceId: 'happier.scm.forge.github/github-account', profileId: 'work', status: 'reconnect_required',
+        };
+        const tap = (identifier: string, data: Readonly<Record<string, unknown>>) => ({
+            actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+            notification: { request: { identifier, content: { data } } },
+        });
+        const { parseNotificationTap } = await import('../notificationRouting');
+        const defaultActionIdentifier = 'expo.modules.notifications.actions.DEFAULT';
+        const unknown = tap('unknown-health', { ...senderData, homeServerIdentityId: 'srv_unknown_health_home', serverUrl: hosted.serverUrl });
+        expect(parseNotificationTap({ response: unknown, defaultActionIdentifier })?.command)
+            .toEqual({ kind: 'ignore', reason: 'unknown_server' });
+        const { homeServerIdentityId: _homeServerIdentityId, ...withoutHome } = senderData;
+        expect(parseNotificationTap({ response: tap('registration-only', withoutHome), defaultActionIdentifier })?.command)
+            .toEqual({ kind: 'ignore', reason: 'unknown_server' });
+
+        await act(async () => notifications.listener!(tap('self-hosted-health', senderData)));
+        await waitFor(() => pushSpy.mock.calls.length === 1);
+        expect(pushSpy).toHaveBeenLastCalledWith('/(app)/settings/connected-services/account?pluginId=happier.scm.forge.github&localId=github-account&accountId=work');
+        expect(getActiveServerUrl()).toBe(homeB.serverUrl);
+
+        await act(async () => notifications.listener!(tap('legacy-health', { ...withoutHome, serverUrl: hosted.serverUrl })));
+        await waitFor(() => pushSpy.mock.calls.length === 2);
+        expect(getActiveServerUrl()).toBe(hosted.serverUrl);
+    });
+
     it('opens a plain Guard tap only for its saved Account', async () => {
         const { homeA, setActiveServerId } = await setupHomes();
         await saveNotificationAccount(homeA);

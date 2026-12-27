@@ -141,8 +141,11 @@ export function parseNotificationTap(params: Readonly<{
             route: buildServiceCheckHref({ automationId, triggerId }) }, dedupeKey, accountId };
     }
     if (route?.topic === 'connected_service_credential_health' && !route.data.sessionId) {
-        const { serverUrl, accountId, serviceId, profileId } = route.data;
-        const home = resolveNotificationSavedHome({ serverId: null, serverUrl: serverUrl ?? '' });
+        const { homeServerIdentityId, serverUrl, accountId, serviceId, profileId } = route.data;
+        const resolved = homeServerIdentityId ? resolveServerProfileForPortableIdentity(homeServerIdentityId) : null;
+        const home = resolved === null
+            ? resolveNotificationSavedHome({ serverId: null, serverUrl: serverUrl ?? '' })
+            : resolved.kind === 'resolved' ? resolved.profile : null;
         if (!home || !accountId) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
         return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,

@@ -13,12 +13,12 @@ export const HomeCheckPushDataV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 /**
- * A connected account that needs its person. Without a Session the tap opens the account itself. Every other
- * field is content, and an older sender encrypted the account's ids too, so none of them is required.
+ * Without a Session, a provider health tap opens the connected account on its Home.
+ * Older senders used a hosted URL and could encrypt the account's service and profile ids.
  */
 const ConnectedAccountHealthPushRouteDataV1Schema = lazyZodSchema(() => z.object({
   topic: z.literal('connected_service_credential_health'),
-  serverUrl: z.optional(id), accountId: z.optional(id), sessionId: z.optional(id),
+  homeServerIdentityId: z.optional(id), serverUrl: z.optional(id), accountId: z.optional(id), sessionId: z.optional(id),
   serviceId: z.optional(id), profileId: z.optional(id),
 }));
 
@@ -69,16 +69,17 @@ export function readPushTapRouteKeysV1(topic: unknown): ReadonlySet<string> | nu
 
 /**
  * Parses tapped push data against the route table. Delivery-only fields a
- * protected push adds (the sealed content and the recipient binding) are not
- * route data and are ignored. Returns null for a topic that is not routed
- * from its data, and 'malformed' when a routed topic's data does not parse.
+ * protected push adds are ignored unless the topic's route schema declares
+ * them. Returns null for other topics and 'malformed' for invalid route data.
  */
 export function readPushTapRouteV1(data: unknown): PushTapRouteV1 | 'malformed' | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const record = data as Record<string, unknown>;
   const topic = record.topic;
   if (!isRouteTopic(topic)) return null;
-  const routeData = Object.fromEntries(Object.entries(record).filter(([key]) => !DELIVERY_ONLY_KEYS.has(key)));
+  const routeKeys = readPushTapRouteKeysV1(topic);
+  const routeData = Object.fromEntries(Object.entries(record)
+    .filter(([key]) => !DELIVERY_ONLY_KEYS.has(key) || routeKeys?.has(key)));
   const parsed = PUSH_TAP_ROUTE_SCHEMAS_V1[topic].safeParse(routeData);
   return parsed.success ? { topic, data: parsed.data } as PushTapRouteV1 : 'malformed';
 }

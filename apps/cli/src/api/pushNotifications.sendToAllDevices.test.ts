@@ -172,6 +172,41 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     ]);
   });
 
+  it('preserves the authenticated self-hosted Home when reading the delivered provider health push', async () => {
+    const home = 'https://home-b.example.test';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'notification-account' })).toString('base64url')}.signature`;
+    const fetchFeatures = vi.fn(async () => new Response(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_health_home_b' } },
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchFeatures);
+    onTestFinished(() => vi.unstubAllGlobals());
+    vi.mocked(axios.get)
+      .mockResolvedValueOnce({ data: { tokens: [{ id: 'health-phone', token: 'ExponentPushToken[health]' }] } })
+      .mockResolvedValueOnce({ data: { badgeCount: 0 } });
+
+    const sender = new PushNotificationClient(token, {}, home);
+    const settings = accountSettingsParse({});
+    await expect(dispatchActivityNotificationAsync({
+      settings, ...notificationCatalogFixture(settings), expoPushSender: sender, pluginNotifications: null,
+      channels: ['builtin:expo_push'],
+      event: { topic: 'connected_service_credential_health', status: 'reconnect_required',
+        serviceId: 'happier.scm.forge.github/github-account', profileId: 'work' },
+    })).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+
+    const data = sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]?.[0]?.data;
+    expect(data).toMatchObject({
+      topic: 'connected_service_credential_health', homeServerIdentityId: 'srv_health_home_b',
+      registrationId: 'health-phone', accountId: 'notification-account',
+      serviceId: 'happier.scm.forge.github/github-account', profileId: 'work', status: 'reconnect_required',
+    });
+    expect(data).not.toHaveProperty('serverUrl');
+    expect(readPushTapRouteV1(data)).toEqual({
+      topic: 'connected_service_credential_health',
+      data: { topic: 'connected_service_credential_health', homeServerIdentityId: 'srv_health_home_b',
+        accountId: 'notification-account', serviceId: 'happier.scm.forge.github/github-account', profileId: 'work' },
+    });
+  });
+
   it('delivers a guard warning with its actionable category and content-free occurrence identity', async () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[guard]' }] } })
