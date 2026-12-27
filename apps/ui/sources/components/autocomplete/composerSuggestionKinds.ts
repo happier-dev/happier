@@ -534,6 +534,7 @@ function buildComposerReferenceRows(params: Readonly<{
     for (const candidate of params.page) {
         if (rows.length >= params.limit) break;
         const selection = buildContributedComposerReferenceSelection({ reference: contribution.reference, candidate, trigger: params.trigger });
+        if (!selection) continue;
         rows.push({
             kind: 'composerReference',
             key: `composer-reference-${JSON.stringify([

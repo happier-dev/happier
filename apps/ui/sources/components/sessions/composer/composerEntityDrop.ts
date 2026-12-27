@@ -52,7 +52,10 @@ export function buildFileReferenceOperation(path: string, snapshot: ComposerSnap
     const folder = path.endsWith('/');
     const basename = (folder ? path.slice(0, -1) : path).split('/').at(-1) ?? path;
     const selection = buildComposerFileReferenceSelection(path, basename + (folder ? '/' : ''));
-    return planComposerReferenceInsertion({ snapshot, reference: { label: selection.label, ref: selection.ref, kind: selection.payload.kind, payload: selection.payload }, at });
+    if (!selection.payload) {
+        return planComposerReferenceInsertion({ snapshot, reference: { plainText: selection.token }, at });
+    }
+    return planComposerReferenceInsertion({ snapshot, reference: { ...selection.payload, payload: selection.payload }, at });
 }
 
 function readDestinationServerId(href: string): string | null | undefined {
@@ -208,6 +211,7 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
         if (!trigger || !reference.label) return refuse('referenceUnavailable');
         const selection = buildContributedComposerReferenceSelection({ reference: reference.reference,
             candidate: { id: reference.candidateId, label: reference.label }, trigger });
+        if (!selection) return refuse('referenceUnavailable');
         operations = planComposerReferenceInsertion({ snapshot, reference: { label: selection.label, ref: selection.ref, kind: selection.payload.kind, payload: selection.payload }, at: context.at ?? { kind: 'caret' } });
     } else return refuse('referenceUnavailable');
 

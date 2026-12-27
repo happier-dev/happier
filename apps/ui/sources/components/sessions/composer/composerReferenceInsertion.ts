@@ -104,15 +104,21 @@ export function snapComposerReferenceOffset(offset: number, references: readonly
     return offset - reference.start <= reference.end - offset ? reference.start : reference.end;
 }
 
-export function planComposerReferenceInsertion(input: Readonly<{
+type ComposerInsertionTarget = Readonly<{
     snapshot: Pick<ComposerSnapshotV1, 'text' | 'selection' | 'references'>;
-    reference: ComposerReferenceInsertion;
     at: Readonly<{ kind: 'activeWord' | 'paste'; range: Readonly<{ start: number; end: number }> }>
         | Readonly<{ kind: 'offset'; offset: number }> | Readonly<{ kind: 'caret' }>;
-}>): [
-    Extract<ComposerOperationV1, { kind: 'text.insert' | 'text.replaceRange' }>,
-    Extract<ComposerOperationV1, { kind: 'reference.insert' }>,
-] {
+}>;
+type ComposerInsertionEdit = Extract<ComposerOperationV1, { kind: 'text.insert' | 'text.replaceRange' }>;
+type ComposerInsertReference = Extract<ComposerOperationV1, { kind: 'reference.insert' }>;
+
+export function planComposerReferenceInsertion(input: ComposerInsertionTarget & Readonly<{ reference: ComposerReferenceInsertion }>)
+    : [ComposerInsertionEdit, ComposerInsertReference];
+export function planComposerReferenceInsertion(input: ComposerInsertionTarget & Readonly<{ reference: { plainText: string } }>)
+    : [ComposerInsertionEdit];
+export function planComposerReferenceInsertion(input: ComposerInsertionTarget & Readonly<{
+    reference: ComposerReferenceInsertion | { plainText: string };
+}>): [ComposerInsertionEdit] | [ComposerInsertionEdit, ComposerInsertReference] {
     const { snapshot, reference, at } = input;
     const clamp = (offset: number) => Math.max(0, Math.min(snapshot.text.length, offset));
     let range = at.kind === 'activeWord' || at.kind === 'paste' ? at.range : at.kind === 'offset'
@@ -132,7 +138,7 @@ export function planComposerReferenceInsertion(input: Readonly<{
             };
         }
     }
-    const token = formatInlineReferenceTokenV1(reference);
+    const token = 'plainText' in reference ? reference.plainText : formatInlineReferenceTokenV1(reference);
     const before = snapshot.text.charAt(range.start - 1);
     const after = snapshot.text.charAt(range.end);
     // A clipboard replacement is reversible at its exact text range.
@@ -143,10 +149,12 @@ export function planComposerReferenceInsertion(input: Readonly<{
     const suffix = separateWords && (!after || !isComposerTokenBoundaryChar(after) || boundReferences.some(item => item.start === range.end)) ? ' ' : '';
     const start = range.start + prefix.length;
     const text = prefix + token + suffix;
+    const edit: ComposerInsertionEdit = range.start === range.end
+        ? { kind: 'text.insert', position: { offset: range.start }, text }
+        : { kind: 'text.replaceRange', range, text };
+    if ('plainText' in reference) return [edit];
     return [
-        range.start === range.end
-            ? { kind: 'text.insert', position: { offset: range.start }, text }
-            : { kind: 'text.replaceRange', range, text },
+        edit,
         { kind: 'reference.insert', reference: { ...reference.payload, kind: reference.kind, ref: reference.ref,
             label: reference.label, token, start, end: start + token.length } },
     ];

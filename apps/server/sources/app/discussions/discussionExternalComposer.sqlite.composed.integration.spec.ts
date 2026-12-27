@@ -243,6 +243,7 @@ describe('External Discussion composer through the public Action and native repl
             const selection = buildContributedComposerReferenceSelection({
                 reference: { pluginId: externalManifest.id, localId: declaration.id }, candidate, trigger: '@',
             });
+            if (!selection) throw new Error('The external reference could not be selected');
             const reference = { ...selection.payload, token: selection.token };
             expect(await provider.resolve(candidate.id, runtimeLifetime.signal)).toMatchObject({
                 id: candidate.id, context: `External issue ${candidate.id}`,
