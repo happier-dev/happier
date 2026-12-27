@@ -547,10 +547,23 @@ export type MachineProvisionerSelectionProjectionV1 = SelectionFacts & (
 export function readMachineProvisionerSelectionForLaunchV1(options: MachineProvisionerOptionsResultV1,
   launch: unknown): MachineProvisionerSelectionV1 {
   const selection: Partial<Record<MachineProvisionerDimensionV1, string>> = {};
-  for (const dimension of MACHINE_PROVISIONER_DIMENSIONS_V1) {
-    const matching = options.dimensions[dimension].filter(option => option.assignments.every(assignment =>
+  const recover = (dimension: MachineProvisionerDimensionV1) => {
+    let matching = options.dimensions[dimension].filter(option => option.assignments.every(assignment =>
       pluginJsonValuesEqual(readInputPath(launch, assignment.path), assignment.value)));
+    if (matching.length > 1 && dimension === 'size' && selection.image !== undefined) {
+      for (const { when, requires } of options.constraints ?? []) {
+        if (when.dimension === 'image' && when.optionIds.includes(selection.image) && requires.dimension === dimension) {
+          matching = matching.filter(option => requires.optionIds.includes(option.id));
+        }
+      }
+    }
+    if (matching.length > 1) matching = matching.filter(option => option.available !== false);
     if (matching.length === 1) selection[dimension] = matching[0]!.id;
+  };
+  // The recovered image can distinguish size rows with identical assignments.
+  recover('image');
+  for (const dimension of MACHINE_PROVISIONER_DIMENSIONS_V1) {
+    if (dimension !== 'image') recover(dimension);
   }
   return selection;
 }

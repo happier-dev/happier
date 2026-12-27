@@ -22,7 +22,7 @@ import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN as HETZNER_PLUGIN, MACHINE_PROVISIONER as HETZNER_MACHINE_PROVISIONER } from '../../../../../../../packages/plugins/machine-hetzner/src/index';
 import { createManagedConfiguratorDraft, type ManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, selectManagedConfiguratorDimension, managedConfiguratorDimensionSelection, managedConfiguratorDimensionChoices, managedConfiguratorFacts, managedConfiguratorAcquireInput, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities, managedConfiguratorEnrollmentDefault, managedConfiguratorChoiceOwnsField, resolveManagedConfiguratorAcquireDraft } from './managedConfiguratorModel';
-import { managedConfiguratorReadiness, managedConfiguratorSoleUsableCredential, managedConfiguratorSoleUsableCredentials } from './managedConfiguratorModel';
+import { managedConfiguratorProjection, managedConfiguratorReadiness, managedConfiguratorSoleUsableCredential, managedConfiguratorSoleUsableCredentials } from './managedConfiguratorModel';
 import { managedConfiguratorRefusedSelectorPath } from './managedConfiguratorModel';
 
 const descriptor = MachineProvisionerContributionV1Schema.parse({
@@ -598,6 +598,54 @@ describe('managed configurator draft owner', () => {
         const unavailable = refreshManagedConfiguratorOptions(saved, { ...options, dimensions: { ...options.dimensions, size: options.dimensions.size.slice(1) } });
         expect(unavailable.selected).toEqual(saved.selected);
         expect(managedConfiguratorAcquireInput(unavailable, 'home')).toBeNull();
+    });
+
+    it('reopens and starts both saved Maritime 4 GB presets using the current native options', async () => {
+        const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-maritime/src/manifest');
+        const provider = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN });
+        onTestFinished(() => provider.dispose());
+        const descriptor = MachineProvisionerContributionV1Schema.parse(PLUGIN.manifest.contributes.machineProvisioners?.find(
+            entry => entry.actions.options === 'options'));
+        const action = PluginActionContributionV2Schema.parse(PLUGIN.manifest.contributes.actions?.find(entry => entry.id === descriptor.actions.options));
+        const contribution = { pluginId: PLUGIN.manifest.id, localId: descriptor.id };
+
+        for (const { kind, alwaysOn, size, price } of [
+            { kind: 'agent-box', alwaysOn: true, size: 'box-4096', price: { amount: '2', unit: 'month' } },
+            { kind: 'linux-computer', alwaysOn: false, size: 'computer-4096', price: { amount: '0.12', unit: 'hour' } },
+        ]) {
+            const choices = { kind, alwaysOn, memMb: 4096, diskGb: 5, templateId: 'zeroclaw' };
+            const launch = { provider: contribution, schemaVersion: descriptor.schemaVersion, name: 'Saved', choices };
+            const saved = { ...createManagedConfiguratorDraft({ name: 'Saved', preset: { id: kind, revision: 1 }, enrollmentIdentity,
+                provisioner: { contribution, occurrenceId: 'maritime', acquireExecutionTarget: 'account', descriptor } }),
+                selected: { id: `preset:${kind}`, title: 'Saved', launch: choices } };
+            const selectors = managedConfiguratorOptionsSelectors(saved, action.inputSchema!);
+            const options = MachineProvisionerOptionsResultV1Schema.parse(await provider.invokeAction(action.id, selectors));
+            const reopened = refreshManagedConfiguratorOptions(saved, options, selectors);
+            const facts = managedConfiguratorFacts(reopened)!;
+            expect.soft(managedConfiguratorDimensionSelection(reopened)).toEqual({ image: kind, size, location: 'account' });
+            expect.soft(facts).toMatchObject({ optionStatus: 'current', launch, prices: [price] });
+            const unchanged = resolveManagedConfiguratorAcquireDraft(reopened, launch, facts.launch);
+            const override = { content: { t: 'plain' as const, v: { v: 1 as const, name: launch.name, launch } } };
+            expect.soft(managedConfiguratorAcquireInput(unchanged, 'home', override)?.selection)
+                .toEqual({ kind: 'preset', homeId: 'home', id: kind, revision: 1 });
+
+            if (kind === 'agent-box') {
+                const unavailableReason = { code: 'size_retired', status: 'Size retired' };
+                const retired = refreshManagedConfiguratorOptions(saved, {
+                    ...options, dimensions: { ...options.dimensions, size: options.dimensions.size.map(option =>
+                        option.id === size ? { ...option, available: false, unavailableReason } : option) },
+                }, selectors);
+                expect.soft(managedConfiguratorProjection(retired)).toMatchObject({ kind: 'unavailable', code: 'size_retired', unavailableReason });
+                expect.soft(managedConfiguratorAcquireInput(retired, 'home', override)).toBeNull();
+
+                const account = options.dimensions.location.find(option => option.id === 'account')!;
+                const ambiguous = refreshManagedConfiguratorOptions(saved, {
+                    ...options, dimensions: { ...options.dimensions, location: [...options.dimensions.location, { ...account, id: 'alternate' }] },
+                }, selectors);
+                expect.soft(managedConfiguratorDimensionSelection(ambiguous)).toEqual({ image: kind, size });
+                expect.soft(managedConfiguratorAcquireInput(ambiguous, 'home', override)).toBeNull();
+            }
+        }
     });
 
     it('keeps a saved E2B preset usable with the timeout and size its options answer has no word for', async () => {
