@@ -178,14 +178,13 @@ export function buildMcpAddDetailModel(
       signIn: false,
     };
   }
-  const useSignIn = oauth && selected.remote.url === server.remotes[0]?.url;
   return {
     supported: true,
     transport: 'remote',
-    runs: useSignIn ? 'remoteSignIn' : 'remote',
+    runs: oauth ? 'remoteSignIn' : 'remote',
     remoteHost: hostOf(selected.remote.url),
     fields: selected.inputs.flatMap(fieldOf),
-    signIn: useSignIn,
+    signIn: oauth,
   };
 }
 
