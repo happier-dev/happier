@@ -22334,6 +22334,7 @@ settingsSession: {
         backupSources: "Respalda",
         backupDestination: "Destino de la copia",
         backupRun: "Hacer copia ahora",
+        backupBeforeMigrationStep: "Hacer una copia de los datos",
         backupNeedsDeployment: "Despliega este entorno antes de hacer una copia de sus datos.",
         backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Copia completada · 1 instantánea guardada' : `Copia completada · ${count} instantáneas guardadas`),
         backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Esquemas gestionados por el proveedor excluidos de esta copia · ${schemas}`,

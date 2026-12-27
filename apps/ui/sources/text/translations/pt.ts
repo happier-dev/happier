@@ -22434,6 +22434,7 @@ settingsSession: {
         backupSources: "Faz backup de",
         backupDestination: "Destino do backup",
         backupRun: "Fazer backup agora",
+        backupBeforeMigrationStep: "Fazer backup dos dados",
         backupNeedsDeployment: "Implante este ambiente antes de fazer backup dos dados.",
         backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup concluído · 1 snapshot salvo' : `Backup concluído · ${count} snapshots salvos`),
         backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Esquemas geridos pelo fornecedor excluídos deste backup · ${schemas}`,

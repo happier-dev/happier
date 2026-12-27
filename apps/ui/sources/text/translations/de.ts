@@ -22444,6 +22444,7 @@ settingsSession: {
             backupSources: "Sichert",
             backupDestination: "Backup-Ziel",
             backupRun: "Jetzt sichern",
+            backupBeforeMigrationStep: "Daten sichern",
             backupNeedsDeployment: "Stelle diese Umgebung bereit, bevor du ihre Daten sicherst.",
             backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup abgeschlossen · 1 Snapshot gespeichert' : `Backup abgeschlossen · ${count} Snapshots gespeichert`),
             backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Vom Anbieter verwaltete Schemas ohne Sicherung · ${schemas}`,

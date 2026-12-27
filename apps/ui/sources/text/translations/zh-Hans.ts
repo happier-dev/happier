@@ -21964,6 +21964,7 @@ settingsSession: {
         backupSources: "备份内容",
         backupDestination: "备份目标",
         backupRun: "立即备份",
+        backupBeforeMigrationStep: "备份数据",
         backupNeedsDeployment: "请先部署此环境，再备份其数据。",
         backupCompleted: ({ count }: { count: number }) => `备份完成 · 已保存 ${count} 个快照`,
         backupExcludedSchemas: ({ schemas }: { schemas: string }) => `此备份排除的供应商托管架构 · ${schemas}`,

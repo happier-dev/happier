@@ -47,6 +47,7 @@ import {
   type DeploymentReadLogs,
 } from './useDeploymentStepLog';
 import { useReceiptRead } from './useDeploymentReads';
+import { deploymentStepLabel } from './deploymentPresentation';
 
 type Row = Readonly<{ id: string; label: string; step: DeploymentStepV1 | null; log: DeploymentLogReference | null }>;
 type Filter = 'all' | 'failed';
@@ -78,7 +79,7 @@ function deploymentStepLogRows(
   const recorded: Row[] = source.map((step) => {
     const stageLogs = step.stageLogs
       ?? facts.steps.find((candidate) => candidate.id === step.id && candidate.machineId === machineId)?.stageLogs;
-    return { id: step.id, label: step.label, step, log: stageLogs?.[0]?.reference ?? null };
+    return { id: step.id, label: deploymentStepLabel(step), step, log: stageLogs?.[0]?.reference ?? null };
   });
   return [...recorded, ...facts.logs.filter(({ reference }) =>
     (machineId === undefined || reference.machineId === machineId) &&
@@ -504,7 +505,7 @@ function checklistStatus(step: DeploymentStepV1, running: boolean): PlanChecklis
 function stepChecklistItem(step: DeploymentStepV1): PlanChecklistItem {
   return {
     id: step.id,
-    title: step.label,
+    title: deploymentStepLabel(step),
     subtitle: stepStateNote(step),
     badge: step.durationMs !== undefined ? formatElapsedDuration(step.durationMs) : undefined,
     satisfied: false,

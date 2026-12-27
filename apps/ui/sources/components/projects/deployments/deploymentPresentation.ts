@@ -7,7 +7,7 @@ import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeployme
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, type DeploymentTeardownContentV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
-import { isNativeDeploymentPromotionSourceV1 } from '@happier-dev/deployments/contracts/v1';
+import { isNativeDeploymentPromotionSourceV1, OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentContentV1, DeploymentMachineResultV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptFailureV1, DeploymentReceiptDetailV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentHealthSavedCheckCauseV1, isDeploymentServiceRunningWithoutCheckV1, type DeploymentEnvironmentReadDetailV1,
   type DeploymentHealthLeadingCauseV1 } from '@happier-dev/deployments';
@@ -107,9 +107,14 @@ export function deploymentWorkStatus(receiptState: ReceiptState): WorkStatusPres
   return resolveWorkStatusTone({ kind: 'deployment', facts: { state, word: deploymentStateLabel(state) } });
 }
 
-/** One step's state through the same owner; the step's own label is its word. */
+export function deploymentStepLabel(step: DeploymentStepV1): string {
+  return step.id === OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1
+    ? t('projects.deployments.backupBeforeMigrationStep') : step.label;
+}
+
+/** One step's state through the same owner. */
 export function deploymentStepWorkStatus(step: DeploymentStepV1): WorkStatusPresentation {
-  return resolveWorkStatusTone({ kind: 'deployment', facts: { state: step.state, word: step.label } });
+  return resolveWorkStatusTone({ kind: 'deployment', facts: { state: step.state, word: deploymentStepLabel(step) } });
 }
 
 const BACKUP_CREDENTIAL_LABEL: Readonly<Record<string, 'credentialAccessKeyId' | 'credentialSecretAccessKey'

@@ -22216,6 +22216,7 @@ settingsSession: {
         backupSources: "Sauvegarde",
         backupDestination: "Destination de sauvegarde",
         backupRun: "Sauvegarder maintenant",
+        backupBeforeMigrationStep: "Sauvegarder les données",
         backupNeedsDeployment: "Déployez cet environnement avant de sauvegarder ses données.",
         backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Sauvegarde terminée · 1 instantané enregistré' : `Sauvegarde terminée · ${count} instantanés enregistrés`),
         backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Schémas gérés par le fournisseur exclus de cette sauvegarde · ${schemas}`,

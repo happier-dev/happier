@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
-import type { OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
+import { OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1, type OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { executeAdmittedServiceCommand, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import type { MachineNativeEffectContext } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
@@ -9,6 +9,11 @@ import { runOwnServerNativePreMigrationBackup, type OwnServerNativeRestoreInput 
 type Step = OwnServerDeploymentReceipt['content']['steps'][number];
 export const MIGRATION_STEP = 'own-server-migration';
 export const MIGRATION_PENDING_CHECK_STEP = 'own-server-migration-pending-check';
+const migrationStepLabels = {
+    [MIGRATION_PENDING_CHECK_STEP]: 'Check for pending migrations',
+    [OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1]: 'Back up data',
+    [MIGRATION_STEP]: 'Run migration',
+} as const;
 // The reviewed project command normalizes its tool's verified pending result.
 const MIGRATION_PENDING_EXIT_CODE = 7;
 const quoteShell = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -57,8 +62,8 @@ export async function executeOwnServerMigration(input: Readonly<{
 }>) {
     const migration = input.configuration.migration;
     if (!migration) return;
-    const record = (id: string, state: Step['state']) => input.writeStep({ id,
-        label: id === MIGRATION_STEP ? 'Run migration' : 'Check for pending migrations', state });
+    const record = (id: keyof typeof migrationStepLabels, state: Step['state']) =>
+        input.writeStep({ id, label: migrationStepLabels[id], state });
     await input.project.prepareRuntimeImages({ render: input.render, context: input.context, signal: input.signal });
     const run = async (argv: readonly string[]) => {
         const command = await input.project.admitServiceCommand({ render: input.render, context: input.context,
@@ -86,6 +91,7 @@ export async function executeOwnServerMigration(input: Readonly<{
         }
     }
     if (input.configuration.backupBeforeMigration !== false && input.prepareBackup) {
+        await record(OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1, 'running');
         const backup = await input.prepareBackup();
         try {
             await runOwnServerNativePreMigrationBackup(backup.input, backup.capture);
@@ -99,6 +105,7 @@ export async function executeOwnServerMigration(input: Readonly<{
                 );
             }
         }
+        await record(OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1, 'succeeded');
     }
     await record(MIGRATION_STEP, 'running');
     const result = await run(migration.argv);

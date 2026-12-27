@@ -22253,6 +22253,7 @@ settingsSession: {
         backupSources: "バックアップ対象",
         backupDestination: "バックアップ先",
         backupRun: "今すぐバックアップ",
+        backupBeforeMigrationStep: "データをバックアップ",
         backupNeedsDeployment: "データをバックアップする前に、この環境をデプロイしてください。",
         backupCompleted: ({ count }: { count: number }) => `バックアップ完了 · ${count} 個のスナップショットを保存しました`,
         backupExcludedSchemas: ({ schemas }: { schemas: string }) => `このバックアップから除外したプロバイダー管理スキーマ · ${schemas}`,

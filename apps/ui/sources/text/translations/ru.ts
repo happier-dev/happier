@@ -22282,6 +22282,7 @@ settingsSession: {
         backupSources: "Копирует",
         backupDestination: "Место хранения копий",
         backupRun: "Создать копию сейчас",
+        backupBeforeMigrationStep: "Создать копию данных",
         backupNeedsDeployment: "Разверните это окружение, прежде чем создавать копию его данных.",
         backupCompleted: ({ count }: { count: number }) => `Копирование завершено · сохранено снимков: ${count}`,
         backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Схемы под управлением поставщика, исключённые из этой копии · ${schemas}`,

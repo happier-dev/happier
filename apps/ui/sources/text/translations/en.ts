@@ -24755,6 +24755,7 @@ const enProjects = {
       backupSources: "Backs up",
       backupDestination: "Backup destination",
       backupRun: "Back up now",
+      backupBeforeMigrationStep: "Back up data",
       backupNeedsDeployment: "Deploy this Environment before backing up its data.",
       backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup complete · 1 snapshot saved' : `Backup complete · ${count} snapshots saved`),
       backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Provider-managed schemas excluded from this backup · ${schemas}`,

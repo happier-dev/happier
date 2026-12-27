@@ -11,7 +11,7 @@ import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1, OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReceiptFactsV1, readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import { DeploymentMissingRequiredSecretsV1Schema, DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createDeploymentServingReleaseVariablesRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -1418,7 +1418,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 return failure(stopped ? 'cancelled' : 'outcome_unknown');
             }
             const captured = captureOwnServerDeploymentStageLog(receipt.content, output);
-            const content = { ...captured, ...(failureFact && !captured.failure ? { failure: failureFact } : {}),
+            const activation = row.activation;
+            const steps = failureFact && (activation === 'failed' || activation === 'outcome_unknown' || activation === 'cancelled')
+                ? captured.steps.map(step => step.id === OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 && step.state === 'running'
+                    ? { ...step, state: activation } : step)
+                : captured.steps;
+            const content = { ...captured, steps, ...(failureFact && !captured.failure ? { failure: failureFact } : {}),
                 ...(referenceAddresses?.length && captured.ownServer ? { ownServer: { ...captured.ownServer,
                     referenceAddresses: [...(captured.ownServer.referenceAddresses ?? []), ...referenceAddresses]
                         .filter((value, index, all) => all.findIndex(other => isDeepStrictEqual(other, value)) === index) } } : {}),

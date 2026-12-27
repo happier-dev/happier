@@ -914,6 +914,7 @@ describe('own-server target at the Action host boundary', () => {
         const runningComposePhases = new Set<string>();
         let failCandidateImageAcquisition = scenario === 'cleanup_source_failure';
         let migrationBackupActivationCount: number | undefined;
+        let stepsAtMigrationBackupCapture: typeof receipt.content.steps | undefined;
         const routeWrites: number[] = [];
         let unhealthyCandidateConfig: string | undefined;
         let incumbentNativeIds: readonly string[] = [];
@@ -1107,6 +1108,7 @@ describe('own-server target at the Action host boundary', () => {
                         .toBe(receipt.deployment.revision);
                 receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
                 if (migrationBackup && input.content.ownServer?.preMigrationBackup && migrationBackupActivationCount !== undefined) {
+                    stepsAtMigrationBackupCapture = input.content.steps;
                     // Recovery custody must precede starting the candidate.
                     expect((await docker.readInvocations()).filter(call => call.args.includes('up')))
                         .toHaveLength(migrationBackupActivationCount);
@@ -2436,6 +2438,9 @@ describe('own-server target at the Action host boundary', () => {
                         kind: 'host', topic: 'service_health', subject: { kind: 'backup', environmentId: environment.environment.id, check: 'run' },
                     } }));
                     expect(receipt.content.ownServer?.preMigrationBackup).toBeUndefined();
+                    expect(receipt.content.steps).toContainEqual(expect.objectContaining({
+                        id: 'own-server-migration-backup', state: 'failed',
+                    }));
                     return;
                 }
                 expect(result, JSON.stringify({ result, failure: receipt.content.failure, steps: receipt.content.steps }))
@@ -2443,6 +2448,14 @@ describe('own-server target at the Action host boundary', () => {
                         ? { ok: false, errorCode: 'deployment_migration_failed' } : { ok: true, state: 'running' });
                 expect(receipt.content.ownServer?.preMigrationBackup).toMatchObject({ target: { database },
                     repository: { repository: `s3:https://fixture.invalid/backup/${configuredBackupPrefix(environment.content.backup)}` } });
+                if (scenario === 'candidate_backup_configured') {
+                    expect(stepsAtMigrationBackupCapture).toContainEqual(expect.objectContaining({
+                        id: 'own-server-migration-backup', state: 'running',
+                    }));
+                    expect(receipt.content.steps).toContainEqual(expect.objectContaining({
+                        id: 'own-server-migration-backup', state: 'succeeded',
+                    }));
+                }
                 expect(receipt.content.steps).toContainEqual(expect.objectContaining({ id: 'own-server-migration',
                     state: scenario === 'candidate_backup_configured_failure' ? 'failed' : 'succeeded' }));
                 const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean)
