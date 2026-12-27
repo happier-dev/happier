@@ -28,6 +28,8 @@ import { logger } from '@/ui/logger';
 import type { ProjectOpenRuntime } from '@/workspaces/activation/openProject';
 import { workspaceCheckoutNativeBoundary as boundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { openSandboxCopySource } from '@/session/creation/prepareEnrolledSessionProjectFiles';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { createProjectSetupTrustRowCipher } from '@/workspaces/projectSetup/projectSetupTrust';
 import { GIT_PLUGIN } from '../../../../../../packages/plugins/scm-git/src/manifest';
@@ -339,6 +341,19 @@ describe.skipIf(process.platform !== 'linux')('the clone an Agent works in, wher
     expect(target.directory).not.toBe(fixture.result.directory);
     expect((await git('git', ['branch', '--show-current'], { cwd: target.directory })).stdout.trim()).toBe('private-work');
     expect((await git('git', ['branch', '--show-current'], { cwd: fixture.result.directory })).stdout.trim()).toBe(sourceBranch);
+  });
+
+  it('keeps the normal Git selection when a sandbox copies from a private checkout', async () => {
+    const fixture = await open({ requester: 'owner', visibility: 'public' });
+    if (fixture.result.kind !== 'opened') throw new Error(fixture.everything());
+    const { workspace, directory } = fixture.result;
+    const target = { serverId: workspace.serverId, machineId: workspace.machineId };
+    const choice = { kind: 'copy_once' as const };
+    const copied = await openSandboxCopySource({ projectFiles: choice,
+      placement: { kind: 'machine', target, projectFilesSource: { target, directory } },
+      invokeReviewedChild: async ({ input }) => ({ ok: true, result: await fixture.openProject(OpenProjectInputV1Schema.parse(input)) }),
+    });
+    expect(copied.projectFiles).toEqual(choice);
   });
 
   it('uses the account the start names', async () => {

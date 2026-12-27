@@ -17,7 +17,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { materializeProjectCheckout, type MaterializedProjectCheckout } from './materializeProjectCheckout';
 import { readProjectCloneSource } from './readProjectCloneSource';
 import { isPrivateProjectCheckoutRoot, privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
-import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
+import { inspectWorkspaceLocationOutcome } from '@/scm/workspace/workspaceLocationInspection';
 
 export type WorkspaceCheckoutEffect = Readonly<{
   request: OpenProjectInputV1;
@@ -165,6 +165,7 @@ export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEff
   let scm: Awaited<ReturnType<typeof createWorkspaceEffectScmRegistry>> | undefined;
   const registry = async () => scm ??= await createWorkspaceEffectScmRegistry(input, context);
   try {
+    let noRepository = false;
     if (attachmentRoot || worktree) {
       const sourceRoot = input.existingRootPath!;
       if (await realpath(sourceRoot) !== sourceRoot) throw privateProjectCheckoutRefusal();
@@ -178,20 +179,29 @@ export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEff
       const linked = metadata && (!metadata.isDirectory() || await lstat(join(gitPath, 'commondir')).then(() => true, error => {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false; throw error;
       }));
-      if (linked) {
-        // SCM owns Git's administrative references. Linked worktrees may share
-        // that member's private repository, never a host or another member's.
-        const inspected = await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: sourceRoot,
-          registry: (await registry()).registry, signal: context.signal });
-        const repository = inspected?.checkoutDiscovery.find(entry => entry.kind === 'git_worktree')?.repositoryIdentityPath;
-        if (!repository || !isCanonicalAbsolutePathInsideRoot(input.workspaceRoot, await realpath(repository)))
-          throw privateProjectCheckoutRefusal('workspace_git_metadata_shared');
+      if (linked || (attachmentRoot && !request.cloneSource && input.contributions.scmBackends?.length)) {
+        const inspection = await registry().then(({ registry: scmRegistry }) => scmRegistry.listBackends().length > 0
+          ? inspectWorkspaceLocationOutcome({ candidatePath: sourceRoot, registry: scmRegistry, signal: context.signal }) : null
+        ).catch(error => {
+          if (linked) throw error;
+          context.signal.throwIfAborted();
+          return null;
+        });
+        if (linked) {
+          // SCM owns Git's administrative references. Linked worktrees may share
+          // that member's private repository, never a host or another member's.
+          const repository = inspection?.kind === 'inspected'
+            ? inspection.location.checkoutDiscovery.find(entry => entry.kind === 'git_worktree')?.repositoryIdentityPath : undefined;
+          if (!repository || !isCanonicalAbsolutePathInsideRoot(input.workspaceRoot, await realpath(repository)))
+            throw privateProjectCheckoutRefusal('workspace_git_metadata_shared');
+        }
+        noRepository = inspection?.kind === 'not_a_repository';
       }
     }
     if (attachmentRoot) {
       const checkout = await verified(await materializeProjectCheckout({ materialization: { kind: 'attach' }, sourceDirectory: expectedRoot,
         sourceRootPath: expectedRoot, subdir: request.subdir, signal: context.signal }));
-      if (!request.cloneSource) return checkout;
+      if (!request.cloneSource) return noRepository ? { ...checkout, noRepository: true } : checkout;
       return { ...checkout, cloneSource: await readProjectCloneSource({ directory: checkout.directory,
         registry: (await registry()).registry, signal: context.signal }) };
     }

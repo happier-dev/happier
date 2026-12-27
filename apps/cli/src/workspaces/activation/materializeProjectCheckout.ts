@@ -23,6 +23,7 @@ import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifes
 export type MaterializedProjectCheckout = Readonly<{
   /** Finite facts produced in the captured native checkout process, never a controller readback. */
   cloneSource?: import('@happier-dev/protocol/scm/repositoryClone').ScmRepositoryCloneSourceV1;
+  noRepository?: true;
   rootPath: string;
   directory: string;
   created?: boolean;

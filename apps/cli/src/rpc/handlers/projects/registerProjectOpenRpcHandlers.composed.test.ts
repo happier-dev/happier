@@ -55,6 +55,9 @@ import { createProjectSetupTrustRowCipher } from '@/workspaces/projectSetup/proj
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { openProject, materializeProjectSyncOnSource } from '@/workspaces/activation/openProject';
+import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
+import { openSandboxCopySource, prepareSessionProjectFilesTarget } from '@/session/creation/prepareEnrolledSessionProjectFiles';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { execFile, spawn } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { openSessionHolderWorkspaceChannel } from '@/subprocess/supervision/sessionHolder';
@@ -174,6 +177,11 @@ vi.mock('node:child_process', async original => {
         // This is the external engine executable boundary. The real member
         // worker opens it only after canonical target/bootstrap admission.
         return actual.spawn('/bin/sh', ['-c', 'cp -a -- "$1"/. "$2"/ && exec /bin/cat', 'native-sync-fixture', source, target], options);
+      }
+      if ((command === 'git' || command.endsWith('/git')) && workspaceCheckoutNativeBoundary.identity.getStore() === 'member') {
+        const cwd = String(options.cwd);
+        const mount = workspaceCheckoutNativeBoundary.mounts.find(entry => cwd.startsWith(`${entry.path}/`));
+        if (mount) return actual.spawn(command, args, { ...options, cwd: `${mount.backing}${cwd.slice(mount.path.length)}` });
       }
       if (command !== 'sudo' || (!workspaceCheckoutNativeBoundary.launch && !workspaceCheckoutNativeBoundary.memberProcess)) return actual.spawn(command, args, options);
       expect(args.slice(-2)).toEqual(['/opt/happier/cli/current/happier', 'agent-launch']);
@@ -1096,7 +1104,9 @@ describe('Project Open RPC', () => {
     { mode: 'plain', action: 'attach', fault: 'clone_source' },
     { mode: 'plain', action: 'attach', fault: 'saved_subdir' },
     { mode: 'plain', action: 'attach', fault: 'overridden_subdir' },
-    { mode: 'plain', action: 'copy_once', fault: 'none' }, { mode: 'plain', action: 'create_relationship', fault: 'none' },
+    { mode: 'plain', action: 'copy_once', fault: 'none' },
+    { mode: 'plain', action: 'copy_once', fault: 'plain_session_copy' },
+    { mode: 'plain', action: 'create_relationship', fault: 'none' },
     { mode: 'plain', action: 'create_relationship', fault: 'endpoint_write_failure' },
     { mode: 'plain', action: 'create_relationship', fault: 'enabled_graph_ack' },
     { mode: 'plain', action: 'create_relationship', fault: 'remote_source_ack' },
@@ -1449,7 +1459,8 @@ describe('Project Open RPC', () => {
     const pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: installed.directory,
       controller: pluginReloadController, runtimeOptions: cloneSource
         ? { pluginIds: ['happier.scm.backend.git', 'happier.scm.forge.github'] }
-        : { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        : fault === 'plain_session_copy' ? { pluginIds: ['happier.scm.backend.git'] }
+          : { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
     onTestFinished(() => pluginRuntime.dispose());
     try {
       await mkdir(join(root, '.happier'), { recursive: true });
@@ -1603,6 +1614,26 @@ describe('Project Open RPC', () => {
       const machineReads = () => vi.mocked(axios.get).mock.calls.filter(([url, config]) => url.endsWith('/v1/machines/machine')
         && config?.headers?.Authorization === `Bearer ${token}`).length;
       const initialMachineReads = machineReads();
+      if (fault === 'plain_session_copy') {
+        const open = register(RPC_METHODS.PROJECTS_OPEN, runtime);
+        const executionTarget = { serverId: homeId, machineId: 'machine' };
+        const invokeReviewedChild: HostReviewedChildPortV1['invoke'] = async ({ input }) => {
+          const request = OpenProjectInputV1Schema.parse(input);
+          return { ok: true, result: OpenProjectResultV1Schema.parse(await open(request, context)) };
+        };
+        const picked = await openSandboxCopySource({
+          placement: { kind: 'machine', target: executionTarget,
+            projectFilesSource: { target: executionTarget, directory: root } },
+          projectFiles: { kind: 'copy_once' }, invokeReviewedChild,
+        });
+        expect(picked.projectFiles).toMatchObject({ kind: 'copy_once', contentPolicy: { selection: 'all_files' } });
+        if (!picked.projectFilesSourceWorkspace || picked.projectFiles?.kind !== 'copy_once') throw new Error('Missing copy source');
+        const copied = await prepareSessionProjectFilesTarget({ sourceWorkspace: picked.projectFilesSourceWorkspace,
+          projectFiles: picked.projectFiles, executionTarget, targetDirectory: targetRoot, invokeReviewedChild });
+        expect(copied).toMatchObject({ ok: true, opened: { directory: targetRoot } });
+        expect(await nativeBoundary.identity.run('member', () => readFile(join(targetRoot, 'payload.txt'), 'utf8'))).toBe('member seed');
+        return;
+      }
       const opened = await register(RPC_METHODS.PROJECTS_OPEN, runtime)(input, context);
       if (fault === 'saved_subdir' || fault === 'overridden_subdir') {
         expect(opened, JSON.stringify(opened)).toMatchObject({ kind: 'opened', workspace: { rootPath: root },

@@ -822,7 +822,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       }) : undefined;
       if (checkout.repositoryIdentity) facts = { ...facts, repositoryIdentity: checkout.repositoryIdentity };
       let parentRootPath: string | undefined;
-      let noRepository = false;
+      let noRepository = checkout.noRepository === true;
       if (!privateCheckout && (input.materialization.kind === 'attach' || input.materialization.kind === 'worktree')) {
         const current = resolveWorkspaceRefForMachineRoot(snapshot.workspaceRefs, {
           serverId: runtime.serverId, machineId: runtime.machineId, rootPath: checkout.rootPath,
