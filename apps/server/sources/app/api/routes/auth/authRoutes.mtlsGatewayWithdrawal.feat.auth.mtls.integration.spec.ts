@@ -16,6 +16,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createApiServer } from "../../apiServer";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import type { Fastify } from "../../types";
 
 describe("saved certificate gateway withdrawal (integration)", () => {
     let harness: LightSqliteHarness;
@@ -45,7 +46,7 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         const app = createApiServer();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
-        return trackApp(app.withTypeProvider<ZodTypeProvider>());
+        return trackApp(app.withTypeProvider<ZodTypeProvider>() as unknown as Fastify);
     }
 
     async function startHomeWithSavedGateway() {
