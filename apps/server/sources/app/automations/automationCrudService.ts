@@ -6894,7 +6894,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 ? existing.scopeSessionId : params.input.scopeSessionId,
             enabled: params.input.enabled,
             enablesPreset: params.input.enabled && (!existing.enabled || params.input.triggers.some(item =>
-                (item.enabled ?? item.trigger?.enabled) === true && !existingTriggersById.get(item.triggerId)?.enabled)),
+                (item.kind === 'existing' ? item.enabled : item.trigger.enabled) === true
+                    && !existingTriggersById.get(item.triggerId)?.enabled)),
             existingAssignments: existing.assignments,
             previousTemplateCiphertext: existing.templateCiphertext,
             assignments: params.input.assignments,
