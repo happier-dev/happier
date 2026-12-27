@@ -10,7 +10,7 @@ const pending = new Map<string, Promise<void>>();
  * contexts share this owner; approval happens before entering it.
  */
 export function runAccountSettingsMutation<T>(scope: ServerAccountScope, mutate: () => Promise<T>,
-    signal: AbortSignal): Promise<T> {
+    signal?: AbortSignal): Promise<T> {
     const key = serverAccountScopeKeySuffix(scope);
     const previous = pending.get(key) ?? Promise.resolve();
     const result = previous.then(() => {

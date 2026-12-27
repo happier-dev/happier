@@ -39,6 +39,7 @@ export type NotificationsSettingsCatalogTestHarness = {
     readRecord(): NotificationChannelCatalogRecordV1;
     readRaw(): Record<string, unknown>;
     refuseCatalogWrites(reason: 'conflict' | 'settings-conflict' | null): void;
+    deferNextCatalogWrite(): { started: Promise<void>; release(): void };
     deferNextSettingsWrite(): { started: Promise<void>; release(): void };
     deferNextSecretPromotion(): {
         started: Promise<ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>>;
@@ -70,6 +71,7 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
     let revision = 3;
     let settingsVersion = 7;
     let catalogRefusal: 'conflict' | 'settings-conflict' | null = null;
+    let takeCatalogWriteGate: (() => Promise<void>) | null = null;
     let settingsWriteGate: { entered: () => void; released: Promise<void>; release: () => void } | null = null;
     const pairedWrites: unknown[] = [];
     const settingsWrites: unknown[] = [];
@@ -168,6 +170,9 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
             if (path === '/v2/account/settings') return Response.json({ version: settingsVersion, content: { t: 'plain', v: raw } });
             if (path === NOTIFICATION_CHANNELS_ROUTE_V1 && method === 'POST') {
                 const mutation = NotificationChannelCatalogMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                const gate = takeCatalogWriteGate;
+                takeCatalogWriteGate = null;
+                if (gate) await gate();
                 if (mutation.expectedRevision !== (authority === 'absent' ? 'absent' : revision) || catalogRefusal === 'conflict')
                     return Response.json({ status: 'conflict', revision });
                 const paired = mutation.settingsMutation;
@@ -211,6 +216,15 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
     return { scope, storage, policy: accountSettingsParse(raw).attentionDeliveryPolicyV1, pairedWrites, settingsWrites, catalogWrites, secretPromotions, requests, artifacts,
         readRecord: () => record, readRaw: () => raw,
         refuseCatalogWrites: (reason: typeof catalogRefusal) => { catalogRefusal = reason; },
+        deferNextCatalogWrite: () => {
+            const started = Promise.withResolvers<void>();
+            const released = Promise.withResolvers<void>();
+            takeCatalogWriteGate = () => {
+                started.resolve();
+                return released.promise;
+            };
+            return { started: started.promise, release: () => released.resolve() };
+        },
         deferNextSettingsWrite: () => {
             if (settingsWriteGate) throw new Error('A Settings HTTP response is already deferred');
             let entered!: () => void;

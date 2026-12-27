@@ -39,7 +39,8 @@ import { NotificationRemoteAlertsSection } from './NotificationRemoteAlertsSecti
 import { useRemoteAlertRegistrationStatus } from './useRemoteAlertRegistrationStatus';
 import { NotificationQuietHoursSection } from './NotificationQuietHoursSection';
 import { NotificationSoundsSection } from './NotificationSoundsSection';
-import type { NotificationSoundPreset } from './notificationPreferences';
+import { readAccountNotificationPreference, updateAccountNotificationPreferencesFromChannelPatch,
+    type NotificationSoundPreset } from './notificationPreferences';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { NotificationTypesSection, type NotificationTypeEventId } from './NotificationTypesSection';
 import { NotificationWebhooksSection, type ExecuteNotificationConfigurationMutation } from './NotificationWebhooksSection';
@@ -85,14 +86,19 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     const scope = useAccountSettingsScope();
     const channelCatalog = useNotificationChannelCatalog(scope);
     const execution = useMountedActionExecution(scope);
-    const { execute: executeAction, ready: actionReady, approval: actionApproval, isCurrent } = execution;
+    const { execute: executeAction, ready: actionReady, approval: actionApproval, isCurrent, getSignal } = execution;
+    const [pendingBuiltinEdits, setPendingBuiltinEdits] = React.useState<ReadonlyArray<Readonly<{
+        owner: typeof getSignal;
+        patch: NotificationChannelConfigurationPatch;
+    }>>>([]);
     const { setSetting: writeSetting, approval: settingApproval } = useSettingActionFeedback();
     const approval = settingApproval.approvalPending ? settingApproval : actionApproval;
-    const executeNotificationAction = React.useCallback(async (actionId: NotificationConfigurationActionId, input: unknown) => {
+    const executeNotificationAction = React.useCallback(async (actionId: NotificationConfigurationActionId, input: unknown,
+        operation?: Parameters<typeof executeAction>[2]) => {
         if (!actionReady) return null;
         const fallback = t('common.requestFailed');
         try {
-            const result = await executeAction(actionId, input);
+            const result = await executeAction(actionId, input, operation);
             if (!isCurrent()) return null;
             if (!result.ok) {
                 if (result.errorCode === 'action_account_scope_changed' || isActionApprovalDeclinedErrorCode(result.errorCode)) return null;
@@ -139,9 +145,24 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         )),
         [channelCatalog.channels],
     );
-    const builtin = findBuiltinNotificationChannel(channelCatalog.channels);
-    const catalogPending = channelCatalog.status === 'loading' && !builtin;
-    const pushEnabled = builtin?.enabled === true && attentionPolicy.channels.expo_push.enabled !== false;
+    const savedBuiltin = findBuiltinNotificationChannel(channelCatalog.channels);
+    const catalogPending = channelCatalog.status === 'loading' && !savedBuiltin;
+    const { builtin, policy: pushPolicy } = React.useMemo(() => {
+        let latest: NotificationChannelConfigurationPatch | undefined;
+        if (savedBuiltin) {
+            for (const { owner, patch } of pendingBuiltinEdits) {
+                if (owner !== getSignal) continue;
+                latest = { ...latest, ...patch, topics: { ...latest?.topics, ...patch.topics } };
+            }
+        }
+        if (!latest || !savedBuiltin) return { builtin: savedBuiltin, policy: attentionPolicy };
+        const { topics, ...properties } = latest;
+        return {
+            builtin: { ...savedBuiltin, ...properties, topics: { ...savedBuiltin.topics, ...topics } },
+            policy: updateAccountNotificationPreferencesFromChannelPatch(attentionPolicy, latest),
+        };
+    }, [attentionPolicy, getSignal, pendingBuiltinEdits, savedBuiltin]);
+    const pushEnabled = readAccountNotificationPreference(pushPolicy, 'pushEnabled', builtin ?? null) === true;
     const remoteAlerts = useRemoteAlertRegistrationStatus({
         enabled: followingEnabled,
         serverId: activeServer.serverId,
@@ -158,8 +179,18 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         router.push('/settings/notifications/push');
     }, [router]);
 
-    const updateBuiltin = React.useCallback(async (patch: NotificationChannelConfigurationPatch) =>
-        executeMutation({ actionId: ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush, input: { patch } }), [executeMutation]);
+    const updateBuiltin = React.useCallback(async (patch: NotificationChannelConfigurationPatch) => {
+        if (!actionReady) return null;
+        const edit = { owner: getSignal, patch };
+        const withdraw = () => setPendingBuiltinEdits(edits => edits.filter(pending => pending !== edit));
+        setPendingBuiltinEdits(edits => [...edits, edit]);
+        try {
+            return await executeNotificationAction(ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush, { patch },
+                { onApprovalPending: withdraw });
+        } finally {
+            withdraw();
+        }
+    }, [actionReady, executeNotificationAction, getSignal]);
 
     const setPushEnabled = React.useCallback(async (enabled: boolean) => {
         if (!await updateBuiltin({ enabled })) return;
@@ -238,7 +269,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 setMutePhoneWhenComputerFocused={(enabled) => { void writeSetting(NOTIFICATIONS_SETTINGS.settings.mutePhoneWhenComputerFocused, enabled); }}
             />
             <NotificationTypesSection
-                policy={attentionPolicy}
+                policy={pushPolicy}
                 builtin={builtin ?? null}
                 pushEnabled={pushEnabled}
                 pending={catalogPending}

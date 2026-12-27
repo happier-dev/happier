@@ -78,10 +78,11 @@ async function openCatalogScreen(membership: Membership, independentlyEnabledPre
     onRender?: React.ProfilerOnRenderCallback, options?: Readonly<{
         localSettings?: Readonly<Record<string, unknown>>;
         followingEnabled?: true;
+        pushInitiallyEnabled?: true;
     }>) {
     const accountId = `notification-controls-${membership}-${testScopeId}`;
     const legacyNotifications = {
-        v: 1, pushEnabled: false, ready: false, permissionRequest: false, userActionRequest: false,
+        v: 1, pushEnabled: options?.pushInitiallyEnabled === true, ready: false, permissionRequest: false, userActionRequest: false,
         connectedServiceAccountSwitch: false, connectedServiceQuotaBlocked: false, connectedServiceQuotaRecovered: false,
         readyIncludeMessageText: false, requestIncludeMessageText: false, foregroundBehavior: 'full',
     };
@@ -640,6 +641,57 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(raw.futurePreference).toEqual({ retained: 'opaque sibling' });
         expect(raw.sessionRemoteAlertsEnabled).toBe(true);
         expect(fixture.pairedWrites).not.toHaveLength(0);
+    });
+
+    it('saves three rapid presses from one browser in order, and displays a double press before either write settles', async () => {
+        const fixture = await openCatalogScreen('builtin', false, ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'notifications.expoPush.update': { approvalRequiredSurfaces: [] } },
+            approvalWaivedSurfaces: { 'notifications.expoPush.update': ['ui'] },
+        }), undefined, { pushInitiallyEnabled: true });
+        const { typesReady, typesPermissionRequests, typesUserActions } = NOTIFICATIONS_SETTINGS.settings;
+        const controls = [typesReady, typesPermissionRequests, typesUserActions];
+        const displayed = () => controls.map(setting => catalogControl(fixture.screen, setting).value);
+        const press = async (setting: SettingRef) => {
+            const row = fixture.screen.findAllByType(SettingRow).find(candidate => candidate.props.setting.anchor === setting.anchor);
+            const button = row?.findAll(node => typeof node.type === 'string' && node.props.role === 'switch'
+                && typeof node.props.onPress === 'function')[0];
+            if (!button) throw new Error(`Missing switch press target for ${setting.anchor}`);
+            await act(async () => { button.props.onPress({}); });
+        };
+        const first = fixture.deferNextCatalogWrite();
+        let whileSaving: ReturnType<typeof displayed>;
+        try {
+            await press(typesReady);
+            await first.started;
+            await press(typesPermissionRequests);
+            await press(typesUserActions);
+            whileSaving = displayed();
+        } finally {
+            first.release();
+        }
+        await act(async () => {
+            await vi.waitFor(() => expect(fixture.readRecord().channels[0]?.topics)
+                .toMatchObject({ ready: true, permissionRequest: true, userActionRequest: true }));
+        });
+        expect(fixture.catalogWrites.map(write => [write.expectedRevision, write.settingsMutation?.expectedSettingsVersion]))
+            .toEqual([[3, 7], [4, 8], [5, 9]]);
+        expect(whileSaving).toEqual([true, true, true]);
+
+        const double = fixture.deferNextCatalogWrite();
+        try {
+            await press(typesReady);
+            await double.started;
+            expect(displayed()).toEqual([false, true, true]);
+            await press(typesReady);
+            expect(displayed()).toEqual([true, true, true]);
+        } finally {
+            double.release();
+        }
+        await act(async () => {
+            await vi.waitFor(() => expect(fixture.catalogWrites).toHaveLength(5));
+        });
+        expect(fixture.readRecord().channels[0]?.topics).toMatchObject({ ready: true, permissionRequest: true, userActionRequest: true });
+        expect(modalAlert).not.toHaveBeenCalled();
     });
 
     it('explains a Settings conflict and keeps the saved notification type visible', async () => {

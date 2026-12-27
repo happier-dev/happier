@@ -3,7 +3,7 @@ import type { NotificationChannelCatalogRecordV1, NotificationChannelRecordV1 } 
 import { NotificationConfigurationActionInputSchemas,
     type NotificationChannelConfigurationPatch } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
 import { findBuiltinNotificationChannel, prepareAccountNotificationChannelAction } from '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction';
-import { isAccountNotificationConfigurationActionId } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS, isAccountNotificationConfigurationActionId } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -12,6 +12,7 @@ import { readNotificationChannelCatalogProjectionInContext, writeNotificationCha
     requireUpdatedNotificationChannelCatalog, publishAcknowledgedNotificationChannelCatalog,
     NotificationChannelCatalogOperationError } from '@/sync/api/account/apiNotificationChannelCatalog';
 import { requireOneShotAccountSettingsMutationApplied, syncSettings } from '@/sync/engine/settings/syncSettings';
+import { runAccountSettingsMutation } from '@/sync/engine/settings/accountSettingsMutationOrder';
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -178,41 +179,47 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
             return { tokenId, removed: true };
         }
         if (!isAccountNotificationConfigurationActionId(actionId)) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-        const { catalog } = await readNotificationChannelCatalogProjectionInContext(account, context.signal);
-        if (catalog.status !== 'ready') throw new NotificationChannelCatalogOperationError(
-            catalog.status === 'unavailable' ? catalog.reason : 'invalid-stored-content');
-        const channels = catalog.channels;
-        if (actionId === 'notifications.expoPush.update') requireBuiltin(channels);
-        const edit = prepareAccountNotificationChannelAction(actionId, input, channels);
-        account.assertCurrent();
-        if (edit.kind === 'list') return { items: edit.items };
-        if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code };
-        if (edit.kind === 'signing-secret') {
-            const resource = SavedSecretSchema.parse({ id: randomUUID(), name: 'Webhook signing secret', kind: 'other',
-                encryptedValue: { _isSecretValue: true, value: edit.secret } });
-            const { createSavedSecretResourcesWithCatalogMutationInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-            const created = await createSavedSecretResourcesWithCatalogMutationInContext(account, {
-                scope: account.accountLifetime.scope, resources: [resource], referenceScope: 'full',
-                mutateCatalogs: captured => {
-                    const expected = catalog.revision === 'absent' ? undefined : { v: 1, channels };
-                    if (!sameStrictJsonValue(captured.catalogs.notificationChannels, expected)) return { ok: false, reason: 'changed' };
-                    const ref = captured.resourceRefs.get(resource.id);
-                    if (!ref) return { ok: false, reason: 'unavailable' };
-                    return { settings: captured.rawSettings, catalogs: { ...captured.catalogs, notificationChannels: edit.attach(ref) } };
-                },
-            });
-            if (!created.ok) throw new NotificationChannelCatalogOperationError(created.reason, created);
+        const run = async () => {
+            account.assertCurrent();
+            const { catalog } = await readNotificationChannelCatalogProjectionInContext(account, context.signal);
+            if (catalog.status !== 'ready') throw new NotificationChannelCatalogOperationError(
+                catalog.status === 'unavailable' ? catalog.reason : 'invalid-stored-content');
+            const channels = catalog.channels;
+            if (actionId === 'notifications.expoPush.update') requireBuiltin(channels);
+            const edit = prepareAccountNotificationChannelAction(actionId, input, channels);
+            account.assertCurrent();
+            if (edit.kind === 'list') return { items: edit.items };
+            if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code } as const;
+            if (edit.kind === 'signing-secret') {
+                const resource = SavedSecretSchema.parse({ id: randomUUID(), name: 'Webhook signing secret', kind: 'other',
+                    encryptedValue: { _isSecretValue: true, value: edit.secret } });
+                const { createSavedSecretResourcesWithCatalogMutationInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                const created = await createSavedSecretResourcesWithCatalogMutationInContext(account, {
+                    scope: account.accountLifetime.scope, resources: [resource], referenceScope: 'full',
+                    mutateCatalogs: captured => {
+                        const expected = catalog.revision === 'absent' ? undefined : { v: 1, channels };
+                        if (!sameStrictJsonValue(captured.catalogs.notificationChannels, expected)) return { ok: false, reason: 'changed' };
+                        const ref = captured.resourceRefs.get(resource.id);
+                        if (!ref) return { ok: false, reason: 'unavailable' };
+                        return { settings: captured.rawSettings, catalogs: { ...captured.catalogs, notificationChannels: edit.attach(ref) } };
+                    },
+                });
+                if (!created.ok) throw new NotificationChannelCatalogOperationError(created.reason, created);
+                return { channelId: edit.channelId };
+            }
+            if (edit.preferences) {
+                const refusal = await updateBuiltinPreferences(account, edit.record, catalog.revision, edit.preferences, context.signal);
+                if (refusal) return refusal;
+            } else {
+                const receipt = await writeNotificationChannelCatalogInContext(account, { record: edit.record,
+                    expectedRevision: catalog.revision }, context.signal);
+                requireUpdatedNotificationChannelCatalog(receipt);
+            }
+            await publishAcknowledgedNotificationChannelCatalog(account);
             return { channelId: edit.channelId };
-        }
-        if (edit.preferences) {
-            const refusal = await updateBuiltinPreferences(account, edit.record, catalog.revision, edit.preferences, context.signal);
-            if (refusal) return refusal;
-        } else {
-            const receipt = await writeNotificationChannelCatalogInContext(account, { record: edit.record,
-                expectedRevision: catalog.revision }, context.signal);
-            requireUpdatedNotificationChannelCatalog(receipt);
-        }
-        await publishAcknowledgedNotificationChannelCatalog(account);
-        return { channelId: edit.channelId };
+        };
+        // Read and prepare each catalog edit only when the previous local write has acknowledged both documents.
+        return actionId === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.listWebhooks
+            ? run() : runAccountSettingsMutation(account.accountLifetime.scope, run, context.signal);
     };
 }
