@@ -3,7 +3,7 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Tx } from '@/storage/inTx';
 import { logger } from '@/utils/logging/log';
 
-import { createDbMocks, installDbModuleMock } from "../api/testkit/dbMocks";
+import { createDbMocks, installDbModuleMock, installPrismaModuleMock } from "../api/testkit/dbMocks";
 
 const txDbMocks = createDbMocks({
     account: ["update"],
@@ -22,6 +22,10 @@ installDbModuleMock(() => ({
         $transaction: transaction,
     },
 }));
+
+// The fake connection uses the real Prisma sentinel without initializing a client.
+const prisma = await vi.importActual<typeof import("@/storage/prisma")>("@/storage/prisma");
+installPrismaModuleMock({ ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime });
 
 // Install the database boundary before the event graph can load inTx.
 const { eventRouter } = await import("../events/eventRouter");
