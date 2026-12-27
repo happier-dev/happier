@@ -92,7 +92,7 @@ export type MachineStorageActionInputById = {
         machineId: string;
         entryIds?: string[] | undefined;
         batchId?: string | undefined;
-        beside?: true | undefined;
+        beside?: boolean | undefined;
         serverId?: string | undefined;
     };
     readonly "machines.storage.worktrees.list": {

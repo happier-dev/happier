@@ -7040,9 +7040,6 @@ export type ActionDtoShape_1b9f14445fba028d = [
         height: number;
     }
 ][0];
-export type ActionDtoShape_1ba4a493dc1d420d = [
-    undefined | ActionDtoShape_c7d59d13f774f451
-][0];
 export type ActionDtoShape_1ba8a3509f34337c = [
     {
         kind: 'group';
@@ -14565,9 +14562,6 @@ export type ActionDtoShape_39cf14822bc132da = [
         fieldId: string;
     }
 ][0];
-export type ActionDtoShape_39d1c9f4d775458b = [
-    ActionDtoShape_e4710c2e865c34fd | ActionDtoShape_ba5f192fd11e343f | ActionDtoShape_cbdcc3be47417653
-][0];
 export type ActionDtoShape_39d847c282097a8d = [
     ActionDtoShape_9143288696650b70 | ActionDtoShape_ceb2975da020cf4b
 ][0];
@@ -20392,6 +20386,9 @@ export type ActionDtoShape_515bbb0ca0315237 = [
         kind: 'custom';
         setup: ActionDtoShape_58d4dedd11d882e2;
     }
+][0];
+export type ActionDtoShape_515c59a1cd3ea503 = [
+    ActionDtoShape_8021347bff4fb9a6 | ActionDtoShape_ba5f192fd11e343f | ActionDtoShape_cbdcc3be47417653
 ][0];
 export type ActionDtoShape_5167342ec96c09f6 = [
     undefined | {
@@ -31773,6 +31770,14 @@ export type ActionDtoShape_801ce362343b1806 = [
 export type ActionDtoShape_801d84e818c8ba9a = [
     (ActionDtoShape_64d9c0ddd480e342)[] | undefined
 ][0];
+export type ActionDtoShape_8021347bff4fb9a6 = [
+    {
+        kind: 'accepted';
+        managedId: string;
+        intentRevision: number;
+        operation?: ActionDtoShape_ceea2a57a3a1a298;
+    }
+][0];
 export type ActionDtoShape_8028bdcb3e08d22d = [
     {
         kind: 'pendingMessage';
@@ -33964,6 +33969,13 @@ export type ActionDtoShape_891ebe6247f30588 = [
         pendingDecisions: boolean;
         canSubmitVerdict: boolean;
         waitingForRequiredPerson?: true | undefined;
+    }
+][0];
+export type ActionDtoShape_8924c8c113af7053 = [
+    {
+        managedId: string;
+        operation?: ActionDtoShape_ceea2a57a3a1a298;
+        home?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_8934fa5e2564c46f = [
@@ -49297,13 +49309,6 @@ export type ActionDtoShape_c7c572abcdd66f45 = [
         updated?: ActionDtoShape_1130a70707132d3e;
     }
 ][0];
-export type ActionDtoShape_c7d59d13f774f451 = [
-    {
-        operationId: string;
-        waitForTerminal?: true | undefined;
-        includeSetupReview?: true | undefined;
-    }
-][0];
 export type ActionDtoShape_c7d7bbc895516b64 = [
     {
         [x: string]: unknown;
@@ -51022,6 +51027,9 @@ export type ActionDtoShape_ced2b4be8dd69766 = [
         audience?: ActionDtoShape_3fe63f5e5027d53b;
         routing?: 'fill_first' | 'least_busy' | undefined;
     }
+][0];
+export type ActionDtoShape_ceea2a57a3a1a298 = [
+    undefined | ActionDtoShape_eb0fd67b864f6f1b
 ][0];
 export type ActionDtoShape_ceec37299e7180f7 = [
     {
@@ -55055,13 +55063,6 @@ export type ActionDtoShape_e1336d518b2ce493 = [
 export type ActionDtoShape_e13a7fcaae840c51 = [
     undefined | ActionDtoShape_efa5666d8a873666
 ][0];
-export type ActionDtoShape_e1453e271c82889d = [
-    {
-        managedId: string;
-        operation?: ActionDtoShape_1ba4a493dc1d420d;
-        home?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_e14844f62e77333c = [
     {
         v: 1;
@@ -55752,14 +55753,6 @@ export type ActionDtoShape_e46cd10c45835371 = [
 ][0];
 export type ActionDtoShape_e46f1e1917e2268b = [
     (ActionDtoShape_50ad9d2089570b05) | ActionDtoShape_3a9c554648efa35b | ActionDtoShape_f4b70cd239d85dc4 | ActionDtoShape_0669994f86066767 | ActionDtoShape_89d6db9ab659da4e
-][0];
-export type ActionDtoShape_e4710c2e865c34fd = [
-    {
-        kind: 'accepted';
-        managedId: string;
-        intentRevision: number;
-        operation?: ActionDtoShape_1ba4a493dc1d420d;
-    }
 ][0];
 export type ActionDtoShape_e47121ae2a900d61 = [
     {
@@ -57415,6 +57408,13 @@ export type ActionDtoShape_eafffb8c4a5a2cc9 = [
 ][0];
 export type ActionDtoShape_eb02db6b27a08995 = [
     undefined | ActionDtoShape_191b9e44ee10b854
+][0];
+export type ActionDtoShape_eb0fd67b864f6f1b = [
+    {
+        operationId: string;
+        waitForTerminal?: boolean | undefined;
+        includeSetupReview?: true | undefined;
+    }
 ][0];
 export type ActionDtoShape_eb18ac0755045440 = [
     Readonly<ActionDtoShape_8f1103e5711ada89> | undefined
