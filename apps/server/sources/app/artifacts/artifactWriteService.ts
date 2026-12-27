@@ -29,7 +29,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
-import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
@@ -67,6 +67,7 @@ import {
     artifactOrdinaryWhere,
     artifactOrdinarySqlPredicate,
     artifactVisibleWhere,
+    artifactWriteKind,
 } from "./artifactClassification";
 import {
     readArtifactForCallerInTx,
@@ -108,7 +109,7 @@ import type { ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { mayRestoreArtifactFolderInheritanceInTx } from './artifactSharedFolderService';
 import { artifactContextStorageAdapter, newArtifactContextStorageAdapter } from './artifactContextInjection';
-import { deriveApprovalArtifactQueryHintsV1, ApprovalArtifactQueryHintsV1Schema, type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -147,32 +148,6 @@ async function markApprovalSessionsChangedInTx(tx: Tx, accountId: string, sessio
             recipientFilter: { type: 'all-interested-in-session', sessionId },
         }));
     }
-}
-
-/** Plain writers already expose the header; opaque writers supply their search hint. */
-function artifactWriteKind(header: Uint8Array, plain: boolean, kind?: string,
-    approvalHints: Readonly<{ approvalState?: unknown; approvalSessionId?: unknown }> = {}): ({ kind: string | null } & ApprovalArtifactQueryHintsV1) | null {
-    if (kind !== undefined && !ArtifactStoredKindV1Schema.safeParse(kind).success) return null;
-    const hints = ApprovalArtifactQueryHintsV1Schema.safeParse({ approvalState: approvalHints.approvalState ?? null,
-        approvalSessionId: approvalHints.approvalSessionId ?? null });
-    if (!hints.success) return null;
-    let storedKind = kind ?? null;
-    let approval = hints.data;
-    if (plain) {
-        const value: unknown = decodePlainArtifactStoredContent(privacyKit.encodeBase64(new Uint8Array(header)));
-        approval = { approvalState: null, approvalSessionId: null };
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-            const privateHeader = value as Record<string, unknown>;
-            storedKind = tryDeriveArtifactStoredKindV1(privateHeader) ?? null;
-            approval = deriveApprovalArtifactQueryHintsV1(privateHeader);
-        }
-    }
-    // MySQL Session.id and this optional relationship are VARCHAR(191). A longer
-    // private reference cannot identify a live MySQL Session and must not reject content.
-    const approvalSessionId = getDbProviderFromEnv(process.env, 'postgres') === 'mysql'
-        && approval.approvalSessionId !== null && Array.from(approval.approvalSessionId).length > 191
-        ? null : approval.approvalSessionId;
-    return { kind: storedKind, approvalState: approval.approvalState, approvalSessionId };
 }
 
 /** Metadata CAS opens the header only; content writes retain their complete conflict projection. */

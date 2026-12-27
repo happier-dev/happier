@@ -3618,19 +3618,25 @@ async function readCrewHttpPurpose(verified: VerifiedSignedChildRequest, proof: 
 
 /** The text Artifact writer signs its revision CAS and resulting recipient-envelope commit. */
 function isArtifactJsonUpdateHttpPurpose(proof: ExternalActionExecutionRequestProof, ordinaryContentOnly = false): boolean {
-    if (proof.method.toUpperCase() !== 'POST') return false;
-    if (isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
+    return proof.method.toUpperCase() === 'POST'
+        && (isArtifactRecipientKeyPreparationHttpPurpose(proof)
+            || readArtifactJsonUpdateHttpPurpose(proof, ordinaryContentOnly) !== null);
+}
+
+function readArtifactJsonUpdateHttpPurpose(proof: ExternalActionExecutionRequestProof, ordinaryContentOnly: boolean) {
+    if (proof.method.toUpperCase() !== 'POST') return null;
     const match = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
-    if (!match) return false;
+    if (!match) return null;
     try {
         const artifactId = decodeURIComponent(match[1]);
-        if (!artifactId || match[1] !== encodeURIComponent(artifactId)) return false;
+        if (!artifactId || match[1] !== encodeURIComponent(artifactId)) return null;
         const update = ArtifactJsonUpdateHttpInputV1Schema.safeParse(proof.body);
-        return update.success && (!ordinaryContentOnly || update.data.reviewMetadata === undefined
+        const matches = update.success && (!ordinaryContentOnly || update.data.reviewMetadata === undefined
             && update.data.approvalState === undefined && update.data.approvalSessionId === undefined
             && update.data.transcriptVisualPublication === undefined) && (proof.routeInput === undefined
             || sameManagedInput(proof.routeInput, { id: artifactId, ...update.data }));
-    } catch { return false; }
+        return matches ? { artifactId, update: update.data } : null;
+    } catch { return null; }
 }
 
 /** A share or placement saves the header of an item that doesn't name itself yet, and nothing else of it. */
@@ -5513,11 +5519,16 @@ function isTeamArtifactCreateRecipientRead(proof: ExternalActionExecutionRequest
 
 /** One ordinary Artifact create: never a Review round or an approval Ask. */
 function isOrdinaryArtifactCreateHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
-    if (isAccountEncryptionCurrentnessHttpRead(proof) || isTeamArtifactCreateRecipientRead(proof)) return true;
-    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts') return false;
+    return isAccountEncryptionCurrentnessHttpRead(proof) || isTeamArtifactCreateRecipientRead(proof)
+        || readOrdinaryArtifactCreateHttpPurpose(proof) !== null;
+}
+
+function readOrdinaryArtifactCreateHttpPurpose(proof: ExternalActionExecutionRequestProof) {
+    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts') return null;
     const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-    return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data))
+    const matches = create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data))
         && create.data.reviewMetadata === undefined && create.data.approvalState === undefined && create.data.approvalSessionId === undefined;
+    return matches ? create.data : null;
 }
 
 function isAccountSettingsHttpRead(proof: ExternalActionExecutionRequestProof): boolean {
@@ -7507,6 +7518,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         targetRestricted: isTargetRestrictedTokenBinding(verified.binding), proof,
         signedInArtifactLink: verified.signedChildPurpose.signedInArtifactLink,
         readsSignedInPreparation: () => isReadOnlyArtifactHttpPurpose(proof),
+        readOrdinaryArtifactCreate: () => readOrdinaryArtifactCreateHttpPurpose(proof),
+        readOrdinaryArtifactUpdate: () => readArtifactJsonUpdateHttpPurpose(proof, true),
         readsArtifactBody: () => readArtifactGetHttpPurpose(proof) !== null,
         readsArtifactHeaders: () => {
             const read = readArtifactBatchHttpPurpose(proof);
