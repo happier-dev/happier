@@ -104,6 +104,15 @@ describe('MachineSetupV1', () => {
         expect(mergeMachineSetupsV1(MachineSetupSourceV1Schema.parse([{ kind: 'direct', setup: addressed }])
             .map(source => source.setup))).toEqual({ ok: true, setup: addressed });
         expect(MachineSetupV1ReadSchema.parse(addressed)).toEqual(addressed);
+        const app = (definition: object) => MachineSetupV1Schema.parse({ items: [{ kind: 'app', definition }] });
+        const newerPin = { ...catalog, definition: { ...catalog.definition,
+            templateRef: { ...catalog.definition.templateRef, version: '2' } } };
+        const otherApp = { ...catalog, definition: { ...catalog.definition,
+            templateRef: { ...catalog.definition.templateRef, itemId: 'wiki' } } };
+        for (const again of [catalog, newerPin, { ...catalog, name: 'Second dashboard' }]) {
+            expect(mergeMachineSetupsV1([app(catalog), app(again)])).toMatchObject({ ok: false, errorCode: 'machine_setup_conflict' });
+        }
+        expect(mergeMachineSetupsV1([app(catalog), app(otherApp)])).toMatchObject({ ok: true });
         expect(MachineSetupV1Schema.safeParse({ items: [{ kind: 'app', definition: { ...compose,
             domainBindings: addressed.items[0]!.definition.domainBindings } }] }).success).toBe(false);
         for (const source of [{ kind: 'generated', key: 'password', value: 'secret' }, { kind: 'secret', value: 'secret' }]) {

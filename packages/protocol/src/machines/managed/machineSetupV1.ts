@@ -131,7 +131,7 @@ export function mergeMachineSetupsV1(setups: readonly MachineSetupV1[]):
     }
     for (const item of setup.items ?? []) {
       if (item.kind === 'app') {
-        const key = createCanonicalJsonSigningInput(item);
+        const key = readMachineSetupAppIdentityV1(item) ?? createCanonicalJsonSigningInput(item);
         if (apps.has(key)) return conflict;
         apps.add(key);
       } else if (item.kind === 'agent') {
