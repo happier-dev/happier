@@ -797,6 +797,23 @@ describe('Environment → Domains: add form (P6)', () => {
     } finally { await close(); }
   });
 
+  it('keeps the added record and shows the warning when the provider did not confirm the other record', async () => {
+    const { screen, text, formOpen, close } = await addPendingRecords([
+      ['app.example.test', 'CNAME'], ['_proof.app.example.test', 'TXT'],
+    ], () => ({ ok: false, error: 'outcome_unknown', details: { records: [
+      { name: 'app.example.test.', type: 'CNAME', result: { kind: 'configured' } },
+      { name: '_proof.app.example.test.', type: 'TXT', result: { kind: 'unknown', code: 'outcome_unknown' } },
+    ] } }));
+    try {
+      await vi.waitFor(() => expect(text()).toContain('Check the records at your DNS provider'));
+      expect(formOpen()).toBe(true);
+      const row = (outcome: string) => screen.findAllByTestId(`project-deployments.environment.domains.dns.records.${outcome}`)
+        .find(node => node.props.title)?.props.title;
+      expect(row('added')).toContain('app.example.test (CNAME)');
+      expect(row('unknown')).toContain('_proof.app.example.test (TXT)');
+    } finally { await close(); }
+  });
+
   it.each([
     ['a refused and an added record', 'refused', 'pending', { refused: 'app.example.test (CNAME)', added: '_proof.app.example.test (TXT)' }],
     ['an added and a refused record', 'pending', 'refused', { added: 'app.example.test (CNAME)', refused: '_proof.app.example.test (TXT)' }],

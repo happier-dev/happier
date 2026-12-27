@@ -63,7 +63,11 @@ export function createDomainDnsActionsForHost(host: Host) {
             if (context.signal?.aborted) { failures.push(projectDeploymentFailure('cancelled')); break; }
             const result = await port.invoke(child);
             const observed = result.ok ? DeploymentDomainDnsRecordResultV1Schema.safeParse(result.result) : null;
-            if (observed?.success) { add(child, observed.data); continue; }
+            if (observed?.success) {
+                add(child, observed.data);
+                if (observed.data.kind === 'unknown') failures.push(projectDeploymentFailure('outcome_unknown'));
+                continue;
+            }
             // A write whose answer can't be read may have run.
             const failure = result.ok ? projectDeploymentFailure('outcome_unknown') : result;
             failures.push(failure);
