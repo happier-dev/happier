@@ -31,7 +31,6 @@ import { createExternalContributionFixtures, createLease, createNativeAgentRunti
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
-import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
 import { commitSessionMediaForTranscript } from '@/api/session/client/transcript/sessionMediaBridge';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
@@ -369,7 +368,6 @@ export async function openSession(
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       ...(engine.sessionPlan?.externalSessionHostOperations ? {
-        settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
         // Home reports the committed rows from both the previous and current host.
         fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
           localIds: new Set([...closedTranscript, ...written].flatMap(row => {
