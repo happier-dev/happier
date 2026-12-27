@@ -186,7 +186,7 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
                 catalog.status === 'unavailable' ? catalog.reason : 'invalid-stored-content');
             const channels = catalog.channels;
             if (actionId === 'notifications.expoPush.update') requireBuiltin(channels);
-            const edit = prepareAccountNotificationChannelAction(actionId, input, channels);
+            const edit = prepareAccountNotificationChannelAction(actionId, input, channels, randomUUID);
             account.assertCurrent();
             if (edit.kind === 'list') return { items: edit.items };
             if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code } as const;

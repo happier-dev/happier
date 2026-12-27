@@ -353,7 +353,9 @@ export async function dispatchActivityNotificationAsync(params: Parameters<typeo
     if (!cause && outcome.deliveredChannels > 0) outcome.markDelivered?.();
     logger.infoFile('[activityNotifications] Dispatch outcome', { ...notificationOccurrenceDiagnostic(params.event),
       topic: params.event.topic, attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels,
-      failedChannels: outcome.attemptedChannels - outcome.deliveredChannels, channels: outcome.channels,
+      failedChannels: outcome.attemptedChannels - outcome.deliveredChannels,
+      // A saved webhook id can be built from its address, which can contain a secret.
+      channels: outcome.channels.map(({ channelId, ...channel }) => channel.kind === 'webhook' ? channel : { channelId, ...channel }),
       ...(cause ? { cause } : {}) });
   }
   return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };

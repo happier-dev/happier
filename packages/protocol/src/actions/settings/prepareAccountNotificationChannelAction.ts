@@ -1,5 +1,5 @@
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '../../account/settings/notificationChannels.js';
-import { addWebhookNotificationChannelRecord, NotificationChannelCatalogRecordV1Schema, NotificationChannelRecordV1Schema,
+import { createWebhookNotificationChannelRecord, NotificationChannelCatalogRecordV1Schema, NotificationChannelRecordV1Schema,
   WebhookNotificationChannelRecordV1Schema, type NotificationChannelRecordV1 } from '../../account/settings/notificationChannelRecordV1.js';
 import { NotificationConfigurationActionInputSchemas, type NotificationChannelConfigurationPatch } from '../notificationConfigurationActionFamily.js';
 import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS, type AccountNotificationConfigurationActionId } from '../notificationConfigurationActionIds.js';
@@ -20,7 +20,7 @@ function patchChannel(channel: NotificationChannelRecordV1, patch: NotificationC
 
 /** Prepare the same catalog edit for the app and for an admitted headless requester. */
 export function prepareAccountNotificationChannelAction(actionId: AccountNotificationConfigurationActionId, input: unknown,
-  channels: readonly NotificationChannelRecordV1[]) {
+  channels: readonly NotificationChannelRecordV1[], newId: () => string) {
   if (actionId === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.listWebhooks) {
     return { kind: 'list' as const, items: channels.flatMap(channel => channel.kind !== 'webhook' ? [] : [{
       channelId: channel.id, url: channel.url, enabled: channel.enabled, signingSecretConfigured: channel.signingSecretRef !== null,
@@ -38,7 +38,7 @@ export function prepareAccountNotificationChannelAction(actionId: AccountNotific
   }
   if (actionId === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.addWebhook) {
     const { url } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
-    const added = addWebhookNotificationChannelRecord({ channels, url });
+    const added = createWebhookNotificationChannelRecord({ url, newId });
     return { kind: 'write' as const, channelId: added.id, record: { v: 1 as const, channels: [...channels, added] } };
   }
   const target = actionId === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateWebhook

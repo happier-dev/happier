@@ -179,7 +179,7 @@ function createCliNotificationActionDepsForHost(
             const { NotificationChannelCatalogUnavailableError } = await import('@/notifications/activity/dispatchActivityNotification');
             return notificationFailure(new NotificationChannelCatalogUnavailableError(catalog.status === 'unavailable' ? catalog.reason : 'invalid-stored-content'));
           }
-          const edit = prepareAccountNotificationChannelAction(actionId, input, catalog.channels);
+          const edit = prepareAccountNotificationChannelAction(actionId, input, catalog.channels, randomUUID);
           if (edit.kind === 'list') return { items: edit.items };
           if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code };
           let receipt: Awaited<ReturnType<typeof store.writeRecord>>;

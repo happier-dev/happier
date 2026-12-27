@@ -337,7 +337,7 @@ describe('dispatchActivityNotificationAsync', () => {
       topic: 'follow_update', sourceSessionId: original.sourceSessionId, sourceTurnId: original.sourceTurn.id,
       attemptedChannels: 3, deliveredChannels, failedChannels: 3 - deliveredChannels,
       channels: expect.arrayContaining([
-        expect.objectContaining({ channelId: 'receipt-webhook', kind: 'webhook', status: 'delivered' }),
+        { kind: 'webhook', status: 'delivered' },
         expect.objectContaining({ channelId: 'acme.delivery/receipt', kind: 'plugin', status: 'delivered' }),
         expect.objectContaining({ channelId: 'builtin:expo_push', kind: 'expo_push',
           status: push === 'accepted' ? 'delivered' : 'failed', ...(push === 'accepted' ? {} : { cause: expect.objectContaining({
@@ -402,11 +402,11 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
   });
 
-  it('records the HTTP refusal code from the real webhook sender without its destination or response content', async () => {
-    const settings = accountSettingsParse({ notificationChannelsV1: [{ id: 'refused-webhook', kind: 'webhook',
+  it('records the HTTP refusal code from the real webhook sender without its id, destination or response content', async () => {
+    const settings = accountSettingsParse({ notificationChannelsV1: [{ id: 'webhook-hooks-example-test-private-endpoint', kind: 'webhook',
       enabled: true, url: 'https://hooks.example.test/PRIVATE_ENDPOINT' }] });
     const result = await dispatchActivityNotificationAsync({ settings, pluginNotifications: null,
-      channels: ['refused-webhook'], event: { topic: 'notify_me', message: 'PRIVATE_BODY' },
+      channels: ['webhook-hooks-example-test-private-endpoint'], event: { topic: 'notify_me', message: 'PRIVATE_BODY' },
       webhookNetwork: { resolveAddresses: async () => ['93.184.216.34'], openPinnedStream: async () => ({
         status: 503, headers: {}, contentLength: 0, read: async () => null, cancel() {},
       }) },
@@ -415,9 +415,9 @@ describe('dispatchActivityNotificationAsync', () => {
     const outcomes = vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[activityNotifications] Dispatch outcome');
     expect(outcomes).toHaveLength(1);
     expect(outcomes[0]?.[1]).toMatchObject({ attemptedChannels: 1, deliveredChannels: 0, failedChannels: 1,
-      channels: [{ channelId: 'refused-webhook', kind: 'webhook', status: 'failed',
+      channels: [{ kind: 'webhook', status: 'failed',
         cause: { errorCode: 'server_error', httpStatus: 503, retryable: true } }] });
-    expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
+    expect(JSON.stringify(outcomes)).not.toMatch(/private[-_]/i);
   });
 
   it.each(['ready', 'follow_update'] as const)('records a quiet Important %s completion as zero attempted channels, not as an absent receipt', async topic => {
