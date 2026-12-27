@@ -281,15 +281,15 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const [comments, setComments] = useState<ReadonlyMap<string, DesignPanelVariant['comments']>>(new Map());
     const focusedRef = focusedRow?.selection?.ref;
     // The comments add to the card: when they can't be read, it stays as it is and Details says why.
-    const readComments = useEffectEvent(() => {
-        if (!focusedRef) return;
-        const { serverId, artifactId } = focusedRef;
+    function readComments({ serverId, artifactId }: JudgeThread['canvas']['ref']) {
         void readCardComments(input.executeAction, { serverId, artifactId }, input.selfAccountId, signal).then(read => {
             if (!signal.aborted) setComments(known => new Map(known).set(artifactId, read));
         }, () => undefined);
+    }
+    const readFocusedComments = useEffectEvent((refresh = false) => {
+        if (focusedRef && (refresh || !comments.has(focusedRef.artifactId))) readComments(focusedRef);
     });
-    const [commentsPosted, setCommentsPosted] = useState(0);
-    useEffect(() => { readComments(); }, [focusedRef?.artifactId, commentsPosted]);
+    useEffect(() => { readFocusedComments(); }, [focusedRef?.artifactId]);
     const [mixOpen, setMixOpen] = useState(false);
     const [mixParts, setMixParts] = useState<readonly DesignMixPart[]>([]);
     const latestMixParts = useRef(mixParts);
@@ -383,7 +383,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         refreshExploreOnMount();
         const cleanup = input.onActivity?.(() => {
             refreshOnActivity();
-            readComments();
+            readFocusedComments(true);
             readDraft();
         });
         return () => { retired = true; cleanup?.(); };
@@ -555,7 +555,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
             subject={{ ref: { serverId: feedbackOn.ref.serverId, artifactId: feedbackOn.ref.artifactId }, revision: feedbackOn.ref.revision, frameId: feedbackOn.frameId,
                 title: feedbackOn.opened.title, work: feedbackOn.opened.work, storageMode: feedbackOn.opened.storageMode }}
-            executeAction={input.executeAction} signal={input.signal} onPosted={() => setCommentsPosted(count => count + 1)} onClose={() => setFeedbackOn(undefined)}
+            executeAction={input.executeAction} signal={input.signal} onPosted={() => readComments(feedbackOn.ref)} onClose={() => setFeedbackOn(undefined)}
             {...(input.presentFailure ? { presentFailure: input.presentFailure } : {})} /> : null}
     </div>;
 }

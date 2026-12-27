@@ -16,7 +16,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     CanvasEditDecisionInputV1Schema, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DocEditDecisionResultV1Schema,
     SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
-    WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, type PluginAccountActionContext,
+    WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, prepareCanvasDiscussionMutationV1, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
@@ -460,6 +460,36 @@ describe('mounted Design panel result', () => {
         expect(panel.prepareMix).not.toHaveBeenCalled();
         expect(panel.readCandidate).toHaveBeenCalledTimes(3);
         expect(execute.mock.calls.filter(([id]) => id !== 'discussion.list')).toHaveLength(2);
+    });
+
+    it('retains the comment reads across tab changes and refreshes the active design on return', async () => {
+        const reads: string[] = [];
+        const discussions = publishedDiscussions(session.serverId, 'reviewer');
+        let activate!: () => void;
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: {
+                variants: [candidate(0, centered), candidate(1, split)],
+            } });
+            expect(id).toBe('discussion.list');
+            const { anchorCanvasArtifactId } = value as { anchorCanvasArtifactId: string };
+            reads.push(anchorCanvasArtifactId);
+            return discussions.list(anchorCanvasArtifactId);
+        }, launchInput, undefined, undefined, { onActivity(onActive) { activate = onActive; return () => {}; } });
+        await act(async () => panel.tab(2).click());
+        await act(async () => panel.tab(1).click());
+        expect(reads).toEqual([centered.artifactId, split.artifactId]);
+
+        const frame = createPricingHeroResult().frames.f1!;
+        const { revision, ...ref } = centered;
+        const written = prepareCanvasDiscussionMutationV1({
+            target: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: frame.layerTree.roots[0]! },
+            localId: 'later-comment', content: { v: 1, parts: [{ t: 'text', text: 'A new comment' }] },
+        }, session.serverId);
+        discussions.create(DiscussionCreateInputV1Schema.parse(written.input), null);
+        await act(async () => activate());
+        expect(reads).toEqual([centered.artifactId, split.artifactId, centered.artifactId]);
+        expect(panel.element.querySelector('[aria-label="Comments"]')?.textContent).toContain('A new comment');
     });
 
     it('says why the design review did not run, in the host’s words for its typed cause', async () => {
