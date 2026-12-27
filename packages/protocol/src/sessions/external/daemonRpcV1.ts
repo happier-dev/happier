@@ -62,26 +62,6 @@ function asRequestRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function jsonValuesEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left)
-      && Array.isArray(right)
-      && left.length === right.length
-      && left.every((entry, index) => jsonValuesEqual(entry, right[index]));
-  }
-  const leftRecord = asRequestRecord(left);
-  const rightRecord = asRequestRecord(right);
-  if (!leftRecord || !rightRecord) return false;
-  const leftKeys = Object.keys(leftRecord).sort();
-  const rightKeys = Object.keys(rightRecord).sort();
-  return leftKeys.length === rightKeys.length
-    && leftKeys.every((key, index) =>
-      key === rightKeys[index]
-      && jsonValuesEqual(leftRecord[key], rightRecord[key]),
-    );
-}
-
 function normalizeReleasedExternalSessionRequest(
   value: unknown,
   options: Readonly<{
@@ -142,11 +122,6 @@ function normalizeReleasedExternalSessionRequest(
 
   const releasedDescriptor = RuntimeDescriptorV1Schema.safeParse(record.runtimeDescriptor);
   if (!releasedDescriptor.success) return undefined;
-  if (Object.hasOwn(record, 'runtimeDescriptorV1')) {
-    const canonicalDescriptor = RuntimeDescriptorV1Schema.safeParse(record.runtimeDescriptorV1);
-    if (!canonicalDescriptor.success
-      || !jsonValuesEqual(canonicalDescriptor.data, releasedDescriptor.data)) return undefined;
-  }
   normalized.runtimeDescriptorV1 = releasedDescriptor.data;
   return normalized;
 }

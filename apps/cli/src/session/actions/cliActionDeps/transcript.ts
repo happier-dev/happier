@@ -23,7 +23,7 @@ export function createCliTranscriptActionDeps(
   { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome }: Readonly<{
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
   }> & Pick<CliProjectAdmission, 'projectHomeAdmission' | 'withProjectHome'>,
-): Pick<ActionExecutorDeps, 'sessionHistoryGet' | 'sessionInputResultGet' | 'sessionTranscriptGet' | 'sessionEventsGet' | 'sessionRecentMessagesGet'> {
+): Pick<ActionExecutorDeps, 'sessionHistoryGet' | 'sessionInputResultGet' | 'sessionTranscriptGet' | 'sessionEventsGet'> {
   const { credentials } = params;
   const readFromHome = async <T>(serverId: string | null | undefined, context: ActionExecutorContext | undefined,
     read: () => Promise<T>): Promise<T> => {
@@ -187,26 +187,6 @@ export function createCliTranscriptActionDeps(
         ...(typeof maxTextChars === 'number' ? { maxTextChars } : {}),
         ...(typeof maxPayloadChars === 'number' ? { maxPayloadChars } : {}),
       }), context).catch(homeRefusalResult);
-    }),
-
-    sessionRecentMessagesGet: async ({ sessionId, serverId, limit, cursor, includeUser, includeAssistant, maxCharsPerMessage }) => readFromHome(serverId, undefined, async () => {
-      if (!credentials) {
-        return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
-      }
-      const { getSessionTranscript } = await import("@/session/services/getSessionTranscript");
-      return await withRequesterSessionMaterial(sessionId, async exactSessionMaterial => getSessionTranscript({
-        credentials,
-        ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
-        serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
-        idOrPrefix: sessionId,
-        ...(typeof limit === 'number' ? { limit } : {}),
-        ...(Object.prototype.hasOwnProperty.call({ cursor }, 'cursor') ? { cursor: cursor ?? null } : {}),
-        roles: [
-          ...(includeUser === false ? [] : ['user' as const]),
-          ...(includeAssistant === false ? [] : ['assistant' as const]),
-        ],
-        ...(Object.prototype.hasOwnProperty.call({ maxCharsPerMessage }, 'maxCharsPerMessage') ? { maxCharsPerMessage: maxCharsPerMessage ?? null } : {}),
-      })).catch(homeRefusalResult);
     }),
   };
 }

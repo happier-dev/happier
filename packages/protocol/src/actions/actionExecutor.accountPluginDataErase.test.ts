@@ -32,7 +32,6 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
     sessionTargetTrackedSet: vi.fn(async () => ({})),
     sessionList: vi.fn(async () => ({})),
     sessionActivityGet: vi.fn(async () => ({})),
-    sessionRecentMessagesGet: vi.fn(async () => ({})),
     resetGlobalVoiceAgent: vi.fn(),
     // Native product review is a UI host boundary, separate from automation Ask.
     presentUserActionConfirmation: async () => true,

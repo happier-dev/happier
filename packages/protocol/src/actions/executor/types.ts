@@ -3564,15 +3564,6 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<SessionManagerSetResultV1 | ActionExecuteFailure>;
   sessionUpdatePost?: (args: SessionUpdatePostInputV1 & Readonly<{ context: ActionExecutorContext }>) => Promise<unknown>;
   sessionActivityGet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; view?: SessionActivityViewV1; windowSeconds?: number; serverId?: string; signal?: AbortSignal }>) => Promise<unknown>;
-  sessionRecentMessagesGet?: (args: Readonly<{
-    sessionId: string;
-    serverId?: string | null;
-    limit?: number;
-    cursor?: string | null;
-    includeUser?: boolean;
-    includeAssistant?: boolean;
-    maxCharsPerMessage?: number | null;
-  }>) => Promise<unknown>;
 
   // Global voice controls
   resetGlobalVoiceAgent?: () => Promise<void> | void;

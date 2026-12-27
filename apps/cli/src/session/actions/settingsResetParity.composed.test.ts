@@ -39,7 +39,7 @@ function executor(settingsDeclarationAction: NonNullable<ActionExecutorDeps['set
     sessionSpawnNew: unused, pathsListRecent: unused, machinesList: unused, serversList: unused,
     reviewEnginesList: unused, agentsBackendsList: unused, agentsModelsList: unused,
     sessionSendMessage: unused, sessionModeSet: unused, sessionModesList: unused, sessionList: unused,
-    sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+    sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
     daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
   });
 }

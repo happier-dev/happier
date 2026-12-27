@@ -39,7 +39,6 @@ function createDeps(): ActionExecutorDeps {
     sessionTargetTrackedSet: unavailable,
     sessionList: unavailable,
     sessionActivityGet: unavailable,
-    sessionRecentMessagesGet: unavailable,
 
     resetGlobalVoiceAgent: unavailable,
 

@@ -19,7 +19,7 @@ function lifecycleDeps(pluginsDevLoopAction: NonNullable<ActionExecutorDeps['plu
     agentsBackendsList: unavailable, agentsModelsList: unavailable, sessionSendMessage: unavailable,
     sessionPermissionRespond: unavailable, sessionUserActionAnswer: unavailable,
     sessionModeSet: unavailable, sessionModesList: unavailable, sessionList: unavailable,
-    sessionActivityGet: unavailable, sessionRecentMessagesGet: unavailable, resetGlobalVoiceAgent: unavailable,
+    sessionActivityGet: unavailable, resetGlobalVoiceAgent: unavailable,
     daemonMemorySearch: unavailable, daemonMemoryGetWindow: unavailable, daemonMemoryEnsureUpToDate: unavailable,
     pluginsDevLoopAction,
   };

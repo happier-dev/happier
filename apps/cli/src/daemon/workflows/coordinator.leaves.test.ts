@@ -78,7 +78,6 @@ function createTestActionExecutor(overrides: Partial<ActionExecutorDeps>) {
     sessionModesList: unexpected,
     sessionList: unexpected,
     sessionActivityGet: unexpected,
-    sessionRecentMessagesGet: unexpected,
     resetGlobalVoiceAgent: unexpected,
     daemonMemorySearch: unexpected,
     daemonMemoryGetWindow: unexpected,

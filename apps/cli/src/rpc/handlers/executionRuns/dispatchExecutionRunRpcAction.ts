@@ -1602,7 +1602,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       ? params.context.sessionList
       : unsupportedSessionListDependency,
     sessionActivityGet: unsupportedActionDependency,
-    sessionRecentMessagesGet: unsupportedActionDependency,
 
     resetGlobalVoiceAgent: unsupportedActionDependency,
 

@@ -35,7 +35,7 @@ function createTestSessionMessages(messages: ReadonlyArray<Message>): SessionMes
     });
 }
 
-describe('getSessionRecentMessagesForVoiceTool', () => {
+describe('getSessionTranscriptForVoiceTool', () => {
     beforeEach(() => {
         storage.setState((current) => ({
             ...current,
@@ -78,132 +78,6 @@ describe('getSessionRecentMessagesForVoiceTool', () => {
         useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
     });
 
-    it('returns recent messages from normalized transcript state', async () => {
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
-
-        await expect(
-            getSessionRecentMessagesForVoiceTool({
-                sessionId: 's1',                limit: 10,
-            }),
-        ).resolves.toEqual({
-            ok: true,
-            sessionId: 's1',
-            messages: [
-                {
-                    id: 'm1',
-                    role: 'user',
-                    text: 'hello',
-                    createdAt: 1,
-                },
-                {
-                    id: 'm2',
-                    role: 'assistant',
-                    text: 'assistant reply',
-                    createdAt: 2,
-                },
-            ],
-            nextCursor: '1:m1',
-        });
-    });
-
-    it('fails closed for tool args and file paths when privacy fields are omitted', async () => {
-        storage.setState((current) => ({
-            ...current,
-            settings: {
-                ...current.settings,
-                voice: {
-                    ...current.settings.voice,
-                    privacy: {
-                        ...current.settings.voice.privacy,
-                        shareRecentMessages: true,
-                        shareToolNames: true,
-                    },
-                },
-            },
-            sessionMessages: {
-                s1: createTestSessionMessages([
-                    {
-                        id: 'm_tool',
-                        kind: 'tool-call',
-                        localId: null,
-                        createdAt: 3,
-                        children: [],
-                        tool: {
-                            name: 'read',
-                            description: 'Read the salary list',
-                            state: 'completed',
-                            input: { path: '/Users/alice/SecretRepo/README.md' },
-                            createdAt: 3,
-                            startedAt: 3,
-                            completedAt: 4,
-                        },
-                    },
-                ]),
-            },
-        }));
-
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
-
-        await expect(
-            getSessionRecentMessagesForVoiceTool({
-                sessionId: 's1',                limit: 10,
-            }),
-        ).resolves.toEqual({
-            ok: true,
-            sessionId: 's1',
-            messages: [
-                {
-                    id: 'm_tool',
-                    role: 'tool',
-                    text: 'Tool: read',
-                    createdAt: 3,
-                },
-            ],
-            nextCursor: '3:m_tool',
-        });
-    });
-
-    it('uses a stable cursor that does not skip same-timestamp siblings', async () => {
-        storage.setState((current) => ({
-            ...current,
-            sessionMessages: {
-                s1: createTestSessionMessages([
-                    { id: 'm1', kind: 'user-text', localId: null, text: 'oldest', createdAt: 1 },
-                    { id: 'm2', kind: 'agent-text', localId: null, text: 'same-ts-a', createdAt: 2 },
-                    { id: 'm3', kind: 'agent-text', localId: null, text: 'same-ts-b', createdAt: 2 },
-                    { id: 'm4', kind: 'agent-text', localId: null, text: 'newest', createdAt: 3 },
-                ]),
-            },
-        }));
-
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
-
-        const firstPage = await getSessionRecentMessagesForVoiceTool({
-            sessionId: 's1',            limit: 2,
-        });
-
-        expect(firstPage).toMatchObject({
-            ok: true,
-            messages: [
-                { id: 'm3', text: 'same-ts-b', createdAt: 2 },
-                { id: 'm4', text: 'newest', createdAt: 3 },
-            ],
-        });
-
-        const secondPage = await getSessionRecentMessagesForVoiceTool({
-            sessionId: 's1',            limit: 2,
-            cursor: (firstPage as { nextCursor: string | null }).nextCursor,
-        });
-
-        expect(secondPage).toMatchObject({
-            ok: true,
-            messages: [
-                { id: 'm1', text: 'oldest', createdAt: 1 },
-                { id: 'm2', text: 'same-ts-a', createdAt: 2 },
-            ],
-        });
-    });
-
     it('does not promote loaded snippets into an authoritative transcript without Account scope', async () => {
         const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
@@ -231,7 +105,7 @@ describe('getSessionRecentMessagesForVoiceTool', () => {
     });
 });
 
-describe('voice recent-message and transcript projection Home identity', () => {
+describe('voice transcript projection Home identity', () => {
     const FOCUSED_HOME_ROWS: ReadonlyArray<Message> = [
         { id: 'm1', kind: 'user-text', localId: null, text: 'focused home secret', createdAt: 1 },
         { id: 'm2', kind: 'agent-text', localId: null, text: 'focused home reply', createdAt: 2 },
@@ -285,36 +159,14 @@ describe('voice recent-message and transcript projection Home identity', () => {
 
     it('classifies an Action bound to another Home as a non-active target instead of matching the focused Home', async () => {
         seedFocusedHomeTranscript('never');
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
         await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', serverId: 'home-b', limit: 10 }),
+            getSessionTranscriptForVoiceTool({ sessionId: 's1', serverId: 'home-b', limit: 10 }),
         ).resolves.toEqual({
             ok: false,
             errorCode: 'other_sessions_snippets_disabled',
             errorMessage: 'other_sessions_snippets_disabled',
-        });
-    });
-
-    it('never returns the focused Home transcript for a same-named Session on the requested Home', async () => {
-        const activeServerId = seedFocusedHomeTranscript('auto');
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
-
-        await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', serverId: 'home-b', limit: 10 }),
-        ).resolves.toEqual({ ok: true, sessionId: 's1', messages: [], nextCursor: null });
-
-        const focused = await getSessionRecentMessagesForVoiceTool({
-            sessionId: 's1',
-            serverId: activeServerId,
-            limit: 10,
-        });
-        expect(focused).toMatchObject({
-            ok: true,
-            messages: [
-                { id: 'm1', role: 'user', text: 'focused home secret' },
-                { id: 'm2', role: 'assistant', text: 'focused home reply' },
-            ],
         });
     });
 
@@ -340,10 +192,10 @@ describe('voice recent-message and transcript projection Home identity', () => {
                 'home-b': ['s1'],
             },
         }));
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
         await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', limit: 10 }),
+            getSessionTranscriptForVoiceTool({ sessionId: 's1', limit: 10 }),
         ).resolves.toEqual({
             ok: false,
             errorCode: 'session_ambiguous',
@@ -356,10 +208,10 @@ describe('voice recent-message and transcript projection Home identity', () => {
         // focused Home must not be substituted for the Home the Action host failed to bind.
         seedFocusedHomeTranscript('auto');
         storage.setState((current) => ({ ...current, sessions: {} }));
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
         await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', limit: 10 }),
+            getSessionTranscriptForVoiceTool({ sessionId: 's1', limit: 10 }),
         ).resolves.toEqual({
             ok: false,
             errorCode: 'session_not_found',
@@ -424,13 +276,12 @@ describe('voice recent-message live-context qualification', () => {
                 },
             },
         }));
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
         await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
-        ).resolves.toMatchObject({
-            ok: true,
-            messages: [{ id: 'm1', role: 'user', text: 'bound session text' }],
+            getSessionTranscriptForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
+        ).resolves.toEqual({
+            ok: false, errorCode: 'admission_unavailable', errorMessage: 'admission_unavailable',
         });
     });
 
@@ -439,10 +290,10 @@ describe('voice recent-message live-context qualification', () => {
         useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([
             { serverId: activeServerId, sessionId: 's1' },
         ]);
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
         await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
+            getSessionTranscriptForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
         ).resolves.toEqual({
             ok: false,
             errorCode: 'other_sessions_snippets_disabled',
@@ -469,10 +320,10 @@ describe('voice recent-message live-context qualification', () => {
                 },
             },
         }));
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
         await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
+            getSessionTranscriptForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
         ).resolves.toEqual({
             ok: false,
             errorCode: 'other_sessions_snippets_disabled',
@@ -497,7 +348,7 @@ describe('voice recent-message live-context qualification', () => {
         });
         const activeServerId = getActiveServerSnapshot().serverId;
         let activation: Awaited<ReturnType<typeof fixture.activateLocalAgent>> | undefined;
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
         try {
             activation = await fixture.activateLocalAgent({ serverId: activeServerId, sessionId: 'other-session' });
             const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
@@ -513,7 +364,7 @@ describe('voice recent-message live-context qualification', () => {
                 sessionMessages: { s1: createTestSessionMessages(ROWS) },
             }));
             useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
-            await expect(getSessionRecentMessagesForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 })).resolves.toEqual({
+            await expect(getSessionTranscriptForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 })).resolves.toEqual({
                 ok: false, errorCode: 'other_sessions_snippets_disabled', errorMessage: 'other_sessions_snippets_disabled',
             });
         } finally {
@@ -525,10 +376,10 @@ describe('voice recent-message live-context qualification', () => {
     it('does not treat the primary Action target as live-context disclosure consent', async () => {
         const activeServerId = seedBoundHomeTranscript();
         useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: activeServerId, sessionId: 's1' });
-        const { getSessionRecentMessagesForVoiceTool } = await import('./sessionRecentMessages');
+        const { getSessionTranscriptForVoiceTool } = await import('./sessionRecentMessages');
 
         await expect(
-            getSessionRecentMessagesForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
+            getSessionTranscriptForVoiceTool({ sessionId: 's1', serverId: activeServerId, limit: 10 }),
         ).resolves.toEqual({
             ok: false,
             errorCode: 'other_sessions_snippets_disabled',

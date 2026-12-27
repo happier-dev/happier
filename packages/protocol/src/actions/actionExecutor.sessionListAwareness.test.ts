@@ -41,7 +41,6 @@ function createExecutorDeps(overrides: Partial<ActionExecutorDeps> = {}): Action
     sessionTargetTrackedSet: async () => ({}),
     sessionList: async () => ({ sessions: [] }),
     sessionActivityGet: async () => ({}),
-    sessionRecentMessagesGet: async () => ({}),
     daemonMemorySearch: async () => ({ v: 1, ok: true as const, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}),

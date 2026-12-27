@@ -205,7 +205,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
       reviewEnginesList: async () => ({ items: [] }), agentsBackendsList: async () => ({ items: [] }), agentsModelsList: async () => ({ items: [] }),
       sessionSendMessage: async () => ({}), sessionPermissionRespond: async () => ({}), sessionUserActionAnswer: async () => ({}),
       sessionModeSet: async () => ({}), sessionModesList: async () => ({}), sessionTargetPrimarySet: async () => ({}),
-      sessionList: async () => ({}), sessionActivityGet: async () => ({}), sessionRecentMessagesGet: async () => ({}),
+      sessionList: async () => ({}), sessionActivityGet: async () => ({}),
       daemonMemorySearch: async () => ({ v: 1, ok: true as const, hits: [] }), daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
       daemonMemoryEnsureUpToDate: async () => ({}), resetGlobalVoiceAgent: async () => {},
       isApprovalExecutionOriginCurrent: isCurrent,

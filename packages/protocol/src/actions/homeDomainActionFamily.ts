@@ -205,8 +205,6 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   AccountUsernameUpdateErrorV1Schema,
   FriendsMutationErrorSchema,
   HomeGovernanceErrorV1Schema,
-  CommunityIndexActionErrorV1Schema,
-  ArtifactQuotaExceededV1Schema,
   HomeSettingsInvalidErrorV1Schema,
   HomeMtlsMappingReviewV1Schema,
   TeamErrorV1Schema,

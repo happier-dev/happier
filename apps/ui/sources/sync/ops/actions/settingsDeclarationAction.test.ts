@@ -804,7 +804,7 @@ function throughActionExecutor(settingsDeclarationAction: ReturnType<typeof crea
         machinesList: unusedTransport, serversList: unusedTransport, reviewEnginesList: unusedTransport,
         agentsBackendsList: unusedTransport, agentsModelsList: unusedTransport, sessionSendMessage: unusedTransport,
         sessionModeSet: unusedTransport, sessionModesList: unusedTransport, sessionList: unusedTransport,
-        sessionActivityGet: unusedTransport, sessionRecentMessagesGet: unusedTransport, resetGlobalVoiceAgent: unusedTransport,
+        sessionActivityGet: unusedTransport, resetGlobalVoiceAgent: unusedTransport,
         daemonMemorySearch: unusedTransport, daemonMemoryGetWindow: unusedTransport, daemonMemoryEnsureUpToDate: unusedTransport,
     });
 }

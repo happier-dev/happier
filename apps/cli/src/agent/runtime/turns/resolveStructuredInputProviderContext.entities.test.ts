@@ -64,7 +64,7 @@ it('resolves current entity titles through real Actions and projects folders wit
     reviewEnginesList: unused, agentsBackendsList: unused, agentsModelsList: unused,
     sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
     sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused,
-    sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+    sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
     daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
   });
   expect(await executor.execute('workflow.definition.get', { definitionId }, { surface: 'cli' })).toMatchObject({ ok: true,

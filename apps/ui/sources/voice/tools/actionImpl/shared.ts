@@ -67,23 +67,6 @@ export function parseCursorKey(cursor: string | null | undefined): CursorKey | n
   return { updatedAt, id };
 }
 
-export function formatCursorKey(key: CursorKey | null): string | null {
-  if (!key) return null;
-  return `${key.updatedAt}:${key.id}`;
-}
-
-export function compareSessionKeyDesc(a: CursorKey, b: CursorKey): number {
-  if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
-  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-}
-
-export function shouldIncludeAfterCursor(key: CursorKey, cursor: CursorKey): boolean {
-  // Return true when key sorts after cursor in a descending (updatedAt,id) ordering.
-  // We want the "next page", i.e. keys strictly less than the cursor.
-  if (key.updatedAt !== cursor.updatedAt) return key.updatedAt < cursor.updatedAt;
-  return key.id < cursor.id;
-}
-
 export function toRoleAndText(
   message: Message,
   prefs: Readonly<{ shareToolNames: boolean; shareToolArgs?: boolean; shareFilePaths?: boolean }>,

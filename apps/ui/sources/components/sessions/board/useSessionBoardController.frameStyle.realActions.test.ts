@@ -59,7 +59,7 @@ describe('Board frame styles through the real Board Actions', () => {
             sessionModeSet: unexpectedHostPort, sessionModesList: unexpectedHostPort,
             sessionTargetPrimarySet: unexpectedHostPort, sessionTargetTrackedSet: unexpectedHostPort,
             sessionList: unexpectedHostPort, sessionActivityGet: unexpectedHostPort,
-            sessionRecentMessagesGet: unexpectedHostPort, resetGlobalVoiceAgent: unexpectedHostPort,
+            resetGlobalVoiceAgent: unexpectedHostPort,
             daemonMemorySearch: unexpectedHostPort, daemonMemoryGetWindow: unexpectedHostPort,
             daemonMemoryEnsureUpToDate: unexpectedHostPort,
         };

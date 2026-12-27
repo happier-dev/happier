@@ -17,7 +17,7 @@ function createDeps(runtimeActionExecute: NonNullable<ActionExecutorDeps['runtim
     agentsBackendsList: unavailable, agentsModelsList: unavailable, sessionSendMessage: unavailable,
     sessionPermissionRespond: unavailable, sessionUserActionAnswer: unavailable, sessionModeSet: unavailable,
     sessionModesList: unavailable, sessionTargetPrimarySet: unavailable, sessionTargetTrackedSet: unavailable,
-    sessionList: unavailable, sessionActivityGet: unavailable, sessionRecentMessagesGet: unavailable,
+    sessionList: unavailable, sessionActivityGet: unavailable,
     resetGlobalVoiceAgent: unavailable, runtimeActionExecute,
   };
 }

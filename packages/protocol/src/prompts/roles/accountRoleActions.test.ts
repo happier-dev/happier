@@ -106,7 +106,6 @@ function createHarness(readError?: Error, guidanceSource?: Readonly<Record<strin
     sessionModesList: unusedHostBoundary,
     sessionList: unusedHostBoundary,
     sessionActivityGet: unusedHostBoundary,
-    sessionRecentMessagesGet: unusedHostBoundary,
     resetGlobalVoiceAgent: unusedHostBoundary,
     daemonMemorySearch: unusedHostBoundary,
     daemonMemoryGetWindow: unusedHostBoundary,

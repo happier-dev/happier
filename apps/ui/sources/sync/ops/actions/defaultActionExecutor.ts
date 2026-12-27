@@ -536,7 +536,6 @@ import { listSessionsForVoiceTool } from '@/voice/tools/actionImpl/sessionList';
 import { createUiSessionRead } from './sessionReadAction';
 import { getSessionActivityForVoiceTool } from '@/voice/tools/actionImpl/sessionActivity';
 import {
-  getSessionRecentMessagesForVoiceTool,
   getSessionTranscriptForVoiceTool,
 } from '@/voice/tools/actionImpl/sessionRecentMessages';
 import { listRecentPathsForVoiceTool } from '@/voice/tools/actionImpl/pathsListRecent';
@@ -6632,8 +6631,6 @@ function deferActionPort<T>(create: () => T): () => T {
         captured?.dispose();
       }
     },
-    sessionRecentMessagesGet: async ({ sessionId, serverId, limit, cursor, includeUser, includeAssistant, maxCharsPerMessage }) =>
-      await getSessionRecentMessagesForVoiceTool({ sessionId, serverId, limit, cursor, includeUser, includeAssistant, maxCharsPerMessage }),
 
     resetGlobalVoiceAgent: async () => {
       await resetVoiceAgentPersistenceState({

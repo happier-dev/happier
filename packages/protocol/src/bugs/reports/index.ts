@@ -51,12 +51,5 @@ export {
   type BugReportLogSelection,
   type BugReportDiagnosticsRequest,
   type BugReportSessionDiagnostics,
-  sanitizeBugReportDaemonDiagnosticsPayload,
-  sanitizeBugReportStackContextPayload,
-  type BugReportMachineDaemonLogLike,
-  type BugReportMachineDaemonStateLike,
-  type BugReportMachineDiagnosticsLike,
-  type BugReportMachineRuntimeLike,
-  type BugReportMachineStackContextLike,
 } from './machineDiagnostics.js';
 export { buildBugReportExportBundle, serializeBugReportExportBundle, type BugReportExportArtifact, type BugReportExportBundle } from './export.js';

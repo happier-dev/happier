@@ -17,6 +17,7 @@ import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.
 import { RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
 import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { buildWorkflowSelectionFromServerStartSpawnDraftV1 } from './workflowSessionAuthoringV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { readWorkflowDefinitionLaunchSelectionsV1 } from './workflowRunLaunchProfilesV1.js';
 import { ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -725,6 +726,33 @@ describe('accepted Workflow selection bindings', () => {
         } } });
     expect(replay).toMatchObject({ ok: true });
     expect(reads).toEqual([]);
+  });
+
+  it('materializes a scheduled Session with empty or explicit option overrides', async () => {
+    const configuration = {
+      model: { value: null, updatedAtMs: 1 },
+      mode: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 },
+      options: {},
+    };
+    const accept = (draft: NonNullable<Parameters<typeof buildWorkflowSelectionFromServerStartSpawnDraftV1>[0]['configuration']>) => materialize({
+      definition: { ...definition, defaults: buildWorkflowSelectionFromServerStartSpawnDraftV1({ agentTarget, configuration: draft }) },
+    });
+    const empty = await accept(configuration);
+    expect(empty).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { agentTarget } }] } });
+    if (empty.ok) expect(empty.snapshot.materializedLeaves[0]?.selection.sessionConfigOptionOverrides).toBeUndefined();
+
+    const result = await accept({ ...configuration, options: {
+      allowIndexing: { value: false, updatedAtMs: 2 },
+      reasoning: { value: 'low', updatedAtMs: 7 },
+    } });
+    expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+      sessionConfigOptionOverrides: {
+        v: 1,
+        updatedAt: 7,
+        overrides: { allowIndexing: { value: false, updatedAt: 2 }, reasoning: { value: 'low', updatedAt: 7 } },
+      },
+    } }] } });
   });
 
   describe('what a Preset sets up for an Agent step', () => {

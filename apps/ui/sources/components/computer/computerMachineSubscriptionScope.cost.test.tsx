@@ -55,7 +55,6 @@ function createExecutor(machineRpc: ComputerMachineRpc) {
         sessionModesList: unavailablePort,
         sessionList: unavailablePort,
         sessionActivityGet: unavailablePort,
-        sessionRecentMessagesGet: unavailablePort,
         resetGlobalVoiceAgent: unavailablePort,
         daemonMemorySearch: unavailablePort,
         daemonMemoryGetWindow: unavailablePort,

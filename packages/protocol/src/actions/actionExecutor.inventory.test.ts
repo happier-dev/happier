@@ -98,7 +98,6 @@ function createDeps(): ActionExecutorDeps {
     sessionTargetTrackedSet: vi.fn(async () => ({})),
     sessionList: vi.fn(async () => ({})),
     sessionActivityGet: vi.fn(async () => ({})),
-    sessionRecentMessagesGet: vi.fn(async () => ({})),
 
     resetGlobalVoiceAgent: vi.fn(),
     teleportVoiceAgentToSessionRoot: vi.fn(async () => ({ ok: true })),

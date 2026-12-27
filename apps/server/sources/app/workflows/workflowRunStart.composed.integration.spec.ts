@@ -174,7 +174,7 @@ describe("composed saved Workflow start admission", () => {
             sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
             sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused,
             sessionTargetTrackedSet: unused, sessionList: unused, sessionActivityGet: unused,
-            sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: () => { throw new Error("unexpected_native_execution"); },
+            resetGlobalVoiceAgent: () => { throw new Error("unexpected_native_execution"); },
             teleportVoiceAgentToSessionRoot: unused,
             daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
         });

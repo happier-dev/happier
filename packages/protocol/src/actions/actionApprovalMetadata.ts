@@ -29,8 +29,6 @@ export const ActionApprovalPolicySchema = lazyZodSchema(() => z.strictObject({
    * changes access or hands over a screen or clipboard keeps its question.
    */
   directSurfaces: z.optional(z.readonly(z.array(z.keyof(ActionSurfaceSchema)))),
-  /** Only host-stamped Run cleanup retains consent; public Session callers keep the danger default. */
-  scopeAdmissionOwnsConfirmation: z.optional(z.literal(true)),
   pluginCaptureWaiver: z.optional(z.literal(true)),
   /** The person's allowed share of this exact target answers the default Ask; an Ask they saved still wins. */
   shareConsent: z.optional(z.literal(true)),

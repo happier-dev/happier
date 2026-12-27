@@ -271,7 +271,7 @@ describe('daemon browser reverse dispatch protocol boundary', () => {
       machinesList: unused, serversList: unused, reviewEnginesList: unused, agentsBackendsList: unused,
       agentsModelsList: unused, sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
       sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused,
-      sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+      sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
       // Unrelated host effects fail loudly if this browser boundary fixture reaches them.
       daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
     });

@@ -23,7 +23,7 @@ function createDeps(): ActionExecutorDeps {
     sessionModeSet: async () => ({}), sessionModesList: async () => ({}),
     sessionTargetPrimarySet: async () => ({}), sessionTargetTrackedSet: async () => ({}),
     sessionList: async () => ({}), sessionActivityGet: async () => ({}),
-    sessionRecentMessagesGet: async () => ({}), resetGlobalVoiceAgent: () => {},
+    resetGlobalVoiceAgent: () => {},
   };
 }
 

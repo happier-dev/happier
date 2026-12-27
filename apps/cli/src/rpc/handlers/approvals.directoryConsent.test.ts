@@ -16,7 +16,7 @@ function createBoundaryDeps(overrides: Partial<ActionExecutorDeps>): ActionExecu
         sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
         sessionModeSet: unused, sessionModesList: unused,
         sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused, sessionList: unused,
-        sessionActivityGet: unused, sessionRecentMessagesGet: unused,
+        sessionActivityGet: unused,
         daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
         resetGlobalVoiceAgent: unused,
         ...overrides,

@@ -64,7 +64,6 @@ function createAgentActionExecutor(params: Readonly<{
     }),
     sessionList: async () => ({ sessions: [] }),
     sessionActivityGet: async () => ({}),
-    sessionRecentMessagesGet: async () => ({}),
     daemonMemorySearch: async () => ({ v: 1, ok: true, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}),

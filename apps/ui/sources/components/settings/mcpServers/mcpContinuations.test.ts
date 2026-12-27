@@ -82,7 +82,7 @@ function harness(initial: McpServerCatalogV1 = { v: 1, servers: [], bindings: []
         agentsBackendsList: unexpectedBoundary, agentsModelsList: unexpectedBoundary, sessionSendMessage: unexpectedBoundary,
         sessionPermissionRespond: unexpectedBoundary, sessionUserActionAnswer: unexpectedBoundary, sessionModeSet: unexpectedBoundary,
         sessionModesList: unexpectedBoundary, sessionTargetPrimarySet: unexpectedBoundary, sessionTargetTrackedSet: unexpectedBoundary,
-        sessionList: unexpectedBoundary, sessionActivityGet: unexpectedBoundary, sessionRecentMessagesGet: unexpectedBoundary,
+        sessionList: unexpectedBoundary, sessionActivityGet: unexpectedBoundary,
         daemonMemorySearch: unexpectedBoundary, daemonMemoryGetWindow: unexpectedBoundary, daemonMemoryEnsureUpToDate: unexpectedBoundary,
         resetGlobalVoiceAgent: () => { throw new Error('Unexpected host effect'); },
         isActionEnabled: () => !disabled,

@@ -57,7 +57,6 @@ function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
     sessionTargetTrackedSet: unavailable,
     sessionList: unavailable,
     sessionActivityGet: unavailable,
-    sessionRecentMessagesGet: unavailable,
     daemonMemorySearch: unavailable,
     daemonMemoryGetWindow: unavailable,
     daemonMemoryEnsureUpToDate: unavailable,

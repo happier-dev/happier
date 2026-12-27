@@ -328,7 +328,7 @@ describe('shared workflow definition create', () => {
       reviewEnginesList: unused, agentsBackendsList: unused, agentsModelsList: unused,
       sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
       sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused,
-      sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+      sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
     };
     const result = await resolveInputOptions({ deps, ctx: { surface: 'ui' }, actionId: null,
       optionsSourceId: 'workflows.references.available', input: {},

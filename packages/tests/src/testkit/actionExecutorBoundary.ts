@@ -28,7 +28,6 @@ export function createActionExecutorBoundaryFixture(overrides: Partial<ActionExe
         sessionModesList: unexpected,
         sessionList: unexpected,
         sessionActivityGet: unexpected,
-        sessionRecentMessagesGet: unexpected,
         resetGlobalVoiceAgent: unexpected,
         daemonMemorySearch: unexpected,
         daemonMemoryGetWindow: unexpected,

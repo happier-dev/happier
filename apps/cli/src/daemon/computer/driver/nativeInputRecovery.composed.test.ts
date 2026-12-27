@@ -28,7 +28,7 @@ function controlExecutor(routes: ReturnType<typeof createComputerRoutes>, action
     machinesList: unavailablePort, serversList: unavailablePort, reviewEnginesList: unavailablePort,
     agentsBackendsList: unavailablePort, agentsModelsList: unavailablePort, sessionSendMessage: unavailablePort,
     sessionModeSet: unavailablePort, sessionModesList: unavailablePort, sessionList: unavailablePort,
-    sessionActivityGet: unavailablePort, sessionRecentMessagesGet: unavailablePort, resetGlobalVoiceAgent: unavailablePort,
+    sessionActivityGet: unavailablePort, resetGlobalVoiceAgent: unavailablePort,
     daemonMemorySearch: unavailablePort, daemonMemoryGetWindow: unavailablePort, daemonMemoryEnsureUpToDate: unavailablePort,
     runtimeActionExecute: createComputerRuntimeActionExecutor({
       fallback: createUnavailableRuntimeActionExecutor(),

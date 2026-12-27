@@ -456,7 +456,7 @@ describe('SCM Action execution at the Git backend', () => {
       agentsBackendsList: unused, agentsModelsList: unused, sessionSendMessage: unused,
       sessionPermissionRespond: unused, sessionUserActionAnswer: unused, sessionTargetPrimarySet: unused,
       sessionTargetTrackedSet: unused, sessionList: unused, sessionActivityGet: unused,
-      sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+      resetGlobalVoiceAgent: unused,
       sessionModeSet: unused, sessionModesList: unused,
       daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
       isApprovalExecutionOriginCurrent,

@@ -710,7 +710,7 @@ describe('Follow exact Home Action transport', () => {
             sessionFork: unused, sessionRollback: unused, sessionSpawnNew: unused, pathsListRecent: unused,
             machinesList: unused, serversList: unused, reviewEnginesList: unused, agentsBackendsList: unused,
             agentsModelsList: unused, sessionSendMessage: unused, sessionModeSet: unused, sessionModesList: unused,
-            sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+            sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
             daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
         });
         let preferences = { assigned: false, direct: true, team: false, group: true };

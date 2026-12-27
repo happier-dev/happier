@@ -84,7 +84,7 @@ function createPoolActionExecutor(host: ConnectedServiceConfigurationActionHostV
         sessionSpawnNew: unexpected, pathsListRecent: unexpected, machinesList: unexpected, serversList: unexpected,
         reviewEnginesList: unexpected, agentsBackendsList: unexpected, agentsModelsList: unexpected,
         sessionSendMessage: unexpected, sessionModeSet: unexpected, sessionModesList: unexpected,
-        sessionList: unexpected, sessionActivityGet: unexpected, sessionRecentMessagesGet: unexpected,
+        sessionList: unexpected, sessionActivityGet: unexpected,
         resetGlobalVoiceAgent: unexpected, daemonMemorySearch: unexpected, daemonMemoryGetWindow: unexpected,
         daemonMemoryEnsureUpToDate: unexpected,
         connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),

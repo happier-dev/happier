@@ -473,9 +473,6 @@ const SessionFollowEdgeAcknowledgeRequestV1Schema = lazyZodSchema(() => noOrigin
     }),
   ]),
 }).check(z.superRefine((value, context) => {
-  if ((value.relation === 'manager') !== (value.attachedAt !== undefined)) {
-    context.addIssue({ code: 'custom', path: ['attachedAt'], message: 'Manager ACK requires the exact attachment timestamp' });
-  }
   if (value.sourceSessionId === value.destinationSessionId) {
     context.addIssue({ code: 'custom', path: ['sourceSessionId'], message: 'Follow requires distinct Sessions' });
   }

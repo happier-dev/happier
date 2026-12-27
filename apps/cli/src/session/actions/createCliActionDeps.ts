@@ -2858,7 +2858,6 @@ export function createCliActionDeps(params: CliActionDepsParams,
     },
     sessionAwarenessWait: awarenessDeps.sessionAwarenessWait,
     sessionActivityGet: awarenessDeps.sessionActivityGet,
-    sessionRecentMessagesGet: transcriptDeps.sessionRecentMessagesGet,
 
     subagentsControl: ({ sessionId, ...request }, context) =>
       callLiveSessionActionRpc(sessionId, SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL, request, context, SESSION_SUBAGENTS_CONTROL_ACTION_ID),
