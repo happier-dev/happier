@@ -66,8 +66,8 @@ export function observeExecutionRunPermissionStore(
     ...(store.completeRequest ? { completeRequest: async (params: Parameters<NonNullable<ExecutionRunPermissionRequestStore['completeRequest']>>[0]) => {
       const completed = await store.completeRequest!(params); changed(); return completed;
     } } : {}),
-    ...(store.cancelRunRequests ? { cancelRunRequests: async (runId: string) => {
-      await store.cancelRunRequests!(runId); changed();
+    ...(store.cancelRunRequests ? { cancelRunRequests: async (...params: Parameters<AgentStateRequestStore['cancelRunRequests']>) => {
+      await store.cancelRunRequests!(...params); changed();
     } } : {}),
     ...(store.retireCompletedRequestsForTurn ? { retireCompletedRequestsForTurn: async (id: string) => {
       await store.retireCompletedRequestsForTurn!(id); changed();

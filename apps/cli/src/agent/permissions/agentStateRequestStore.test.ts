@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { accountSettingsParse, StrictJsonValueSchema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { AgentState } from '@/api/types';
 import { configuration } from '@/configuration';
 import type { PermissionRequestPushSender } from '@/settings/notifications/permissionRequestPush';
@@ -591,6 +592,44 @@ describe('AgentStateRequestStore', () => {
         expect(state).toEqual({ requests: {}, completedRequests: { permission: completed } });
         expect(notifyRequest).not.toHaveBeenCalled();
         store.dispose();
+    });
+
+    it('withdraws only the stopped Run response questions after an applying answer releases its request', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Run question]' });
+        const runId = 'run';
+        const occurrenceId = 'current-controller';
+        const turnId = 'current-turn';
+        const publish = async (providerRequestId: string, scope: { runId?: string; occurrenceId?: string; turnId?: string; toolName?: string } = {}) => {
+            const requestId = buildRunScopedExecutionPermissionRequestId({
+                runId: scope.runId ?? runId, controllerOccurrenceId: scope.occurrenceId ?? occurrenceId, providerRequestId,
+            });
+            await store.publishRequestAndWait({ requestId, turnId: scope.turnId ?? turnId, toolName: scope.toolName ?? 'AskUserQuestion',
+                toolInput: {}, createdAt: 1 });
+            return requestId;
+        };
+        try {
+            const stopped = await publish('stopped');
+            const applying = await publish('applying');
+            const retained = [
+                await publish('another-run', { runId: 'other' }),
+                await publish('another-controller', { occurrenceId: 'earlier-controller' }),
+                await publish('another-turn', { turnId: 'earlier-turn' }),
+                await publish('tool-approval', { toolName: 'Write' }),
+            ];
+            let release!: (applied: boolean) => void;
+            const answer = store.withRunRequestApplication(applying, () => new Promise(resolve => { release = resolve; }));
+            try {
+                await store.cancelRunRequests(runId, { occurrenceId, turnId });
+                expect(Object.keys(session.agentState.requests!).sort()).toEqual([applying, ...retained].sort());
+            } finally {
+                release(false);
+                await answer;
+            }
+            expect(Object.keys(session.agentState.requests!).sort()).toEqual(retained.sort());
+            expect(session.agentState.completedRequests?.[stopped]?.status).toBe('canceled');
+            expect(session.agentState.completedRequests?.[applying]?.status).toBe('canceled');
+        } finally { store.dispose(); }
     });
 
     it('does not notify a withdrawn question after its delayed publication acknowledgement', async () => {

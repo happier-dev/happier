@@ -143,6 +143,8 @@ export type AgentStateResponseTargetHandler = (
 ) => boolean | void | PromiseLike<boolean | void>;
 export type AgentStateRequestStoreUnsubscribe = () => void;
 type RunPermissionRequestIdentity = NonNullable<ReturnType<typeof readRunScopedExecutionPermissionRequestIdentity>>;
+export type ExecutionRunRequestTurn = Readonly<{ occurrenceId: string; turnId: string }>;
+type RunRequestRetirement = Readonly<{ turn?: ExecutionRunRequestTurn }>;
 export type AgentStateResponseTargetRegistration = Readonly<{ application?: 'beforeCompletion' }>;
 
 /** Session-owned delivery registrations shared by permission store views. */
@@ -537,7 +539,7 @@ export class AgentStateRequestStore {
         cancel: () => void;
     }>>();
     private unsubscribeHomeSaving: (() => void) | null = null;
-    private readonly applyingRunResponses = new Map<string, { runEnded: boolean }>();
+    private readonly applyingRunResponses = new Map<string, { retirement?: RunRequestRetirement }>();
     private appliedCompletionOwner: AgentStateRequestStore = this;
     private appliedCompletions = new Map<string, RetainedAppliedCompletion>();
     private target: AgentStateRequestPersistenceOwner;
@@ -691,7 +693,7 @@ export class AgentStateRequestStore {
         const runId = readRunScopedExecutionPermissionRequestIdentity(requestId)?.runId;
         if (!runId) return await apply();
         if (this.applyingRunResponses.has(requestId)) return false;
-        const applying = { runEnded: false };
+        const applying: { retirement?: RunRequestRetirement } = {};
         this.applyingRunResponses.set(requestId, applying);
         let completed = false;
         try {
@@ -699,8 +701,8 @@ export class AgentStateRequestStore {
             return completed;
         } finally {
             this.applyingRunResponses.delete(requestId);
-            if (applying.runEnded && !completed) await this.cancelRunRequests(runId).catch(() => {
-                logger.warnLocalFile(`${this.logPrefix} Request settlement failed for ended Run`, { runId });
+            if (applying.retirement && !completed) await this.cancelRunRequests(runId, applying.retirement.turn).catch(() => {
+                logger.warnLocalFile(`${this.logPrefix} Run request settlement failed`, { runId });
             });
         }
     }
@@ -1690,17 +1692,17 @@ export class AgentStateRequestStore {
         await this.cancelRequests(params);
     }
 
-    async cancelRunRequests(runId: string): Promise<void> {
+    async cancelRunRequests(runId: string, turn?: ExecutionRunRequestTurn): Promise<void> {
         await this.cancelRequests({
-            scope: { runId },
-            reason: 'Execution run ended',
+            scope: { runId, turn },
+            reason: turn ? 'Execution run turn stopped' : 'Execution run ended',
             decision: 'abort',
             requestIds: [],
         });
     }
 
     private async cancelRequests(params: Readonly<{
-        scope?: 'foreground' | Readonly<{ runId: string }>;
+        scope?: 'foreground' | (Readonly<{ runId: string }> & RunRequestRetirement);
         preserveQuestions?: boolean;
         reason: string;
         decision?: string;
@@ -1717,11 +1719,15 @@ export class AgentStateRequestStore {
                 && params.cancelledTurnIds.has(entry.turnId) && isStoredQuestion(entry);
             if (params.scope === 'foreground' && readRunScopedExecutionPermissionRequestIdentity(id)) return false;
             if (typeof params.scope === 'object') {
-                if (readRunScopedExecutionPermissionRequestIdentity(id)?.runId !== params.scope.runId) return false;
-                // Provider delivery can end the Run before its answer is saved. Its
+                const identity = readRunScopedExecutionPermissionRequestIdentity(id);
+                const { runId, turn } = params.scope;
+                if (identity?.runId !== runId) return false;
+                if (turn && (identity.controllerOccurrenceId !== turn.occurrenceId || entry.turnId !== turn.turnId
+                    || !isStoredQuestion(entry))) return false;
+                // Provider delivery can end the turn or Run before its answer is saved. Its
                 // completion owns this row until it either saves or releases it.
                 const applying = this.applyingRunResponses.get(id);
-                if (applying) applying.runEnded = true;
+                if (applying && (!turn || !applying.retirement)) applying.retirement = { turn };
                 return !applying && !this.appliedCompletions.has(id);
             }
             if (params.preserveQuestions && isDurableAgentStructuredQuestionRequest(readStoredQuestionClassification(entry))) return false;

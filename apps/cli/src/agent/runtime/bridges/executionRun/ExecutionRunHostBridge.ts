@@ -199,7 +199,7 @@ import {
   type ExecutionRunPermissionRequestStore,
   type ExecutionRunPermissionRequestStoreProvider,
 } from './executionRunPermissionResponseTarget';
-import type { AgentStateResponseTargetDispatch } from '@/agent/permissions/agentStateRequestStore';
+import type { AgentStateResponseTargetDispatch, ExecutionRunRequestTurn } from '@/agent/permissions/agentStateRequestStore';
 import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -3378,13 +3378,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       () => this.finishRunInRunSecretScope(runId, next, toolResult, structuredMeta, pendingReturn));
   }
 
-  private async settleRunRequests(run: ExecutionRunState, controller: ExecutionRunController | undefined): Promise<void> {
+  private async settleRunRequests(
+    run: ExecutionRunState,
+    inputStore: ExecutionRunPermissionRequestStore | undefined,
+    turn?: ExecutionRunRequestTurn,
+  ): Promise<void> {
     try {
-      const inputStore = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : null;
       const store = inputStore ?? (run.sessionId === null ? null : this.getPermissionRequestStore?.());
-      await store?.cancelRunRequests?.(run.runId);
+      await store?.cancelRunRequests?.(run.runId, turn);
     } catch {
-      logger.warnLocalFile('[EXECUTION RUN] Request settlement failed for ended Run', { runId: run.runId });
+      logger.warnLocalFile('[EXECUTION RUN] Run request settlement failed', { runId: run.runId });
     }
   }
 
@@ -3436,7 +3439,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               kind: 'settle', runId: run.runId, updatedAt: next.finishedAtMs,
             }).catch(() => logger.warnLocalFile('[ExecutionRun] Could not settle helper activity', { runId: run.runId }));
           }
-          return this.settleRunRequests(run, controller);
+          return this.settleRunRequests(run, controller?.kind === 'backend'
+            ? controller.currentInputPermissionRequestStore?.store : undefined);
         },
         onWorkerUpdateRetained: async (input) => {
           this.workerUpdates.set(input.localId, input);
@@ -5231,13 +5235,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     params: Readonly<{ occurrenceId: string; turnId: string }>,
   ): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse> {
     if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
-    return await cancelCurrentExecutionRunTurn({
+    const run = this.runs.get(runId);
+    const controller = this.controllers.get(runId);
+    const inputStore = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
+    const result = await cancelCurrentExecutionRunTurn({
       runId,
       ...params,
       runs: this.runs,
       controllers: this.controllers,
       occurrenceReader: this.runOccurrenceWitnesses.reader,
     });
+    if (result.ok && run && run.sessionId !== null) await this.settleRunRequests(run, inputStore, result);
+    return result;
   }
 
   async stop(runId: string, admittedRun?: ExecutionRunState): ReturnType<typeof stopExecutionRun> {
