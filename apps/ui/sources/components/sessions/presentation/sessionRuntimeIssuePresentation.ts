@@ -495,7 +495,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readExecutionRunIssueReason(issue, error.runtimeIssueV1)
-            ?? issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
+            ?? (issue.unexplained ? issue.summary : issue.message)
+            ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
         if (message) return {
             message, reset: issue.reset, recovery: issue.recovery,
             ...(issue.recoveryAction === 'choose_model' ? { modelDetails: issue.technicalLines } : {}),

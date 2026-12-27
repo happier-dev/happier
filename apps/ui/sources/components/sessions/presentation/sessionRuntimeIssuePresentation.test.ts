@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
+import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
@@ -162,6 +163,24 @@ it('shows the Agent’s own reason for a failed Run turn instead of a line that 
     const { providerErrorMessage: _reason, ...unexplained } = failureCause;
     expect(presentExecutionRunFailureSummary({ ...run, runtimeIssueV1: { ...failed, failureCause: unexplained } }).summary)
         .toBe(t('errors.agentStoppedWithError'));
+});
+
+it.each([
+    { source: 'agent_process_exit', code: 'agent_process_exit', sanitizedPreview: 'Provider process exited' },
+    { source: 'agent_session_error', code: 'codex_app_server_unexpected_exit', sanitizedPreview: 'Provider session failed',
+        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', retryable: false } },
+] as const)('shows the same Agent stop sentence in the Run and Session for $code', async (failure) => {
+    await useLanguage('en');
+    const runtimeIssueV1 = issue(failure);
+    const runError = { code: failure.code, runtimeIssueV1 };
+    const sessionText = resolveTranscriptMessageDisplayText({
+        kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: failure.sanitizedPreview,
+        meta: { source: 'runtime', runtimeIssueV1 },
+    }).text;
+
+    expect(sessionText).toBe(t('errors.agentStoppedWithError'));
+    expect(presentExecutionRunFailure(runError)?.message).toBe(sessionText);
+    expect(presentExecutionRunFailureSummary(runError).summary).toBe(sessionText);
 });
 
 it('says that the organization blocks the Agent of a refused start', () => {
