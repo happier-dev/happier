@@ -151,6 +151,25 @@ function readArchiveChecksums(archivesDir) {
 }
 
 /**
+ * A Session in a Linux container needs the Linux helper of that container's architecture, whatever
+ * this computer runs. The Linux archives already hold these static programs; the daemon reads them from `targets/`.
+ */
+function resolveSessionTargetHelpers(archivesDir, checksums) {
+    return CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST
+        .filter((entry) => entry.asset === 'process-custody' && entry.platformDir.endsWith('-linux')
+            && (checksums.has(entry.archiveName) || fs.existsSync(path.join(archivesDir, entry.archiveName))))
+        .map((entry) => {
+            const target = `linux-${entry.platformDir.split('-')[0]}`;
+            return {
+                ...entry,
+                asset: `${entry.asset}.${target}`,
+                archiveBinaryName: entry.binaryName,
+                binaryName: `targets/${entry.binaryName}.${target}`,
+            };
+        });
+}
+
+/**
  * Runtime-asset leaves this distribution actually shipped for `platformDir`.
  * Staging is decided by the canonical archive inventory, never by guessing at
  * file presence, so a staged-but-corrupt archive still fails closed downstream.
@@ -166,7 +185,7 @@ function resolveUnpackEntries(archivesDir, platformDir, tools, checksums) {
         && fs.existsSync(path.join(archivesDir, RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME))
         ? platformTools.filter((entry) => fs.existsSync(path.join(archivesDir, entry.archiveName)))
         : platformTools;
-    return [...bundledTools, ...runtimeAssets];
+    return [...bundledTools, ...runtimeAssets, ...(tools ? [] : resolveSessionTargetHelpers(archivesDir, checksums))];
 }
 
 function manifestEntryKey(entry) {
@@ -369,13 +388,16 @@ async function unpackManifestEntry(entry, archivesDir, unpackedPath, checksums) 
     }
     verifyArchiveChecksumValue(archivePath, checksums.get(entry.archiveName));
 
+    const binaryPath = path.join(unpackedPath, entry.binaryName);
     if (entry.archiveType === 'zip') {
         unpackZipArchive(archivePath, unpackedPath);
     } else {
-        await unpackArchive(archivePath, unpackedPath);
+        await unpackArchive(archivePath, path.dirname(binaryPath));
+    }
+    if (entry.archiveBinaryName) {
+        fs.renameSync(path.join(path.dirname(binaryPath), entry.archiveBinaryName), binaryPath);
     }
 
-    const binaryPath = path.join(unpackedPath, entry.binaryName);
     if (!fs.existsSync(binaryPath)) {
         throw new Error(`Expected binary not found after extraction: ${binaryPath}`);
     }

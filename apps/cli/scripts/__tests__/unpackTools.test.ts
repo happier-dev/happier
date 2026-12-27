@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { createRequire } from 'node:module';
@@ -12,6 +12,8 @@ import { createRequire } from 'node:module';
 import { ZipArchive } from 'archiver';
 import * as tar from 'tar';
 import { describe, expect, it } from 'vitest';
+
+import { resolveProcessCustodyTargetExecutable } from '@happier-dev/cli-common/process';
 
 const require = createRequire(import.meta.url);
 
@@ -424,6 +426,37 @@ describe('unpack-tools managed runtime asset', () => {
     await expect(unpacker.unpackTools(options)).resolves.toEqual({ success: true, alreadyUnpacked: false });
     await expect(readFile(join(toolsDir, 'unpacked', 'happier-process-custody'), 'utf8')).resolves.toBe('custody-bytes');
     await expect(unpacker.unpackTools(options)).resolves.toEqual({ success: true, alreadyUnpacked: true });
+  });
+
+  it.each(['x64-win32', 'arm64-linux'])('installs the Linux helpers for containers on %s, also over an older install', async (platformDir) => {
+    const toolsDir = await mkdtemp(join(tmpdir(), 'happier-custody-targets-'));
+    const archives = join(toolsDir, 'archives');
+    await mkdir(archives);
+    const checksums: Record<string, string> = {};
+    const stage = async (platform: string) => {
+      const binary = platform === 'x64-win32' ? 'happier-process-custody.exe' : 'happier-process-custody';
+      const staging = await mkdtemp(join(toolsDir, 'staging-'));
+      await writeFile(join(staging, binary), `custody ${platform}`);
+      const archiveName = `happier-process-custody-${platform}.tar.gz`;
+      await createTarGz(staging, join(archives, archiveName), [binary]);
+      checksums[archiveName] = await sha256(join(archives, archiveName));
+      await writeRuntimeAssetChecksums(archives, checksums);
+      return binary;
+    };
+    const unpacker = require('../unpack-tools.cjs') as UnpackToolsModule;
+    const hostBinary = await stage(platformDir);
+    await unpacker.unpackTools({ platformDir, toolsDir });
+    for (const platform of ['x64-linux', 'arm64-linux']) await stage(platform);
+
+    await expect(unpacker.unpackTools({ platformDir, toolsDir })).resolves.toEqual({ success: true, alreadyUnpacked: false });
+    for (const arch of ['x64', 'arm64'] as const) {
+      const helper = resolveProcessCustodyTargetExecutable(arch, 'linux', (...segments) => join(toolsDir, '..', ...segments.map(segment => segment === 'tools' ? basename(toolsDir) : segment)));
+      expect(helper, arch).not.toBeNull();
+      await expect(readFile(helper!, 'utf8')).resolves.toBe(`custody ${arch}-linux`);
+      if (process.platform !== 'win32') expect((await stat(helper!)).mode & 0o111).not.toBe(0);
+    }
+    await expect(readFile(join(toolsDir, 'unpacked', hostBinary), 'utf8')).resolves.toBe(`custody ${platformDir}`);
+    await expect(unpacker.unpackTools({ platformDir, toolsDir })).resolves.toEqual({ success: true, alreadyUnpacked: true });
   });
 
   it('unpacks separate custody and managed wrapper archives and records wrapper integrity', async () => {
