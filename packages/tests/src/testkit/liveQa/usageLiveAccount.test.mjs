@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -210,15 +210,16 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         assert.ok(await stat(locator), 'the Account may have been created even when its reply was lost');
     });
 
-    for (const { status, body, diagnostic, formerProfileStatus = 401 } of [
+    for (const { status, body, diagnostic, formerProfileStatus = 401, homeRestarts = false } of [
         { status: 503, body: { error: 'database_transaction_timeout', statusCode: 503 },
             diagnostic: { code: 'database_transaction_timeout' } },
         { status: 200, body: { status: 'disabled_pending_completion' },
             diagnostic: { status: 'disabled_pending_completion' } },
         { status: 200, body: { status: 'deleted', unconfirmedExternalSteps: [] } },
+        { status: 200, body: { status: 'deleted', unconfirmedExternalSteps: [] }, homeRestarts: true },
         { status: 200, body: { status: 'deleted', unconfirmedExternalSteps: [] }, formerProfileStatus: 503,
             diagnostic: { stage: 'verification', httpStatus: 503, status: 'deleted' } },
-    ]) test(`persists custody before enrollment and reports ${diagnostic?.stage ?? body.error ?? body.status} beside the setup failure`, async t => {
+    ]) test(`persists custody before enrollment and reports ${diagnostic?.stage ?? body.error ?? body.status} beside the setup failure${homeRestarts ? ' once a restarting Home is back' : ''}`, async t => {
         const fixtureRoot = await mkdtemp(join(tmpdir(), 'usage-account-evidence-test-'));
         t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
         for (const key of ['HAPPIER_STACK_HOME_DIR', 'TMPDIR']) {
@@ -236,9 +237,18 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         const locator = () => events.find(event => event.step === 'fixture_recovery_locator')?.path;
         let erased = false;
         let recoveryKey;
+        let refusedHealthChecks = 0;
         const expectedStatus = body.status;
         t.mock.method(globalThis, 'fetch', async (input, init) => {
-            switch (new URL(input).pathname) {
+            const path = new URL(input).pathname;
+            const restarting = homeRestarts && recoveryKey && refusedHealthChecks < 2;
+            if (restarting && path !== '/v1/auth/challenge') {
+                if (path === '/health') refusedHealthChecks += 1;
+                throw new TypeError('fetch failed', { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) });
+            }
+            switch (path) {
+                case '/health':
+                    return Response.json({ status: 'ok' });
                 case '/v1/features':
                     return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_usageFixture' } } });
                 case '/v1/auth': {
@@ -278,6 +288,8 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         });
 
         const emit = (step, facts) => events.push({ step, ...facts });
+        const named = [];
+        t.mock.method(console, 'error', line => named.push(line));
         await assert.rejects(withLiveUsageAccount({ app: home, home, label: 'usage-account-evidence', emit }, () => {
             assert.fail('failed enrollment must stop the journey');
         }), error => error === setupFailure);
@@ -287,6 +299,9 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         const retirement = events.filter(event => event.step.startsWith('fixture_retire') || event.step === 'fixture_account_erasure_result');
         if (diagnostic) {
             assert.deepEqual(retirement, [{ step: 'fixture_retirement_failed', owner: 'account', stage: 'erasure', httpStatus: status, locator: locator(), ...diagnostic }]);
+            assert.equal(named.length, 1, 'name the leftover even for a caller that prints no event details');
+            assert.ok(named[0].includes(basename(dirname(locator()))));
+            assert.ok(!named[0].includes(accountId) && !named[0].includes(recoveryKey));
             assert.ok(await stat(locator()), 'retain the private locator after a failed erasure');
         } else {
             assert.deepEqual(retirement, [{ step: 'fixture_account_erasure_result', status: 'deleted', httpStatus: 200 },

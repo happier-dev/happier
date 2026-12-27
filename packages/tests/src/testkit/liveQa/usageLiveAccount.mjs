@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { hostname, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
@@ -18,6 +18,7 @@ import { getHappyStacksHomeDir } from '../../../../../apps/stack/scripts/utils/p
 import * as testAuth from '../auth.ts';
 import { seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
+import { waitForOkHealth } from '../http.ts';
 import { repoRootDir } from '../paths.ts';
 import { readLoggedCommandProcessOutcome } from '../process/spawnProcess.ts';
 import { runCliJson } from '../uiE2e/cliJson.ts';
@@ -161,6 +162,10 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
             const accountFailure = error instanceof AccountRetirementError ? error : undefined;
             emit('fixture_retirement_failed', { owner, ...accountFailure?.details,
                 ...(owner === 'account' ? { locator: recovery?.locator } : {}) });
+            // Named here as well, because a caller may print an event without its details. No Account ID, no key.
+            if (owner === 'account' && recovery) {
+                console.error(`Leftover test Account: usage-qa-recovery/${basename(recoveryDirectory)} on ${hostname()}`);
+            }
             retirementFailed = true;
         }
     };
@@ -201,6 +206,8 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
         if (recovery && !accountId) retirementFailed = true;
         await retire('account', async () => {
             if (!auth || !accountId) return;
+            // A shared Home restarts whenever its source changes. If it stays away, the erasure reports why.
+            await waitForOkHealth(home.origin, { timeoutMs: 120_000 }).catch(() => {});
             const erasure = await retireLiveUsageAccount({ home, accountId, locator: recovery?.locator, request });
             if (erasure.status !== 'deleted') throw new AccountRetirementError({ stage: 'erasure', ...erasure });
             accountErased = true;

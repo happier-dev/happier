@@ -317,7 +317,7 @@ export async function waitForAuthenticatedRouteUi(params: Readonly<{
     if (hasPathname(initialTargetUrl, expectedPathname) && !hasPathname(params.page.url(), expectedPathname)) {
       await gotoDomContentLoadedWithPathFallback(params.page, initialTargetUrl, expectedPathname, timeoutMs);
     } else {
-      await params.page.reload({ waitUntil: 'domcontentloaded' });
+      await params.page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
     }
     await waitForRouteUiOnce();
   }
@@ -402,7 +402,7 @@ async function waitForHomeUi(params: Readonly<{
     await waitForHomeUiOnce();
   } catch (error) {
     if (!reloadOnFailure) throw error;
-    await params.page.reload({ waitUntil: 'domcontentloaded' });
+    await params.page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await waitForHomeUiOnce();
   }
 }

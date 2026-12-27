@@ -822,6 +822,29 @@ describe('waitForAuthenticatedRouteUi', () => {
     );
     expect(page.reload).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['waitForAuthenticatedRouteUi', 'new-session-composer-input', 'http://127.0.0.1:3000/new'],
+    ['waitForAuthenticatedHomeUi', 'session-getting-started-kind-create_session', 'http://127.0.0.1:3000/'],
+  ])('%s gives its reload the same time as the wait, for an App that is still building', async (name, testId, url) => {
+    let nowMs = 0;
+    let built = false;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const page = {
+      getByTestId: (id: string) => ({ count: async () => (built && id === testId ? 1 : 0) }),
+      goto: vi.fn(async () => {}),
+      waitForTimeout: vi.fn(async (delayMs: number) => { nowMs += delayMs; }),
+      // Playwright ends a reload after 30 s unless told otherwise; this build takes 119 s.
+      reload: vi.fn(async (options?: Readonly<{ timeout?: number }>) => {
+        if ((options?.timeout ?? 30_000) < 119_000) throw new Error('page.reload: Timeout exceeded');
+        built = true;
+      }),
+      url: () => url,
+    };
+    const helper = (pageNavigation as Record<string, unknown>)[name] as (params: unknown) => Promise<void>;
+    await expect(helper({ page, expectedPathname: '/new', requiredTestIds: [testId], timeoutMs: 180_000 }))
+      .resolves.toBeUndefined();
+  });
 });
 
 describe('waitForSessionActionsHomeUi', () => {
