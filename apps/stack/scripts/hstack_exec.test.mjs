@@ -750,14 +750,34 @@ test('a run with --queue-first gets the next place, also before one that asks mo
   assert.deepEqual(order, ['first', 'other']);
 });
 
+test('runs with --queue-first and the others take the next place in turns', { skip, timeout: 90_000 }, async t => {
+  const { start, worker } = checkout(t);
+  const places = join(worker, '.happier-stack/run/places');
+  mkdirSync(places, { recursive: true });
+  const holder = spawn('flock', ['-F', join(places, 'large-1'), 'sleep', '80'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const order = [];
+  const wait = (word, ...options) => {
+    const child = start(...options, '--', 'sh', '-c', `echo ${word}; sleep 1`);
+    t.after(() => child.kill());
+    child.stdout.on('data', data => order.push(String(data).trim()));
+    return new Promise(resolve => child.once('close', resolve));
+  };
+  const runs = [wait('other', '--worker'), ...[1, 2, 3].map(n => wait(`first ${n}`, '--worker', '--queue-first'))];
+  await sleep(4000);
+  holder.kill();
+  assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0]);
+  assert.deepEqual(order.map(word => word.split(' ')[0]), ['first', 'other', 'first', 'first']);
+});
+
 test('a run with --queue-first that waits keeps one free place, not all of them', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 2 }] }));
   const places = join(worker, '.happier-stack/run/places');
   mkdirSync(places, { recursive: true });
   // A run with --queue-first asks this worker all the time, and takes one place only.
-  const asks = setInterval(() => writeFileSync(join(places, 'large.first'), ''), 2000);
-  writeFileSync(join(places, 'large.first'), '');
+  const asks = setInterval(() => writeFileSync(join(places, 'large.waits-1'), ''), 2000);
+  writeFileSync(join(places, 'large.waits-1'), '');
   t.after(() => clearInterval(asks));
   const child = start('--worker', '--', 'echo', 'other');
   t.after(() => child.kill());

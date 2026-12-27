@@ -11,7 +11,7 @@
 # --large gives it 16 here and 20 on a worker.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
-# --queue-first gives a large run the next place on a worker, before all large ones that wait without it.
+# --queue-first gives a large run the next place on a worker; if others wait without it, every second one.
 # --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout. 0.2,
 # installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
@@ -439,12 +439,13 @@ free_here() { # size places
   echo "$free"
 }
 
-# A run with --queue-first leaves a mark at each try. While the mark is fresh, the others leave it the next place: it takes one,
-# so only the last free one is kept for it.
+# Runs with --queue-first and those without leave a mark at each try. While both kinds wait, they take the last free place in
+# turns: when those with it came first every time, the others waited for nine hours.
 gives_way() { # size
-  mark=$HOME/.happier-stack/run/places/$1.first
-  if [ -n "$first" ]; then touch "$mark"; return 1; fi
-  [ -n "$(find "$mark" -mmin -0.5 2>/dev/null)" ]
+  mark=$HOME/.happier-stack/run/places/$1.waits-
+  touch "$mark${first:-0}"
+  [ "$(cat "$HOME/.happier-stack/run/places/$1.last" 2>/dev/null || echo 0)" = "${first:-0}" ] \
+    && [ -n "$(find "$mark$((1 - ${first:-0}))" -mmin -0.5 2>/dev/null)" ]
 }
 
 # Says what this worker lacks of what a run needs: docker, a type of computer, or both.
@@ -466,7 +467,7 @@ probe_worker() { # caller size needs places
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   free=$(free_here "$2" "${4:-$(default_places "$2")}")
-  if gives_way "$2" && [ "$free" -le 1 ]; then echo 'a run with --queue-first is next'; return; fi
+  if gives_way "$2" && [ "$free" -le 1 ]; then echo "a run with${first:+out} --queue-first is next"; return; fi
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"; return; }
   # Its room, and how many runs may come now.
   room=$(( (disk - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
@@ -519,7 +520,7 @@ serve() { # checkout-id folder wait size places needs command...
     # At the end of the input, read returns at once; the exit code differs between versions of bash.
     said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
   done
-  [ -z "$first" ] || rm -f "places/$size.first"
+  echo "${first:-0}" >"places/$size.last"; rm -f "places/$size.waits-${first:-0}"
   # The caller leaves the line now, so that the next one can take another place.
   echo ready
   # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
