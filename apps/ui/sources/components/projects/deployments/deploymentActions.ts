@@ -501,8 +501,24 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         /** The receipt's own cancellation; the server's receipt lifecycle decides whether it still can. */
         async cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
-            return DeploymentActionOutputSchemasV1['deployments.cancel'].parse(await invoke(
-                'deployments.cancel', { ...input, serverId: lifetime.scope.serverId }, operation));
+            const serverId = lifetime.scope.serverId;
+            const send = async (expectedReceiptRevision: number) => DeploymentActionOutputSchemasV1['deployments.cancel'].parse(
+                await invoke('deployments.cancel', { ...input, expectedReceiptRevision, serverId }, operation));
+            // Every step of a running deploy moves its receipt on. The person stops this deploy, not one step of it,
+            // so a press made on an earlier revision is sent once more for the recorded one.
+            const recordedRevision = async () => {
+                const read = DeploymentActionOutputSchemasV1['deployments.receipts.get'].safeParse(await invoke('deployments.receipts.get',
+                    { serverId, environmentId: input.environmentId, deploymentId: input.deploymentId }, operation).catch(() => null));
+                return read.success && read.data.ok && read.data.cancellable && read.data.deployment.revision !== input.expectedReceiptRevision
+                    ? read.data.deployment.revision : null;
+            };
+            const first = await send(input.expectedReceiptRevision).then(result => ({ result }), (error: unknown) => ({ error }));
+            const conflicted = 'error' in first ? first.error instanceof HappyError && first.error.code === 'deployment_conflict'
+                : !first.result.ok && first.result.error === 'deployment_conflict';
+            const revision = conflicted ? await recordedRevision() : null;
+            if (revision !== null) return send(revision);
+            if ('error' in first) throw first.error;
+            return first.result;
         },
         /**
          * One step's masked stage-log page (DEP-43): `tail` reads the latest window, a cursor the next finite page.

@@ -9,8 +9,8 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1,
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentCancelTransitionInputV1Schema,
     DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -115,6 +115,33 @@ describe('deployment UI Action callbacks', () => {
         expect(removed).toBe(1);
         expect(nativeReview.shown).toHaveLength(1);
     });
+
+    it.each([['stops a deploy whose receipt moved on since it was shown', 2], ['keeps the refusal of a receipt that did not move', 1]] as const)(
+        '%s', async (_name, recorded) => {
+            const serverId = await homes.addHome({ name: 'Cancel', serverUrl: 'https://cancel.test',
+                serverIdentityId: `srv_${'c'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+            const environment = createDeploymentEnvironmentHeaderV1({ serverId, controllerMachineId: null, buildMachineId: undefined });
+            const deployment = createDeploymentReceiptHeaderV1({ id: 'started', environmentId: environment.id, state: 'running',
+                revision: recorded, settledAtMs: undefined });
+            homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
+                body: { ok: true, environment, targetLinks: [] } });
+            homes.answer(serverId, `GET /v1/deployments/receipts/${deployment.id}`, { body: { ok: true, deployment, cancellable: true } });
+            const revisions: number[] = [];
+            homes.answer(serverId, `POST /v1/deployments/environments/${environment.id}/deployments/${deployment.id}/transitions`, { select: raw => {
+                const { expectedReceiptRevision } = DeploymentCancelTransitionInputV1Schema.parse(raw);
+                revisions.push(expectedReceiptRevision);
+                return expectedReceiptRevision === 1 ? { status: 409, body: { ok: false, error: 'deployment_conflict' } }
+                    : { body: { ok: true, environmentId: environment.id, revision: environment.revision,
+                        deploymentId: deployment.id, deploymentRevision: 3, state: 'outcome_unknown' } };
+            } });
+            const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
+                isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+            const outcome = await runDeploymentAction(() => createDeploymentActions(lifetime).cancel({
+                environmentId: environment.id, deploymentId: deployment.id, expectedReceiptRevision: 1 }));
+            expect(outcome).toMatchObject(recorded === 2 ? { kind: 'receipt', deploymentId: deployment.id }
+                : { kind: 'refused', code: 'deployment_conflict' });
+            expect(revisions).toEqual(recorded === 2 ? [1, 2] : [1]);
+        });
 
     it('sends the selected DNS placement through the reviewed Domain Action without authoring record values', async () => {
         const serverId = await homes.addHome({ name: 'Domain DNS', serverUrl: 'https://domain-dns.test',
