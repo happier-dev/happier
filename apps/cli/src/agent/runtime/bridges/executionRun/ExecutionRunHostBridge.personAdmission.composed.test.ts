@@ -186,8 +186,9 @@ it.each([
     { sender: 'unverified owner', modes: null, models: [{ agentTargetKey: 'agent:other:agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
     { sender: 'unverified owner', modes: ['read-only', 'safe-yolo'], models: null, refused: null },
     // Sharing never limits models, so a collaborator's receipt names a token's; its modes may be what sharing allows.
-    { sender: 'shared editor', modes: ['read-only'], models: [{ agentTargetKey: 'agent:other:agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
+    { sender: 'shared editor', modes: ['read-only'], models: [{ agentTargetKey: 'agent:test.c42.attribution/agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
     { sender: 'shared editor', modes: ['read-only'], models: null, refused: null },
+    { sender: 'shared editor', modes: ['read-only'], models: [{ agentTargetKey: 'agent:test.c42.attribution/agent', providerConnectionId: null, modelId: 'granted-model' }], refused: null },
     { sender: 'shared editor', modes: NON_BYPASSING_SESSION_PERMISSION_MODES, models: null, refused: null },
 ] as const)('takes a message with limits (%j) only within them, and keeps the Run open', { timeout: 75_000 }, async limits => {
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, runPendingSender: limits.sender,
@@ -198,10 +199,12 @@ it.each([
             const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
             const sessionId = fixture.session.sessionId;
             const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'owner-draft' };
+            const modelId = limits.sender === 'shared editor' && limits.models ? 'granted-model' : undefined;
             const result = await actions.execute('execution.run.start', {
                 sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
                 permissionMode: 'workspace_write', retentionPolicy: 'resumable', runClass: 'long_lived',
                 ioMode: 'streaming', launchOrigin, modelSelection: null, connectedServices: null,
+                ...(modelId ? { modelId } : {}),
             }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, executionRunLaunchOrigin: launchOrigin,
                 rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
             if (!result.ok) throw new Error(JSON.stringify(result));
@@ -211,6 +214,7 @@ it.each([
                 surface: 'rpc', authority: 'present_user', runtimeAccountId, rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
             const waiting = limits.refused ? waitForInput() : null;
             try {
+                if (modelId) expect(bridge.getPublic(runId)?.requestedConfiguration).toMatchObject({ modelId });
                 await enqueuePersonMessage(fixture, runId, 'limited-input');
                 if (limits.refused) {
                     const pendingUrl = `${fixture.serverHttpBaseUrl}/v2/sessions/${sessionId}/execution-runs/${runId}/pending`;

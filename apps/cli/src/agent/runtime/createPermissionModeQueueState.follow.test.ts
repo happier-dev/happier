@@ -119,13 +119,14 @@ describe('protected Follow queue intake', () => {
 });
 
 describe('protected Follow queue to host context', () => {
-  it.each(['represented', 'account-receipt', 'two-originals', 'selected-prefix-gap', 'selected-prefix-one-fits', 'omitted', 'wake', 'stopped-before-receipt', 'withdrawn', 'local-command',
+  it.each(['represented', 'account-receipt', 'two-originals', 'selected-prefix-gap', 'selected-prefix-one-fits', 'omitted', 'wake', 'stopped-before-receipt',
+    'run-execution-stopped-before-receipt', 'run-workflow-stopped-before-receipt', 'withdrawn', 'local-command',
     'request-live-after-version-change', 'request-live-encrypted', 'request-answered', 'request-replaced',
     'request-other-turn', 'request-withdrawn', 'request-sidechain', 'request-answered-at-dispatch', 'run-execution', 'run-workflow',
     'run-execution-quiet', 'run-workflow-quiet', 'run-execution-withdrawn', 'run-execution-permission',
     'run-execution-permission-withdrawn', 'run-execution-permission-withdrawn-at-dispatch',
     'run-execution-permission-withdrawn-quiet'] as const)('keeps exact accepted-input custody when Follow is %s', async (scenario) => {
-    const stoppedBeforeReceipt = scenario === 'stopped-before-receipt';
+    const stoppedBeforeReceipt = scenario.endsWith('stopped-before-receipt');
     let followAcknowledged = false;
     let publisherGeneration = '1';
     const observePendingSessionFollow = vi.fn<ApiSessionClient['observePendingSessionFollow']>(async () => ({
@@ -314,13 +315,14 @@ describe('protected Follow queue to host context', () => {
       });
       if (stoppedBeforeReceipt) {
         expect(sends.map(({ meta }) => meta?.localIds)).toEqual([['follow-input'], ['human-input']]);
-        expect(sends[0].prompt).toContain('retained source update 4');
-        expect(sends[1].prompt).not.toContain('retained source update 4');
+        const originalText = runScenario ? 'run-original' : 'retained source update 4';
+        expect(sends[0].prompt).toContain(originalText);
+        expect(sends[1].prompt).not.toContain(originalText);
         expect(harness.messageQueue.queue).toEqual([]);
         expect(acknowledgeSessionFollow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
           localInputId: 'follow-input',
           expectedPublisherGeneration: '2',
-          consumed: expect.objectContaining({ transcriptSeq: 4 }),
+          ...(runScenario ? { original: follow.original } : { consumed: expect.objectContaining({ transcriptSeq: 4 }) }),
           acceptance: expect.objectContaining({ localInputId: 'follow-input', userMessageSeq: 17 }),
         }));
         await vi.waitFor(() => expect(settlements).toEqual([

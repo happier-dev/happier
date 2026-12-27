@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { isPermissionModeGrantedV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from "@happier-dev/protocol/runtime/permissionIntentV1";
 import { SESSION_PERMISSION_MODES } from "@happier-dev/protocol/sessions/metadata/sessionPermissionModes";
 
 import { auth } from "@/app/auth/auth";
@@ -247,7 +248,7 @@ describe("Pending HTTP credential authority (integration)", () => {
         await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "hosted" } });
         const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         await db.sessionGrant.create({ data: { principalKind: "account", sessionId, createdByAccountId: fixture.accountId,
-            accountId: editor.id, accessLevel: "edit", canApprovePermissions: true } });
+            accountId: editor.id, accessLevel: "edit", canApprovePermissions: false } });
         const mint = async (accountId: string, grant: Partial<typeof API_TOKEN_FULL_GRANT_V1>) => (await auth.createApiToken({
             accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Run input"),
             grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, ...grant }),
@@ -273,7 +274,9 @@ describe("Pending HTTP credential authority (integration)", () => {
             const modelLimited = await send(await mint(editor.id, { models }));
             expect(modelLimited.response.statusCode, modelLimited.response.body).toBe(200);
             expect(await receiptOf(modelLimited.localId)).toMatchObject({ targetExecutionRunId: "run-a", inputAdmissionReceipt: {
-                sessionRelationship: "sharedEditor", callerInputConstraints: { models } } });
+                sessionRelationship: "sharedEditor",
+                callerInputConstraints: { models, permissionModes: NON_BYPASSING_SESSION_PERMISSION_MODES },
+            } });
 
             // In a collaborator's receipt a token's permission modes can't be told from what sharing allows.
             const collaborator = await send(await mint(editor.id, readOnly));

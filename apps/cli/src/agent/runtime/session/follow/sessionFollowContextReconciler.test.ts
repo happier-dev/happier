@@ -286,13 +286,23 @@ describe('Session Follow context reconciler', () => {
     } finally { f.dispose(); }
   });
 
-  it('settles the exact accepted Session original after abort', async () => {
+  it('does not ACK an original for a different accepted input', async () => {
+    const f = originalInputFixture(['Original']);
+    try {
+      const prepared = await f.reconcile({ signal: new AbortController().signal, followDeliveries: f.deliveries });
+      expect(prepared?.representedFollowLocalInputIds).toEqual(['original-input-1']);
+      prepared!.acknowledgeAccepted({ kind: 'admitted_input', localInputId: 'different-input', userMessageSeq: 100 });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(f.acknowledgements).toEqual([]);
+    } finally { f.dispose(); }
+  });
+
+  it('ACKs an accepted Session original after Stop', async () => {
     const f = originalInputFixture(['Original']);
     try {
       const controller = new AbortController();
       const prepared = await f.reconcile({ signal: controller.signal, followDeliveries: f.deliveries });
       expect(prepared?.representedFollowLocalInputIds).toEqual(['original-input-1']);
-      prepared!.acknowledgeAccepted({ kind: 'admitted_input', localInputId: 'different-input', userMessageSeq: 100 });
       controller.abort();
       prepared!.acknowledgeAccepted({ kind: 'admitted_input', ...f.deliveries[0]! });
       await vi.waitFor(() => expect(f.acknowledgements).toEqual([

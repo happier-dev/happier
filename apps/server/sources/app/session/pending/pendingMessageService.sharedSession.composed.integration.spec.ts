@@ -1,3 +1,4 @@
+import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
 import { materializeNextPendingQueueV2Message } from '../../../../../cli/src/api/session/pendingQueueV2Transport';
 import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
@@ -4200,7 +4201,9 @@ describe("pendingMessageService (shared sessions)", () => {
                 for (const { event, ...message } of messages) {
                     const sent = await delivery(reporter, reader, '', message, undefined, undefined, event);
                     expect(sent.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
-                    marks.push(SessionInputAdmissionReceiptV1Schema.parse(await readReceipt(sent.localId, reader.sessionId)).followSetByAnotherPerson);
+                    const receipt = SessionInputAdmissionReceiptV1Schema.parse(await readReceipt(sent.localId, reader.sessionId));
+                    marks.push(receipt.followSetByAnotherPerson);
+                    expect(resolveSenderPermissionMode('safe-yolo', receipt)).toBe(writer === colleague ? 'default' : 'safe-yolo');
                     await accept(reader, sent.localId, 'newTurn');
                 }
                 expect(marks).toEqual(writer === colleague ? [true, true, true] : [undefined, undefined, undefined]);
