@@ -210,6 +210,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     /** Open the seeded native form directly and settle an observation without a workflow target. */
     newSourceSetup?: NewNativeSourceSetup & NativeSetupPresentation;
     observationOnly?: PluginEventAutomationEditorIntent['observationOnly'];
+    allowsObservationOnly?: boolean;
     authoringMachineId: string | null;
     serverId: string | null;
     onComplete: PluginEventEditorCompletion;
@@ -273,6 +274,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
         onEditSeedApplied: props.onEditSeedApplied,
         initialEventRef: props.initialEventRef,
         initialSetupSeed: props.initialSetupSeed,
+        allowsObservationOnly: props.allowsObservationOnly,
         savedSourceSetup: props.savedSourceSetup,
         newSourceSetup: newSetup ? props.newSourceSetup : undefined,
         defaultWatcherMachineId: authoringMachineId,

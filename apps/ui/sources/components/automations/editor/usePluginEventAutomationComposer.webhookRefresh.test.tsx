@@ -497,13 +497,21 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             source: { ...ownTool.event.automation.source, strangersCanWrite: true as const } } } };
         harness.answer(serverId, endpointReadPath, { body: endpointReadResult() });
         const completed: AutomationPluginEventDefinitionTrigger[] = [];
-        function Composer(props: Readonly<{ event: ReturnType<typeof eligibleEvent>; seed: PluginEventAutomationEditSeed }>) {
+        const onObservation = vi.fn();
+        function Composer(props: Readonly<{
+            event: ReturnType<typeof eligibleEvent>;
+            seed: PluginEventAutomationEditSeed;
+            allowsObservationOnly?: boolean;
+        }>) {
             const [inputs] = React.useState(() => projectionInputs(props.event));
             const model = usePluginEventAutomationComposer({
                 machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready',
-                projectionInputs: inputs, initialEditSeed: props.seed,
+                projectionInputs: inputs, initialEditSeed: props.seed, allowsObservationOnly: props.allowsObservationOnly,
             });
-            return <InlinePluginEventEditor model={model} onCancel={() => {}} onComplete={value => completed.push(value)} />;
+            return <InlinePluginEventEditor model={model} onCancel={() => {}} onComplete={(value, intent) => {
+                completed.push(value);
+                if (intent?.observationOnly) onObservation(intent.observationOnly);
+            }} />;
         }
         const choice = 'automation-event-approval-profile';
         const own = await renderScreen(<Composer event={ownTool} seed={editSeed(ownTool)} />);
@@ -512,14 +520,19 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         await act(async () => own.unmount());
 
         const seed = editSeed(open);
-        const screen = await renderScreen(<Composer event={open} seed={seed} />);
-        await waitForHomeGovernance(() => expect(screen.findByTestId(choice)).not.toBeNull());
+        const observationSeed: PluginEventAutomationEditSeed = {
+            ...seed, source: { ...seed.source, observationOnly: { kind: 'observationOnly' } },
+        };
+        const screen = await renderScreen(<Composer event={open} seed={observationSeed} />);
+        await waitForHomeGovernance(() => expect(screen.findByType(InlinePluginEventEditor).props.model.sourceStatus).toBe('configured'));
+        expect(screen.findByTestId(choice)).not.toBeNull();
         const model = () => screen.findByType(InlinePluginEventEditor).props.model;
         expect(model().approvalProfileChoice).toMatchObject({ strangersCanWrite: true, value: undefined });
         expect(model().createDraft).toBeNull();
         await screen.pressByTestIdAsync(`${choice}:ask`);
         await screen.pressByTestIdAsync('automation-plugin-event-done');
         expect(completed[0]?.defaultApprovalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+        expect(onObservation).not.toHaveBeenCalled();
         await act(async () => screen.unmount());
 
         const reopened = await renderScreen(<Composer event={open} seed={pluginEventAutomationEditSeedFromCurrentInput(seed, { ...completed[0]!, enabled: seed.enabled })} />);
@@ -533,6 +546,13 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             { ...completed[1]!, enabled: seed.enabled })} />);
         await waitForHomeGovernance(() => expect(runReopened.findByType(InlinePluginEventEditor).props.model.createDraft?.draft.defaultApprovalProfileId)
             .toBeNull());
+        await act(async () => runReopened.unmount());
+
+        const standalone = await renderScreen(<Composer event={open} seed={observationSeed} allowsObservationOnly />);
+        await waitForHomeGovernance(() => expect(standalone.findByType(InlinePluginEventEditor).props.model.createDraft).not.toBeNull());
+        expect(standalone.findByTestId(choice)).toBeNull();
+        await standalone.pressByTestIdAsync('automation-plugin-event-done');
+        expect(onObservation).toHaveBeenCalledWith({ kind: 'observationOnly' });
     });
 
     it('reopens an unchanged private source with Run and no approval question', async () => {

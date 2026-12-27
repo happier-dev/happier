@@ -459,8 +459,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const triggerScope = props.creatingSession ? 'session' : props.scope ?? (props.sessionId !== null ? 'session' : 'account');
     // Standalone Account enrollment has no executable target. A Session or
     // saved workflow's trigger still belongs to its host's execution contract.
-    const observationOnly = triggerScope === 'account' && props.showThen !== false && when.kind === 'pluginEvent'
-        ? when.observationOnly : undefined;
+    const allowsObservationOnly = triggerScope === 'account' && props.showThen !== false;
+    const observationOnly = allowsObservationOnly && when.kind === 'pluginEvent' ? when.observationOnly : undefined;
     const [then, setThen] = React.useState<TriggerThenValue>(() => props.initial?.then
         ?? (props.initialActionTargets?.[0] ? readTriggerThen(props.initialActionTargets[0], { kind: 'detached_run' }) : createDefaultThen(props.initialThenKind ?? 'sendPrompt')));
     const enabled = props.initial?.enabled ?? true;
@@ -671,7 +671,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                     accountLifetime={props.accountLifetime}
                     initialEventEditSeed={props.initialEventEditSeed}
                     onEditSeedApplied={props.onEditSeedApplied}
-                    eventEdit={props.eventEdit} activityEvent={props.activityEvent}
+                    eventEdit={props.eventEdit} activityEvent={props.activityEvent} allowsObservationOnly={allowsObservationOnly}
                     editing onEditingChange={setEventEditing} editorMaxHeight={maxHeight} />
             ) : (
                 // The floating theme surface every popover shares (DESIGN.md floating glass).
@@ -787,7 +787,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 accountLifetime={props.accountLifetime}
                                 initialEventEditSeed={props.initialEventEditSeed}
                                 onEditSeedApplied={props.onEditSeedApplied}
-                                onEditingChange={setEventEditing} /> : null}
+                                allowsObservationOnly={allowsObservationOnly} onEditingChange={setEventEditing} /> : null}
                             {(when.kind === 'prComment' || when.kind === 'ciFailed') && props.sessionId !== null ? (
                                 <SessionTriggerPullRequestPicker
                                     testID={`${props.testID}-pull-request`}

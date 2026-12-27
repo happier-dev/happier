@@ -332,6 +332,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     initialEventRef?: Readonly<{ pluginId: string; localId: string }> | null;
     initialSetupSeed?: PluginEventAutomationSetupSeed;
     newSourceSetup?: NewNativeSourceSetup;
+    /** This host can save an Event as a standalone observation with no Run target. */
+    allowsObservationOnly?: boolean;
     /** Observe submission of the native form in a direct saved-source edit. */
     savedSourceSetup?: Readonly<{
         input: NonNullable<PluginUiOpenAutomationEventRequestV1['setupInput']>;
@@ -1279,11 +1281,13 @@ export function usePluginEventAutomationComposer(params: Readonly<{
 
     const defaultApprovalProfileId = approvalProfileOverride
         ? approvalProfileOverride.value : configuredSetup?.draft.defaultApprovalProfileId;
+    const observationOnly = configuredSource?.observationOnly !== undefined
+        && (params.allowsObservationOnly === true || params.newSourceSetup !== undefined || params.savedSourceSetup !== undefined);
     const canChooseApprovalProfile = sourceStatus === 'configured' && !setupAvailabilityFailure
-        && configuredSetup !== null && !configuredSetup.draft.source.observationOnly;
+        && configuredSetup !== null && !observationOnly;
     // A check that only observes starts no Run, so there is nothing to choose.
-    const strangersCanWrite = currentSetupEvent?.event.automation.source.strangersCanWrite === true
-        && configuredSetup?.draft.source.strangersCanWrite !== false && !configuredSetup?.draft.source.observationOnly;
+    const strangersCanWrite = !observationOnly && currentSetupEvent?.event.automation.source.strangersCanWrite === true
+        && configuredSource?.strangersCanWrite !== false;
     // Anything else runs by itself. A profile chosen there before stays on screen, so it can be changed.
     const showsApprovalProfile = canChooseApprovalProfile && (strangersCanWrite || initialEditSeed?.defaultApprovalProfileId != null);
     const createDraft = React.useMemo<PluginEventAutomationCreateDraft | null>(() => {
@@ -1305,7 +1309,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         if (!eligibleEvent) return null;
         const draft = createPluginEventAutomationAuthoringDraft({
             eligibleEvent,
-            setupResult: configuredSetup.draft.source,
+            setupResult: observationOnly ? configuredSetup.draft.source : { ...configuredSetup.draft.source, observationOnly: undefined },
             watcherOrigin: configuredSetup.draft.watcherOrigin,
             // The transport comes from the configured setup, never from the
             // live selector: the ensured endpoint and the persisted trigger
@@ -1330,6 +1334,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         filter.value,
         maximumObservationAgeMs.valid,
         maximumObservationAgeMs.value,
+        observationOnly,
         resolveExecutionOrigin,
         strangersCanWrite,
     ]);

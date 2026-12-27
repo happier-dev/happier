@@ -59,6 +59,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     editorMaxHeight?: number;
     editorPresentation?: PluginEventEditorPresentation;
     folderSetup?: boolean;
+    allowsObservationOnly?: boolean;
     initialEventSeed?: PluginEventAutomationSetupSeed;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
     onEditSeedApplied?: React.ComponentProps<typeof PluginEventAutomationEditor>['onEditSeedApplied'];
@@ -133,6 +134,7 @@ export function TriggerPluginEventRows(props: Readonly<{
                 initialSetupSeed={props.initialEventSeed}
                 onEditSeedApplied={props.onEditSeedApplied}
                 observationOnly={props.when.observationOnly}
+                allowsObservationOnly={props.allowsObservationOnly}
                 maxHeight={props.editorMaxHeight}
                 presentation={props.editorPresentation}
                 folderSetup={props.folderSetup}
