@@ -12,6 +12,10 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { qualifyPluginAccountSecretBindingKey } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { eraseCurrentAccountPluginSecretBindings } from './scopedPluginSettingsRuntime';
+import { log } from '@/log';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
@@ -41,6 +45,8 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
         { outcome: 'review', focusedHome: 'other' },
         { outcome: 'manual-retry', focusedHome: 'target' },
         { outcome: 'retired-review', focusedHome: 'target' },
+        { outcome: 'cleanup-failure', focusedHome: 'target' },
+        { outcome: 'active-cleanup-failure', focusedHome: 'target' },
     ] as const)('preserves plugin settings and exact Home before authoritative data settlement ($outcome, $focusedHome focused)', async ({ outcome, focusedHome }) => {
         if (outcome === 'retired-review') {
             localStorageBoundary = installLocalStorageMock();
@@ -63,10 +69,12 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
         const effects: string[] = [];
         const dispositions = [{ managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
             expectedAllocation: resource.allocation, expectedResource: resource.resource, responsibility: 'manual' as const }];
+        const cleanupFails = outcome === 'cleanup-failure' || outcome === 'active-cleanup-failure';
         const settings = { pluginSecretBindingsV1: {
             [qualifyPluginAccountSecretBindingKey({ pluginId: 'happier.machine.lima', localId: 'credential' })]: {
                 pluginId: 'happier.machine.lima', custody: 'account', localId: 'credential',
-                savedSecretId: 'secret-a', createdForBinding: false,
+                savedSecretId: cleanupFails ? formatSharedSavedSecretRefV1('resource-a') : 'secret-a',
+                createdForBinding: cleanupFails,
             },
         } };
         const persistedSettings = new Map<string, unknown>([[targetUrl, settings], [otherUrl, settings]]);
@@ -107,6 +115,10 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
             if (url.pathname === '/v1/artifacts') return Response.json([]);
             const automationIndex = createEmptyActionAutomationIndexHttpResponse(url.pathname);
             if (automationIndex) return automationIndex;
+            if (cleanupFails && url.pathname === SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1) {
+                effects.push('cleanup');
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
             if (url.pathname === '/v1/plugins/data/account-erase') {
                 expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + createAccountTokenForTests(accountFor(url.origin), { currentAccount: true }));
                 erases.push(url.origin);
@@ -133,6 +145,7 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
                     }, { highWaterMark: 0 });
                     return new Response(stream, { status: 409, headers: { 'Content-Type': 'application/json' } });
                 }
+                if (outcome === 'cleanup-failure') return Response.json({ status: 'erased', changed: true });
                 if (outcome === 'manual-retry') {
                     const body = JSON.parse(String(init?.body)) as { managedResourceDispositions?: unknown };
                     return JSON.stringify(body.managedResourceDispositions) === JSON.stringify(dispositions)
@@ -162,6 +175,24 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
             expectedSettingsScope: { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId: accountFor(activeUrl) },
             expectedSettingsVersion: 1, mutate: raw => ({ settings: { ...raw }, value: undefined }),
         })).resolves.toMatchObject({ status: 'applied' });
+        const logStart = log.getCount();
+        const expectAcknowledgedEraseWithCleanupFailure = () => {
+            expect(persistedSettings.get(targetUrl)).toHaveProperty('pluginSecretBindingsV1');
+            expect((persistedSettings.get(targetUrl) as typeof settings).pluginSecretBindingsV1).toEqual({});
+            expect(log.getLogs().slice(logStart)).toEqual(expect.arrayContaining([
+                expect.stringContaining('plugin_secret_resource_cleanup_unavailable'),
+            ]));
+        };
+        if (outcome === 'active-cleanup-failure') {
+            const result = await eraseCurrentAccountPluginSecretBindings({
+                pluginId: 'happier.machine.lima',
+                target: { kind: 'account', serverIdentityId: identityFor(targetUrl) },
+            });
+            expect(effects).toEqual(['settings', 'cleanup']);
+            expectAcknowledgedEraseWithCleanupFailure();
+            expect(result).toEqual({ status: 'completed', changed: true, cleanup: 'incomplete' });
+            return;
+        }
         const execution = createDefaultActionExecutor().execute('account.plugins.data.erase', {
             pluginId: 'happier.machine.lima',
             ...(outcome === 'manual-retry' ? { managedResourceDispositions: dispositions } : {}),
@@ -187,6 +218,13 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
                 settings: { status: 'pending', reason: 'unavailable' }, data: { status: 'pending', reason: 'outcome-unknown' } } });
             expect(settingsWrites).toEqual([]);
             expect(persistedSettings.get(targetUrl)).toEqual(settings);
+            return;
+        }
+        if (outcome === 'cleanup-failure') {
+            expect(effects).toEqual(['data', 'settings', 'cleanup']);
+            expectAcknowledgedEraseWithCleanupFailure();
+            expect(result).toEqual({ ok: true, result: { status: 'completed',
+                settings: { status: 'completed', changed: true, cleanup: 'incomplete' }, data: { status: 'completed', changed: true } } });
             return;
         }
         if (outcome === 'manual-retry') {

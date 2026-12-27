@@ -154,7 +154,9 @@ export function createPluginAccountDataEraseRecoveryController(
                     const dataChanged = output.data.status === 'completed' && output.data.changed;
                     dependencies.modal.alert(
                         t('settingsPlugins.accountDataErase.completedTitle'),
-                        completedMessage(settingsChanged || dataChanged),
+                        [completedMessage(settingsChanged || dataChanged),
+                            ...(output.settings.status === 'completed' && output.settings.cleanup
+                                ? [t('settingsPlugins.accountDataErase.savedSecretKept')] : [])].join(' '),
                     );
                     return;
                 }

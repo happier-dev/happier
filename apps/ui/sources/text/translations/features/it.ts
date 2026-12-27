@@ -15376,6 +15376,7 @@ const pluginAccountDataEraseTranslations = { it: {
         confirm: 'Cancellare i dati',
         completedTitle: 'Dati del plug-in dell\'account cancellati',
         completedChanged: 'I dati del plugin conservati sono stati rimossi dall\'account corrente.',
+        savedSecretKept: 'Un segreto salvato per questo plugin non è stato eliminato. Puoi eliminarlo in Segreti salvati.',
         completedEmpty: 'Nessun dato del plugin conservato è stato trovato per questo plugin nell\'Account corrente.',
         partialTitle: 'Rimangono alcuni dati del plugin',
         partialBody: 'Non è stato possibile cancellare alcuni dati conservati. Niente verrà riprovato automaticamente; riprovare a cancellare i dati rimanenti.',

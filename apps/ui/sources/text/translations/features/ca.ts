@@ -15368,6 +15368,7 @@ const pluginAccountDataEraseTranslations = { ca: {
         confirm: 'Esborra les dades',
         completedTitle: 'S\'han esborrat les dades del connector del compte',
         completedChanged: 'Les dades del connector retinguts s\'han eliminat del compte actual.',
+        savedSecretKept: 'No s’ha pogut suprimir un secret desat per a aquest connector. Pots suprimir-lo a Secrets desats.',
         completedEmpty: 'No s\'han trobat dades del connector retinguts per a aquest connector al compte actual.',
         partialTitle: 'Queden algunes dades del connector',
         partialBody: 'Algunes dades conservades no s\'han pogut esborrar. Res no tornarà a intentar automàticament; torna a intentar esborrar les dades restants.',

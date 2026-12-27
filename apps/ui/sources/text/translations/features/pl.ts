@@ -15401,6 +15401,7 @@ const pluginAccountDataEraseTranslations = { pl: {
         confirm: 'Usuń dane',
         completedTitle: 'Dane wtyczki konta zostały usunięte',
         completedChanged: 'Zachowane dane wtyczki zostały usunięte z bieżącego Konta.',
+        savedSecretKept: 'Nie udało się usunąć sekretu zapisanego dla tej wtyczki. Możesz go usunąć w sekcji Zapisane sekrety.',
         completedEmpty: 'Na bieżącym koncie nie znaleziono żadnych zachowanych danych wtyczki dla tej wtyczki.',
         partialTitle: 'Niektóre dane wtyczki pozostają',
         partialBody: 'Niektórych zachowanych danych nie udało się usunąć. Nic nie będzie automatycznie ponawiać prób; spróbuj ponownie usunąć pozostałe dane.',

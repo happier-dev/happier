@@ -15401,6 +15401,7 @@ const pluginAccountDataEraseTranslations = { fr: {
         confirm: 'Effacer les données',
         completedTitle: 'Données de plugin du Compte effacées',
         completedChanged: 'Les données de plugin conservées ont été supprimées du Compte actuel.',
+        savedSecretKept: 'Un secret enregistré pour ce plugin n’a pas pu être supprimé. Vous pouvez le supprimer dans Secrets enregistrés.',
         completedEmpty: 'Aucune donnée conservée n’a été trouvée pour ce plugin dans le Compte actuel.',
         partialTitle: 'Certaines données de plugin subsistent',
         partialBody: 'Certaines données conservées n’ont pas pu être effacées. Rien ne sera réessayé automatiquement ; relance l’action pour effacer le reste.',

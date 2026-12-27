@@ -15263,6 +15263,7 @@ const pluginAccountDataEraseTranslations = { es: {
         confirm: 'borrar datos',
         completedTitle: 'Se borraron los datos del complemento de la cuenta',
         completedChanged: 'Los datos del complemento retenidos se eliminaron de la cuenta actual.',
+        savedSecretKept: 'No se pudo eliminar un secreto guardado para este complemento. Puedes eliminarlo en Secretos guardados.',
         completedEmpty: 'No se encontraron datos de complemento retenidos para este complemento en la cuenta actual.',
         partialTitle: 'Quedan algunos datos del complemento',
         partialBody: 'Algunos datos retenidos no se pudieron borrar. Nada se reintentará automáticamente; Vuelva a intentar borrar los datos restantes.',

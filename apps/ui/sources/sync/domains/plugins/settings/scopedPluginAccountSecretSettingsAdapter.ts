@@ -1,6 +1,8 @@
 import { applyAccountSettingsSavedSecretMutation, eraseAccountSettingsPluginSecretBindings, resolveAccountSettingsPluginSecretBinding, resolveAccountSettingsPluginSecret, listUnreferencedPluginCreatedSecretResources } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
+import { log } from '@/log';
+
 import type {
     ScopedPluginSettingsAccountTarget,
     ScopedPluginSettingsAdapter,
@@ -30,7 +32,7 @@ export type AccountPluginSecretSettingsWriteResult =
  * bindings, or SavedSecret identity to a cross-domain coordinator.
  */
 export type AccountPluginSecretSettingsEraseResult =
-    | Readonly<{ status: 'completed'; changed: boolean }>
+    | Readonly<{ status: 'completed'; changed: boolean; cleanup?: 'incomplete' }>
     | Readonly<{ status: 'conflict' }>
     | Readonly<{ status: 'outcomeUnknown' }>
     | Readonly<{ status: 'unavailable' }>;
@@ -53,6 +55,24 @@ export type AccountPluginSecretSettingsBoundary = Readonly<{
         mutate(settings: Readonly<Record<string, unknown>>): Record<string, unknown>;
     }>): Promise<AccountPluginSecretSettingsWriteResult>;
 }>;
+
+/** Report resource cleanup separately from an acknowledged Settings erase. */
+export async function cleanupErasedAccountPluginSecretResources(
+    references: readonly string[],
+    deleteResource: AccountPluginSecretSettingsBoundary['deleteResource'],
+): Promise<Readonly<{ cleanup?: 'incomplete' }>> {
+    let failed = false;
+    for (const ref of references) {
+        try {
+            if (!deleteResource) throw new Error('plugin_secret_resource_cleanup_unavailable');
+            await deleteResource(ref);
+        } catch {
+            failed = true;
+            log.log('[pluginSettings] plugin_secret_resource_cleanup_unavailable');
+        }
+    }
+    return failed ? { cleanup: 'incomplete' } : {};
+}
 
 /**
  * Remove every Account SavedSecret binding owned by one plugin through the
@@ -82,11 +102,11 @@ export async function eraseAccountPluginSecretSettingsBindings(params: Readonly<
             mutate: () => ({ ...erased.settings }),
         });
         if (result.status === 'applied') {
-            for (const ref of listUnreferencedPluginCreatedSecretResources(before.settings, erased.settings)) {
-                if (!params.boundary.deleteResource) return { status: 'unavailable' };
-                await params.boundary.deleteResource(ref);
-            }
-            return { status: 'completed', changed: true };
+            const cleanup = await cleanupErasedAccountPluginSecretResources(
+                listUnreferencedPluginCreatedSecretResources(before.settings, erased.settings),
+                params.boundary.deleteResource,
+            );
+            return { status: 'completed', changed: true, ...cleanup };
         }
         if (result.status === 'outcomeUnknown') return { status: 'outcomeUnknown' };
         return result.status === 'conflict'

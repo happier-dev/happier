@@ -19,6 +19,8 @@ export const PluginAccountDataEraseSettingsArmResultV1Schema = lazyZodSchema(() 
   z.strictObject({
     status: z.literal('completed'),
     changed: z.boolean(),
+    /** The erase is stored, but a Saved Secret created for the plugin could not be deleted. */
+    cleanup: z.optional(z.literal('incomplete')),
   }),
   z.strictObject({
     status: z.literal('pending'),

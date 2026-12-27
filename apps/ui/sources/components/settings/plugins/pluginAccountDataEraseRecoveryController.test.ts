@@ -3,6 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { t } from '@/text';
 
 import {
     createPluginAccountDataEraseRecoveryController,
@@ -181,6 +182,18 @@ describe('createPluginAccountDataEraseRecoveryController', () => {
         const secondContext = harness.execute.mock.calls[1]?.[2];
         expect(firstContext).not.toHaveProperty('actionRequestId');
         expect(secondContext).not.toHaveProperty('actionRequestId');
+    });
+
+    it('says that a saved secret of the erased plugin is still there', async () => {
+        const harness = createHarness({ executeResults: [{ ok: true, result: { status: 'completed',
+            settings: { status: 'completed', changed: true, cleanup: 'incomplete' },
+            data: { status: 'completed', changed: true } } }] });
+
+        await harness.controller.eraseKnownPlugin('example.plugin');
+
+        expect(harness.modal.alert).toHaveBeenCalledTimes(1);
+        expect(harness.modal.alert.mock.calls[0]?.[0]).toBe(t('settingsPlugins.accountDataErase.completedTitle'));
+        expect(harness.modal.alert.mock.calls[0]?.[1]).toContain(t('settingsPlugins.accountDataErase.savedSecretKept'));
     });
 
     it('presents a failed result without re-executing the Action in the same invocation', async () => {

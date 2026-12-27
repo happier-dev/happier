@@ -15362,6 +15362,7 @@ const pluginAccountDataEraseTranslations = { pt: {
         confirm: 'Apagar dados',
         completedTitle: 'Dados do plug-in da conta apagados',
         completedChanged: 'Os dados retidos do plug-in foram removidos da conta atual.',
+        savedSecretKept: 'Não foi possível excluir um segredo salvo para este plug-in. Você pode excluí-lo em Segredos salvos.',
         completedEmpty: 'Nenhum dado de plug-in retido foi encontrado para este plug-in na conta atual.',
         partialTitle: 'Alguns dados do plugin permanecem',
         partialBody: 'Alguns dados retidos não puderam ser apagados. Nada será tentado novamente automaticamente; tente novamente apagar os dados restantes.',

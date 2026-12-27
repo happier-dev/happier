@@ -15281,6 +15281,7 @@ const pluginAccountDataEraseTranslations = { 'zh-Hant': {
         confirm: '刪除數據',
         completedTitle: '帳戶外掛程式資料已刪除',
         completedChanged: '保留的插件資料已從目前帳戶中刪除。',
+        savedSecretKept: '為此插件儲存的一個密鑰未能刪除。你可以在「已儲存的密鑰」中刪除它。',
         completedEmpty: '在目前帳戶中找不到此外掛程式的保留插件資料。',
         partialTitle: '一些插件數據仍然存在',
         partialBody: '有些保留的資料無法刪除。沒有什麼會自動重試；重試刪除剩餘資料。',

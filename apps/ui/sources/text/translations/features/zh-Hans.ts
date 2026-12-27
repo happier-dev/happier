@@ -15261,6 +15261,7 @@ const pluginAccountDataEraseTranslations = { 'zh-Hans': {
         confirm: '删除数据',
         completedTitle: '帐户插件数据已删除',
         completedChanged: '保留的插件数据已从当前帐户中删除。',
+        savedSecretKept: '为此插件保存的一个密钥未能删除。你可以在“已保存的密钥”中删除它。',
         completedEmpty: '在当前帐户中找不到此插件的保留插件数据。',
         partialTitle: '一些插件数据仍然存在',
         partialBody: '一些保留的数据无法删除。没有什么会自动重试；重试删除剩余数据。',

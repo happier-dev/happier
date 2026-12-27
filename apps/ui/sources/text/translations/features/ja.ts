@@ -15321,6 +15321,7 @@ const pluginAccountDataEraseTranslations = { ja: {
         confirm: 'データの消去',
         completedTitle: 'アカウントプラグインデータが消去されました',
         completedChanged: '保持されているプラグイン データは現在のアカウントから削除されました。',
+        savedSecretKept: 'このプラグイン用に保存されたシークレットを削除できませんでした。「保存済みシークレット」から削除できます。',
         completedEmpty: '現在のアカウントでは、このプラグインに対して保持されているプラグイン データが見つかりませんでした。',
         partialTitle: 'プラグインデータが一部残っている',
         partialBody: '一部の保持データが消去できませんでした。自動的に再試行されるものはありません。残りのデータを消去してみてください。',

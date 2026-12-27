@@ -15376,6 +15376,7 @@ const pluginAccountDataEraseTranslations = { de: {
         confirm: 'Daten löschen',
         completedTitle: 'Plugin-Daten des Kontos gelöscht',
         completedChanged: 'Die aufbewahrten Plugin-Daten wurden aus dem aktuellen Konto entfernt.',
+        savedSecretKept: 'Ein dafür gespeichertes Secret konnte nicht gelöscht werden. Du kannst es unter Gespeicherte Secrets löschen.',
         completedEmpty: 'Für dieses Plugin wurden im aktuellen Konto keine aufbewahrten Daten gefunden.',
         partialTitle: 'Einige Plugin-Daten bleiben übrig',
         partialBody: 'Ein Teil der aufbewahrten Daten ließ sich nicht löschen. Es wird nichts automatisch wiederholt; versuche es erneut, um den Rest zu löschen.',
