@@ -6,6 +6,7 @@ import { readFile, stat } from 'node:fs/promises';
 
 import { createHappierJsonExecutorFromTextRunner } from '../executors/happierJsonExecutorFromTextRunner.js';
 import { createSystemTasksRunner } from '../interactiveTaskKinds.js';
+import { buildRemoteBootstrapCommand } from '../ssh/remoteBootstrapCommandBuilder.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { resolveHomeTarget, resolveHomeTargetFromDescriptor } from '../../homeTarget/homeTarget.js';
 import {
@@ -1260,6 +1261,46 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
         mode: 'user',
       },
     });
+  });
+
+  it('restarts the SSH service within the remaining sign-in wait', async () => {
+    const calls: { label: string; command: string; waitTimeoutMs: unknown }[] = [];
+    const now = Date.now();
+    const expiresAtMs = now + 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const kind = createRemoteSshBootstrapMachineTaskKind({
+        signInAgain: true,
+        resolveHostTrust: async () => ({ status: 'trusted' }),
+        installRemoteCli: async () => undefined,
+        approveLocalAuthRequest: async () => undefined,
+        remoteEnrollment: { requestData: { pairing: { ...V3_PAIRING, createdAtMs: now, expiresAtMs } } },
+        runRemoteCommand: async ({ label, parsed, data }) => {
+          calls.push({ label, command: buildRemoteBootstrapCommand({ label, serverUrl: parsed.relay.relayUrl,
+            daemonServiceMode: parsed.serviceMode, data }), waitTimeoutMs: data?.waitTimeoutMs });
+          if (label === 'auth.status') return { ok: true, data: { authenticated: false } };
+          if (label === 'daemon.service.install') clock.mockReturnValue(now + 4_000);
+          return { ok: true, data: {} };
+        },
+      });
+      const steps: string[] = [];
+      await expect(kind.run({
+        params: { ssh: { target: 'dev@example.test', auth: 'agent' }, relay: { relayUrl: 'https://home.example.test' },
+          serviceMode: 'user', promptResolution: { authApproval: { publicKey: 'pub-key' } } },
+        emit: event => { if (event.stepId) steps.push(event.stepId); },
+        prompt: async () => ({ approved: true }),
+      })).resolves.toMatchObject({ machineId: 'remote-machine' });
+
+      expect(calls.filter(call => call.label.startsWith('daemon.service.')).map(call => call.label))
+        .toEqual(['daemon.service.list', 'daemon.service.install', 'daemon.service.restart']);
+      expect(calls.find(call => call.label === 'daemon.service.restart')).toMatchObject({
+        waitTimeoutMs: 56_000,
+        command: expect.stringContaining('service restart --mode=user --wait-timeout-ms 56000 --json'),
+      });
+      expect(steps).toContain('daemon.service.verify');
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('keeps the original relay target when no public relay URL is available', async () => {

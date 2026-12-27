@@ -286,9 +286,9 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   }
   if (params.label === 'daemon.service.restart') {
     if (params.daemonServiceMode === 'system') {
-      return withSudoInstallHome(`sudo -E ${happier} service restart --mode=system --json`);
+      return withSudoInstallHome(`sudo -E ${happier} service restart --mode=system${serviceWaitArgs} --json`);
     }
-    return withInstallHome(`${happier} service restart --mode=user --json`);
+    return withInstallHome(`${happier} service restart --mode=user${serviceWaitArgs} --json`);
   }
   if (params.label === 'relay.host.uninstall') {
     const relayRuntimeMode = params.data?.relayRuntimeMode === 'system' ? 'system' : 'user';

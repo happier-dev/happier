@@ -14,6 +14,7 @@ function resolveRemoteLabelFromArgs(args: readonly string[]): RemoteLabel {
   if (args[0] === 'service' && args[1] === 'install') return 'daemon.service.install';
   if (args[0] === 'service' && args[1] === 'uninstall' && args.includes('--all')) return 'daemon.service.uninstallAll';
   if (args[0] === 'service' && args[1] === 'start') return 'daemon.service.start';
+  if (args[0] === 'service' && args[1] === 'restart') return 'daemon.service.restart';
   if (args[0] === 'daemon' && args[1] === 'service' && args[2] === 'list') return 'daemon.service.list';
   if (args[0] === 'daemon' && args[1] === 'service' && args[2] === 'install') return 'daemon.service.install';
   if (args[0] === 'daemon' && args[1] === 'service' && args[2] === 'uninstall' && args.includes('--all')) return 'daemon.service.uninstallAll';

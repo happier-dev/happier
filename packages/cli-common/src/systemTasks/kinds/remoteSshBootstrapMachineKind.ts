@@ -405,6 +405,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
       | 'daemon.service.install'
       | 'daemon.service.uninstallAll'
       | 'daemon.service.start'
+      | 'daemon.service.restart'
       | 'relay.runtime.install';
     parsed: ParsedRemoteSshBootstrapMachineParams;
     auth: RemoteSshAuth;
