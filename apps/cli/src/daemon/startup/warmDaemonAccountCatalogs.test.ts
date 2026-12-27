@@ -18,11 +18,14 @@ describe('daemon Account catalog startup readiness', () => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'daemon-catalog-unreachable' })).toString('base64url')}.signature`, encryption: null };
     // Only HTTP fails; the best-effort settings owner and its boolean outcome stay real.
     vi.spyOn(axios, 'get').mockRejectedValue(Object.assign(new Error('Home unavailable'), { code: 'ECONNREFUSED' }));
+    const lifetime = new AbortController();
+    const startup = warmDaemonAccountCatalogs({ credentials, signal: lifetime.signal, logger: { debug() {} } });
     const outcomes: unknown[] = [];
-    await expect(settleDaemonOptionalCapability('account_catalogs', warmDaemonAccountCatalogs({
-      credentials, signal: new AbortController().signal, logger: { debug() {} },
-    }).catalogsReady, result => outcomes.push(result))).resolves.toMatchObject({ status: 'unavailable', capability: 'account_catalogs' });
+    await expect(settleDaemonOptionalCapability('account_catalogs', startup.catalogsReady, result => outcomes.push(result)))
+      .resolves.toMatchObject({ status: 'unavailable', capability: 'account_catalogs' });
     expect(outcomes).toEqual([expect.objectContaining({ status: 'unavailable', capability: 'account_catalogs' })]);
+    lifetime.abort();
+    await expect(startup.settingsReady).resolves.toBe(false);
   });
 
   it('keeps ACP reads behind a pending settings read and joins the real hydrated catalogs', async () => {
