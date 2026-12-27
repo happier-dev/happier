@@ -90,8 +90,10 @@ export function projectPendingDeliveryFailureCauseV1(detail: SpawnSessionErrorDe
     }
     case K.SPAWN_FAILURE:
       return { kind: detail.kind, reason: detail.reason, ...(detail.errno ? { errno: detail.errno } : {}) };
-    case K.PROVIDER_ERROR:
-      return { kind: detail.kind, providerError: detail.providerError };
+    case K.PROVIDER_ERROR: {
+      const { sourceProfileId: _sourceProfileId, ...providerError } = detail.providerError;
+      return { kind: detail.kind, providerError };
+    }
     case K.CONNECTED_SERVICE_RESUME_UNREACHABLE:
     case K.CONNECTED_SERVICE_UX_DIAGNOSTIC:
       return { kind: detail.kind, uxDiagnostic: projectUxDiagnostic(detail.uxDiagnostic) };

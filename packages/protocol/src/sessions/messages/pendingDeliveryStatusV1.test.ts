@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { createProviderErrorV1 } from '../../providers/errors.js';
 import {
   isPendingDeliveryProviderEffectPossibleV1,
   isPendingDeliveryStatusTransitionAllowedV1,
@@ -198,6 +199,12 @@ describe('PendingDeliveryFailureV1 cause', () => {
         failurePhase: 'continuity', source: 'spawn_resume', retryable: false, suggestedActions: ['resume_current_account'] } });
     expect(projectPendingDeliveryFailureCauseV1({ kind: 'launch_retired', spawnNonce: 'nonce', wrapperPid: 7 }))
       .toEqual({ kind: 'launch_retired' });
+  });
+
+  it('keeps the name of an old profile out of the retained cause', () => {
+    expect(projectPendingDeliveryFailureCauseV1({ kind: 'provider_error',
+      providerError: createProviderErrorV1('agent_error', { sourceProfileId: 'company-gateway', connectionId: 'pc_1' }) }))
+      .toEqual({ kind: 'provider_error', providerError: createProviderErrorV1('agent_error', { connectionId: 'pc_1' }) });
   });
 
   it.each([
