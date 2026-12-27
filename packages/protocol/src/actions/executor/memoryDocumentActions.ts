@@ -219,8 +219,9 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
   // Deferred replays acquire their own read; this invocation carries its admitted body to CAS.
   const read = currentRead ?? await readReviewedMemoryDocInLibrary({ store, request: target, signal: context.signal });
   const { shared, ...audience } = await readAudience(port, target.ref.artifactId, context);
+  // Only the owner can read the public links. An editor's approval stands on the grants it named.
   if (approvalReplay && (actionId === 'memory.decision.save' || actionId === 'memory.remember')
-    && audience.activePublicIds === null) refuse('memory_exposure_unavailable');
+    && audience.access === 'owner' && audience.activePublicIds === null) refuse('memory_exposure_unavailable');
   const audienceDigest = bindAudience({ scopeSafety, ...audience });
   const restored = updateRequest && 'restore' in updateRequest ? readRestorableMemoryFactV1(read.body, updateRequest.factId) : undefined;
   const text = 'text' in request ? request.text : restored?.text;

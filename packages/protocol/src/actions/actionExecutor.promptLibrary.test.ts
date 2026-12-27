@@ -604,12 +604,21 @@ describe('createActionExecutor (prompt library actions)', () => {
       createFolder: { id: 'new', name: 'New', expectedRevision: 3 } }).success).toBe(false);
   });
   it.each([
-    { actionId: 'memory.remember', change: null },
-    { actionId: 'memory.decision.save', change: null },
-    { actionId: 'memory.decision.save', change: 'remove' },
-    { actionId: 'memory.decision.save', change: 'replace' },
-  ] as const)('replays $actionId only while the reviewed audience remains current ($change)', async ({ actionId, change }) => {
-    let recipient: string | null = change ? 'reviewed-recipient' : null;
+    { actionId: 'memory.remember', access: 'owner', change: null },
+    { actionId: 'memory.decision.save', access: 'owner', change: null },
+    { actionId: 'memory.decision.save', access: 'owner', change: 'remove' },
+    { actionId: 'memory.decision.save', access: 'owner', change: 'replace' },
+    { actionId: 'memory.remember', access: 'edit', change: null },
+    { actionId: 'memory.decision.save', access: 'edit', change: null },
+    { actionId: 'memory.remember', access: 'edit', change: 'downgrade' },
+    { actionId: 'memory.remember', access: 'edit', change: 'revoke' },
+    { actionId: 'memory.remember', access: 'owner', change: 'unknown-links' },
+  ] as const)('replays $actionId only while the reviewed audience remains current ($access, $change)', async ({ actionId, access, change }) => {
+    const accountId = access === 'owner' ? 'owner' : 'editor';
+    let recipient: string | null = access === 'edit' ? accountId : change ? 'reviewed-recipient' : null;
+    let currentAccess: 'owner' | 'edit' | 'view' = access;
+    let linksKnown = access === 'owner';
+    let revoked = false;
     let request: ApprovalRequest | null = null;
     let stored: PromptLibraryStoredArtifact = { id: 'memory', revision: { headerVersion: 1, bodyVersion: 1 },
       header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' }, body: JSON.stringify({ v: 1, index: [], topics: [] }) };
@@ -630,13 +639,13 @@ describe('createActionExecutor (prompt library actions)', () => {
     };
     const originExecutor = createExecutor({ ...approvalPorts,
       memoryLibrary: { serverId: 'home', nowMs: () => 10, randomId: () => 'approved-fact',
-        store: { read: async () => stored, update: async input => {
+        store: { read: async () => revoked ? null : stored, update: async input => {
           stored = { ...stored, body: input.body, revision: { headerVersion: 2, bodyVersion: 2 } };
         } },
-        readExposure: async () => ({ grants: { artifactId: 'memory', ownerAccountId: 'owner', access: 'owner',
-          grants: recipient ? [{ principal: { kind: 'account', accountId: recipient }, accessLevel: 'view',
+        readExposure: async () => ({ grants: { artifactId: 'memory', ownerAccountId: 'owner', access: currentAccess,
+          grants: recipient ? [{ principal: { kind: 'account', accountId: recipient }, accessLevel: currentAccess === 'edit' ? 'edit' : 'view',
             createdByAccountId: 'owner', createdAt: 1, display: { name: null } }] : [] },
-          publicShares: { publicShares: [] } }),
+          publicShares: linksKnown ? { publicShares: [] } : null }),
       },
     });
     const uiExecutor = createExecutor({ ...approvalPorts, approvalRequestApprovedReplay: async ({ artifactId, request: approved, decision, context, signal }) => {
@@ -665,18 +674,24 @@ describe('createActionExecutor (prompt library actions)', () => {
           reason: 'Reviewed the owner', sourceMessageRef: { kind: 'session', session: { serverId: 'home', sessionId: 'lead' }, messageId: 'committed' },
         } : {}) }, summary: 'Remember', createdBy: { surface: 'agent' } },
       { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
-        serverId: 'home', runtimeAccountId: 'owner', defaultSessionId: 'lead', defaultSessionMachineId: 'machine-1', actionRequestId: 'memory-proposal' }))
+        serverId: 'home', runtimeAccountId: accountId, defaultSessionId: 'lead', defaultSessionMachineId: 'machine-1', actionRequestId: 'memory-proposal' }))
       .toMatchObject({ ok: true });
     expect(stored).toBe(original);
     expect((await prepareWorker()).blocks.join('\n')).not.toContain('Use the canonical Context owner.');
     expect(request).toMatchObject({ status: 'open', actionId });
-    if (change) recipient = change === 'remove' ? null : 'replacement-recipient';
+    if (change === 'remove') recipient = null;
+    if (change === 'replace') recipient = 'replacement-recipient';
+    if (change === 'downgrade') currentAccess = 'view';
+    if (change === 'revoke') revoked = true;
+    if (change === 'unknown-links') linksKnown = false;
     const decided = await uiExecutor.execute('approval.request.decide', { artifactId: 'proposal', decision: 'approve' },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
         defaultSessionId: 'lead' });
     const persistedApproval = (() : ApprovalRequest | null => request)();
     if (change) {
-      expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale' } } });
+      const errorCode = change === 'unknown-links' ? 'memory_exposure_unavailable'
+        : change === 'revoke' ? 'memory_doc_not_found' : 'approval_stale';
+      expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode } } });
       expect(stored).toBe(original);
       return;
     }
@@ -689,7 +704,7 @@ describe('createActionExecutor (prompt library actions)', () => {
       text: 'Use the canonical Context owner.', sourceSessionRef: { serverId: 'home', sessionId: 'lead' } })]);
     if (actionId === 'memory.decision.save') {
       expect(JSON.parse(stored.body!).index[0].decision).toMatchObject({ approvedBy: {
-        accountId: 'owner', atMs: persistedApproval?.decision?.decidedAtMs,
+        accountId, atMs: persistedApproval?.decision?.decidedAtMs,
       } });
     }
     const read = await originExecutor.execute('memory.read', {
@@ -1036,7 +1051,8 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(await executor.execute('memory.remember', request(), context)).toMatchObject({ ok: true, result: { factId: 'fact-0' } });
     expect(JSON.parse(stored.body!).index[0]).toMatchObject({ text: 'Prefer tea; password: [REDACTED]', sourceSessionRef: { serverId: 'home', sessionId: 'session' } });
     shared = true;
-    await executor.execute('memory.remember', request(), context);
+    expect(await executor.execute('memory.remember', request(), context))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(writes).toBe(1);
     expect(JSON.stringify(approvalInput)).not.toContain('password=secret');
     expect(JSON.stringify(approvalInput)).toContain('[REDACTED]');
