@@ -103,9 +103,14 @@ Team connection rules use the same trimmed, lowercased allowlist comparisons;
 email-domain entries may begin with `@`. The provider's opaque `sub` is never
 trimmed or lowercased. A domain restriction requires a verified, syntactically valid
 email address, not merely a matching text suffix.
-After upstream eligibility is restored, a fresh successful sign-in with the same
-provider identity clears its previous offboarding denial; removing the linked
-identity is not required.
+In 0.3 development source, interactive authorization for the Google issuer
+(`https://accounts.google.com`) requests offline access and displays the consent
+screen when `storeRefreshToken` is enabled. Users who previously linked Google
+can sign in again with the same Google identity and grant consent.
+
+After upstream eligibility is restored, sign in again with the same provider
+identity to clear the offboarding denial. When `storeRefreshToken` is enabled,
+the provider must return a fresh refresh token during that sign-in.
 
 ## Outbound OIDC requests
 

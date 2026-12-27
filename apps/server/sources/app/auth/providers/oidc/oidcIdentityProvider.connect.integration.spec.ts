@@ -2,6 +2,7 @@ import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { Context } from "@/context";
 import { createOidcIdentityProvider } from "./oidcIdentityProvider";
 import { createOidcIdentityProfile, normalizeOidcIdentityClaims } from "./normalizeOidcIdentityClaims";
@@ -32,7 +33,7 @@ describe("oidcIdentityProvider.connect (integration)", () => {
         ]);
     });
 
-    it("updates the stored identity when reconnecting the same provider user", async () => {
+    it("requires a fresh refresh grant to recover an offboarded identity", async () => {
         const account = await db.account.create({
             data: { publicKey: `pk-${Date.now()}-oidc-reconnect` },
             select: { id: true },
@@ -49,31 +50,48 @@ describe("oidcIdentityProvider.connect (integration)", () => {
             redirectUrl: "https://server.example.test/v1/oauth/oidc-test/callback",
             scopes: "openid profile",
             claims: { login: "preferred_username", email: "email", groups: "groups" },
-            allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+            allow: { usersAllowlist: ["alice", "alice2"], emailDomains: [], groupsAny: [], groupsAll: [] },
             fetchUserInfo: false,
-            storeRefreshToken: false,
+            storeRefreshToken: true,
             ui: { buttonColor: null, iconHint: null },
             httpTimeoutSeconds: 5,
-        } as any, "test-runtime");
+        }, "test-runtime");
 
         await provider.connect({
             ctx: Context.create(account.id),
             profile: { sub: "sub-1", preferred_username: "alice" },
             accessToken: "access-token",
+            refreshToken: "old-refresh-token",
         });
 
-        await provider.connect({
+        const reconnect = {
             ctx: Context.create(account.id),
             profile: { sub: "sub-1", preferred_username: "alice2" },
             accessToken: "access-token",
+        };
+        const preparedBeforeDenial = await provider.prepareConnect(reconnect);
+        const identityKey = { accountId_provider: { accountId: account.id, provider: "oidc-test" } };
+        await db.accountIdentity.update({
+            where: identityKey,
+            data: { eligibilityStatus: "ineligible", eligibilityReason: "refresh-token-invalid" },
         });
+
+        await expect(provider.connect(reconnect)).rejects.toThrow("not-eligible");
+        await expect(inTx((tx) => preparedBeforeDenial.connectInTx(tx))).rejects.toThrow("not-eligible");
+        await expect(db.accountIdentity.findUniqueOrThrow({
+            where: identityKey,
+            select: { eligibilityStatus: true, providerLogin: true },
+        })).resolves.toEqual({ eligibilityStatus: "ineligible", providerLogin: "alice" });
+
+        await provider.connect({ ...reconnect, refreshToken: "replacement-refresh-token" });
 
         const identity = await db.accountIdentity.findFirst({
             where: { accountId: account.id, provider: "oidc-test" },
-            select: { providerUserId: true, providerLogin: true },
+            select: { providerUserId: true, providerLogin: true, eligibilityStatus: true },
         });
         expect(identity?.providerUserId).toBe("sub-1");
         expect(identity?.providerLogin).toBe("alice2");
+        expect(identity?.eligibilityStatus).toBe("eligible");
         const change = await db.accountChange.findUnique({
             where: { accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "linked-identities" } },
         });

@@ -66,6 +66,8 @@ export interface IdentityLinkIntent {
      */
     eligibility?: Pick<Prisma.AccountIdentityUncheckedCreateInput,
         'eligibilityStatus' | 'eligibilityReason' | 'eligibilityCheckedAt' | 'eligibilityNextCheckAt'>;
+    /** A provider that stores refresh grants must supply a new one to recover a denied identity. */
+    requireRefreshTokenToRecoverEligibility?: true;
     presentation?: {
         username?: string | null;
         name?: string | null;
@@ -126,16 +128,27 @@ async function publishIdentityChange(tx: Tx, accountId: string): Promise<void> {
     await publishIdentityChanges(tx, [accountId]);
 }
 
-async function checkLink(reader: Pick<Tx, 'accountIdentity'>, intent: Pick<IdentityLinkIntent, 'accountId' | 'provider' | 'providerUserId' | 'transferFromAccountId'>) {
+async function checkLink(
+    reader: Pick<Tx, 'accountIdentity'>,
+    intent: Pick<IdentityLinkIntent, 'accountId' | 'provider' | 'providerUserId' | 'transferFromAccountId'
+        | 'requireRefreshTokenToRecoverEligibility' | 'token'>,
+) {
     const collision = await reader.accountIdentity.findFirst({
         where: { provider: intent.provider, providerUserId: intent.providerUserId, NOT: { accountId: intent.accountId } },
         select: { id: true, accountId: true },
     });
     if (collision && collision.accountId !== intent.transferFromAccountId) throw new ProviderAlreadyLinkedError();
-    return await reader.accountIdentity.findFirst({
+    const existing = await reader.accountIdentity.findFirst({
         where: { accountId: intent.accountId, provider: intent.provider },
         select: { id: true, providerUserId: true, showOnProfile: true, eligibilityStatus: true },
     });
+    if (intent.requireRefreshTokenToRecoverEligibility
+        && !intent.token
+        && existing?.providerUserId === intent.providerUserId
+        && existing.eligibilityStatus === 'ineligible') {
+        throw new Error('not-eligible');
+    }
+    return existing;
 }
 
 export async function preflightIdentityLink(intent: Pick<IdentityLinkIntent, 'accountId' | 'provider' | 'providerUserId' | 'transferFromAccountId'>): Promise<boolean> {

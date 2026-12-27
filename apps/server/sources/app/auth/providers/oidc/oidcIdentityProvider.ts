@@ -110,6 +110,7 @@ export function createOidcIdentityProvider(
             providerLogin: normalized.value.login,
             profile: createOidcIdentityProfile(normalized.value, instance.claims),
             token: tokenToPersist,
+            ...(instance.storeRefreshToken ? { requireRefreshTokenToRecoverEligibility: true } : {}),
             eligibility: {
                 eligibilityStatus: "eligible",
                 eligibilityReason: null,
