@@ -24,6 +24,8 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { PROVIDER_CONNECTION_STATUS_KEY } from '@/providers/connection/presentation';
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
+import { readMachineInventoryStatus } from '@/sync/domains/machines/machineInventorySnapshots';
+import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
@@ -45,6 +47,7 @@ import { useStoreProjectScope } from '@/components/settings/plugins/model/useSto
 import {
   inventoryMachineKey,
   inventoryKindWord,
+  readInventoryMachineTarget,
   type ManagedInventoryField,
 } from './inventoryRows';
 import {
@@ -155,15 +158,20 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
   const exactMachineKey = route?.filters.machine?.include.length === 1 && route.filters.machine.exclude.length === 0
     ? route.filters.machine.include[0]! : null;
   const machine = React.useMemo(() => {
-    const serverIdentityId = reach.scope ? getServerProfileById(reach.scope.serverId)?.serverIdentityId : undefined;
-    if (!exactMachineKey || !scope || !serverIdentityId) return null;
-    const held = reach.machines.find(candidate => inventoryMachineKey(scope, { serverIdentityId, machineId: candidate.machineId }) === exactMachineKey);
-    return held ? { serverIdentityId, machineId: held.machineId } : null;
-  }, [exactMachineKey, reach.machines, reach.scope, scope]);
+    const serverIdentityId = scope ? getServerProfileById(scope.serverId)?.serverIdentityId : undefined;
+    return exactMachineKey && scope && serverIdentityId ? readInventoryMachineTarget(exactMachineKey, scope, serverIdentityId) : null;
+  }, [exactMachineKey, scope]);
+  const machineSelection = React.useMemo(() => scope && machine ? { scope, machineId: machine.machineId } : undefined,
+    [scope, machine]);
+  const snapshots = useAllProfileMachineInventorySnapshots(presented && machineSelection !== undefined, machineSelection);
+  const pendingMachine = machine !== null
+    && !reach.machines.some(candidate => candidate.machineId === machine.machineId)
+    && readMachineInventoryStatus(snapshots, machine.serverIdentityId) === 'loading';
   const admittedScope = route && (!exactMachineKey || machine) ? scope : null;
+  const queryPresented = presented && route !== null && !pendingMachine;
   const query = React.useMemo(
-    () => ({ scope: admittedScope, machine, projectKey, presented: presented && route !== null }),
-    [admittedScope, machine, projectKey, presented, route !== null],
+    () => ({ scope: admittedScope, machine, projectKey, presented: queryPresented }),
+    [admittedScope, machine, projectKey, queryPresented],
   );
   const setGroupBy = React.useCallback(
     (group: ManagedInventoryGroupBy) =>
@@ -196,6 +204,7 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
             {(state) => (
               <InstalledBody
                 state={state}
+                pendingMachine={pendingMachine}
                 groupBy={groupBy}
                 onGroupBy={setGroupBy}
                 draft={draft}
@@ -234,6 +243,7 @@ type BodyState = ManagedInventorySectionsState &
 function InstalledBody(
   props: Readonly<{
     state: BodyState;
+    pendingMachine: boolean;
     groupBy: ManagedInventoryGroupBy;
     onGroupBy: (group: ManagedInventoryGroupBy) => void;
     draft: Readonly<{ query: string; setQuery: (query: string) => void }>;
@@ -306,8 +316,8 @@ function InstalledBody(
           .filter(Boolean)
           .join(' ');
   const empty =
-    allLoaded && !partial && added === 0 && state.attention.length === 0;
-  const cold = loading && !filtering && state.rows.length === 0 && state.attention.length === 0;
+    !props.pendingMachine && allLoaded && !partial && added === 0 && state.attention.length === 0;
+  const cold = props.pendingMachine || (loading && !filtering && state.rows.length === 0 && state.attention.length === 0);
   const inventoryDirectory = <ManagedInventoryDirectory
     state={state}
     input={props.input}

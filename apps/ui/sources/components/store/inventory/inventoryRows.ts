@@ -61,6 +61,17 @@ export function inventoryMachineKey(scope: ServerAccountScope, machine: MachineA
     return serverAccountScopedResourceKey({ serverId: machine.serverIdentityId, accountId: scope.accountId }, 'machine', machine.machineId);
 }
 
+export function readInventoryMachineTarget(key: string, scope: ServerAccountScope, serverIdentityId: string): MachineAdministrationTargetV1 | null {
+    const prefix = serverAccountScopedResourceKey({ serverId: serverIdentityId, accountId: scope.accountId }, 'machine');
+    if (!key.startsWith(prefix)) return null;
+    const suffix = key.slice(prefix.length);
+    const separator = suffix.indexOf(':');
+    if (separator < 0) return null;
+    const machineId = suffix.slice(separator + 1);
+    const target = { serverIdentityId, machineId };
+    return machineId && inventoryMachineKey(scope, target) === key ? target : null;
+}
+
 function inventoryPluginHomeHref(pluginId: string, machine: MachineAdministrationTargetV1 | null) {
     return buildPluginDetailRoute('settings', pluginId, null, undefined,
         machine && { serverId: machine.serverIdentityId, machineId: machine.machineId });

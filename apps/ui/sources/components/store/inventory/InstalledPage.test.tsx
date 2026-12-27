@@ -104,6 +104,37 @@ it('keeps desktop Installed visibly loading while an inventory family is unresol
     expect(screen.findByTestId('store.installed.loading')).not.toBeNull();
 });
 
+it('waits for the saved Machine filter on a cold link, then distinguishes removal', async () => {
+    const { router } = await import('expo-router');
+    const { inventoryMachineKey } = await import('./inventoryRows');
+    const serverIdentityId = 'srv_installed_cold_filter';
+    const machine = createMachineFixture({
+        id: 'cold-target', metadata: { ...createMachineFixture().metadata!,
+            displayName: 'Cold target', agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    });
+    const home = await account.restore({ serverIdentityId, machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const key = inventoryMachineKey(scope, { serverIdentityId, machineId: machine.id });
+    await act(async () => {
+        storage.setState(state => ({ machineListStatusByServerId: { ...state.machineListStatusByServerId, [scope.serverId]: 'loading' } }));
+        router.setParams({ filters: JSON.stringify({ machine: { include: [key], exclude: [] } }) });
+    });
+    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    expect(page.findByTestId('store.installed.loading')).not.toBeNull();
+    expect(page.findByTestId('store.installed.coverage.unavailable')).toBeNull();
+    await act(async () => { await account.publishMachines(home.serverId, [machine]); });
+    const row = `store.installed.section.agent.row.${serverAccountScopedResourceKey(scope, 'agent', 'machineAgent', 'codex')}`;
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(row)).not.toBeNull());
+    await act(async () => { await account.publishMachines(home.serverId, []); });
+    await waitForHomeGovernance(() => {
+        expect(page.findAllByTestId('store.installed.coverage.unavailable').some(node =>
+            String(node.props.diagnosticCode).includes('missingMachine'))).toBe(true);
+    });
+    expect(page.findByTestId('store.installed.loading')).toBeNull();
+    expect(page.findAllByTestId('store.installed.searchPartial').some(node =>
+        node.props.primaryAction?.label === t('storeInstalled.clear'))).toBe(true);
+});
+
 it('summarizes all-Machine membership once and keeps a subset explicit in the actual Installed rows', async () => {
     const { createSkillsSurfaceHarness } = await import('@/dev/testkit/harness/skillsSurfaceHarness');
     const home = await createSkillsSurfaceHarness('https://store-every-machine.test');
