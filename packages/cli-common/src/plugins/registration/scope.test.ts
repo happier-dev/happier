@@ -45,6 +45,28 @@ describe('private registration scope', () => {
         await scope.dispose();
     });
 
+    it('keeps the per-source storage answer of an Agent with several history sources', () => {
+        const scope = createPluginRegistrationScope({
+            pluginId: 'acme.example', target: { realm: 'daemon' },
+            rights: [{ family: 'agents', localId: 'agent', target: { realm: 'daemon' } }],
+        });
+        if (!('agents' in scope.api)) throw new Error('Expected daemon registrations');
+        const method = async () => ({ ok: true, value: {} });
+        scope.api.agents.registerExternalSessions('agent', {
+            resolveSource: method, listCandidates: method, resolveLinkIdentity: method,
+            resolveLinkedIdentity: method, pageTranscript: method, readAfterTranscript: method,
+            localHistory: {
+                storage: 'files', describeLogs: method,
+                storageForSource: (source: { kind: string }) => source.kind === 'app' ? 'database' : null,
+            },
+        });
+        const registered = scope.commit()[0]?.value as { externalSessions: { localHistory: {
+            storageForSource?(source: { kind: string }): string | null;
+        } } };
+        expect(registered.externalSessions.localHistory.storageForSource?.({ kind: 'app' })).toBe('database');
+        expect(registered.externalSessions.localHistory.storageForSource?.({ kind: 'cloud' })).toBeNull();
+    });
+
     it('preserves live WorkItems receivers while normalizing requested result identities', async () => {
         let watchContext: unknown;
         const target = { realm: 'client', artifactId: 'client', exportName: 'activate', platform: 'web' } as const;
